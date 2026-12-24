@@ -3,7 +3,7 @@ package celrule
 import (
 	"github.com/google/cel-go/cel"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -45,7 +45,7 @@ func (f NodeFields) Changed(oldNode, newNode *corev1.Node) bool {
 		oldCopy, newCopy := oldNode.DeepCopy(), newNode.DeepCopy()
 		oldCopy.ResourceVersion, newCopy.ResourceVersion = "", ""
 
-		return !equality.Semantic.DeepEqual(oldCopy, newCopy)
+		return !apiequality.Semantic.DeepEqual(oldCopy, newCopy)
 	}
 
 	if len(f.paths) == 0 {
@@ -63,7 +63,7 @@ func (f NodeFields) Changed(oldNode, newNode *corev1.Node) bool {
 		oldValue, oldFound, _ := unstructured.NestedFieldNoCopy(oldContent, path...)
 		newValue, newFound, _ := unstructured.NestedFieldNoCopy(newContent, path...)
 
-		if oldFound != newFound || !equality.Semantic.DeepEqual(oldValue, newValue) {
+		if oldFound != newFound || !apiequality.Semantic.DeepEqual(oldValue, newValue) {
 			return true
 		}
 	}

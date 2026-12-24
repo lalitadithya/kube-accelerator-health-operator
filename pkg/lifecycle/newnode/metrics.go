@@ -17,10 +17,13 @@ const (
 var (
 	// batchesEnded counts the tries to end a batch of new nodes with a ValidationRequest, by result.
 	// NVSentinel: lifecycle-manager/pkg/metrics/metrics.go: NewNodeValidationBatchesTotal
-	batchesEnded = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "accelerator_health_new_node_batches_total",
-		Help: "The tries to end a batch of new nodes with a ValidationRequest, by result: success or failure.",
-	}, []string{"result"})
+	batchesEnded = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "accelerator_health_new_node_batches_total",
+			Help: "The tries to end a batch of new nodes with a ValidationRequest, by result: success or failure.",
+		},
+		[]string{"result"},
+	)
 
 	// batchSize is the number of nodes of the ValidationRequest of each batch of new nodes.
 	// NVSentinel: lifecycle-manager/pkg/metrics/metrics.go: NewNodeValidationBatchSize

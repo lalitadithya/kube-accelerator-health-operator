@@ -33,16 +33,16 @@ var statusFields = []byte(`{"f:status":{"f:conditions":{"k:{\"type\":\"Quarantin
 // Each writer applies the status of its own object again and again: the counter of the resource limits the throughput.
 var _ = Describe("The MongoDB driver under a load of status writes", Label("benchmark"), func() {
 	DescribeTable("measures the writes per second and their latency",
-		func(ctx SpecContext, stores int) {
+		func(ctx SpecContext, storeCount int) {
 			database := server.NewDatabase()
-			all := make([]*mvcc.Store, stores)
+			stores := make([]*mvcc.Store, storeCount)
 
-			for i := range all {
-				all[i], _ = newStore(ctx, connect(ctx), database)
+			for i := range stores {
+				stores[i], _ = newStore(ctx, connect(ctx), database)
 			}
 
 			for i := range benchmarkWriters {
-				createPod(ctx, all[0], fmt.Sprintf("node-%02d", i))
+				createPod(ctx, stores[0], fmt.Sprintf("node-%02d", i))
 			}
 
 			var (
@@ -54,21 +54,24 @@ var _ = Describe("The MongoDB driver under a load of status writes", Label("benc
 			deadline := time.Now().Add(benchmarkDuration)
 
 			for i := range benchmarkWriters {
-				s := all[i%stores]
+				store := stores[i%storeCount]
 
 				wg.Go(func() {
 					defer GinkgoRecover()
 
-					var own []time.Duration
+					var writerLatencies []time.Duration
 
-					for n := 0; time.Now().Before(deadline); n++ {
+					for writeNumber := 0; time.Now().Before(deadline); writeNumber++ {
 						begin := time.Now()
-						applyStatus(ctx, s, fmt.Sprintf("node-%02d", i), fmt.Sprintf("stage-%02d", i), n)
-						own = append(own, time.Since(begin))
+
+						applyStatus(ctx, store, fmt.Sprintf("node-%02d", i), fmt.Sprintf("stage-%02d", i), writeNumber)
+
+						writerLatencies = append(writerLatencies, time.Since(begin))
 					}
 
 					mu.Lock()
-					latencies = append(latencies, own...)
+
+					latencies = append(latencies, writerLatencies...)
 					mu.Unlock()
 				})
 			}
@@ -76,10 +79,17 @@ var _ = Describe("The MongoDB driver under a load of status writes", Label("benc
 			wg.Wait()
 			slices.Sort(latencies)
 
-			AddReportEntry(fmt.Sprintf("status writes through %d store(s), %d writers", stores, benchmarkWriters),
-				fmt.Sprintf("%.0f writes/s, p50 %s, p99 %s, %d writes",
-					float64(len(latencies))/benchmarkDuration.Seconds(), percentile(latencies, 50),
-					percentile(latencies, 99), len(latencies)))
+			name := fmt.Sprintf("status writes through %d store(s), %d writers", storeCount, benchmarkWriters)
+			writesPerSecond := float64(len(latencies)) / benchmarkDuration.Seconds()
+			summary := fmt.Sprintf(
+				"%.0f writes/s, p50 %s, p99 %s, %d writes",
+				writesPerSecond,
+				percentile(latencies, 50),
+				percentile(latencies, 99),
+				len(latencies),
+			)
+
+			AddReportEntry(name, summary)
 			Expect(latencies).NotTo(BeEmpty())
 		},
 		Entry("through one store", 1),
@@ -88,32 +98,51 @@ var _ = Describe("The MongoDB driver under a load of status writes", Label("benc
 })
 
 // applyStatus writes a new status condition of the Pod with the field manager, as a stage applies its status.
-func applyStatus(ctx context.Context, s *mvcc.Store, name, manager string, n int) {
+func applyStatus(ctx context.Context, store *mvcc.Store, name, manager string, writeNumber int) {
 	GinkgoHelper()
 
-	Expect(s.GuaranteedUpdate(ctx, "/pods/ns/"+name, &example.Pod{}, false, nil,
-		storage.SimpleUpdate(func(obj runtime.Object) (runtime.Object, error) {
-			pod, ok := obj.(*example.Pod)
-			if !ok {
-				return nil, fmt.Errorf("not a Pod: %T", obj)
-			}
+	setCondition := func(obj runtime.Object) (runtime.Object, error) {
+		pod, ok := obj.(*example.Pod)
+		if !ok {
+			return nil, fmt.Errorf("not a Pod: %T", obj)
+		}
 
-			now := metav1.Now()
-			pod.Status.Conditions = []example.PodCondition{{Type: "Quarantined", Status: "True",
-				Reason: "Succeeded", Message: fmt.Sprintf("write %d", n), LastTransitionTime: now}}
-			pod.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: manager, Operation: metav1.ManagedFieldsOperationApply,
-				APIVersion: "example.apiserver.k8s.io/v1", Time: &now, FieldsType: "FieldsV1",
-				FieldsV1: &metav1.FieldsV1{Raw: statusFields}, Subresource: "status"}}
+		now := metav1.Now()
+		pod.Status.Conditions = []example.PodCondition{
+			{
+				Type:               "Quarantined",
+				Status:             "True",
+				Reason:             "Succeeded",
+				Message:            fmt.Sprintf("write %d", writeNumber),
+				LastTransitionTime: now,
+			},
+		}
+		pod.ManagedFields = []metav1.ManagedFieldsEntry{
+			{
+				Manager:     manager,
+				Operation:   metav1.ManagedFieldsOperationApply,
+				APIVersion:  "example.apiserver.k8s.io/v1",
+				Time:        &now,
+				FieldsType:  "FieldsV1",
+				FieldsV1:    &metav1.FieldsV1{Raw: statusFields},
+				Subresource: "status",
+			},
+		}
 
-			return pod, nil
-		}), nil)).To(Succeed())
+		return pod, nil
+	}
+
+	update := storage.SimpleUpdate(setCondition)
+
+	err := store.GuaranteedUpdate(ctx, "/pods/ns/"+name, &example.Pod{}, false, nil, update, nil)
+	Expect(err).NotTo(HaveOccurred())
 }
 
-// percentile returns the latency of the percentile p of the sorted latencies.
-func percentile(sorted []time.Duration, p int) time.Duration {
+// percentile returns the latency of the percentile percent of the sorted latencies.
+func percentile(sorted []time.Duration, percent int) time.Duration {
 	if len(sorted) == 0 {
 		return 0
 	}
 
-	return sorted[min(len(sorted)*p/100, len(sorted)-1)]
+	return sorted[min(len(sorted)*percent/100, len(sorted)-1)]
 }

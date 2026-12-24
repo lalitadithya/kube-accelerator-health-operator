@@ -21,19 +21,19 @@ var codecs = func() serializer.CodecFactory {
 // LoadPod reads the v1 Pod in the YAML file at path: the pod of each log collection.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.launchLogCollectorJob
 func LoadPod(path string) (*corev1.Pod, error) {
-	data, err := os.ReadFile(path)
+	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the pod file: %w", err)
 	}
 
-	obj, _, err := codecs.UniversalDeserializer().Decode(data, nil, nil)
+	decoded, _, err := codecs.UniversalDeserializer().Decode(content, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode the pod file %s: %w", path, err)
 	}
 
-	pod, ok := obj.(*corev1.Pod)
+	pod, ok := decoded.(*corev1.Pod)
 	if !ok {
-		return nil, fmt.Errorf("the pod file %s has a %T, not a Pod", path, obj)
+		return nil, fmt.Errorf("the pod file %s has a %T, not a Pod", path, decoded)
 	}
 
 	return pod, nil

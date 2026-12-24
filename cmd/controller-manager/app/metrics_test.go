@@ -22,45 +22,64 @@ import (
 func accountToken(ctx context.Context, role string) string {
 	GinkgoHelper()
 
-	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "scraper-" + utilrand.String(6),
-		Namespace: metav1.NamespaceDefault}}
+	account := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: "scraper-" + utilrand.String(6), Namespace: metav1.NamespaceDefault},
+	}
 	Expect(env.Client.Create(ctx, account)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, account))).To(Succeed())
 	})
 
 	if role != "" {
-		binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: account.Name},
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
-			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: account.Name,
-				Namespace: account.Namespace}}}
+		binding := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: account.Name},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "ClusterRole",
+				Name:     role,
+			},
+			Subjects: []rbacv1.Subject{{
+				Kind:      rbacv1.ServiceAccountKind,
+				Name:      account.Name,
+				Namespace: account.Namespace,
+			}},
+		}
 		Expect(env.Client.Create(ctx, binding)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, binding))).To(Succeed())
 		})
 	}
 
-	request, err := env.Clientset.CoreV1().ServiceAccounts(account.Namespace).CreateToken(ctx, account.Name,
-		&authenticationv1.TokenRequest{}, metav1.CreateOptions{})
+	tokenRequest, err := env.Clientset.CoreV1().
+		ServiceAccounts(account.Namespace).
+		CreateToken(ctx, account.Name, &authenticationv1.TokenRequest{}, metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred())
 
-	return request.Status.Token
+	return tokenRequest.Status.Token
 }
 
 // scrapeSecure reads /metrics of the replica over HTTPS with the token, and returns the status code and the body.
 func (r *replica) scrapeSecure(ctx context.Context, token string) (int, string) {
 	GinkgoHelper()
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("https://127.0.0.1:%d/metrics", r.metricsPort), nil)
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		fmt.Sprintf("https://127.0.0.1:%d/metrics", r.metricsPort),
+		nil,
+	)
 	Expect(err).NotTo(HaveOccurred())
 
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	httpClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	httpClient := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
 
 	response, err := httpClient.Do(request)
 	if err != nil {
@@ -77,27 +96,32 @@ func (r *replica) scrapeSecure(ctx context.Context, token string) (int, string) 
 // The secure metrics endpoint of a controller, which needs a token with the right to get /metrics.
 var _ = Describe("The metrics of a controller", func() {
 	It("need a token with the right to get /metrics", func(ctx SpecContext) {
-		reader := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "metrics-reader-" + utilrand.String(6)},
-			Rules: []rbacv1.PolicyRule{{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}}}
-		Expect(env.Client.Create(ctx, reader)).To(Succeed())
+		metricsReader := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "metrics-reader-" + utilrand.String(6)},
+			Rules: []rbacv1.PolicyRule{{
+				NonResourceURLs: []string{"/metrics"},
+				Verbs:           []string{"get"},
+			}},
+		}
+		Expect(env.Client.Create(ctx, metricsReader)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, reader))).To(Succeed())
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, metricsReader))).To(Succeed())
 		})
 
-		r := startReplica("--controllers=incident", "--leader-elect=false", "--metrics-secure=true")
+		controllerManager := startReplica("--controllers=incident", "--leader-elect=false", "--metrics-secure=true")
 
 		Eventually(func(g Gomega) {
-			code, _ := r.scrapeSecure(ctx, "")
+			code, _ := controllerManager.scrapeSecure(ctx, "")
 			g.Expect(code).To(Equal(http.StatusUnauthorized))
 		}).Should(Succeed())
 
-		code, _ := r.scrapeSecure(ctx, accountToken(ctx, ""))
+		code, _ := controllerManager.scrapeSecure(ctx, accountToken(ctx, ""))
 		Expect(code).To(Equal(http.StatusForbidden))
 
-		token := accountToken(ctx, reader.Name)
+		token := accountToken(ctx, metricsReader.Name)
 
 		Eventually(func(g Gomega) {
-			code, _ := r.scrapeSecure(ctx, token)
+			code, _ := controllerManager.scrapeSecure(ctx, token)
 			g.Expect(code).To(Equal(http.StatusOK))
 		}).Should(Succeed())
 	})

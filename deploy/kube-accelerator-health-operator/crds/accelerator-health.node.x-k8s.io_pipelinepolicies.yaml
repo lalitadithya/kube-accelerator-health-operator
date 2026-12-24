@@ -22,7 +22,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: PipelinePolicy is the rules of the stages of the pipeline for
-          the failures of a node, and the circuit breakers.
+          the entries of an Incident, and the circuit breakers.
         properties:
           apiVersion:
             description: |-
@@ -333,7 +333,7 @@ spec:
                       - enabled
                       type: object
                     match:
-                      description: Match is the condition of the rule on one failure
+                      description: Match is the condition of the rule on one entry
                         of the Incident and on the Node.
                       properties:
                         all:
@@ -423,8 +423,9 @@ spec:
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     priority:
-                      description: 'Priority is the priority of the rule: of the rules
-                        that match, the rule with the highest priority wins.'
+                      description: |-
+                        Priority is the priority of the rule: for each stage, of the rules that match and have its section, the rule with
+                        the highest priority wins.
                       format: int32
                       type: integer
                     quarantine:
@@ -526,8 +527,8 @@ spec:
                       properties:
                         enabled:
                           description: Enabled is true when the remediation stage
-                            validates the entities, and false when they pass with
-                            no validation.
+                            adds the tests of this section, and false when it adds
+                            none.
                           type: boolean
                         tests:
                           description: Tests are the ValidationTests that each remediated

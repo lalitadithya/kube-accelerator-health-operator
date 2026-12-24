@@ -6,19 +6,19 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // handles holds a handle of each shared string, so that package unique keeps its one copy for the life of the process.
 var handles sync.Map
 
-// share returns the one shared copy of s. Only a string of a small set goes in, such as a reason or a condition type.
-func share[S ~string](s S) S {
-	if s == "" {
-		return s
+// share returns the one shared copy of value: a string of a small set, such as a reason or a condition type.
+func share[S ~string](value S) S {
+	if value == "" {
+		return value
 	}
 
-	handle := unique.Make(string(s))
+	handle := unique.Make(string(value))
 	handles.LoadOrStore(handle, struct{}{})
 
 	return S(handle.Value())
@@ -31,14 +31,14 @@ func shareStrings(values []string) {
 	}
 }
 
-// shareMap returns a copy of m with the shared copy of each key and value, or nil for nil.
-func shareMap(m map[string]string) map[string]string {
-	if m == nil {
+// shareMap returns a copy of values with the shared copy of each key and value, or nil for nil.
+func shareMap(values map[string]string) map[string]string {
+	if values == nil {
 		return nil
 	}
 
-	shared := make(map[string]string, len(m))
-	for key, value := range m {
+	shared := make(map[string]string, len(values))
+	for key, value := range values {
 		shared[share(key)] = share(value)
 	}
 
@@ -69,22 +69,22 @@ func shareConditions(conditions []metav1.Condition) {
 }
 
 // shareSelector shares the kind of the entity of selector, but not its match.
-func shareSelector(selector *v1alpha1.EntitySelector) {
+func shareSelector(selector *incidentv1alpha1.EntitySelector) {
 	if selector != nil {
 		selector.Kind = share(selector.Kind)
 	}
 }
 
-// shareLadder shares the scope and the action of each step.
-func shareLadder(steps []v1alpha1.RecoveryStep) {
-	for i := range steps {
-		steps[i].Scope = share(steps[i].Scope)
-		steps[i].Action = share(steps[i].Action)
+// shareLadder shares the scope and the action of each recovery step.
+func shareLadder(ladder []incidentv1alpha1.RecoveryStep) {
+	for i := range ladder {
+		ladder[i].Scope = share(ladder[i].Scope)
+		ladder[i].Action = share(ladder[i].Action)
 	}
 }
 
-// shareRequests shares the type, the incident type, the agent and the reason of each request, but not its entity.
-func shareRequests(requests []v1alpha1.StageRequest) {
+// shareRequests shares the type, the entry type, the agent and the reason of each stage request, but not its entity.
+func shareRequests(requests []incidentv1alpha1.StageRequest) {
 	for i := range requests {
 		requests[i].Type = share(requests[i].Type)
 		requests[i].IncidentType = share(requests[i].IncidentType)
@@ -94,7 +94,7 @@ func shareRequests(requests []v1alpha1.StageRequest) {
 }
 
 // shareIncident shares the strings of small sets of a cached Incident: no name, UID, entity, match or message.
-func shareIncident(incident *v1alpha1.Incident) {
+func shareIncident(incident *incidentv1alpha1.Incident) {
 	shareTypeMeta(&incident.TypeMeta)
 
 	for i := range incident.Spec.Incidents {
@@ -115,7 +115,8 @@ func shareIncident(incident *v1alpha1.Incident) {
 	shareQuarantine(incident.Status.Quarantine)
 	shareDrain(incident.Status.Drain)
 
-	if logCollection := incident.Status.LogCollection; logCollection != nil && logCollection.Plan != nil {
+	logCollection := incident.Status.LogCollection
+	if logCollection != nil && logCollection.Plan != nil {
 		logCollection.Plan.Type = share(logCollection.Plan.Type)
 	}
 
@@ -123,7 +124,7 @@ func shareIncident(incident *v1alpha1.Incident) {
 }
 
 // shareQuarantine shares the plan and the requests of the quarantine section, with the taints and the labels.
-func shareQuarantine(quarantine *v1alpha1.QuarantineStatus) {
+func shareQuarantine(quarantine *incidentv1alpha1.QuarantineStatus) {
 	if quarantine == nil {
 		return
 	}
@@ -151,7 +152,7 @@ func shareQuarantine(quarantine *v1alpha1.QuarantineStatus) {
 }
 
 // shareDrain shares the plan and the requests of the drain section, with the pod policies, but no device match.
-func shareDrain(drain *v1alpha1.DrainStatus) {
+func shareDrain(drain *incidentv1alpha1.DrainStatus) {
 	if drain == nil {
 		return
 	}
@@ -195,7 +196,7 @@ func shareLabelSelector(selector *metav1.LabelSelector) {
 }
 
 // shareRemediation shares the plan and the requests of the remediation section, but no target match.
-func shareRemediation(remediation *v1alpha1.RemediationStatus) {
+func shareRemediation(remediation *incidentv1alpha1.RemediationStatus) {
 	if remediation == nil {
 		return
 	}
@@ -212,7 +213,7 @@ func shareRemediation(remediation *v1alpha1.RemediationStatus) {
 	for i := range plan.Targets {
 		target := &plan.Targets[i]
 		shareSelector(&target.Entity)
-		shareLadder(target.Ladder)
+		shareLadder(target.RecoveryLadder)
 		shareStrings(target.Tests)
 	}
 
@@ -221,34 +222,34 @@ func shareRemediation(remediation *v1alpha1.RemediationStatus) {
 }
 
 // shareRemediationRequest shares the strings of small sets of a cached RemediationRequest: no name, match or message.
-func shareRemediationRequest(request *v1alpha1.RemediationRequest) {
-	shareTypeMeta(&request.TypeMeta)
-	shareOwners(request.OwnerReferences)
-	shareSelector(&request.Spec.ImpactSelector)
-	request.Spec.RecoveryAction = share(request.Spec.RecoveryAction)
-	shareConditions(request.Status.Conditions)
+func shareRemediationRequest(remediationRequest *incidentv1alpha1.RemediationRequest) {
+	shareTypeMeta(&remediationRequest.TypeMeta)
+	shareOwners(remediationRequest.OwnerReferences)
+	shareSelector(&remediationRequest.Spec.ImpactSelector)
+	remediationRequest.Spec.RecoveryAction = share(remediationRequest.Spec.RecoveryAction)
+	shareConditions(remediationRequest.Status.Conditions)
 }
 
 // shareValidationRequest shares the strings of small sets of a cached ValidationRequest: no name, node or message.
-func shareValidationRequest(request *v1alpha1.ValidationRequest) {
-	shareTypeMeta(&request.TypeMeta)
-	shareOwners(request.OwnerReferences)
+func shareValidationRequest(validationRequest *incidentv1alpha1.ValidationRequest) {
+	shareTypeMeta(&validationRequest.TypeMeta)
+	shareOwners(validationRequest.OwnerReferences)
 
-	for i := range request.Spec.Targets {
-		shareSelector(request.Spec.Targets[i].Selector)
-		shareSelector(request.Spec.Targets[i].Device)
+	for i := range validationRequest.Spec.Targets {
+		shareSelector(validationRequest.Spec.Targets[i].Selector)
+		shareSelector(validationRequest.Spec.Targets[i].Device)
 	}
 
-	shareStrings(request.Spec.Tests)
-	request.Spec.Trigger = share(request.Spec.Trigger)
-	request.Spec.PriorityClassName = share(request.Spec.PriorityClassName)
-	shareStrings(request.Spec.LocalizeBy)
+	shareStrings(validationRequest.Spec.Tests)
+	validationRequest.Spec.Trigger = share(validationRequest.Spec.Trigger)
+	validationRequest.Spec.PriorityClassName = share(validationRequest.Spec.PriorityClassName)
+	shareStrings(validationRequest.Spec.LocalizeBy)
 
-	shareValidationStatus(&request.Status)
+	shareValidationStatus(&validationRequest.Status)
 }
 
-// shareValidationStatus shares the phases, the tests, the outcomes and the conditions of the status of a request.
-func shareValidationStatus(status *v1alpha1.ValidationRequestStatus) {
+// shareValidationStatus shares the phases, the tests, the outcomes and the conditions of a ValidationRequest status.
+func shareValidationStatus(status *incidentv1alpha1.ValidationRequestStatus) {
 	status.Phase = share(status.Phase)
 
 	for i := range status.TestGroups {

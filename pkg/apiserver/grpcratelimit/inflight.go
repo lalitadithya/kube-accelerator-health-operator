@@ -35,8 +35,7 @@ func NewInFlightInterceptor(limit int) grpc.UnaryServerInterceptor {
 		default:
 			refusals.WithLabelValues(limitInFlight, "").Inc()
 
-			return nil, status.Errorf(codes.Unavailable, "the apiserver runs %d calls, its limit of calls in flight; "+
-				"send the call again", limit)
+			return nil, status.Errorf(codes.Unavailable, "the apiserver runs %d calls, its limit of calls in flight", limit)
 		}
 	}
 }

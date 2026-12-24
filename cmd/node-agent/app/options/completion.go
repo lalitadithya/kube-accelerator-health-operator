@@ -3,7 +3,7 @@ package options
 import (
 	"fmt"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
 
@@ -12,7 +12,7 @@ type completedOptions struct {
 	*Options
 
 	// DeviceKinds are the device kinds of the DeviceConfiguration of --device-config.
-	DeviceKinds v1alpha1.DeviceKinds
+	DeviceKinds incidentv1alpha1.DeviceKinds
 }
 
 // CompletedOptions is the Options after Complete.

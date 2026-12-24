@@ -39,14 +39,17 @@ func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.Ra
 	}
 
 	d.times.add(listTimes, response.Revision, at)
-	revision.WithLabelValues(d.resource).Set(float64(response.Revision))
+	mvcc.RecordRevision(d.resource, response.Revision)
 
 	return response, nil
 }
 
 // rangeAt reads a range in the snapshot at recorded, or the newest, or returns the slot time of an older revision.
-func (d *Driver) rangeAt(ctx context.Context, request mvcc.RangeRequest, recorded *bson.Timestamp) (
-	*mvcc.RangeResponse, *bson.Timestamp, bson.Timestamp, error) {
+func (d *Driver) rangeAt(
+	ctx context.Context,
+	request mvcc.RangeRequest,
+	recorded *bson.Timestamp,
+) (*mvcc.RangeResponse, *bson.Timestamp, bson.Timestamp, error) {
 	var (
 		response *mvcc.RangeResponse
 		shared   *bson.Timestamp
@@ -67,8 +70,11 @@ func (d *Driver) rangeAt(ctx context.Context, request mvcc.RangeRequest, recorde
 }
 
 // readRange reads the counter and the entries of a range in the snapshot of ctx, or returns a slot time.
-func (d *Driver) readRange(ctx context.Context, request mvcc.RangeRequest, recorded bool) (*mvcc.RangeResponse,
-	*bson.Timestamp, error) {
+func (d *Driver) readRange(
+	ctx context.Context,
+	request mvcc.RangeRequest,
+	recorded bool,
+) (*mvcc.RangeResponse, *bson.Timestamp, error) {
 	current, err := readCounter(ctx, d.meta)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read the current revision: %w", err)
@@ -110,11 +116,19 @@ func pageLimit(limit int64) int64 {
 }
 
 // readRevision returns the revision of a read in the snapshot of ctx, or the slot time of an older revision.
-func (d *Driver) readRevision(ctx context.Context, requested, current int64, recorded bool) (int64, *bson.Timestamp,
-	error) {
+func (d *Driver) readRevision(
+	ctx context.Context,
+	requested int64,
+	current int64,
+	recorded bool,
+) (int64, *bson.Timestamp, error) {
 	if recorded && current != requested {
-		return 0, nil, fmt.Errorf("%w: the counter at the time of the revision %d is %d", mvcc.ErrTooOld,
-			requested, current)
+		return 0, nil, fmt.Errorf(
+			"%w: the counter at the time of the revision %d is %d",
+			mvcc.ErrTooOld,
+			requested,
+			current,
+		)
 	}
 
 	if !recorded && requested != 0 && requested < current {
@@ -174,12 +188,12 @@ func idRange(request mvcc.RangeRequest) bson.D {
 
 // find returns the entries of <resource>_objects that the filter selects, in key order, at most limit, or all for 0.
 func (d *Driver) find(ctx context.Context, filter bson.D, limit int64) ([]mvcc.Entry, error) {
-	opts := options.Find().SetSort(bson.D{{Key: fieldID, Value: 1}})
+	findOptions := options.Find().SetSort(bson.D{{Key: fieldID, Value: 1}})
 	if limit > 0 {
-		opts.SetLimit(limit).SetBatchSize(batchSize(limit))
+		findOptions.SetLimit(limit).SetBatchSize(batchSize(limit))
 	}
 
-	cursor, err := d.objects.Find(ctx, filter, opts)
+	cursor, err := d.objects.Find(ctx, filter, findOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the documents: %w", err)
 	}
@@ -191,13 +205,13 @@ func (d *Driver) find(ctx context.Context, filter bson.D, limit int64) ([]mvcc.E
 
 	entries := make([]mvcc.Entry, 0, len(objects))
 
-	for i := range objects {
-		e, err := objects[i].entry()
+	for _, stored := range objects {
+		entry, err := stored.entry()
 		if err != nil {
-			return nil, fmt.Errorf("failed to read the document %d of the range: %w", i, err)
+			return nil, fmt.Errorf("failed to read a document of the range: %w", err)
 		}
 
-		entries = append(entries, *e)
+		entries = append(entries, *entry)
 	}
 
 	return entries, nil

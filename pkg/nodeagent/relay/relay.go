@@ -35,8 +35,8 @@ const socketMode = 0o666
 type Options struct {
 	// Socket is the path of the unix socket.
 	Socket string
-	// Node is the node of the node-agent.
-	Node string
+	// NodeName is the node of the node-agent.
+	NodeName string
 	// Address is the address of the incident gRPC API of the apiserver, as host:port.
 	Address string
 	// CAFile is the CA file of the certificate of the incident gRPC API.
@@ -53,8 +53,8 @@ type Relay struct {
 
 	// socket is the path of the unix socket.
 	socket string
-	// node is the node of the node-agent.
-	node string
+	// nodeName is the name of the node of the node-agent.
+	nodeName string
 	// infoOnly sets the status of each relayed incident to INFO.
 	infoOnly bool
 	// conn is the connection to the incident gRPC API of the apiserver.
@@ -68,14 +68,22 @@ func New(opts Options) (*Relay, error) {
 		return nil, fmt.Errorf("failed to load the CA of the incident gRPC API: %w", err)
 	}
 
-	conn, err := grpc.NewClient(opts.Address, grpc.WithTransportCredentials(transport),
+	conn, err := grpc.NewClient(
+		opts.Address,
+		grpc.WithTransportCredentials(transport),
 		grpc.WithPerRPCCredentials(tokenFile(opts.TokenFile)),
-		grpc.WithStatsHandler(otelgrpc.NewClientHandler(traceContext()...)))
+		grpc.WithStatsHandler(otelgrpc.NewClientHandler(traceContext()...)),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client of the incident gRPC API: %w", err)
 	}
 
-	return &Relay{socket: opts.Socket, node: opts.Node, infoOnly: opts.InfoOnly, conn: conn}, nil
+	return &Relay{
+		socket:   opts.Socket,
+		nodeName: opts.NodeName,
+		infoOnly: opts.InfoOnly,
+		conn:     conn,
+	}, nil
 }
 
 // Start serves the socket until ctx ends, and then stops the server and closes the connection to the apiserver.
@@ -119,12 +127,16 @@ func (r *Relay) Report(ctx context.Context, call *incidentv1.Incidents) (*emptyp
 	logger := klog.FromContext(ctx)
 
 	md, _ := metadata.FromIncomingContext(ctx)
-	for _, node := range md.Get(incidentv1.NodeMetadataKey) {
-		if node != r.node {
-			logger.V(2).Info("Refused a call for another node", "node", node)
+	for _, nodeName := range md.Get(incidentv1.NodeMetadataKey) {
+		if nodeName != r.nodeName {
+			logger.V(2).Info("Refused a call for another node", "node", nodeName)
 
-			return nil, status.Errorf(codes.PermissionDenied, "the relay of the node %q reports only for its node, "+
-				"not for %q", r.node, node)
+			return nil, status.Errorf(
+				codes.PermissionDenied,
+				"the relay of the node %q reports only for its node, not for %q",
+				r.nodeName,
+				nodeName,
+			)
 		}
 	}
 
@@ -148,8 +160,11 @@ func (r *Relay) Report(ctx context.Context, call *incidentv1.Incidents) (*emptyp
 
 // traceContext returns the options that carry the W3C trace context of a caller to the apiserver, and record nothing.
 func traceContext() []otelgrpc.Option {
-	return []otelgrpc.Option{otelgrpc.WithTracerProvider(tracenoop.NewTracerProvider()),
-		otelgrpc.WithMeterProvider(metricnoop.NewMeterProvider()), otelgrpc.WithPropagators(tracing.Propagator())}
+	return []otelgrpc.Option{
+		otelgrpc.WithTracerProvider(tracenoop.NewTracerProvider()),
+		otelgrpc.WithMeterProvider(metricnoop.NewMeterProvider()),
+		otelgrpc.WithPropagators(tracing.Propagator()),
+	}
 }
 
 // relayError returns the status of an error of the apiserver, with its code and details, and a message of the relay.
@@ -167,9 +182,9 @@ func listen(ctx context.Context, socket string) (net.Listener, error) {
 		return nil, fmt.Errorf("failed to remove the socket file of an earlier process: %w", err)
 	}
 
-	var lc net.ListenConfig
+	var listenConfig net.ListenConfig
 
-	listener, err := lc.Listen(ctx, "unix", socket)
+	listener, err := listenConfig.Listen(ctx, "unix", socket)
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on the unix socket %s: %w", socket, err)
 	}

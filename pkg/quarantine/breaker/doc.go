@@ -1,8 +1,7 @@
 // Package breaker stops new quarantines when the quarantine stage quarantines too many nodes.
 //
-// It ports the breaker package of fault-quarantine of NVSentinel, but counts all the nodes of the cluster, not only the
-// nodes with a GPU label. A breaker counts the cordons in a window of 1-second buckets that moves with the time, and
-// counts each node once.
+// A breaker counts all the nodes of the cluster. It counts the cordons in a window of 1-second buckets that moves with
+// the time, and counts each node once.
 //
 // The bound maxQuarantinedInWindow limits the cordons in the window. The bound maxQuarantined limits the Incidents
 // whose quarantine holds, because a slow rate can quarantine all the nodes over many windows. Each bound is a number of

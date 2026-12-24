@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // Limit is the most Events a second of the recorder of one controller.
@@ -32,15 +32,25 @@ const maxMessage = 1024
 const eventAction = "Reconcile"
 
 // NewRecorder returns the core/v1 recorder of the Events of the controller component on clientset, and its stop.
-func NewRecorder(ctx context.Context, clientset kubernetes.Interface, scheme *runtime.Scheme,
-	component string) (record.EventRecorderLogger, func()) {
-	broadcaster := record.NewBroadcaster(record.WithContext(context.WithoutCancel(ctx)),
-		record.WithCorrelatorOptions(record.CorrelatorOptions{KeyFunc: hashedMessage}))
+func NewRecorder(
+	ctx context.Context,
+	clientset kubernetes.Interface,
+	scheme *runtime.Scheme,
+	component string,
+) (record.EventRecorderLogger, func()) {
+	broadcaster := record.NewBroadcaster(
+		record.WithContext(context.WithoutCancel(ctx)),
+		record.WithCorrelatorOptions(record.CorrelatorOptions{KeyFunc: hashedMessage}),
+	)
 	broadcaster.StartRecordingToSink(&typedcorev1.EventSinkImpl{Interface: clientset.CoreV1().Events("")})
 
 	events := broadcaster.NewRecorder(scheme, corev1.EventSource{Component: component})
+	limitedEvents := &limited{
+		recorder: events,
+		bucket:   flowcontrol.NewTokenBucketRateLimiter(Limit, Limit),
+	}
 
-	return &limited{recorder: events, bucket: flowcontrol.NewTokenBucketRateLimiter(Limit, Limit)}, broadcaster.Shutdown
+	return limitedEvents, broadcaster.Shutdown
 }
 
 // hashedMessage returns the key of an Event by its reason, and a 64-bit hash of its message in place of the message.
@@ -76,8 +86,14 @@ func (l *limited) Eventf(object runtime.Object, eventtype, reason, messageFmt st
 }
 
 // AnnotatedEventf writes the Event with the annotations when the bucket has a token, and else drops it.
-func (l *limited) AnnotatedEventf(object runtime.Object, annotations map[string]string, eventtype, reason,
-	messageFmt string, args ...any) {
+func (l *limited) AnnotatedEventf(
+	object runtime.Object,
+	annotations map[string]string,
+	eventtype string,
+	reason string,
+	messageFmt string,
+	args ...any,
+) {
 	if l.bucket.TryAccept() {
 		l.recorder.AnnotatedEventf(object, annotations, eventtype, reason, messageFmt, args...)
 	}
@@ -85,7 +101,10 @@ func (l *limited) AnnotatedEventf(object runtime.Object, annotations map[string]
 
 // WithLogger returns the recorder with logger, and with the same bucket.
 func (l *limited) WithLogger(logger klog.Logger) record.EventRecorderLogger {
-	return &limited{recorder: l.recorder.WithLogger(logger), bucket: l.bucket}
+	return &limited{
+		recorder: l.recorder.WithLogger(logger),
+		bucket:   l.bucket,
+	}
 }
 
 // wrapped is a reconciler that writes a `Warning` Event on the Incident of each failed pass.
@@ -100,21 +119,32 @@ type wrapped struct {
 	reconciler reconcile.Reconciler
 }
 
-// Wrap returns r, with events to write one `Warning` Event with reason on the Incident of each failed pass.
-func Wrap(reason string, reader client.Reader, events recorder.EventRecorder,
-	r reconcile.Reconciler) reconcile.Reconciler {
-	return &wrapped{reason: reason, reader: reader, recorder: events, reconciler: r}
+// Wrap returns reconciler, with events to write one `Warning` Event with reason on the Incident of each failed pass.
+func Wrap(
+	reason string,
+	reader client.Reader,
+	events recorder.EventRecorder,
+	reconciler reconcile.Reconciler,
+) reconcile.Reconciler {
+	return &wrapped{
+		reason:     reason,
+		reader:     reader,
+		recorder:   events,
+		reconciler: reconciler,
+	}
 }
 
 // Reconcile runs a pass, and writes the Event of its error, but not for a canceled context, a conflict or no Incident.
 // Kubernetes: pkg/scheduler/schedule_one.go: Scheduler.handleSchedulingFailure
 func (w *wrapped) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	result, err := w.reconciler.Reconcile(ctx, req)
-	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || apierrors.IsConflict(err) {
+
+	noEvent := err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || apierrors.IsConflict(err)
+	if noEvent {
 		return result, err
 	}
 
-	incident := &v1alpha1.Incident{}
+	incident := &incidentv1alpha1.Incident{}
 	if w.reader.Get(ctx, req.NamespacedName, incident) != nil {
 		return result, err
 	}

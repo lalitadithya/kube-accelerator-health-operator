@@ -13,7 +13,7 @@ import (
 	"k8s.io/component-base/logs"
 	logsapi "k8s.io/component-base/logs/api/v1"
 	"k8s.io/component-base/term"
-	"k8s.io/component-base/version"
+	componentversion "k8s.io/component-base/version"
 	"k8s.io/component-base/version/verflag"
 	"k8s.io/klog/v2"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
@@ -28,7 +28,7 @@ import (
 // NewControllerManagerCommand returns the command of the controller-manager, with the default options.
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: NewControllerManagerCommand
 func NewControllerManagerCommand() *cobra.Command {
-	o := options.NewOptions()
+	opts := options.NewOptions()
 	ctx := signals.SetupSignalContext()
 
 	cmd := &cobra.Command{
@@ -45,13 +45,13 @@ elect a leader, and only the leader runs the controllers.`,
 
 			logfields.Set("version", productversion.Get())
 
-			if err := logsapi.ValidateAndApply(o.Logs, o.FeatureGate); err != nil {
+			if err := logsapi.ValidateAndApply(opts.Logs, opts.FeatureGate); err != nil {
 				return fmt.Errorf("failed to apply the log options: %w", err)
 			}
 
 			cliflag.PrintFlags(fs)
 
-			completedOptions, err := o.Complete()
+			completedOptions, err := opts.Complete()
 			if err != nil {
 				return fmt.Errorf("failed to complete the options: %w", err)
 			}
@@ -79,7 +79,7 @@ elect a leader, and only the leader runs the controllers.`,
 	cmd.SetContext(ctx)
 
 	fs := cmd.Flags()
-	namedFlagSets := o.Flags()
+	namedFlagSets := opts.Flags()
 	verflag.AddFlags(namedFlagSets.FlagSet("global"))
 	globalflag.AddGlobalFlags(namedFlagSets.FlagSet("global"), cmd.Name(), logs.SkipLoggingConfigurationFlags())
 
@@ -96,32 +96,41 @@ elect a leader, and only the leader runs the controllers.`,
 // Run runs the controllers of the process until ctx ends. It returns nil after a clean shutdown.
 // NVSentinel: fault-quarantine/main.go: run
 func Run(ctx context.Context, opts options.CompletedOptions) error {
-	base := klog.Background()
-	logger := base.WithValues("module", serviceName)
-	build := version.Get()
+	baseLogger := klog.Background()
+	logger := baseLogger.WithValues("module", serviceName)
+	build := componentversion.Get()
+	startValues := append(
+		logfields.Unlogged(),
+		"commit", build.GitCommit,
+		"date", build.BuildDate,
+		"goVersion", build.GoVersion,
+		"controllers", opts.EnabledControllers(),
+	)
+	logger.Info("Starting "+serviceName, startValues...)
 
-	logger.Info("Starting "+serviceName, append(logfields.Unlogged(), "commit", build.GitCommit, "date",
-		build.BuildDate, "goVersion", build.GoVersion, "controllers", opts.EnabledControllers())...)
-	logger.Info("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
+	logger.Info("Golang settings",
+		"GOGC", os.Getenv("GOGC"),
+		"GOMAXPROCS", os.Getenv("GOMAXPROCS"),
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
 
 	ctrllog.SetLogger(logger)
 	memlimit.Start(klog.NewContext(ctx, logger), memlimit.CgroupRoot, memlimit.Interval)
 	registerMetrics()
 
-	config, err := NewConfig(ctx, opts, base)
+	config, err := NewConfig(ctx, opts, baseLogger)
 	if err != nil {
 		return fmt.Errorf("failed to create the configuration: %w", err)
 	}
 
 	for _, controller := range config.Controllers {
-		if err := controller.Controller.Setup(klog.NewContext(ctx, controllerLogger(base, controller.Name)),
-			controller.Manager); err != nil {
+		controllerCtx := klog.NewContext(ctx, controllerLogger(baseLogger, controller.Name))
+		if err := controller.Controller.Setup(controllerCtx, controller.Manager); err != nil {
 			return fmt.Errorf("failed to set up controller %s: %w", controller.Name, err)
 		}
 	}
 
-	logger.Info("Starting the controllers", "controllers", opts.EnabledControllers(),
+	logger.Info("Starting the controllers",
+		"controllers", opts.EnabledControllers(),
 		"lease", opts.LeaderElection.ResourceNamespace+"/"+opts.LeaderElection.ResourceName)
 
 	runErr := config.Manager.Start(ctx)

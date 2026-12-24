@@ -16,7 +16,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion"
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // Resource is the group and the resource of the IncidentReports.
@@ -44,27 +44,35 @@ var (
 	_ rest.TableConvertor       = &REST{}
 )
 
-// NewREST returns the storage of the reports, with the storage.Interface of optsGetter and the clock c.
+// NewREST returns the storage of the reports, with the storage.Interface of optsGetter and reportClock for their times.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/registry/wardle/flunder/etcd.go: NewREST
-func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, c clock.PassiveClock) (*REST, error) {
-	r := &REST{clock: c}
-	s := strategy{ObjectTyper: typer, NameGenerator: names.SimpleNameGenerator, clock: c}
-
-	r.store = &genericregistry.Store{
-		NewFunc:                   func() runtime.Object { return &v1alpha1.IncidentReport{} },
-		NewListFunc:               func() runtime.Object { return &v1alpha1.IncidentReportList{} },
-		DefaultQualifiedResource:  Resource,
-		SingularQualifiedResource: schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incidentreport"},
-		CreateStrategy:            s,
-		DeleteStrategy:            s,
-		TableConvertor:            r,
+func NewREST(
+	typer runtime.ObjectTyper,
+	optsGetter generic.RESTOptionsGetter,
+	reportClock clock.PassiveClock,
+) (*REST, error) {
+	storage := &REST{clock: reportClock}
+	reportStrategy := strategy{
+		ObjectTyper:   typer,
+		NameGenerator: names.SimpleNameGenerator,
+		clock:         reportClock,
 	}
 
-	if err := r.store.CompleteWithOptions(&generic.StoreOptions{RESTOptions: optsGetter}); err != nil {
+	storage.store = &genericregistry.Store{
+		NewFunc:                   func() runtime.Object { return &incidentv1alpha1.IncidentReport{} },
+		NewListFunc:               func() runtime.Object { return &incidentv1alpha1.IncidentReportList{} },
+		DefaultQualifiedResource:  Resource,
+		SingularQualifiedResource: schema.GroupResource{Group: incidentv1alpha1.APIGroupName, Resource: "incidentreport"},
+		CreateStrategy:            reportStrategy,
+		DeleteStrategy:            reportStrategy,
+		TableConvertor:            storage,
+	}
+
+	if err := storage.store.CompleteWithOptions(&generic.StoreOptions{RESTOptions: optsGetter}); err != nil {
 		return nil, fmt.Errorf("failed to complete the storage of the IncidentReports: %w", err)
 	}
 
-	return r, nil
+	return storage, nil
 }
 
 // New implements rest.Storage.
@@ -99,9 +107,13 @@ func (r *REST) ShortNames() []string {
 
 // Create stores a new report, and gives a new UUID name to a report with no name.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go: Store.create
-func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation rest.ValidateObjectFunc,
-	options *metav1.CreateOptions) (runtime.Object, error) {
-	report := obj.(*v1alpha1.IncidentReport)
+func (r *REST) Create(
+	ctx context.Context,
+	obj runtime.Object,
+	createValidation rest.ValidateObjectFunc,
+	options *metav1.CreateOptions,
+) (runtime.Object, error) {
+	report := obj.(*incidentv1alpha1.IncidentReport)
 	if report.Name == "" {
 		report.Name = string(uuid.NewUUID())
 	}

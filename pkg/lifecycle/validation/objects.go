@@ -21,10 +21,10 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// deleteTestObject deletes a test resource in the foreground, with its UID and resourceVersion as preconditions.
+// deleteTestObject deletes a test object in the foreground, with its UID and resourceVersion as preconditions.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.cancelProviderObject
 func (r *Reconciler) deleteTestObject(ctx context.Context, object *unstructured.Unstructured) error {
 	if object.GetDeletionTimestamp() != nil {
@@ -35,28 +35,37 @@ func (r *Reconciler) deleteTestObject(ctx context.Context, object *unstructured.
 	preconditions := client.Preconditions{UID: &uid, ResourceVersion: &version}
 	foreground := client.PropagationPolicy(metav1.DeletePropagationForeground)
 
-	if err := r.Delete(ctx, object.DeepCopy(), foreground, preconditions); client.IgnoreNotFound(err) != nil {
+	err := r.Delete(ctx, object.DeepCopy(), foreground, preconditions)
+	if client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("failed to delete %s %s: %w", object.GetKind(), object.GetName(), err)
 	}
 
 	return nil
 }
 
-// ownedTestObject reads the test resource of attempt that the request controls, of the kind of a loaded test.
+// ownedTestObject reads the test object of attempt that the request controls, of the kind of a loaded test.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.ownedProviderObject
-func (r *Reconciler) ownedTestObject(ctx context.Context, vr *v1alpha1.ValidationRequest,
-	attempt *v1alpha1.AttemptStatus) (*unstructured.Unstructured, error) {
+func (r *Reconciler) ownedTestObject(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	attempt *incidentv1alpha1.AttemptStatus,
+) (*unstructured.Unstructured, error) {
+	logger := klog.FromContext(ctx)
+
 	if !slices.Contains(r.Tests.gvks(), attemptGVK(attempt)) {
-		klog.FromContext(ctx).V(2).Info("No loaded test has the kind of the test resource of an attempt", "kind",
-			attempt.ObjectKind, "object", attempt.ObjectName)
+		logger.V(2).Info("No loaded test has the kind of the test object of an attempt",
+			"kind", attempt.ObjectKind,
+			"object", attempt.ObjectName)
 
 		return nil, nil
 	}
 
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(attemptGVK(attempt))
+	testObject := &unstructured.Unstructured{}
+	testObject.SetGroupVersionKind(attemptGVK(attempt))
 
-	err := r.APIReader.Get(ctx, types.NamespacedName{Name: attempt.ObjectName, Namespace: r.Namespace}, u)
+	key := types.NamespacedName{Name: attempt.ObjectName, Namespace: r.Namespace}
+
+	err := r.APIReader.Get(ctx, key, testObject)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
@@ -65,37 +74,44 @@ func (r *Reconciler) ownedTestObject(ctx context.Context, vr *v1alpha1.Validatio
 		return nil, fmt.Errorf("failed to read %s %s: %w", attempt.ObjectKind, attempt.ObjectName, err)
 	}
 
-	if !metav1.IsControlledBy(u, vr) {
-		klog.FromContext(ctx).V(2).Info("Another object controls the test resource of an attempt", "kind",
-			attempt.ObjectKind, "object", attempt.ObjectName)
+	if !metav1.IsControlledBy(testObject, validationRequest) {
+		logger.V(2).Info("Another object controls the test object of an attempt",
+			"kind", attempt.ObjectKind,
+			"object", attempt.ObjectName)
 
 		return nil, nil
 	}
 
-	return u, nil
+	return testObject, nil
 }
 
-// testObjectRemains reports whether the test resource of attempt that the request controls still exists.
+// testObjectRemains reports whether the test object of attempt that the request controls still exists.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.awaitingProviderDeletion
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_identity.go: ValidationRequestReconciler.trustedProviderKinds
-func (r *Reconciler) testObjectRemains(ctx context.Context, vr *v1alpha1.ValidationRequest,
-	attempt *v1alpha1.AttemptStatus) (bool, error) {
+func (r *Reconciler) testObjectRemains(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	attempt *incidentv1alpha1.AttemptStatus,
+) (bool, error) {
 	if !slices.Contains(r.Tests.gvks(), attemptGVK(attempt)) {
-		return false, fmt.Errorf("no loaded test has the kind %s of the test resource %s: restore the test, or "+
-			"delete the request", attempt.ObjectKind, attempt.ObjectName)
+		return false, fmt.Errorf(
+			"no loaded test has the kind %s of the test object %s",
+			attempt.ObjectKind,
+			attempt.ObjectName,
+		)
 	}
 
-	object, err := r.ownedTestObject(ctx, vr, attempt)
+	object, err := r.ownedTestObject(ctx, validationRequest, attempt)
 	if err != nil {
-		return false, fmt.Errorf("failed to read the test resource of an attempt: %w", err)
+		return false, fmt.Errorf("failed to read the test object of an attempt: %w", err)
 	}
 
 	return object != nil, nil
 }
 
-// lastAttempt returns the last attempt of group, when the attempt has a test resource.
+// lastAttempt returns the last attempt of group, when the attempt has a test object.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: cancellationObjectNames
-func lastAttempt(group *v1alpha1.TestGroupStatus) (*v1alpha1.AttemptStatus, bool) {
+func lastAttempt(group *incidentv1alpha1.TestGroupStatus) (*incidentv1alpha1.AttemptStatus, bool) {
 	if len(group.Attempts) == 0 {
 		return nil, false
 	}
@@ -105,133 +121,156 @@ func lastAttempt(group *v1alpha1.TestGroupStatus) (*v1alpha1.AttemptStatus, bool
 	return attempt, attempt.ObjectName != ""
 }
 
-// attemptGVK returns the kind of the test resource of attempt, as the attempt records it.
-func attemptGVK(attempt *v1alpha1.AttemptStatus) schema.GroupVersionKind {
+// attemptGVK returns the kind of the test object of attempt, as the attempt records it.
+func attemptGVK(attempt *incidentv1alpha1.AttemptStatus) schema.GroupVersionKind {
 	return schema.FromAPIVersionAndKind(attempt.ObjectAPIVersion, attempt.ObjectKind)
 }
 
-// checkTestGroupObjectStatus reads the test resource of an attempt from the API server, and its report when it ended.
+// checkTestGroupObjectStatus reads the test object of an attempt from the API server, and its report when it ended.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
-func (r *Reconciler) checkTestGroupObjectStatus(ctx context.Context, testCfg *test,
-	attempt *v1alpha1.AttemptStatus) (succeeded bool, failed bool, report testReport, err error) {
+func (r *Reconciler) checkTestGroupObjectStatus(
+	ctx context.Context,
+	validationTest *test,
+	attempt *incidentv1alpha1.AttemptStatus,
+) (succeeded bool, failed bool, report testReport, err error) {
 	objectName := attempt.ObjectName
 
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(attemptGVK(attempt))
+	testObject := &unstructured.Unstructured{}
+	testObject.SetGroupVersionKind(attemptGVK(attempt))
 
-	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: objectName, Namespace: r.Namespace}, u); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, true, testReport{
-				outcome: v1alpha1.ValidationOutcomeUnknown,
-				message: fmt.Sprintf("%s %s no longer exists", attempt.ObjectKind, objectName),
-			}, nil
-		}
+	key := types.NamespacedName{Name: objectName, Namespace: r.Namespace}
 
+	err = r.APIReader.Get(ctx, key, testObject)
+	if apierrors.IsNotFound(err) {
+		return false, true, testReport{
+			outcome: incidentv1alpha1.ValidationOutcomeUnknown,
+			message: fmt.Sprintf("%s %s no longer exists", attempt.ObjectKind, objectName),
+		}, nil
+	}
+
+	if err != nil {
 		return false, false, testReport{}, fmt.Errorf("failed to read %s %s: %w", attempt.ObjectKind, objectName, err)
 	}
 
 	var done bool
 
-	switch testCfg.kind {
+	switch validationTest.kind {
 	case kindJob:
-		done, report, err = r.jobReport(ctx, u)
+		done, report, err = r.jobReport(ctx, testObject)
 	case kindPod:
-		done, report, err = podObjectReport(u)
+		done, report, err = podObjectReport(testObject)
 	case kindRunner:
-		done, report, err = runnerReport(testCfg, u)
+		done, report, err = runnerReport(validationTest, testObject)
 	}
 
 	if err != nil {
-		return false, false, testReport{}, fmt.Errorf("failed to read the report of %s %s: %w", testCfg.gvk.Kind,
-			objectName, err)
+		return false, false, testReport{}, fmt.Errorf(
+			"failed to read the report of %s %s: %w",
+			validationTest.gvk.Kind,
+			objectName,
+			err,
+		)
 	}
 
 	if !done {
 		return false, false, testReport{}, nil
 	}
 
-	if testCfg.kind != kindRunner {
-		report = applyPassIf(ctx, testCfg, report)
+	if validationTest.kind != kindRunner {
+		report = applyPassIf(ctx, validationTest, report)
 	}
 
-	return report.outcome == v1alpha1.ValidationOutcomePassed, report.outcome != v1alpha1.ValidationOutcomePassed,
-		report, nil
+	passed := report.outcome == incidentv1alpha1.ValidationOutcomePassed
+
+	return passed, !passed, report, nil
 }
 
 // runnerReport reads the outcome of a run from the success or the failure condition of a test runner resource.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
-func runnerReport(testCfg *test, u *unstructured.Unstructured) (bool, testReport, error) {
-	conditions, _, err := unstructured.NestedSlice(u.Object, "status", "conditions")
+func runnerReport(validationTest *test, testObject *unstructured.Unstructured) (bool, testReport, error) {
+	conditions, _, err := unstructured.NestedSlice(testObject.Object, "status", "conditions")
 	if err != nil {
-		return false, testReport{}, fmt.Errorf("failed to read status.conditions of %s %s: %w", testCfg.gvk.Kind,
-			u.GetName(), err)
+		return false, testReport{}, fmt.Errorf(
+			"failed to read status.conditions of %s %s: %w",
+			validationTest.gvk.Kind,
+			testObject.GetName(),
+			err,
+		)
 	}
 
+	success := validationTest.spec.SuccessCondition
+	failure := validationTest.spec.FailureCondition
+
 	for _, raw := range conditions {
-		cond, ok := raw.(map[string]any)
+		condition, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
 
-		condType, _ := cond["type"].(string)
-		condStatusStr, _ := cond["status"].(string)
-		condStatus := metav1.ConditionStatus(condStatusStr)
-		condMessage, _ := cond["message"].(string)
+		conditionType, _ := condition["type"].(string)
+		statusText, _ := condition["status"].(string)
+		conditionStatus := metav1.ConditionStatus(statusText)
+		conditionMessage, _ := condition["message"].(string)
 
-		switch {
-		case condType == testCfg.spec.SuccessCondition.Type && condStatus == testCfg.spec.SuccessCondition.Status:
-			return true, testReport{outcome: v1alpha1.ValidationOutcomePassed, message: condMessage}, nil
-		case condType == testCfg.spec.FailureCondition.Type && condStatus == testCfg.spec.FailureCondition.Status:
-			return true, testReport{outcome: v1alpha1.ValidationOutcomeFailed, message: condMessage}, nil
+		if conditionType == success.Type && conditionStatus == success.Status {
+			return true, testReport{outcome: incidentv1alpha1.ValidationOutcomePassed, message: conditionMessage}, nil
+		}
+
+		if conditionType == failure.Type && conditionStatus == failure.Status {
+			return true, testReport{outcome: incidentv1alpha1.ValidationOutcomeFailed, message: conditionMessage}, nil
 		}
 	}
 
 	return false, testReport{}, nil
 }
 
-// renderTestGroupObject builds the test resource of the next attempt of group from the template of the test of group.
+// renderTestGroupObject builds the test object of the next attempt of group from the template of the test of group.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.renderTestGroupObject
-func (r *Reconciler) renderTestGroupObject(vr *v1alpha1.ValidationRequest,
-	group *v1alpha1.TestGroupStatus) (*unstructured.Unstructured, error) {
-	testCfg, _ := r.testOf(group)
+func (r *Reconciler) renderTestGroupObject(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	group *incidentv1alpha1.TestGroupStatus,
+) (*unstructured.Unstructured, error) {
+	validationTest, _ := r.testOf(group)
 
 	var (
-		u   *unstructured.Unstructured
-		err error
+		testObject *unstructured.Unstructured
+		err        error
 	)
 
-	switch testCfg.kind {
+	switch validationTest.kind {
 	case kindJob:
-		u, err = renderJob(testCfg, group.Nodes[0], vr.Spec.PriorityClassName)
+		testObject, err = renderJob(validationTest, group.Nodes[0], validationRequest.Spec.PriorityClassName)
 	case kindPod:
-		u, err = renderPod(testCfg, group.Nodes[0], vr.Spec.PriorityClassName)
+		testObject, err = renderPod(validationTest, group.Nodes[0], validationRequest.Spec.PriorityClassName)
 	case kindRunner:
-		u = testCfg.template.DeepCopy()
-		err = unstructured.SetNestedStringSlice(u.Object, group.Nodes, testCfg.nodesPath...)
+		testObject = validationTest.template.DeepCopy()
+		err = unstructured.SetNestedStringSlice(testObject.Object, group.Nodes, validationTest.nodesPath...)
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to render the template of test %s: %w", testCfg.name, err)
+		return nil, fmt.Errorf("failed to render the template of test %s: %w", validationTest.name, err)
 	}
 
-	u.SetGroupVersionKind(testCfg.gvk)
-	u.SetName(attemptObjectName(vr.Name, group.Name, len(group.Attempts)+1))
-	u.SetNamespace(r.Namespace)
+	testObject.SetGroupVersionKind(validationTest.gvk)
+	testObject.SetName(attemptObjectName(validationRequest.Name, group.Name, len(group.Attempts)+1))
+	testObject.SetNamespace(r.Namespace)
 
-	return u, nil
+	return testObject, nil
 }
 
 // renderJob returns the Job of the template of a test, which runs once on node, with no retry and no TTL.
-func renderJob(testCfg *test, node, priorityClassName string) (*unstructured.Unstructured, error) {
+func renderJob(validationTest *test, nodeName, priorityClassName string) (*unstructured.Unstructured, error) {
 	job := &batchv1.Job{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(testCfg.template.Object, job); err != nil {
+
+	err := runtime.DefaultUnstructuredConverter.FromUnstructured(validationTest.template.Object, job)
+	if err != nil {
 		return nil, fmt.Errorf("failed to decode the Job: %w", err)
 	}
 
-	job.Spec.ActiveDeadlineSeconds = ptr.To(int64(testCfg.spec.Timeout.Seconds()))
+	job.Spec.ActiveDeadlineSeconds = ptr.To(int64(validationTest.spec.Timeout.Seconds()))
 	job.Spec.BackoffLimit = ptr.To[int32](0)
 	job.Spec.TTLSecondsAfterFinished = nil
-	renderPodSpec(&job.Spec.Template.Spec, node, priorityClassName)
+	renderPodSpec(&job.Spec.Template.Spec, nodeName, priorityClassName)
 
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(job)
 	if err != nil {
@@ -242,14 +281,16 @@ func renderJob(testCfg *test, node, priorityClassName string) (*unstructured.Uns
 }
 
 // renderPod returns the Pod of the template of a test, which runs once on node.
-func renderPod(testCfg *test, node, priorityClassName string) (*unstructured.Unstructured, error) {
+func renderPod(validationTest *test, nodeName, priorityClassName string) (*unstructured.Unstructured, error) {
 	pod := &corev1.Pod{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(testCfg.template.Object, pod); err != nil {
+
+	err := runtime.DefaultUnstructuredConverter.FromUnstructured(validationTest.template.Object, pod)
+	if err != nil {
 		return nil, fmt.Errorf("failed to decode the Pod: %w", err)
 	}
 
-	pod.Spec.ActiveDeadlineSeconds = ptr.To(int64(testCfg.spec.Timeout.Seconds()))
-	renderPodSpec(&pod.Spec, node, priorityClassName)
+	pod.Spec.ActiveDeadlineSeconds = ptr.To(int64(validationTest.spec.Timeout.Seconds()))
+	renderPodSpec(&pod.Spec, nodeName, priorityClassName)
 
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
 	if err != nil {
@@ -260,8 +301,8 @@ func renderPod(testCfg *test, node, priorityClassName string) (*unstructured.Uns
 }
 
 // renderPodSpec binds a test pod to node for one run, and sets its tolerations and its priority class.
-func renderPodSpec(spec *corev1.PodSpec, node, priorityClassName string) {
-	spec.NodeName = node
+func renderPodSpec(spec *corev1.PodSpec, nodeName, priorityClassName string) {
+	spec.NodeName = nodeName
 	spec.RestartPolicy = corev1.RestartPolicyNever
 	spec.Tolerations = append(spec.Tolerations, corev1.Toleration{
 		Operator: corev1.TolerationOpExists,
@@ -274,11 +315,11 @@ func renderPodSpec(spec *corev1.PodSpec, node, priorityClassName string) {
 	}
 }
 
-// attemptObjectName returns the name of the test resource of an attempt, a DNS-1123 label: <request>-<group>-<attempt>.
+// attemptObjectName returns the name of the test object of an attempt, a DNS-1123 label: <request>-<group>-<attempt>.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: attemptObjectName
-func attemptObjectName(vrName, grpName string, attemptNumber int) string {
+func attemptObjectName(validationRequestName, testGroupName string, attemptNumber int) string {
 	attemptSuffix := fmt.Sprintf("-%d", attemptNumber)
-	baseObjectName := fmt.Sprintf("%s-%s", vrName, grpName)
+	baseObjectName := fmt.Sprintf("%s-%s", validationRequestName, testGroupName)
 	maxBaseObjectName := validation.DNS1123LabelMaxLength - len(attemptSuffix)
 
 	return hashTruncate(baseObjectName, maxBaseObjectName) + attemptSuffix
@@ -292,9 +333,9 @@ func hashTruncate(base string, maxBase int) string {
 		return base
 	}
 
-	h := fnv.New32a()
-	h.Write([]byte(base))
-	hash := fmt.Sprintf("%08x", h.Sum32())
+	hasher := fnv.New32a()
+	hasher.Write([]byte(base))
+	hash := fmt.Sprintf("%08x", hasher.Sum32())
 
 	return fmt.Sprintf("%s-%s", base[:maxBase-len(hash)-1], hash)
 }

@@ -8,7 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
@@ -19,8 +19,12 @@ import (
 const seedTimeout = 10 * time.Second
 
 // SeedReports writes reports to the database of MongoDB with no check, as the apiserver stores them.
-func SeedReports(ctx context.Context, replicaSet *mongodbtest.Server, database string,
-	reports ...*v1alpha1.IncidentReport) (err error) {
+func SeedReports(
+	ctx context.Context,
+	replicaSet *mongodbtest.Server,
+	database string,
+	reports ...*incidentv1alpha1.IncidentReport,
+) (err error) {
 	client, err := mongodb.Connect(ctx, replicaSet.URI, seedTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to connect to MongoDB: %w", err)
@@ -34,16 +38,24 @@ func SeedReports(ctx context.Context, replicaSet *mongodbtest.Server, database s
 
 	opts := server.RESTOptions(incidentreport.Resource, mongodb.NewDecorator(client, database))
 
-	storage, destroy, err := opts.Decorator(opts.StorageConfig, "/"+opts.ResourcePrefix, nil,
-		func() runtime.Object { return &v1alpha1.IncidentReport{} }, nil, nil, nil, nil)
+	storage, destroy, err := opts.Decorator(
+		opts.StorageConfig,
+		"/"+opts.ResourcePrefix,
+		nil,
+		func() runtime.Object { return &incidentv1alpha1.IncidentReport{} },
+		nil,
+		nil,
+		nil,
+		nil,
+	)
 	if err != nil {
 		return fmt.Errorf("failed to create the storage of the reports: %w", err)
 	}
 	defer destroy()
 
 	for _, report := range reports {
-		if err := storage.Create(ctx, "/"+opts.ResourcePrefix+"/"+report.Name, report.DeepCopy(), nil,
-			0); err != nil {
+		key := "/" + opts.ResourcePrefix + "/" + report.Name
+		if err := storage.Create(ctx, key, report.DeepCopy(), nil, 0); err != nil {
 			return fmt.Errorf("failed to create the report %s: %w", report.Name, err)
 		}
 	}

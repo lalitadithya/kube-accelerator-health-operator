@@ -15,7 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
@@ -27,15 +27,15 @@ var ErrRuleKind = errors.New("invalid rule kind")
 // NVSentinel: commons/pkg/ruleset/validate.go: ErrRuleExpression
 var ErrRuleExpression = errors.New("invalid rule expression")
 
-// ErrMissingInput means that a rule needs the failure, the Node or the pod, and the caller did not give it.
+// ErrMissingInput means that a rule needs the entry, the Node or the pod, and the caller did not give it.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: ErrMissingInput
 var ErrMissingInput = errors.New("missing rule input")
 
 // Input is what the rules read: an Incident rule reads Entry, a Node rule reads Node, and a Pod rule reads Pod.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Input
 type Input struct {
-	// Entry is the failure that an Incident rule reads.
-	Entry *v1alpha1.IncidentEntry
+	// Entry is the entry of an Incident that an Incident rule reads.
+	Entry *incidentv1alpha1.IncidentEntry
 	// Node is the Node that a Node rule reads.
 	Node *corev1.Node
 	// ResourceSlices are the ResourceSlices of Node, which a Node rule with the functions of the criteria reads.
@@ -71,16 +71,16 @@ func (e *EvaluationError) Unwrap() error { return e.Err }
 
 // Evaluator holds the rule sets of a stage, compiled and in the order of evaluation.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator
-type Evaluator[T Entry] struct {
+type Evaluator[T Item] struct {
 	// ruleSets holds the compiled rule sets in the order of evaluation.
 	ruleSets []compiledRuleSet[T]
 }
 
 // compiledRuleSet is a rule set with its compiled rules.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRuleSet
-type compiledRuleSet[T Entry] struct {
-	// entry is the rule set as the caller stores it.
-	entry T
+type compiledRuleSet[T Item] struct {
+	// item is the rule set as the caller stores it.
+	item T
 	// name is the name of the rule set.
 	name string
 	// all holds the compiled rules of the all list.
@@ -88,7 +88,7 @@ type compiledRuleSet[T Entry] struct {
 	// any holds the compiled rules of the any list.
 	any []compiledRule
 
-	// reading is what the rule set reads of a failure.
+	// reading is what the rule set reads of an entry.
 	reading celrule.Reading
 }
 
@@ -109,13 +109,13 @@ type compiledRule struct {
 
 // Compile compiles the rule sets, and orders them by priority, then by the order of the configuration.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Compile
-func Compile[T Entry](ruleSets []T) (*Evaluator[T], error) {
+func Compile[T Item](ruleSets []T) (*Evaluator[T], error) {
 	evaluator := &Evaluator[T]{}
 
 	var errs []error
 
-	for _, entry := range ruleSets {
-		compiled, err := compileRuleSet(entry)
+	for _, item := range ruleSets {
+		compiled, err := compileRuleSet(item)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -129,18 +129,18 @@ func Compile[T Entry](ruleSets []T) (*Evaluator[T], error) {
 		return nil, err
 	}
 
-	slices.SortStableFunc(evaluator.ruleSets, func(a, b compiledRuleSet[T]) int {
-		return cmp.Compare(b.entry.Common().Priority, a.entry.Common().Priority)
+	slices.SortStableFunc(evaluator.ruleSets, func(ruleSet, otherRuleSet compiledRuleSet[T]) int {
+		return cmp.Compare(otherRuleSet.item.Common().Priority, ruleSet.item.Common().Priority)
 	})
 
 	return evaluator, nil
 }
 
-// compileRuleSet compiles the match lists of one rule set, and finds what the rule set reads of a failure.
+// compileRuleSet compiles the match lists of one rule set, and finds what the rule set reads of an entry.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compileRuleSet
-func compileRuleSet[T Entry](entry T) (compiledRuleSet[T], error) {
-	common := entry.Common()
-	compiled := compiledRuleSet[T]{entry: entry, name: common.Name}
+func compileRuleSet[T Item](item T) (compiledRuleSet[T], error) {
+	common := item.Common()
+	compiled := compiledRuleSet[T]{item: item, name: common.Name}
 
 	var nodeOptions []cel.EnvOption
 	if common.CriteriaFunctions {
@@ -158,21 +158,34 @@ func compileRuleSet[T Entry](entry T) (compiledRuleSet[T], error) {
 	}
 
 	if len(compiled.all) > 0 {
-		compiled.reading = readingOf(compiled.all, celrule.Reading.And)
+		compiled.reading = allReading(compiled.all)
 	} else {
-		compiled.reading = readingOf(compiled.any, celrule.Reading.Or)
+		compiled.reading = anyReading(compiled.any)
 	}
 
 	return compiled, nil
 }
 
-// readingOf returns what the rules of a match list read of a failure together, with join And for all and Or for any.
-func readingOf(rules []compiledRule, join func(celrule.Reading, celrule.Reading) celrule.Reading) celrule.Reading {
+// allReading returns what the rules of an all list read of an entry together.
+func allReading(rules []compiledRule) celrule.Reading {
 	reading := celrule.ReadsType
 
 	for _, rule := range rules {
 		if rule.incident != nil {
-			reading = join(reading, rule.incident.Reading())
+			reading = reading.And(rule.incident.Reading())
+		}
+	}
+
+	return reading
+}
+
+// anyReading returns what the rules of an any list read of an entry together.
+func anyReading(rules []compiledRule) celrule.Reading {
+	reading := celrule.ReadsType
+
+	for _, rule := range rules {
+		if rule.incident != nil {
+			reading = reading.Or(rule.incident.Reading())
 		}
 	}
 
@@ -182,41 +195,43 @@ func readingOf(rules []compiledRule, join func(celrule.Reading, celrule.Reading)
 // compileRules compiles the rules of the match list named list, the Node rules with nodeOptions, and stops at an error.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compileRules
 // NVSentinel: commons/pkg/ruleset/validate.go: validateRule
-func compileRules(list string, rules []v1alpha1.Rule, nodeOptions []cel.EnvOption) ([]compiledRule, error) {
-	compiled := make([]compiledRule, 0, len(rules))
+func compileRules(list string, rules []incidentv1alpha1.Rule, nodeOptions []cel.EnvOption) ([]compiledRule, error) {
+	compiledRules := make([]compiledRule, 0, len(rules))
 
 	for i, rule := range rules {
-		out := compiledRule{path: fmt.Sprintf("match.%s[%d]", list, i)}
+		compiled := compiledRule{path: fmt.Sprintf("match.%s[%d]", list, i)}
 
 		var err error
 
 		switch rule.Kind {
-		case v1alpha1.RuleKindIncident:
-			if err = celrule.CheckBooleanExpression(celrule.IncidentVar, rule.Expression); err == nil {
-				out.incident, err = celrule.NewIncidentRule(rule.Expression)
+		case incidentv1alpha1.RuleKindIncident:
+			err = celrule.CheckBooleanExpression(celrule.IncidentVar, rule.Expression)
+			if err == nil {
+				compiled.incident, err = celrule.NewIncidentRule(rule.Expression)
 			}
-		case v1alpha1.RuleKindNode:
-			if err = celrule.CheckBooleanExpression(celrule.NodeVar, rule.Expression, nodeOptions...); err == nil {
-				out.node, err = celrule.NewNodeRule(rule.Expression, nodeOptions...)
+		case incidentv1alpha1.RuleKindNode:
+			err = celrule.CheckBooleanExpression(celrule.NodeVar, rule.Expression, nodeOptions...)
+			if err == nil {
+				compiled.node, err = celrule.NewNodeRule(rule.Expression, nodeOptions...)
 			}
-		case v1alpha1.RuleKindPod:
-			out.pod, out.namespaces, err = compilePodRule(rule)
+		case incidentv1alpha1.RuleKindPod:
+			compiled.pod, compiled.namespaces, err = compilePodRule(rule)
 		default:
-			return nil, fmt.Errorf("%s.kind: %w: %q", out.path, ErrRuleKind, rule.Kind)
+			return nil, fmt.Errorf("%s.kind: %w: %q", compiled.path, ErrRuleKind, rule.Kind)
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("failed to compile %s.expression: %w: %w", out.path, ErrRuleExpression, err)
+			return nil, fmt.Errorf("failed to compile %s.expression: %w: %w", compiled.path, ErrRuleExpression, err)
 		}
 
-		compiled = append(compiled, out)
+		compiledRules = append(compiledRules, compiled)
 	}
 
-	return compiled, nil
+	return compiledRules, nil
 }
 
 // compilePodRule compiles the expression of a Pod rule, and the regular expression of its namespace glob, or nil.
-func compilePodRule(rule v1alpha1.Rule) (*celrule.PodRule, *regexp.Regexp, error) {
+func compilePodRule(rule incidentv1alpha1.Rule) (*celrule.PodRule, *regexp.Regexp, error) {
 	if err := celrule.CheckBooleanExpression(celrule.PodVar, rule.Expression); err != nil {
 		return nil, nil, fmt.Errorf("failed to check the Pod rule: %w", err)
 	}
@@ -258,7 +273,7 @@ func (e *Evaluator[T]) First(ctx context.Context, input Input, keep func(T) bool
 	var errs []error
 
 	for _, ruleSet := range e.ruleSets {
-		if keep != nil && !keep(ruleSet.entry) {
+		if keep != nil && !keep(ruleSet.item) {
 			continue
 		}
 
@@ -271,7 +286,7 @@ func (e *Evaluator[T]) First(ctx context.Context, input Input, keep func(T) bool
 		}
 
 		if isMatch {
-			return ruleSet.entry, true, errors.Join(errs...)
+			return ruleSet.item, true, errors.Join(errs...)
 		}
 	}
 
@@ -279,12 +294,15 @@ func (e *Evaluator[T]) First(ctx context.Context, input Input, keep func(T) bool
 }
 
 // Matching returns each rule set that keep accepts and that matches input, and each rule set that fails for input.
-func (e *Evaluator[T]) Matching(ctx context.Context, input Input,
-	keep func(T, celrule.Reading) bool) (matched, failed []T, err error) {
+func (e *Evaluator[T]) Matching(
+	ctx context.Context,
+	input Input,
+	keep func(T, celrule.Reading) bool,
+) (matched, failed []T, err error) {
 	var errs []error
 
 	for _, ruleSet := range e.ruleSets {
-		if keep != nil && !keep(ruleSet.entry, ruleSet.reading) {
+		if keep != nil && !keep(ruleSet.item, ruleSet.reading) {
 			continue
 		}
 
@@ -293,26 +311,26 @@ func (e *Evaluator[T]) Matching(ctx context.Context, input Input,
 		switch {
 		case matchErr != nil:
 			evaluationErrors.WithLabelValues(ruleSet.name).Inc()
-			failed = append(failed, ruleSet.entry)
+			failed = append(failed, ruleSet.item)
 			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
 		case isMatch:
-			matched = append(matched, ruleSet.entry)
+			matched = append(matched, ruleSet.item)
 		}
 	}
 
 	return matched, failed, errors.Join(errs...)
 }
 
-// Entries returns the rule sets in the order of evaluation.
+// Items returns the rule sets in the order of evaluation.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Names
-func (e *Evaluator[T]) Entries() []T {
-	entries := make([]T, len(e.ruleSets))
+func (e *Evaluator[T]) Items() []T {
+	items := make([]T, len(e.ruleSets))
 
 	for i, ruleSet := range e.ruleSets {
-		entries[i] = ruleSet.entry
+		items[i] = ruleSet.item
 	}
 
-	return entries
+	return items
 }
 
 // matches gives the result of && in CEL for the all list when it has rules, else of || for the any list.
@@ -348,12 +366,12 @@ func (r compiledRuleSet[T]) matches(ctx context.Context, input Input) (bool, err
 	return all, nil
 }
 
-// evaluate evaluates the rule against the failure, the Node or the pod of input.
+// evaluate evaluates the rule against the entry, the Node or the pod of input.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluateInput
 func (r compiledRule) evaluate(ctx context.Context, input Input) (bool, error) {
 	if r.pod != nil {
 		if input.Pod == nil {
-			return false, fmt.Errorf("%w: a %s rule needs the pod", ErrMissingInput, v1alpha1.RuleKindPod)
+			return false, fmt.Errorf("%w: a %s rule needs the pod", ErrMissingInput, incidentv1alpha1.RuleKindPod)
 		}
 
 		if r.namespaces != nil && !r.namespaces.MatchString(input.Pod.Namespace) {
@@ -365,7 +383,7 @@ func (r compiledRule) evaluate(ctx context.Context, input Input) (bool, error) {
 
 	if r.incident != nil {
 		if input.Entry == nil {
-			return false, fmt.Errorf("%w: an %s rule needs the failure", ErrMissingInput, v1alpha1.RuleKindIncident)
+			return false, fmt.Errorf("%w: an %s rule needs the entry", ErrMissingInput, incidentv1alpha1.RuleKindIncident)
 		}
 
 		if input.TypeOnly {
@@ -380,7 +398,7 @@ func (r compiledRule) evaluate(ctx context.Context, input Input) (bool, error) {
 			return true, nil
 		}
 
-		return false, fmt.Errorf("%w: a %s rule needs the Node", ErrMissingInput, v1alpha1.RuleKindNode)
+		return false, fmt.Errorf("%w: a %s rule needs the Node", ErrMissingInput, incidentv1alpha1.RuleKindNode)
 	}
 
 	return r.node.Evaluate(ctx, input.Node, input.ResourceSlices)

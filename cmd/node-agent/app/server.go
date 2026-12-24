@@ -12,7 +12,7 @@ import (
 	"k8s.io/component-base/logs"
 	logsapi "k8s.io/component-base/logs/api/v1"
 	"k8s.io/component-base/term"
-	"k8s.io/component-base/version"
+	componentversion "k8s.io/component-base/version"
 	"k8s.io/component-base/version/verflag"
 	"k8s.io/klog/v2"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
@@ -27,7 +27,7 @@ import (
 // NewNodeAgentCommand returns the command of the node-agent, with the default options.
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: NewControllerManagerCommand
 func NewNodeAgentCommand() *cobra.Command {
-	o := options.NewOptions()
+	opts := options.NewOptions()
 	ctx := signals.SetupSignalContext()
 
 	cmd := &cobra.Command{
@@ -45,13 +45,13 @@ incidents of the checks of its node from a unix socket to the apiserver.`,
 
 			logfields.Set("version", productversion.Get())
 
-			if err := logsapi.ValidateAndApply(o.Logs, o.FeatureGate); err != nil {
+			if err := logsapi.ValidateAndApply(opts.Logs, opts.FeatureGate); err != nil {
 				return fmt.Errorf("failed to apply the log options: %w", err)
 			}
 
 			cliflag.PrintFlags(fs)
 
-			completedOptions, err := o.Complete()
+			completedOptions, err := opts.Complete()
 			if err != nil {
 				return fmt.Errorf("failed to complete the options: %w", err)
 			}
@@ -79,7 +79,7 @@ incidents of the checks of its node from a unix socket to the apiserver.`,
 	cmd.SetContext(ctx)
 
 	fs := cmd.Flags()
-	namedFlagSets := o.Flags()
+	namedFlagSets := opts.Flags()
 	verflag.AddFlags(namedFlagSets.FlagSet("global"))
 	globalflag.AddGlobalFlags(namedFlagSets.FlagSet("global"), cmd.Name(), logs.SkipLoggingConfigurationFlags())
 
@@ -97,11 +97,20 @@ incidents of the checks of its node from a unix socket to the apiserver.`,
 // NVSentinel: pod-device-mapper/main.go: main
 func Run(ctx context.Context, opts options.CompletedOptions) error {
 	logger := klog.Background().WithValues("module", serviceName)
-	build := version.Get()
+	build := componentversion.Get()
 
-	logger.Info("Starting "+serviceName, append(logfields.Unlogged(), "commit", build.GitCommit, "date",
-		build.BuildDate, "goVersion", build.GoVersion, "node", opts.NodeName)...)
-	logger.Info("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
+	startValues := append(
+		logfields.Unlogged(),
+		"commit", build.GitCommit,
+		"date", build.BuildDate,
+		"goVersion", build.GoVersion,
+		"node", opts.NodeName,
+	)
+	logger.Info("Starting "+serviceName, startValues...)
+
+	logger.Info("Golang settings",
+		"GOGC", os.Getenv("GOGC"),
+		"GOMAXPROCS", os.Getenv("GOMAXPROCS"),
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
 
 	ctrllog.SetLogger(logger)

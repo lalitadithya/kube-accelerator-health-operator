@@ -7,14 +7,14 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// drainStopLabel is the label of the quarantine that the stop rule matches, as e2e.nvsentinel.nvidia.com/drain-stop.
+// drainStopLabel is the label of the quarantine that the stop rule matches.
 const drainStopLabel = framework.TestLabelPrefix + "drain-stop"
 
-// stopRuleName is the name of the rule that stops the drain, as e2e-drain-stop in nd-stop-rule-set.yaml of NVSentinel.
+// stopRuleName is the name of the rule that stops the drain.
 const stopRuleName = "drain-stop"
 
 // NVSentinel: tests/node_drainer_rule_sets_test.go: TestNodeDrainerStopRuleSet
@@ -22,40 +22,53 @@ var _ = Describe("A stop rule set", Ordered, func() {
 	const prefix = "e2e-drain-stop"
 
 	var (
-		node, namespace string
-		pods            []string
+		nodeName  string
+		namespace string
+		pods      []string
 	)
 
 	BeforeAll(func(ctx SpecContext) {
 		namespace = f.CreateNamespace(ctx, prefix)
 
-		f.UsePolicies(ctx, drainerPolicy(
-			withRemediation(quarantineRule(&v1alpha1.QuarantineLabel{Key: drainStopLabel, Value: "true"})),
-			v1alpha1.PipelineRule{Name: stopRuleName, Priority: 100, Match: nodeLabelMatch(drainStopLabel, "true"),
-				Drain: &v1alpha1.DrainSection{Enabled: false}},
-			drainRule(podPolicy(v1alpha1.DrainModeEvict, prefix+"-*"), podPolicy(v1alpha1.DrainModeWaitForCompletion)),
-		))
+		quarantineLabelRule := withRemediation(quarantineRule(&incidentv1alpha1.QuarantineLabel{
+			Key:   drainStopLabel,
+			Value: "true",
+		}))
+		stopRule := incidentv1alpha1.PipelineRule{
+			Name:     stopRuleName,
+			Priority: 100,
+			Match:    nodeLabelMatch(drainStopLabel, "true"),
+			Drain:    &incidentv1alpha1.DrainSection{Enabled: false},
+		}
+		podPoliciesRule := drainRule(
+			podPolicy(incidentv1alpha1.DrainModeEvict, prefix+"-*"),
+			podPolicy(incidentv1alpha1.DrainModeWaitForCompletion),
+		)
+		f.UsePolicies(ctx, drainerPolicy(quarantineLabelRule, stopRule, podPoliciesRule))
 
-		node = selectNode(ctx, framework.KWOK)
+		nodeName = selectNode(ctx, framework.KWOK)
 
-		pods = f.CreatePods(ctx, namespace, node, 1, framework.PodOptions{})
+		pods = f.CreatePods(ctx, namespace, nodeName, 1, framework.PodOptions{})
 		f.WaitForPodsRunning(ctx, namespace, pods)
 	})
 
 	// NVSentinel: tests/node_drainer_rule_sets_test.go: TestNodeDrainerStopRuleSet: a node that fault-quarantine labels is drain-stopped and keeps its pods
 	It("stops the drain of a node that the quarantine labels, and the node keeps its pods", func(ctx SpecContext) {
-		n, err := f.GetNode(ctx, node)
+		node, err := f.GetNode(ctx, nodeName)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(n.Labels).NotTo(HaveKey(drainStopLabel), "the quarantine must add the label, not the test")
+		Expect(node.Labels).NotTo(HaveKey(drainStopLabel), "the quarantine must add the label, not the test")
 
-		f.Report(ctx, framework.NewIncident(node))
+		f.Report(ctx, framework.NewIncident(nodeName))
 
 		Eventually(ctx, func(g Gomega) {
-			n, err := f.GetNode(ctx, node)
+			node, err := f.GetNode(ctx, nodeName)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(n.Spec.Unschedulable).To(BeTrue())
-			g.Expect(n.Labels).To(HaveKeyWithValue(drainStopLabel, "true"))
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+			g.Expect(node.Spec.Unschedulable).To(BeTrue())
+			g.Expect(node.Labels).To(HaveKeyWithValue(drainStopLabel, "true"))
+		}).
+			WithTimeout(framework.Timeout).
+			WithPolling(framework.Interval).
+			Should(Succeed())
 
 		Consistently(ctx, func(g Gomega) {
 			for _, name := range pods {
@@ -64,17 +77,24 @@ var _ = Describe("A stop rule set", Ordered, func() {
 				g.Expect(pod.DeletionTimestamp).To(BeNil())
 			}
 
-			requests, err := f.RemediationRequestsOfIncident(ctx, node)
+			remediationRequests, err := f.RemediationRequestsOfIncident(ctx, nodeName)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(requests).To(BeEmpty(), "a node with a stopped drain must not get a RemediationRequest")
-		}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+			g.Expect(remediationRequests).To(BeEmpty(), "a node with a stopped drain must not get a RemediationRequest")
+		}).
+			WithTimeout(framework.NeverTimeout).
+			WithPolling(framework.Interval).
+			Should(Succeed())
 
-		incident, err := f.GetIncident(ctx, node)
+		incident, err := f.GetIncident(ctx, nodeName)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, v1alpha1.ConditionQuarantined)).To(BeTrue())
-		Expect(f.Condition(ctx, node, v1alpha1.ConditionDrained)).To(BeNil(), "a stopped drain writes no condition")
+		Expect(meta.IsStatusConditionTrue(incident.Status.Conditions, incidentv1alpha1.ConditionQuarantined)).To(BeTrue())
+
+		drained := f.Condition(ctx, nodeName, incidentv1alpha1.ConditionDrained)
+		Expect(drained).To(BeNil(), "a stopped drain writes no condition")
 		Expect(incident.Status.Drain).To(BeNil(), "a stopped drain writes no section")
-		Expect(f.Condition(ctx, node, v1alpha1.ConditionRemediated)).To(BeNil())
+
+		remediated := f.Condition(ctx, nodeName, incidentv1alpha1.ConditionRemediated)
+		Expect(remediated).To(BeNil())
 
 		expectPodsRunning(ctx, namespace, pods...)
 	})

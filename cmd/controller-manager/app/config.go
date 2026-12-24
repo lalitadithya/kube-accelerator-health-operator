@@ -21,14 +21,14 @@ import (
 	"k8s.io/controller-manager/pkg/clientbuilder"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
@@ -98,22 +98,48 @@ type controllerSettings struct {
 // settingsOf returns the settings of each controller in opts, by the name that --controllers takes.
 func settingsOf(opts options.CompletedOptions) map[string]controllerSettings {
 	return map[string]controllerSettings{
-		options.Quarantine: {opts.Quarantine.Client, 1, quarantinecontroller.Name},
-		options.Drainer:    {opts.Drainer.Client, opts.Drainer.ConcurrentReconciles, drainercontroller.Name},
-		options.LogCollector: {opts.LogCollector.Client, opts.LogCollector.ConcurrentReconciles,
-			logcollectorcontroller.Name},
-		options.Remediation: {opts.Remediation.Client, opts.Remediation.ConcurrentReconciles,
-			remediationcontroller.Name},
-		options.Lifecycle: {opts.Lifecycle.Client, 1, options.Lifecycle},
-		options.Preflight: {opts.Preflight.Client, opts.Preflight.ConcurrentReconciles, gang.Name},
-		options.Incident:  {opts.Incident.Client, opts.Incident.ConcurrentReconciles, incidentcontroller.Name},
+		options.Quarantine: {
+			client:               opts.Quarantine.Client,
+			concurrentReconciles: 1,
+			fieldManager:         quarantinecontroller.Name,
+		},
+		options.Drainer: {
+			client:               opts.Drainer.Client,
+			concurrentReconciles: opts.Drainer.ConcurrentReconciles,
+			fieldManager:         drainercontroller.Name,
+		},
+		options.LogCollector: {
+			client:               opts.LogCollector.Client,
+			concurrentReconciles: opts.LogCollector.ConcurrentReconciles,
+			fieldManager:         logcollectorcontroller.Name,
+		},
+		options.Remediation: {
+			client:               opts.Remediation.Client,
+			concurrentReconciles: opts.Remediation.ConcurrentReconciles,
+			fieldManager:         remediationcontroller.Name,
+		},
+		options.Lifecycle: {
+			client:               opts.Lifecycle.Client,
+			concurrentReconciles: 1,
+			fieldManager:         options.Lifecycle,
+		},
+		options.Preflight: {
+			client:               opts.Preflight.Client,
+			concurrentReconciles: opts.Preflight.ConcurrentReconciles,
+			fieldManager:         gang.Name,
+		},
+		options.Incident: {
+			client:               opts.Incident.Client,
+			concurrentReconciles: opts.Incident.ConcurrentReconciles,
+			fieldManager:         incidentcontroller.Name,
+		},
 	}
 }
 
 // NewConfig creates the controllers and the manager of the process, but runs none of them.
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: CreateControllerContext
 func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.Logger) (*Config, error) {
-	base, err := restConfig(opts.Kubeconfig)
+	baseConfig, err := restConfig(opts.Kubeconfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to configure the clients: %w", err)
 	}
@@ -127,12 +153,12 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 
 	scheme := kubeclient.NewScheme(opts.IncidentsFromAPIServer)
 
-	manager, err := newManagerClients(base, opts, scheme, clientTracerProvider)
+	managerClients, err := newManagerClients(baseConfig, opts, scheme, clientTracerProvider)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the clients of the manager: %w", err)
 	}
 
-	policies, lifecyclePolicies, err := loadPolicies(ctx, manager.reader)
+	policies, lifecyclePolicies, err := loadPolicies(ctx, managerClients.apiReader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the policies: %w", err)
 	}
@@ -142,10 +168,10 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to load the configuration files: %w", err)
 	}
 
-	newNodeRules := lifecyclepolicy.Rules(lifecyclePolicies, v1alpha1.LifecycleTriggerNewNode)
+	newNodeRules := lifecyclepolicy.Rules(lifecyclePolicies, incidentv1alpha1.LifecycleTriggerNewNode)
+	cacheOptions := healthcache.Options(policies, newNodeRules, criteria, kinds)
 
-	mgr, err := newManager(manager.config, scheme, manager.mapper, opts, healthcache.Options(policies, newNodeRules,
-		criteria, kinds), logger)
+	mgr, err := newManager(managerClients.config, scheme, managerClients.mapper, opts, cacheOptions, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up the manager: %w", err)
 	}
@@ -154,50 +180,81 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to set up the cache: %w", err)
 	}
 
-	shared := sharedClients{builder: newClientBuilder(opts, base, manager.clientset),
-		tracerProvider: clientTracerProvider, scheme: scheme, mapper: manager.mapper}
+	shared := sharedClients{
+		builder:        newClientBuilder(opts, baseConfig, managerClients.clientset),
+		tracerProvider: clientTracerProvider,
+		scheme:         scheme,
+		mapper:         managerClients.mapper,
+	}
 
-	controllers, err := newControllers(ctx, mgr, shared, ControllerContext{Options: opts, Policies: policies,
-		LifecyclePolicies: lifecyclePolicies, DeviceKinds: kinds, Tests: tests, ReadinessCriteria: criteria}, logger)
+	controllerContext := ControllerContext{
+		Options:           opts,
+		Policies:          policies,
+		LifecyclePolicies: lifecyclePolicies,
+		DeviceKinds:       kinds,
+		Tests:             tests,
+		ReadinessCriteria: criteria,
+	}
+
+	controllers, err := newControllers(ctx, mgr, shared, controllerContext, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the controllers: %w", err)
 	}
 
-	return &Config{Controllers: controllers, Manager: mgr, TracerProvider: tracerProvider,
-		ClientTracerProvider: clientTracerProvider}, nil
+	return &Config{
+		Controllers:          controllers,
+		Manager:              mgr,
+		TracerProvider:       tracerProvider,
+		ClientTracerProvider: clientTracerProvider,
+	}, nil
 }
 
 // newTracerProviders returns the tracer providers of the passes and of the API calls, on one exporter of config.
-func newTracerProviders(ctx context.Context, config *tracingapi.TracingConfiguration) (componenttracing.TracerProvider,
-	componenttracing.TracerProvider, error) {
+func newTracerProviders(
+	ctx context.Context,
+	config *tracingapi.TracingConfiguration,
+) (componenttracing.TracerProvider, componenttracing.TracerProvider, error) {
 	exporter, err := tracing.NewExporter(ctx, config)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the exporter of the spans: %w", err)
 	}
 
-	passes, err := tracing.NewProvider(ctx, exporter, "accelerator-health-"+serviceName,
-		tracing.PassSampler(config, newnode.BatchSpanName))
+	tracerProvider, err := tracing.NewProvider(
+		ctx,
+		exporter,
+		"accelerator-health-"+serviceName,
+		tracing.PassSampler(config, newnode.BatchSpanName),
+	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the tracer provider of the passes: %w", err)
 	}
 
-	clients, err := tracing.NewProvider(ctx, tracing.Shared(exporter), "accelerator-health-"+serviceName,
-		tracing.ChildSampler())
+	clientTracerProvider, err := tracing.NewProvider(
+		ctx,
+		tracing.Shared(exporter),
+		"accelerator-health-"+serviceName,
+		tracing.ChildSampler(),
+	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the tracer provider of the API calls: %w", err)
 	}
 
-	return passes, clients, nil
+	return tracerProvider, clientTracerProvider, nil
 }
 
-// setupCache adds the field indexes to c, with the informers that kinds, the NewNode rules and the criteria need.
-func setupCache(ctx context.Context, c cache.Cache, kinds v1alpha1.DeviceKinds, newNodeRules []lifecyclepolicy.Rule,
-	criteria *readiness.Criteria) error {
-	if err := healthcache.Setup(ctx, c, kinds); err != nil {
+// setupCache adds the field indexes to cache, with the informers that kinds, the NewNode rules and the criteria need.
+func setupCache(
+	ctx context.Context,
+	cache ctrlcache.Cache,
+	kinds incidentv1alpha1.DeviceKinds,
+	newNodeRules []lifecyclepolicy.Rule,
+	criteria *readiness.Criteria,
+) error {
+	if err := healthcache.Setup(ctx, cache, kinds); err != nil {
 		return fmt.Errorf("failed to add the field indexes: %w", err)
 	}
 
-	if err := healthcache.SetupResourceSliceIndex(ctx, c, newNodeRules, criteria); err != nil {
+	if err := healthcache.SetupResourceSliceIndex(ctx, cache, newNodeRules, criteria); err != nil {
 		return fmt.Errorf("failed to add the index of the ResourceSlices: %w", err)
 	}
 
@@ -205,8 +262,10 @@ func setupCache(ctx context.Context, c cache.Cache, kinds v1alpha1.DeviceKinds, 
 }
 
 // loadPolicies reads the PipelinePolicies and the LifecyclePolicies with reader, once, at the start.
-func loadPolicies(ctx context.Context, reader client.Reader) (*pipelinepolicy.Policies, *lifecyclepolicy.Policies,
-	error) {
+func loadPolicies(
+	ctx context.Context,
+	reader client.Reader,
+) (*pipelinepolicy.Policies, *lifecyclepolicy.Policies, error) {
 	policies, err := pipelinepolicy.Load(ctx, reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load the PipelinePolicies: %w", err)
@@ -221,8 +280,11 @@ func loadPolicies(ctx context.Context, reader client.Reader) (*pipelinepolicy.Po
 }
 
 // loadFiles reads the device kinds and the ValidationTests, and checks the tests that the revalidation rules name.
-func loadFiles(ctx context.Context, opts options.CompletedOptions, policies *pipelinepolicy.Policies) (
-	v1alpha1.DeviceKinds, map[string]*v1alpha1.ValidationTest, *readiness.Criteria, error) {
+func loadFiles(
+	ctx context.Context,
+	opts options.CompletedOptions,
+	policies *pipelinepolicy.Policies,
+) (incidentv1alpha1.DeviceKinds, map[string]*incidentv1alpha1.ValidationTest, *readiness.Criteria, error) {
 	kinds, err := devices.Load(opts.Drainer.DeviceConfig)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to load the device kinds: %w", err)
@@ -253,38 +315,51 @@ type managerClients struct {
 	mapper meta.RESTMapper
 	// clientset is the typed client of the manager.
 	clientset kubernetes.Interface
-	// reader reads the PipelinePolicies from the API server once, when the process starts.
-	reader client.Reader
+	// apiReader reads the PipelinePolicies from the API server once, when the process starts.
+	apiReader client.Reader
 }
 
-// newManagerClients returns the clients of the manager, with the credentials of base and --kube-api-qps.
-func newManagerClients(base *rest.Config, opts options.CompletedOptions, scheme *runtime.Scheme,
-	tracerProvider componenttracing.TracerProvider) (*managerClients, error) {
-	cfg := withRateLimit(rest.AddUserAgent(rest.CopyConfig(base), serviceName),
-		config.ClientConfiguration{QPS: opts.KubeAPIQPS, Burst: opts.KubeAPIBurst})
-	cfg.Wrap(componenttracing.WrapperFor(tracerProvider))
+// newManagerClients returns the clients of the manager, with the credentials of baseConfig and --kube-api-qps.
+func newManagerClients(
+	baseConfig *rest.Config,
+	opts options.CompletedOptions,
+	scheme *runtime.Scheme,
+	tracerProvider componenttracing.TracerProvider,
+) (*managerClients, error) {
+	limits := config.ClientConfiguration{QPS: opts.KubeAPIQPS, Burst: opts.KubeAPIBurst}
+	managerConfig := withRateLimit(rest.AddUserAgent(rest.CopyConfig(baseConfig), serviceName), limits)
+	managerConfig.Wrap(componenttracing.WrapperFor(tracerProvider))
 
-	httpClient, err := rest.HTTPClientFor(cfg)
+	httpClient, err := rest.HTTPClientFor(managerConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the HTTP client: %w", err)
 	}
 
-	mapper, err := apiutil.NewDynamicRESTMapper(cfg, httpClient)
+	mapper, err := apiutil.NewDynamicRESTMapper(managerConfig, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the REST mapper: %w", err)
 	}
 
-	clientset, err := kubernetes.NewForConfigAndClient(cfg, httpClient)
+	clientset, err := kubernetes.NewForConfigAndClient(managerConfig, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
-	reader, err := client.New(cfg, client.Options{HTTPClient: httpClient, Scheme: scheme, Mapper: mapper})
+	apiReader, err := client.New(managerConfig, client.Options{
+		HTTPClient: httpClient,
+		Scheme:     scheme,
+		Mapper:     mapper,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
-	return &managerClients{config: cfg, mapper: mapper, clientset: clientset, reader: reader}, nil
+	return &managerClients{
+		config:    managerConfig,
+		mapper:    mapper,
+		clientset: clientset,
+		apiReader: apiReader,
+	}, nil
 }
 
 // sharedClients are what the clients of all the controllers share.
@@ -299,26 +374,33 @@ type sharedClients struct {
 	mapper meta.RESTMapper
 }
 
-// newControllers creates each controller of cc.Options in the order of the pipeline, with its clients and manager.
-func newControllers(ctx context.Context, mgr ctrl.Manager, shared sharedClients, cc ControllerContext,
-	logger logr.Logger) ([]*RunningController, error) {
-	settings := settingsOf(cc.Options)
+// newControllers creates each controller of controllerContext.Options, in the order of the pipeline, with its clients.
+func newControllers(
+	ctx context.Context,
+	mgr ctrl.Manager,
+	shared sharedClients,
+	controllerContext ControllerContext,
+	logger logr.Logger,
+) ([]*RunningController, error) {
+	settingsByName := settingsOf(controllerContext.Options)
 	descriptors := NewControllerDescriptors()
 
 	var running []*RunningController
 
-	for _, name := range cc.Options.EnabledControllers() {
-		clients, err := newControllerClients(shared.builder, name, settings[name].client, shared.tracerProvider,
-			shared.scheme, shared.mapper)
+	for _, name := range controllerContext.Options.EnabledControllers() {
+		settings := settingsByName[name]
+
+		clients, err := newControllerClients(shared, name, settings.client)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create the clients of controller %s: %w", name, err)
 		}
 
 		controllerLog := controllerLogger(logger, name)
+		controllerCtx := klog.NewContext(ctx, controllerLog)
 
-		cc.Clientset = clients.clientset
+		controllerContext.Clientset = clients.clientset
 
-		controller, err := descriptors[name](klog.NewContext(ctx, controllerLog), cc)
+		controller, err := descriptors[name](controllerCtx, controllerContext)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create controller %s: %w", name, err)
 		}
@@ -329,18 +411,20 @@ func newControllers(ctx context.Context, mgr ctrl.Manager, shared sharedClients,
 		)
 
 		if slices.Contains(options.EventControllers, name) {
-			events, stopEvents = failevent.NewRecorder(klog.NewContext(ctx, controllerLog), clients.clientset,
-				shared.scheme, ServiceAccountName(name))
+			events, stopEvents = failevent.NewRecorder(controllerCtx, clients.clientset, shared.scheme, ServiceAccountName(name))
 		}
 
-		controllerMgr, err := newControllerManager(mgr, clients, events, settings[name].fieldManager, controllerLog,
-			settings[name].concurrentReconciles)
+		controllerMgr, err := newControllerManager(mgr, clients, events, settings, controllerLog)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create the manager of controller %s: %w", name, err)
 		}
 
-		running = append(running, &RunningController{Name: name, Controller: controller, Manager: controllerMgr,
-			StopEvents: stopEvents})
+		running = append(running, &RunningController{
+			Name:       name,
+			Controller: controller,
+			Manager:    controllerMgr,
+			StopEvents: stopEvents,
+		})
 	}
 
 	return running, nil
@@ -352,12 +436,18 @@ func controllerLogger(logger logr.Logger, name string) logr.Logger {
 }
 
 // newManager creates the manager with the shared cache, the health checks and one leader election.
-func newManager(restConfig *rest.Config, scheme *runtime.Scheme, mapper meta.RESTMapper,
-	opts options.CompletedOptions, cacheOptions cache.Options, logger logr.Logger) (ctrl.Manager, error) {
+func newManager(
+	managerConfig *rest.Config,
+	scheme *runtime.Scheme,
+	mapper meta.RESTMapper,
+	opts options.CompletedOptions,
+	cacheOptions ctrlcache.Options,
+	logger logr.Logger,
+) (ctrl.Manager, error) {
 	leaderElection := opts.LeaderElection
 	shutdownTimeout := gracefulShutdownTimeout
 
-	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
+	mgr, err := ctrl.NewManager(managerConfig, ctrl.Options{
 		Scheme: scheme,
 		MapperProvider: func(*rest.Config, *http.Client) (meta.RESTMapper, error) {
 			return mapper, nil
@@ -393,21 +483,21 @@ func newManager(restConfig *rest.Config, scheme *runtime.Scheme, mapper meta.RES
 
 // metricsOptions returns the options of the metrics endpoint, which checks each request when it is secure.
 func metricsOptions(opts options.CompletedOptions) metricsserver.Options {
-	metricsOptions := metricsserver.Options{BindAddress: opts.MetricsBindAddress, SecureServing: opts.MetricsSecure}
+	serverOptions := metricsserver.Options{BindAddress: opts.MetricsBindAddress, SecureServing: opts.MetricsSecure}
 	if opts.MetricsSecure {
-		metricsOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
+		serverOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	return metricsOptions
+	return serverOptions
 }
 
-// informersSynced is a readiness check that passes when the informers of c hold the objects of the API server.
-func informersSynced(c cache.Cache) healthz.Checker {
+// informersSynced is a readiness check that passes when the informers of cache hold the objects of the API server.
+func informersSynced(cache ctrlcache.Cache) healthz.Checker {
 	return func(req *http.Request) error {
 		ctx, cancel := context.WithTimeout(req.Context(), time.Second)
 		defer cancel()
 
-		if !c.WaitForCacheSync(ctx) {
+		if !cache.WaitForCacheSync(ctx) {
 			return errors.New("the informers have not synced")
 		}
 
@@ -418,18 +508,18 @@ func informersSynced(c cache.Cache) healthz.Checker {
 // restConfig returns the configuration of kubeconfig, or the in-cluster one, and never the default kubeconfig.
 func restConfig(kubeconfig string) (*rest.Config, error) {
 	if kubeconfig == "" {
-		config, err := rest.InClusterConfig()
+		inClusterConfig, err := rest.InClusterConfig()
 		if err != nil {
 			return nil, fmt.Errorf("failed to load the in-cluster configuration: %w", err)
 		}
 
-		return config, nil
+		return inClusterConfig, nil
 	}
 
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	fileConfig, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load kubeconfig %s: %w", kubeconfig, err)
 	}
 
-	return config, nil
+	return fileConfig, nil
 }

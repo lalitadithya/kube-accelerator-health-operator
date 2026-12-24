@@ -33,13 +33,20 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 // AddToSchemeWithServedIn adds the API types to scheme, with the Incidents and the IncidentReports in served.
 func AddToSchemeWithServedIn(scheme *runtime.Scheme, served schema.GroupVersion) {
 	AddServedTypes(scheme, served)
-	scheme.AddKnownTypes(GroupVersion,
-		&PipelinePolicy{}, &PipelinePolicyList{},
-		&DrainRequest{}, &DrainRequestList{},
-		&LifecyclePolicy{}, &LifecyclePolicyList{},
-		&RemediationRequest{}, &RemediationRequestList{},
-		&ValidationRequest{}, &ValidationRequestList{},
+	scheme.AddKnownTypes(
+		GroupVersion,
+		&PipelinePolicy{},
+		&PipelinePolicyList{},
+		&DrainRequest{},
+		&DrainRequestList{},
+		&LifecyclePolicy{},
+		&LifecyclePolicyList{},
+		&RemediationRequest{},
+		&RemediationRequestList{},
+		&ValidationRequest{},
+		&ValidationRequestList{},
 	)
+
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 
 	if served != GroupVersion {

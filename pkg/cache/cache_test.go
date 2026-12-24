@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/randfill"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
@@ -54,106 +54,129 @@ func pruningKeys(labels, annotations, expressions []string) *nodecache.Keys {
 }
 
 // filler fills the objects of the specs with random values.
-var filler = randfill.New().NilChance(0.2).NumElements(1, 3).Funcs(
-	func(t *metav1.Time, c randfill.Continue) {
-		*t = metav1.Unix(c.Int63n(1<<32), 0)
-	},
-	func(t **metav1.Time, c randfill.Continue) {
-		if c.Bool() {
-			*t = new(metav1.Unix(c.Int63n(1<<32), 0))
-		}
-	},
-	func(r *runtime.RawExtension, c randfill.Continue) {
-		*r = runtime.RawExtension{Raw: []byte(`{"key":"` + c.String(8) + `"}`)}
-	},
-)
+var filler = randfill.New().
+	NilChance(0.2).
+	NumElements(1, 3).
+	Funcs(
+		func(timestamp *metav1.Time, fill randfill.Continue) {
+			*timestamp = metav1.Unix(fill.Int63n(1<<32), 0)
+		},
+		func(timestamp **metav1.Time, fill randfill.Continue) {
+			if fill.Bool() {
+				*timestamp = new(metav1.Unix(fill.Int63n(1<<32), 0))
+			}
+		},
+		func(extension *runtime.RawExtension, fill randfill.Continue) {
+			*extension = runtime.RawExtension{Raw: []byte(`{"key":"` + fill.String(8) + `"}`)}
+		},
+	)
 
-// randomNode returns a random Node with the fields of the quarantine and the node condition controllers.
-func randomNode(i int) *corev1.Node {
+// randomNode returns a random Node with managed fields of the quarantine and a condition of the incident controller.
+func randomNode() *corev1.Node {
 	node := &corev1.Node{}
 	filler.Fill(node)
 
-	if i%2 == 0 {
-		node.Labels = map[string]string{quarantineLabel: "q", drainerLabel: "d", ownedLabel: "o", "other": "x"}
-		node.Annotations = map[string]string{quarantineAnnotation: "n", "other": "y"}
-	}
-
-	node.ManagedFields = append(node.ManagedFields,
-		metav1.ManagedFieldsEntry{Manager: "quarantine", Operation: metav1.ManagedFieldsOperationUpdate,
-			FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:` + ownedLabel + `":{}}}}`)}},
-		metav1.ManagedFieldsEntry{Manager: "node-conditions", Operation: metav1.ManagedFieldsOperationApply,
-			Subresource: "status", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:status":{}}`)}})
-	node.Status.Conditions = append(node.Status.Conditions,
-		corev1.NodeCondition{Type: corev1.NodeConditionType(v1alpha1.IncidentTypeNodeFailed), Status: "True"})
+	node.ManagedFields = append(
+		node.ManagedFields,
+		metav1.ManagedFieldsEntry{
+			Manager:   "quarantine",
+			Operation: metav1.ManagedFieldsOperationUpdate,
+			FieldsV1:  &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:` + ownedLabel + `":{}}}}`)},
+		},
+		metav1.ManagedFieldsEntry{
+			Manager:     "node-conditions",
+			Operation:   metav1.ManagedFieldsOperationApply,
+			Subresource: "status",
+			FieldsV1:    &metav1.FieldsV1{Raw: []byte(`{"f:status":{}}`)},
+		},
+	)
+	node.Status.Conditions = append(
+		node.Status.Conditions,
+		corev1.NodeCondition{Type: corev1.NodeConditionType(incidentv1alpha1.IncidentTypeNodeFailed), Status: "True"},
+	)
 
 	return node
 }
 
-// randomPod returns a random Pod: a third of the pods are gang pods, and half of the pods belong to a DaemonSet.
-func randomPod(i int) *corev1.Pod {
+// randomPod returns a random Pod with the label of the pod policies and the device annotation.
+func randomPod() *corev1.Pod {
 	pod := &corev1.Pod{}
 	filler.Fill(pod)
 
 	pod.Labels = map[string]string{podLabel: "trainer", "other": "x"}
 	pod.Annotations = map[string]string{devices.PodDeviceAnnotationName: "{}", "other": "y"}
 
-	if i%2 == 0 {
-		pod.OwnerReferences = append(pod.OwnerReferences, metav1.OwnerReference{Kind: "DaemonSet", Name: "agent"})
-	}
-
-	if i%3 == 0 {
-		pod.Labels[v1alpha1.PreflightLabel] = "true"
-		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: GangConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: "peers"}}}})
-	}
-
 	return pod
 }
 
 // randomIncident returns an Incident with random values, the finalizers of the stages and a trace context.
-func randomIncident() *v1alpha1.Incident {
-	incident := &v1alpha1.Incident{}
+func randomIncident() *incidentv1alpha1.Incident {
+	incident := &incidentv1alpha1.Incident{}
 	filler.Fill(incident)
 
-	incident.Finalizers = append(incident.Finalizers, "example.com/hold", v1alpha1.NodeConditionsFinalizer)
+	incident.Finalizers = append(incident.Finalizers, "example.com/hold", incidentv1alpha1.NodeConditionsFinalizer)
 	incident.Annotations = map[string]string{tracing.Annotation: "00-0123-4567-01", "other": "z"}
 
 	return incident
 }
 
 // randomValidationRequest returns a ValidationRequest with random values and a trace context.
-func randomValidationRequest() *v1alpha1.ValidationRequest {
-	request := &v1alpha1.ValidationRequest{}
-	filler.Fill(request)
+func randomValidationRequest() *incidentv1alpha1.ValidationRequest {
+	validationRequest := &incidentv1alpha1.ValidationRequest{}
+	filler.Fill(validationRequest)
 
-	request.Annotations = map[string]string{tracing.Annotation: "00-0123-4567-01", "other": "z"}
+	validationRequest.Annotations = map[string]string{tracing.Annotation: "00-0123-4567-01", "other": "z"}
 
-	return request
+	return validationRequest
 }
 
-// randomOf returns 50 random objects of the kind of obj.
+// randomOf returns 50 random objects of the kind of obj, with Nodes and Pods of each branch of their transforms.
 func randomOf(obj client.Object) []client.Object {
 	var objects []client.Object
 
 	for i := range 50 {
 		switch obj.(type) {
 		case *corev1.Node:
-			objects = append(objects, randomNode(i))
+			node := randomNode()
+
+			if i%2 == 0 {
+				node.Labels = map[string]string{quarantineLabel: "q", drainerLabel: "d", ownedLabel: "o", "other": "x"}
+				node.Annotations = map[string]string{quarantineAnnotation: "n", "other": "y"}
+			}
+
+			objects = append(objects, node)
 		case *corev1.Pod:
-			objects = append(objects, randomPod(i))
-		case *v1alpha1.Incident:
+			pod := randomPod()
+
+			if i%2 == 0 {
+				pod.OwnerReferences = append(pod.OwnerReferences, metav1.OwnerReference{Kind: "DaemonSet", Name: "agent"})
+			}
+
+			if i%3 == 0 {
+				pod.Labels[incidentv1alpha1.PreflightLabel] = "true"
+				pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+					Name: GangConfigVolumeName,
+					VolumeSource: corev1.VolumeSource{
+						ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{Name: "peers"},
+						},
+					},
+				})
+			}
+
+			objects = append(objects, pod)
+		case *incidentv1alpha1.Incident:
 			objects = append(objects, randomIncident())
-		case *v1alpha1.ValidationRequest:
+		case *incidentv1alpha1.ValidationRequest:
 			objects = append(objects, randomValidationRequest())
-		case *v1alpha1.RemediationRequest:
-			request := &v1alpha1.RemediationRequest{}
-			filler.Fill(request)
-			objects = append(objects, request)
-		case *v1alpha1.DrainRequest:
-			request := &v1alpha1.DrainRequest{}
-			filler.Fill(request)
-			objects = append(objects, request)
+		case *incidentv1alpha1.RemediationRequest:
+			remediationRequest := &incidentv1alpha1.RemediationRequest{}
+			filler.Fill(remediationRequest)
+			objects = append(objects, remediationRequest)
+		case *incidentv1alpha1.DrainRequest:
+			drainRequest := &incidentv1alpha1.DrainRequest{}
+			filler.Fill(drainRequest)
+			objects = append(objects, drainRequest)
 		case *resourcev1.ResourceClaim:
 			claim := &resourcev1.ResourceClaim{}
 			filler.Fill(claim)
@@ -181,14 +204,23 @@ func transformOf(options ctrlcache.Options, obj client.Object) toolscache.Transf
 }
 
 // kinds are the kinds of the cache that have a transform of their own.
-var kinds = []client.Object{&corev1.Node{}, &corev1.Pod{}, &v1alpha1.Incident{}, &v1alpha1.ValidationRequest{},
-	&v1alpha1.RemediationRequest{}, &v1alpha1.DrainRequest{}, &resourcev1.ResourceClaim{}}
+var kinds = []client.Object{
+	&corev1.Node{},
+	&corev1.Pod{},
+	&incidentv1alpha1.Incident{},
+	&incidentv1alpha1.ValidationRequest{},
+	&incidentv1alpha1.RemediationRequest{},
+	&incidentv1alpha1.DrainRequest{},
+	&resourcev1.ResourceClaim{},
+}
 
 // The one cache of the controller-manager, which keeps what any controller reads.
 var _ = Describe("The cache of the controller-manager", func() {
 	none := pruningKeys(nil, nil, nil)
-	wholeRules := pruningKeys(nil, nil, []string{"node.metadata.labels.exists(k, k == 'x')",
-		"size(node.metadata.managedFields) > 0"})
+	wholeRules := pruningKeys(nil, nil, []string{
+		"node.metadata.labels.exists(k, k == 'x')",
+		"size(node.metadata.managedFields) > 0",
+	})
 
 	It("keeps no managed fields of an object, also of a Node for the Node rules that read them", func() {
 		cacheOptions := OptionsFor(*wholeRules, []string{podLabel}, gpuKinds)
@@ -201,8 +233,12 @@ var _ = Describe("The cache of the controller-manager", func() {
 			}
 		}
 
-		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "breaker",
-			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "quarantine"}}}}
+		configMap := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:          "breaker",
+				ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "quarantine"}},
+			},
+		}
 
 		kept, err := OptionsFor(*none, nil, nil).DefaultTransform(configMap)
 		Expect(err).NotTo(HaveOccurred())

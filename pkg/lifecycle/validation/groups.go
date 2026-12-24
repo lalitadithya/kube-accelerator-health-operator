@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // groupNameSuffix separates the tests and the index in the name of a test group.
@@ -19,19 +19,22 @@ const groupNameSuffix = "-group-"
 
 // buildInitialTestGroups builds a test group for each test on each target, and fails the tests that cannot run.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: buildInitialTestGroups
-func buildInitialTestGroups(validationRequest *v1alpha1.ValidationRequest, tests *Tests,
-	existingNodes map[string]bool) (groups []v1alpha1.TestGroupStatus, failedGroupsPresent bool, skippedTests []string) {
-	nodes := make([]string, 0, len(existingNodes))
-	for n := range existingNodes {
-		nodes = append(nodes, n)
+func buildInitialTestGroups(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	tests *Tests,
+	existingNodes map[string]bool,
+) (groups []incidentv1alpha1.TestGroupStatus, failedGroupsPresent bool, skippedTests []string) {
+	nodeNames := make([]string, 0, len(existingNodes))
+	for nodeName := range existingNodes {
+		nodeNames = append(nodeNames, nodeName)
 	}
 
-	sort.Strings(nodes)
+	sort.Strings(nodeNames)
 
 	now := metav1.Now()
 
 	for _, testName := range validationRequest.Spec.Tests {
-		testGroups, skipped := initialTestGroupsOfTest(validationRequest, tests, testName, nodes, now)
+		testGroups, skipped := initialTestGroupsOfTest(validationRequest, tests, testName, nodeNames, now)
 		if skipped {
 			skippedTests = append(skippedTests, testName)
 
@@ -41,7 +44,7 @@ func buildInitialTestGroups(validationRequest *v1alpha1.ValidationRequest, tests
 		for i := range testGroups {
 			testGroups[i].Name = groupName(testName, i+1)
 
-			if testGroups[i].Phase == v1alpha1.ValidationPhaseFailed {
+			if testGroups[i].Phase == incidentv1alpha1.ValidationPhaseFailed {
 				failedGroupsPresent = true
 			}
 		}
@@ -55,41 +58,51 @@ func buildInitialTestGroups(validationRequest *v1alpha1.ValidationRequest, tests
 // initialTestGroupsOfTest builds the test groups of testName, or reports true when its BatchFailurePolicy skips it.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: buildInitialTestGroups
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: addTestToGroups
-func initialTestGroupsOfTest(validationRequest *v1alpha1.ValidationRequest, tests *Tests, testName string,
-	nodes []string, now metav1.Time) ([]v1alpha1.TestGroupStatus, bool) {
-	currentTestConfig, unsupported := tests.get(testName)
+func initialTestGroupsOfTest(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	tests *Tests,
+	testName string,
+	nodeNames []string,
+	now metav1.Time,
+) ([]incidentv1alpha1.TestGroupStatus, bool) {
+	currentValidationTest, unsupported := tests.get(testName)
 
-	var testGroups []v1alpha1.TestGroupStatus
+	var testGroups []incidentv1alpha1.TestGroupStatus
 
 	switch {
 	case unsupported != "":
-		for _, n := range nodes {
-			testGroups = append(testGroups, failedInitialTestGroup(validationRequest, testName, n, []string{n},
-				unsupported))
+		for _, nodeName := range nodeNames {
+			failedGroup := failedInitialTestGroup(validationRequest, testName, nodeName, []string{nodeName}, unsupported)
+			testGroups = append(testGroups, failedGroup)
 		}
 
 		return append(testGroups, failedNodeGroupTestGroups(validationRequest, testName, unsupported)...), false
-	case len(nodes) == 0:
-	case len(nodes) < int(currentTestConfig.spec.MinimumNodesPerBatch):
-		if currentTestConfig.spec.BatchFailurePolicy == v1alpha1.BatchFailurePolicyIgnore {
+	case len(nodeNames) == 0:
+	case len(nodeNames) < int(currentValidationTest.spec.MinimumNodesPerBatch):
+		if currentValidationTest.spec.BatchFailurePolicy == incidentv1alpha1.BatchFailurePolicyIgnore {
 			return nil, true
 		}
 
-		testGroups = append(testGroups, batchMinimumNotMetForInitialTestGroup(validationRequest, testName,
-			currentTestConfig.spec, nodes, now))
-	case currentTestConfig.spec.SupportsBatchingNodes:
-		testGroups = append(testGroups, v1alpha1.TestGroupStatus{
+		testGroups = append(testGroups, batchMinimumNotMetForInitialTestGroup(
+			validationRequest,
+			testName,
+			currentValidationTest.spec,
+			nodeNames,
+			now,
+		))
+	case currentValidationTest.spec.SupportsBatchingNodes:
+		testGroups = append(testGroups, incidentv1alpha1.TestGroupStatus{
 			Tests: []string{testName},
-			Nodes: nodes,
-			Phase: v1alpha1.ValidationPhasePending,
+			Nodes: nodeNames,
+			Phase: incidentv1alpha1.ValidationPhasePending,
 		})
 	default:
-		for _, n := range nodes {
-			testGroups = append(testGroups, v1alpha1.TestGroupStatus{
-				Target: n,
+		for _, nodeName := range nodeNames {
+			testGroups = append(testGroups, incidentv1alpha1.TestGroupStatus{
+				Target: nodeName,
 				Tests:  []string{testName},
-				Nodes:  []string{n},
-				Phase:  v1alpha1.ValidationPhasePending,
+				Nodes:  []string{nodeName},
+				Phase:  incidentv1alpha1.ValidationPhasePending,
 			})
 		}
 	}
@@ -98,9 +111,12 @@ func initialTestGroupsOfTest(validationRequest *v1alpha1.ValidationRequest, test
 }
 
 // failedNodeGroupTestGroups returns a failed test group of testName for each node group, with message as its result.
-func failedNodeGroupTestGroups(validationRequest *v1alpha1.ValidationRequest, testName string,
-	message string) []v1alpha1.TestGroupStatus {
-	var testGroups []v1alpha1.TestGroupStatus
+func failedNodeGroupTestGroups(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	testName string,
+	message string,
+) []incidentv1alpha1.TestGroupStatus {
+	var testGroups []incidentv1alpha1.TestGroupStatus
 
 	for _, target := range nodeGroupTargets(validationRequest) {
 		testGroups = append(testGroups, failedInitialTestGroup(validationRequest, testName, target, nil, message))
@@ -113,7 +129,7 @@ func failedNodeGroupTestGroups(validationRequest *v1alpha1.ValidationRequest, te
 const nodeGroupsUnsupported = "the lifecycle controller tests only nodes yet, not node groups"
 
 // nodeGroupTargets returns the node groups that the request targets, each as the label of its nodes.
-func nodeGroupTargets(validationRequest *v1alpha1.ValidationRequest) []string {
+func nodeGroupTargets(validationRequest *incidentv1alpha1.ValidationRequest) []string {
 	var nodeGroups []string
 
 	for _, target := range validationRequest.Spec.Targets {
@@ -126,39 +142,55 @@ func nodeGroupTargets(validationRequest *v1alpha1.ValidationRequest) []string {
 }
 
 // failedInitialTestGroup returns a failed test group of testName on target and nodes, with message as its result.
-func failedInitialTestGroup(validationRequest *v1alpha1.ValidationRequest, testName, target string, nodes []string,
-	message string) v1alpha1.TestGroupStatus {
-	group := v1alpha1.TestGroupStatus{
+func failedInitialTestGroup(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	testName string,
+	target string,
+	nodeNames []string,
+	message string,
+) incidentv1alpha1.TestGroupStatus {
+	group := incidentv1alpha1.TestGroupStatus{
 		Target: target,
 		Tests:  []string{testName},
-		Nodes:  nodes,
-		Phase:  v1alpha1.ValidationPhaseFailed,
+		Nodes:  nodeNames,
+		Phase:  incidentv1alpha1.ValidationPhaseFailed,
 	}
 
-	recordResults(validationRequest, &group, testReport{outcome: v1alpha1.ValidationOutcomeUnknown, message: message})
+	recordResults(validationRequest, &group, testReport{
+		outcome: incidentv1alpha1.ValidationOutcomeUnknown,
+		message: message,
+	})
 
 	return group
 }
 
 // batchMinimumNotMetForInitialTestGroup returns one failed test group of testName on all nodes, with a failed attempt.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: batchMinimumNotMetForInitialTestGroup
-func batchMinimumNotMetForInitialTestGroup(validationRequest *v1alpha1.ValidationRequest, testName string,
-	testCfg v1alpha1.ValidationTestSpec, nodes []string, now metav1.Time) v1alpha1.TestGroupStatus {
-	group := v1alpha1.TestGroupStatus{
+func batchMinimumNotMetForInitialTestGroup(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	testName string,
+	testSpec incidentv1alpha1.ValidationTestSpec,
+	nodeNames []string,
+	now metav1.Time,
+) incidentv1alpha1.TestGroupStatus {
+	group := incidentv1alpha1.TestGroupStatus{
 		Tests: []string{testName},
-		Nodes: nodes,
-		Phase: v1alpha1.ValidationPhaseFailed,
-		Attempts: []v1alpha1.AttemptStatus{{
-			Phase:         v1alpha1.ValidationPhaseFailed,
-			FailureReason: v1alpha1.ValidationFailureBatchMinimumNotMet,
+		Nodes: nodeNames,
+		Phase: incidentv1alpha1.ValidationPhaseFailed,
+		Attempts: []incidentv1alpha1.AttemptStatus{{
+			Phase:         incidentv1alpha1.ValidationPhaseFailed,
+			FailureReason: incidentv1alpha1.ValidationFailureBatchMinimumNotMet,
 			EndTime:       &now,
 		}},
 	}
 
 	recordResults(validationRequest, &group, testReport{
-		outcome: v1alpha1.ValidationOutcomeUnknown,
-		message: fmt.Sprintf("the test needs %d nodes in a run, and the request has %d", testCfg.MinimumNodesPerBatch,
-			len(nodes)),
+		outcome: incidentv1alpha1.ValidationOutcomeUnknown,
+		message: fmt.Sprintf(
+			"the test needs %d nodes in a run, and the request has %d",
+			testSpec.MinimumNodesPerBatch,
+			len(nodeNames),
+		),
 	})
 
 	return group
@@ -166,26 +198,35 @@ func batchMinimumNotMetForInitialTestGroup(validationRequest *v1alpha1.Validatio
 
 // buildSkippedStatus adds nodes and tests to the skipped status, and returns it.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: buildSkippedStatus
-func buildSkippedStatus(existing *v1alpha1.SkippedStatus, nodes, tests []string) *v1alpha1.SkippedStatus {
-	skipped := appendSkipped(existing, nodes, false)
+func buildSkippedStatus(
+	existing *incidentv1alpha1.SkippedStatus,
+	nodeNames []string,
+	tests []string,
+) *incidentv1alpha1.SkippedStatus {
+	skipped := appendSkipped(existing, nodeNames, false)
 	return appendSkipped(skipped, tests, true)
 }
 
 // newTestGroupPhaseAfterAttempt returns Pending while a failed test group has retries, and Failed after the last.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: newTestGroupPhaseAfterAttempt
-func newTestGroupPhaseAfterAttempt(numAttempts, maxRetries int) v1alpha1.ValidationPhase {
+func newTestGroupPhaseAfterAttempt(numAttempts, maxRetries int) incidentv1alpha1.ValidationPhase {
 	if numAttempts <= maxRetries {
-		return v1alpha1.ValidationPhasePending
+		return incidentv1alpha1.ValidationPhasePending
 	}
 
-	return v1alpha1.ValidationPhaseFailed
+	return incidentv1alpha1.ValidationPhaseFailed
 }
 
-// removeDeletedNodesFromTestGroup drops the deleted nodes of g, checks the batch minimum, and returns the next phase.
+// removeDeletedNodesFromTestGroup drops the deleted nodes of group, checks the batch minimum, and returns its phase.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: removeDeletedNodesFromTestGroup
-func removeDeletedNodesFromTestGroup(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	g *v1alpha1.TestGroupStatus, deletedNodes []string, tests *Tests) v1alpha1.ValidationPhase {
-	remainingNodes := removeFromSlice(g.Nodes, deletedNodes)
+func removeDeletedNodesFromTestGroup(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	group *incidentv1alpha1.TestGroupStatus,
+	deletedNodes []string,
+	tests *Tests,
+) incidentv1alpha1.ValidationPhase {
+	remainingNodes := removeFromSlice(group.Nodes, deletedNodes)
 	skipped := appendSkipped(validationRequest.Status.Skipped, deletedNodes, false)
 
 	var remainingTests []string
@@ -193,20 +234,22 @@ func removeDeletedNodesFromTestGroup(ctx context.Context, validationRequest *v1a
 	retries := 0
 	batchFailed := false
 
-	for _, testName := range g.Tests {
-		testCfg, _ := tests.get(testName)
+	for _, testName := range group.Tests {
+		validationTest, _ := tests.get(testName)
 
 		switch {
-		case testCfg == nil:
+		case validationTest == nil:
 			batchFailed = true
-		case len(remainingNodes) >= int(testCfg.spec.MinimumNodesPerBatch):
+		case len(remainingNodes) >= int(validationTest.spec.MinimumNodesPerBatch):
 			remainingTests = append(remainingTests, testName)
-			retries = int(testCfg.spec.Retries)
-		case testCfg.spec.BatchFailurePolicy == v1alpha1.BatchFailurePolicyFail:
+			retries = int(validationTest.spec.Retries)
+		case validationTest.spec.BatchFailurePolicy == incidentv1alpha1.BatchFailurePolicyFail:
 			batchFailed = true
 		default:
-			klog.FromContext(ctx).Info("Skipping test: node deletion dropped the group below its batch minimum",
-				"testGroup", g.Name, "test", testName)
+			logger := klog.FromContext(ctx)
+			logger.Info("Skipping test: node deletion dropped the group below its batch minimum",
+				"testGroup", group.Name,
+				"test", testName)
 
 			skipped = appendSkipped(skipped, []string{testName}, true)
 		}
@@ -216,21 +259,21 @@ func removeDeletedNodesFromTestGroup(ctx context.Context, validationRequest *v1a
 		}
 	}
 
-	var nextPhase v1alpha1.ValidationPhase
+	var nextPhase incidentv1alpha1.ValidationPhase
 
 	switch {
 	case batchFailed:
-		remainingTests = g.Tests
-		nextPhase = v1alpha1.ValidationPhaseFailed
+		remainingTests = group.Tests
+		nextPhase = incidentv1alpha1.ValidationPhaseFailed
 	case len(remainingTests) == 0:
-		nextPhase = v1alpha1.ValidationPhaseSucceeded
+		nextPhase = incidentv1alpha1.ValidationPhaseSucceeded
 	default:
-		nextPhase = newTestGroupPhaseAfterAttempt(len(g.Attempts), retries)
+		nextPhase = newTestGroupPhaseAfterAttempt(len(group.Attempts), retries)
 	}
 
-	g.Nodes = remainingNodes
-	g.Phase = nextPhase
-	g.Tests = remainingTests
+	group.Nodes = remainingNodes
+	group.Phase = nextPhase
+	group.Tests = remainingTests
 	validationRequest.Status.Skipped = skipped
 
 	return nextPhase
@@ -238,18 +281,21 @@ func removeDeletedNodesFromTestGroup(ctx context.Context, validationRequest *v1a
 
 // allNodesSkipped reports whether the request skipped each node that it targets, and has no node group target.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: allNodesSkipped
-func allNodesSkipped(vr *v1alpha1.ValidationRequest) bool {
-	if len(nodeGroupTargets(vr)) > 0 || vr.Status.Skipped == nil {
+func allNodesSkipped(validationRequest *incidentv1alpha1.ValidationRequest) bool {
+	hasNodeGroupTarget := len(nodeGroupTargets(validationRequest)) > 0
+	noSkippedNode := validationRequest.Status.Skipped == nil
+
+	if hasNodeGroupTarget || noSkippedNode {
 		return false
 	}
 
-	skipped := make(map[string]bool, len(vr.Status.Skipped.Nodes))
-	for _, n := range vr.Status.Skipped.Nodes {
-		skipped[n] = true
+	skipped := make(map[string]bool, len(validationRequest.Status.Skipped.Nodes))
+	for _, nodeName := range validationRequest.Status.Skipped.Nodes {
+		skipped[nodeName] = true
 	}
 
-	for _, name := range vr.TargetNodeNames() {
-		if !skipped[name] {
+	for _, nodeName := range validationRequest.TargetNodeNames() {
+		if !skipped[nodeName] {
 			return false
 		}
 	}
@@ -259,13 +305,17 @@ func allNodesSkipped(vr *v1alpha1.ValidationRequest) bool {
 
 // appendSkipped adds the new items to the skipped tests or the skipped nodes.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: appendSkipped
-func appendSkipped(skipped *v1alpha1.SkippedStatus, items []string, isTests bool) *v1alpha1.SkippedStatus {
+func appendSkipped(
+	skipped *incidentv1alpha1.SkippedStatus,
+	items []string,
+	isTests bool,
+) *incidentv1alpha1.SkippedStatus {
 	if len(items) == 0 {
 		return skipped
 	}
 
 	if skipped == nil {
-		skipped = &v1alpha1.SkippedStatus{}
+		skipped = &incidentv1alpha1.SkippedStatus{}
 	}
 
 	existing := skipped.Nodes
@@ -274,14 +324,14 @@ func appendSkipped(skipped *v1alpha1.SkippedStatus, items []string, isTests bool
 	}
 
 	seen := make(map[string]bool, len(existing))
-	for _, s := range existing {
-		seen[s] = true
+	for _, item := range existing {
+		seen[item] = true
 	}
 
-	for _, s := range items {
-		if !seen[s] {
-			existing = append(existing, s)
-			seen[s] = true
+	for _, item := range items {
+		if !seen[item] {
+			existing = append(existing, item)
+			seen[item] = true
 		}
 	}
 
@@ -298,15 +348,15 @@ func appendSkipped(skipped *v1alpha1.SkippedStatus, items []string, isTests bool
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: removeFromSlice
 func removeFromSlice(items, toRemove []string) []string {
 	remove := make(map[string]bool, len(toRemove))
-	for _, s := range toRemove {
-		remove[s] = true
+	for _, item := range toRemove {
+		remove[item] = true
 	}
 
 	var result []string
 
-	for _, s := range items {
-		if !remove[s] {
-			result = append(result, s)
+	for _, item := range items {
+		if !remove[item] {
+			result = append(result, item)
 		}
 	}
 

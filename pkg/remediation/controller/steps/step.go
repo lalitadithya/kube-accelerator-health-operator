@@ -8,7 +8,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
@@ -58,19 +58,25 @@ type Result struct {
 	// RequeueAfter is the time to the end of a running cool-down, or zero.
 	RequeueAfter time.Duration
 	// Requests are the requests of a running Escalate, for the remediation section.
-	Requests []v1alpha1.StageRequest
+	Requests []incidentv1alpha1.StageRequest
 }
 
-// failureOpen reports whether an impact of the entry of the type on entity is open, for its agent to end.
-func failureOpen(spec *v1alpha1.IncidentSpec, entryType v1alpha1.IncidentType, entity v1alpha1.EntitySelector) bool {
+// impactOpen reports whether an impact of the entry of the type on entity is open, for its agent to end.
+func impactOpen(
+	spec *incidentv1alpha1.IncidentSpec,
+	entryType incidentv1alpha1.IncidentType,
+	entity incidentv1alpha1.EntitySelector,
+) bool {
 	for _, entry := range spec.Incidents {
 		if entry.Type != entryType {
 			continue
 		}
 
 		for _, impact := range entry.Impact {
-			impactEntity, ok := v1alpha1.ImpactEntity(&entry, &impact)
-			if ok && impactEntity == entity && !impact.Resolved && len(impact.ValidationTests) == 0 {
+			impactEntity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
+
+			openImpact := ok && impactEntity == entity && !impact.Resolved && len(impact.ValidationTests) == 0
+			if openImpact {
 				return true
 			}
 		}
@@ -80,7 +86,7 @@ func failureOpen(spec *v1alpha1.IncidentSpec, entryType v1alpha1.IncidentType, e
 }
 
 // entityName names an entity for a message, such as "gpu GPU-0".
-func entityName(entity v1alpha1.EntitySelector) string {
+func entityName(entity incidentv1alpha1.EntitySelector) string {
 	return entity.Kind + " " + entity.Match
 }
 

@@ -12,7 +12,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
@@ -30,12 +30,10 @@ var (
 	ErrNoNode = errors.New("the Node does not exist")
 	// ErrEarlierNode means that the Incident of the node belongs to an earlier Node with the same name.
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ErrEarlierNode
-	ErrEarlierNode = errors.New("the Incident belongs to an earlier Node with the same name: the garbage " +
-		"collector deletes it")
+	ErrEarlierNode = errors.New("the Incident belongs to an earlier Node with the same name")
 
 	// ErrDeleted means that the Incident of the call is deleted, and waits for its finalizers.
-	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer: send the call again after the " +
-		"delete")
+	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer")
 )
 
 // ErrRefused means that the check of the service refuses the Incident after the call: the reply is Unavailable.
@@ -57,11 +55,11 @@ type IncidentService struct {
 	// history tells whether the service creates the IncidentReports.
 	history bool
 
-	// policies are the PipelinePolicies that the service read at its start; with none, no rule skips an incident.
+	// policies are the PipelinePolicies that the service read at its start, or nil to drop no impact.
 	policies *pipelinepolicy.Policies
 
-	// aggregate are the policies of each failure type with a rule that can need more than one incident of a failure.
-	aggregate map[v1alpha1.IncidentType][]string
+	// aggregate are the policies of each entry type with a rule that can need more than one incident of an entry.
+	aggregate map[incidentv1alpha1.IncidentType][]string
 
 	// tracer starts the span of each write of an Incident (see startWrite).
 	tracer trace.Tracer
@@ -75,49 +73,62 @@ type IncidentService struct {
 
 // WithIncidentController sets the agent of the incident controller as namespace/name: the agent of the copies.
 func WithIncidentController(agent string) Option {
-	return func(s *IncidentService) {
-		s.incidentController = agent
+	return func(incidentService *IncidentService) {
+		incidentService.incidentController = agent
 	}
 }
 
 // WithOverrides sets the override rules that the service applies at the start of each call, or nil for none.
 func WithOverrides(overrides *override.Overrides) Option {
-	return func(s *IncidentService) {
-		s.overrides = overrides
+	return func(incidentService *IncidentService) {
+		incidentService.overrides = overrides
 	}
 }
 
 // NewIncidentService returns an IncidentService of the clients and the rules, or the error of a rule at the start.
-func NewIncidentService(ctx context.Context, c client.Client, nodes client.Reader, history bool,
-	policies *pipelinepolicy.Policies, options ...Option) (*IncidentService, error) {
+func NewIncidentService(
+	ctx context.Context,
+	apiClient client.Client,
+	nodes client.Reader,
+	history bool,
+	policies *pipelinepolicy.Policies,
+	options ...Option,
+) (*IncidentService, error) {
 	RegisterMetrics()
 
-	s := &IncidentService{client: client.WithFieldOwner(c, FieldManager), nodes: nodes, history: history,
-		policies: policies, aggregate: map[v1alpha1.IncidentType][]string{}, tracer: noTracer}
+	incidentService := &IncidentService{
+		client:    client.WithFieldOwner(apiClient, FieldManager),
+		nodes:     nodes,
+		history:   history,
+		policies:  policies,
+		aggregate: map[incidentv1alpha1.IncidentType][]string{},
+		tracer:    noTracer,
+	}
 
 	for _, option := range options {
-		option(s)
+		option(incidentService)
 	}
 
 	if policies == nil {
-		return s, nil
+		return incidentService, nil
 	}
 
-	for _, incidentType := range entryTypes {
-		names, err := pipelinepolicy.AggregatePolicies(ctx, policies, incidentType)
+	for _, entryType := range entryTypes {
+		names, err := pipelinepolicy.AggregatePolicies(ctx, policies, entryType)
 		if err != nil {
-			return nil, fmt.Errorf("failed to evaluate the rules of the PipelinePolicies for the failure type %s: %w",
-				incidentType, err)
+			return nil, fmt.Errorf("failed to evaluate the PipelinePolicies for the entry type %s: %w", entryType, err)
 		}
 
 		if len(names) > 0 {
-			s.aggregate[incidentType] = names
-			klog.InfoS("The service keeps each open incident of the failure type: a rule can need more than one "+
-				"incident of the failure", "type", incidentType, "policies", names)
+			incidentService.aggregate[entryType] = names
+			klog.InfoS("The service keeps each open incident of the entry type: a rule can need more than one "+
+				"incident of an entry",
+				"entryType", entryType,
+				"policies", names)
 		}
 	}
 
-	return s, nil
+	return incidentService, nil
 }
 
 // Report writes the call of an agent after its history: OK, InvalidArgument for a changed ladder, or else Unavailable.
@@ -126,21 +137,22 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 	defer grpcratelimit.ReservationsFromContext(ctx).Settle()
 
 	caller := grpcauth.CallerFromContext(ctx)
-	node, agent := caller.Node, caller.Agent
+	nodeName := caller.Node
+	agent := caller.Agent
 
-	ctx = klog.NewContext(ctx, klog.FromContext(ctx).WithValues("node", node, "agent", agent))
+	ctx = klog.NewContext(ctx, klog.FromContext(ctx).WithValues("node", nodeName, "agent", agent))
 
 	incidentsReceived.Add(float64(len(call.GetIncidents())))
 
-	incidents, rules, err := s.applyOverrides(ctx, node, agent, call.GetIncidents())
+	incidents, rules, err := s.applyOverrides(ctx, nodeName, agent, call.GetIncidents())
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Call not acknowledged")
 
 		return nil, err
 	}
 
-	history := s.startHistory(ctx, node, agent, incidents, rules)
-	err = s.processIncidents(ctx, node, agent, incidents)
+	history := s.startHistory(ctx, nodeName, agent, incidents, rules)
+	err = s.processIncidents(ctx, nodeName, agent, incidents)
 
 	<-history
 
@@ -160,22 +172,29 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 }
 
 // applyOverrides returns the incidents of a call after the override rules, the rule of each copy, or the refusal.
-func (s *IncidentService) applyOverrides(ctx context.Context, node, agent string,
-	incidents []*incidentv1.Incident) ([]*incidentv1.Incident, map[*incidentv1.Incident]string, error) {
+func (s *IncidentService) applyOverrides(
+	ctx context.Context,
+	nodeName string,
+	agent string,
+	incidents []*incidentv1.Incident,
+) ([]*incidentv1.Incident, map[*incidentv1.Incident]string, error) {
 	if s.overrides == nil {
 		return incidents, nil, nil
 	}
 
-	overridden, rules, err := s.overrides.Apply(ctx, node, agent, incidents)
+	overridden, rules, err := s.overrides.Apply(ctx, nodeName, agent, incidents)
 	if err != nil {
 		return nil, nil, status.Errorf(codes.Unavailable, "failed to apply the override rules: %v", err)
 	}
 
-	if err := grpcvalidation.CheckOverridden(node, agent, overridden); err != nil {
+	if err := grpcvalidation.CheckOverridden(nodeName, agent, overridden); err != nil {
 		refusal := status.Convert(err)
 
-		return nil, nil, status.Errorf(refusal.Code(), "failed to check the call after the override rules: %s",
-			refusal.Message())
+		return nil, nil, status.Errorf(
+			refusal.Code(),
+			"failed to check the call after the override rules: %s",
+			refusal.Message(),
+		)
 	}
 
 	return overridden, rules, nil

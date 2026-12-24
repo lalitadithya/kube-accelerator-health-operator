@@ -17,8 +17,8 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
@@ -69,8 +69,9 @@ func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]
 		return nil, nil
 	}
 
-	rule, matched, err := lifecyclepolicy.Decide(ctx, w.policies, v1alpha1.LifecycleTriggerPreflight,
-		ruleset.Input{Pod: pod})
+	input := ruleset.Input{Pod: pod}
+
+	rule, matched, err := lifecyclepolicy.Decide(ctx, w.policies, incidentv1alpha1.LifecycleTriggerPreflight, input)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the Preflight rule of the pod: %w", err)
 	}
@@ -81,28 +82,28 @@ func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]
 		return nil, nil
 	}
 
-	gangCtx, err := w.gangContextForPod(ctx, pod, rule)
+	gangContext, err := w.gangContextForPod(ctx, pod, rule)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the gang of the pod: %w", err)
 	}
 
 	selected := w.selectTests(rule)
-	initContainers := w.buildInitContainers(pod, maxResources, gangCtx, selected)
+	initContainers := w.buildInitContainers(pod, maxResources, gangContext, selected)
 
 	if err := validateCheckNames(pod, initContainers); err != nil {
 		return nil, fmt.Errorf("failed to check the names of the checks: %w", err)
 	}
 
-	if gangCtx != nil {
-		names := make([]string, 0, len(initContainers))
+	if gangContext != nil {
+		checkNames := make([]string, 0, len(initContainers))
 		for _, c := range initContainers {
-			names = append(names, c.Name)
+			checkNames = append(checkNames, c.Name)
 		}
 
-		gangCtx.CheckNames = strings.Join(names, ",")
+		gangContext.CheckNames = strings.Join(checkNames, ",")
 	}
 
-	volumePatches, err := w.injectVolumes(pod, selected, gangCtx)
+	volumePatches, err := w.injectVolumes(pod, selected, gangContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to add the volumes of the checks: %w", err)
 	}
@@ -112,7 +113,7 @@ func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]
 	patches := patchInitContainers(pod, initContainers)
 	patches = append(patches, volumePatches...)
 	patches = append(patches, injectImagePullSecrets(pod, selected)...)
-	patches = append(patches, injectRecords(pod, gangCtx)...)
+	patches = append(patches, injectRecords(pod, gangContext)...)
 	patches = append(patches, injectLabel(pod)...)
 
 	return patches, nil
@@ -121,8 +122,11 @@ func (w *Webhook) InjectInitContainers(ctx context.Context, pod *corev1.Pod) ([]
 // gangContextForPod returns the gang of the pod for the gang discovery of rule, or nil, or an error with no PodGroup.
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.gangContextForPod
 // NVSentinel: preflight/pkg/webhook/injector.go: newGangContext
-func (w *Webhook) gangContextForPod(ctx context.Context, pod *corev1.Pod, rule lifecyclepolicy.Rule) (*GangContext,
-	error) {
+func (w *Webhook) gangContextForPod(
+	ctx context.Context,
+	pod *corev1.Pod,
+	rule lifecyclepolicy.Rule,
+) (*GangContext, error) {
 	discoverer, ok := w.gangs[rule.Name]
 	if !ok {
 		return nil, nil
@@ -134,23 +138,29 @@ func (w *Webhook) gangContextForPod(ctx context.Context, pod *corev1.Pod, rule l
 	}
 
 	gangID := discoverer.GangID(pod.Namespace, podGroup)
-	gangCtx := &GangContext{Rule: rule, GangID: gangID, ConfigMapName: gang.ConfigMapName(gangID), PodGroup: podGroup}
+	gangContext := &GangContext{
+		Rule:          rule,
+		GangID:        gangID,
+		ConfigMapName: gang.ConfigMapName(gangID),
+		PodGroup:      podGroup,
+	}
 
-	klog.FromContext(ctx).V(2).Info("Pod is part of a gang", "gangID", gangID, "configMap", gangCtx.ConfigMapName)
+	logger := klog.FromContext(ctx)
+	logger.V(2).Info("Pod is part of a gang", "gangID", gangID, "configMap", gangContext.ConfigMapName)
 
-	return gangCtx, nil
+	return gangContext, nil
 }
 
 // selectTests returns the tests of rule, in the order of the rule.
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.selectInitContainers
 func (w *Webhook) selectTests(rule lifecyclepolicy.Rule) []*test {
-	result := make([]*test, 0, len(rule.Tests))
+	selected := make([]*test, 0, len(rule.Tests))
 
 	for _, reference := range rule.Tests {
-		result = append(result, w.tests[reference.Name])
+		selected = append(selected, w.tests[reference.Name])
 	}
 
-	return result
+	return selected
 }
 
 // patchInitContainers builds the JSON Patch operations that add the checks after the init containers of the pod.
@@ -225,8 +235,12 @@ func updateMax(resources corev1.ResourceList, name corev1.ResourceName, qty reso
 
 // buildInitContainers returns a check for each container of the Pod templates of the tests, for the pod and its gang.
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.buildInitContainers
-func (w *Webhook) buildInitContainers(pod *corev1.Pod, maxResources corev1.ResourceList, gangCtx *GangContext,
-	tests []*test) []corev1.Container {
+func (w *Webhook) buildInitContainers(
+	pod *corev1.Pod,
+	maxResources corev1.ResourceList,
+	gangContext *GangContext,
+	tests []*test,
+) []corev1.Container {
 	var initContainers []corev1.Container
 
 	for _, t := range tests {
@@ -251,8 +265,8 @@ func (w *Webhook) buildInitContainers(pod *corev1.Pod, maxResources corev1.Resou
 
 			w.injectCommonEnv(container)
 			w.injectRelayMount(container)
-			injectGangEnv(container, gangCtx)
-			injectGangMount(container, gangCtx)
+			injectGangEnv(container, gangContext)
+			injectGangMount(container, gangContext)
 			mergeEnvVars(container, userEnvVars)
 			mergeVolumeMounts(container, userVolumeMounts)
 			mirrorResourceClaims(container, pod.Spec.ResourceClaims)
@@ -268,10 +282,7 @@ func (w *Webhook) buildInitContainers(pod *corev1.Pod, maxResources corev1.Resou
 // NVSentinel: preflight/pkg/webhook/injector.go: mirrorResourceClaims
 func mirrorResourceClaims(container *corev1.Container, podResourceClaims []corev1.PodResourceClaim) {
 	for _, podClaim := range podResourceClaims {
-		hasClaim := slices.ContainsFunc(container.Resources.Claims, func(c corev1.ResourceClaim) bool {
-			return c.Name == podClaim.Name
-		})
-		if hasClaim {
+		if hasClaim(container, podClaim.Name) {
 			continue
 		}
 
@@ -279,6 +290,17 @@ func mirrorResourceClaims(container *corev1.Container, podResourceClaims []corev
 			Name: podClaim.Name,
 		})
 	}
+}
+
+// hasClaim reports whether the container has the resource claim name.
+func hasClaim(container *corev1.Container, name string) bool {
+	for _, claim := range container.Resources.Claims {
+		if claim.Name == name {
+			return true
+		}
+	}
+
+	return false
 }
 
 // injectCommonEnv adds the variables of each check: NODE_NAME, the node of the pod, and the socket of the relay.
@@ -294,7 +316,7 @@ func (w *Webhook) injectCommonEnv(container *corev1.Container) {
 			},
 		},
 		{
-			Name:  v1alpha1.PreflightAddressVariable,
+			Name:  incidentv1alpha1.PreflightAddressVariable,
 			Value: "unix://" + w.socket,
 		},
 	}
@@ -305,13 +327,13 @@ func (w *Webhook) injectCommonEnv(container *corev1.Container) {
 // injectRelayMount mounts the folder of the relay socket at its path on the host, unless the container mounts it.
 func (w *Webhook) injectRelayMount(container *corev1.Container) {
 	for _, m := range container.VolumeMounts {
-		if m.Name == v1alpha1.PreflightVolumeName {
+		if m.Name == incidentv1alpha1.PreflightVolumeName {
 			return
 		}
 	}
 
 	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-		Name:      v1alpha1.PreflightVolumeName,
+		Name:      incidentv1alpha1.PreflightVolumeName,
 		MountPath: filepath.Dir(w.socket),
 		ReadOnly:  true,
 	})
@@ -321,7 +343,7 @@ func (w *Webhook) injectRelayMount(container *corev1.Container) {
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.collectPublishVolumes
 func (w *Webhook) relayVolume() corev1.Volume {
 	return corev1.Volume{
-		Name: v1alpha1.PreflightVolumeName,
+		Name: incidentv1alpha1.PreflightVolumeName,
 		VolumeSource: corev1.VolumeSource{
 			HostPath: &corev1.HostPathVolumeSource{
 				Path: filepath.Dir(w.socket),
@@ -333,15 +355,15 @@ func (w *Webhook) relayVolume() corev1.Volume {
 
 // injectGangEnv adds the variables of a gang member: the gang, its ConfigMap, its timeout, the port of rank 0, the pod.
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectGangEnv
-func injectGangEnv(container *corev1.Container, gangCtx *GangContext) {
-	if gangCtx == nil {
+func injectGangEnv(container *corev1.Container, gangContext *GangContext) {
+	if gangContext == nil {
 		return
 	}
 
 	envVars := []corev1.EnvVar{
 		{
 			Name:  "GANG_ID",
-			Value: gangCtx.GangID,
+			Value: gangContext.GangID,
 		},
 		{
 			Name:  "GANG_CONFIG_DIR",
@@ -349,7 +371,7 @@ func injectGangEnv(container *corev1.Container, gangCtx *GangContext) {
 		},
 		{
 			Name:  "GANG_TIMEOUT_SECONDS",
-			Value: strconv.Itoa(int(gangCtx.Rule.GangDiscovery.Timeout.Seconds())),
+			Value: strconv.Itoa(int(gangContext.Rule.GangDiscovery.Timeout.Seconds())),
 		},
 		{
 			Name:  "MASTER_PORT",
@@ -378,19 +400,19 @@ func injectGangEnv(container *corev1.Container, gangCtx *GangContext) {
 
 // injectGangMount mounts the gang ConfigMap of a gang member read-only at its path, unless the container mounts it.
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectGangMounts
-func injectGangMount(container *corev1.Container, gangCtx *GangContext) {
-	if gangCtx == nil {
+func injectGangMount(container *corev1.Container, gangContext *GangContext) {
+	if gangContext == nil {
 		return
 	}
 
 	for _, m := range container.VolumeMounts {
-		if m.Name == cache.GangConfigVolumeName {
+		if m.Name == healthcache.GangConfigVolumeName {
 			return
 		}
 	}
 
 	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-		Name:      cache.GangConfigVolumeName,
+		Name:      healthcache.GangConfigVolumeName,
 		MountPath: gang.ConfigMapMountPath,
 		ReadOnly:  true,
 	})
@@ -417,7 +439,7 @@ func validateCheckNames(pod *corev1.Pod, initContainers []corev1.Container) erro
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectVolumes
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.ValidateConnectorTokenVolume
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.collectGangVolumes
-func (w *Webhook) injectVolumes(pod *corev1.Pod, tests []*test, gangCtx *GangContext) ([]PatchOperation, error) {
+func (w *Webhook) injectVolumes(pod *corev1.Pod, tests []*test, gangContext *GangContext) ([]PatchOperation, error) {
 	var patches []PatchOperation
 
 	existingVolumes := make(map[string]bool)
@@ -425,9 +447,11 @@ func (w *Webhook) injectVolumes(pod *corev1.Pod, tests []*test, gangCtx *GangCon
 		existingVolumes[vol.Name] = true
 	}
 
-	if existingVolumes[v1alpha1.PreflightVolumeName] {
-		return nil, fmt.Errorf("the pod has a volume %s, which is the name of the volume of the socket of the "+
-			"incident relay", v1alpha1.PreflightVolumeName)
+	if existingVolumes[incidentv1alpha1.PreflightVolumeName] {
+		return nil, fmt.Errorf(
+			"the pod has a volume %s, which is the name of the volume of the socket of the incident relay",
+			incidentv1alpha1.PreflightVolumeName,
+		)
 	}
 
 	volumesToAdd := []corev1.Volume{w.relayVolume()}
@@ -435,27 +459,36 @@ func (w *Webhook) injectVolumes(pod *corev1.Pod, tests []*test, gangCtx *GangCon
 	for _, t := range tests {
 		for _, vol := range t.template.Volumes {
 			if existingVolumes[vol.Name] {
-				return nil, fmt.Errorf("the pod has a volume %s, which is the name of a volume of the "+
-					"ValidationTest %s", vol.Name, t.name)
+				return nil, fmt.Errorf(
+					"the pod has a volume %s, which is the name of a volume of the ValidationTest %s",
+					vol.Name,
+					t.name,
+				)
 			}
 
 			volumesToAdd = append(volumesToAdd, vol)
 		}
 	}
 
-	if gangCtx != nil {
-		if existingVolumes[cache.GangConfigVolumeName] {
-			return nil, fmt.Errorf("the pod has a volume %s, which is the name of the volume of the gang ConfigMap",
-				cache.GangConfigVolumeName)
+	if gangContext != nil {
+		if existingVolumes[healthcache.GangConfigVolumeName] {
+			return nil, fmt.Errorf(
+				"the pod has a volume %s, which is the name of the volume of the gang ConfigMap",
+				healthcache.GangConfigVolumeName,
+			)
 		}
 
-		volumesToAdd = append(volumesToAdd, corev1.Volume{
-			Name: cache.GangConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: gangCtx.ConfigMapName},
-				Optional:             ptr.To(true),
-			}},
-		})
+		gangVolume := corev1.Volume{
+			Name: healthcache.GangConfigVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: gangContext.ConfigMapName},
+					Optional:             ptr.To(true),
+				},
+			},
+		}
+
+		volumesToAdd = append(volumesToAdd, gangVolume)
 	}
 
 	if len(pod.Spec.Volumes) == 0 {
@@ -522,15 +555,15 @@ func injectImagePullSecrets(pod *corev1.Pod, tests []*test) []PatchOperation {
 
 // injectRecords builds the JSON Patch operations that record the rule, the PodGroup and the checks on a gang pod.
 // NVSentinel: preflight/pkg/webhook/injector.go: Injector.injectHealthPublisherLabel
-func injectRecords(pod *corev1.Pod, gangCtx *GangContext) []PatchOperation {
-	if gangCtx == nil {
+func injectRecords(pod *corev1.Pod, gangContext *GangContext) []PatchOperation {
+	if gangContext == nil {
 		return nil
 	}
 
 	records := map[string]string{
-		v1alpha1.PreflightRuleAnnotation:     gangCtx.Rule.Name,
-		v1alpha1.PreflightPodGroupAnnotation: gangCtx.PodGroup,
-		v1alpha1.PreflightChecksAnnotation:   gangCtx.CheckNames,
+		incidentv1alpha1.PreflightRuleAnnotation:     gangContext.Rule.Name,
+		incidentv1alpha1.PreflightPodGroupAnnotation: gangContext.PodGroup,
+		incidentv1alpha1.PreflightChecksAnnotation:   gangContext.CheckNames,
 	}
 
 	if len(pod.Annotations) == 0 {
@@ -560,14 +593,14 @@ func injectLabel(pod *corev1.Pod) []PatchOperation {
 		return []PatchOperation{{
 			Op:    patchOpAdd,
 			Path:  "/metadata/labels",
-			Value: map[string]string{v1alpha1.PreflightLabel: v1alpha1.PreflightLabelValue},
+			Value: map[string]string{incidentv1alpha1.PreflightLabel: incidentv1alpha1.PreflightLabelValue},
 		}}
 	}
 
 	return []PatchOperation{{
 		Op:    patchOpAdd,
-		Path:  "/metadata/labels/" + strings.ReplaceAll(v1alpha1.PreflightLabel, "/", "~1"),
-		Value: v1alpha1.PreflightLabelValue,
+		Path:  "/metadata/labels/" + strings.ReplaceAll(incidentv1alpha1.PreflightLabel, "/", "~1"),
+		Value: incidentv1alpha1.PreflightLabelValue,
 	}}
 }
 
@@ -595,7 +628,7 @@ func collectMatchingEnvVars(containers []corev1.Container, patterns []string) []
 
 	seen := make(map[string]bool)
 
-	var result []corev1.EnvVar
+	var matching []corev1.EnvVar
 
 	for _, c := range containers {
 		for _, env := range c.Env {
@@ -604,13 +637,13 @@ func collectMatchingEnvVars(containers []corev1.Container, patterns []string) []
 			}
 
 			if matchesAnyPattern(env.Name, patterns) {
-				result = append(result, env)
+				matching = append(matching, env)
 				seen[env.Name] = true
 			}
 		}
 	}
 
-	return result
+	return matching
 }
 
 // collectMatchingVolumeMounts returns the mounts of the containers whose names match a pattern, the first of a name.
@@ -622,7 +655,7 @@ func collectMatchingVolumeMounts(containers []corev1.Container, patterns []strin
 
 	seen := make(map[string]bool)
 
-	var result []corev1.VolumeMount
+	var matching []corev1.VolumeMount
 
 	for _, c := range containers {
 		for _, vm := range c.VolumeMounts {
@@ -631,13 +664,13 @@ func collectMatchingVolumeMounts(containers []corev1.Container, patterns []strin
 			}
 
 			if matchesAnyPattern(vm.Name, patterns) {
-				result = append(result, vm)
+				matching = append(matching, vm)
 				seen[vm.Name] = true
 			}
 		}
 	}
 
-	return result
+	return matching
 }
 
 // mergeVolumeMounts adds the volume mounts to the container, but not a mount with a name or a path that it has.

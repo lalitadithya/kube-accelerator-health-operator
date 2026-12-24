@@ -2,7 +2,6 @@ package robustness
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"maps"
@@ -19,8 +18,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -33,9 +30,6 @@ import (
 	cacherstorage "k8s.io/apiserver/pkg/storage/cacher"
 	"k8s.io/apiserver/pkg/storage/cacher/consistency"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -55,19 +49,13 @@ const (
 	// recentRevisions is the range of the revisions of an exact list: one of the last revisions of the run.
 	recentRevisions = 64
 
-	// clientTimeout is the timeout of the clients of MongoDB, as the default of --mongodb-timeout.
+	// clientTimeout is the timeout of the clients of the database, as the default of the timeout flags of the apiserver.
 	clientTimeout = 10 * time.Second
 
 	// faultGap is the time of the traffic before each failure.
 	faultGap = 3 * time.Second
 
-	// pauseTime is the time of a paused primary.
-	pauseTime = 5 * time.Second
-
-	// stepDownSeconds is the time for which a primary that steps down does not stand for an election.
-	stepDownSeconds = 10
-
-	// healthTimeout is the longest wait for a healthy replica set after a failure.
+	// healthTimeout is the longest wait for a healthy database after a failure.
 	healthTimeout = 2 * time.Minute
 
 	// catchUpTimeout is the longest wait for the watches at the end of a run.
@@ -76,10 +64,10 @@ const (
 	// retryDelay is the wait before a watch starts again, and before a list again.
 	retryDelay = 100 * time.Millisecond
 
-	// emptySessions is the number of the sessions with no event after which a watch of the store lists again.
+	// emptySessions is the number of the started sessions with no event after which a watch of the store lists again.
 	emptySessions = 5
 
-	// killAttempts is the largest number of the attempts to kill the cursors of the change streams.
+	// killAttempts is the largest number of the attempts of a failure that ends the watches of the stores.
 	killAttempts = 50
 
 	// resumeWait is the longest wait after one kill for the end of a session of the watch of each store.
@@ -88,7 +76,7 @@ const (
 	// causeLength is the length of the start of an error that the summary groups by.
 	causeLength = 90
 
-	// cacheCheckPeriod is the time between two consistency checks of each watch cache, as in the tests of Kubernetes.
+	// cacheCheckPeriod is the time between two consistency checks of each watch cache.
 	cacheCheckPeriod = time.Second
 
 	// roundsEnv sets the number of the rounds of the failures of a run. The default is one round.
@@ -113,51 +101,49 @@ const (
 	referenceWatch = "reference"
 )
 
-var _ = Describe("The storage layer on a MongoDB replica set with failures", Label("robustness"), Ordered, func() {
-	var replicaSet *mongodbtest.ReplicaSet
+// backend is the database of a run: it opens the drivers of the apiservers, and has the failures of a round.
+type backend interface {
+	// open returns a new driver of the Pods on a new client of the database, which the spec closes at its end.
+	open(ctx context.Context) mvcc.Driver
 
-	BeforeAll(func(ctx SpecContext) {
-		var err error
+	// faults returns the failures of one round, in their order.
+	faults() []fault
 
-		replicaSet, err = mongodbtest.StartReplicaSet(ctx)
-		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(replicaSet.Stop)
-		DeferCleanup(conformance.CheckCaches(cacheCheckPeriod))
-	})
+	// waitHealthy waits until the database serves the clients again after a failure.
+	waitHealthy(ctx context.Context) error
+}
 
-	DescribeTable("keeps dense revisions, exact watches, lists that are the fold of the events, and linearizable "+
-		"reads and writes",
-		func(ctx SpecContext, servers int) {
-			r := newRun(ctx, replicaSet, servers)
-			h := r.execute(ctx, rounds())
+// checkRun executes the run, and checks its history with the witness and with extraChecks.
+func checkRun(ctx context.Context, testRun *run) {
+	GinkgoHelper()
 
-			var errs []error
+	runHistory := testRun.execute(ctx, rounds())
 
-			errs = append(errs, r.failures...)
-			errs = append(errs, h.check()...)
+	var errs []error
 
-			for _, check := range extraChecks {
-				if err := check(h); err != nil {
-					errs = append(errs, err)
-				}
-			}
+	errs = append(errs, testRun.failures...)
+	errs = append(errs, runHistory.check()...)
 
-			AddReportEntry("robustness run", r.summary(h))
-			GinkgoWriter.Println(r.summary(h))
+	for _, check := range extraChecks {
+		if err := check(runHistory); err != nil {
+			errs = append(errs, err)
+		}
+	}
 
-			Expect(errs).To(BeEmpty())
-		},
-		Entry("with two apiservers on separate clients", 2),
-	)
-})
+	AddReportEntry("robustness run", testRun.summary(runHistory))
+	GinkgoWriter.Println(testRun.summary(runHistory))
+
+	Expect(errs).To(BeEmpty())
+}
 
 // digits are the numbers in an error, such as a key or a revision. The summary groups the errors with no numbers.
 var digits = regexp.MustCompile(`[0-9]+`)
 
 // timeout returns the timeout of the clients of the apiservers, from timeoutEnv.
 func timeout() time.Duration {
-	if d, err := time.ParseDuration(os.Getenv(timeoutEnv)); err == nil && d > 0 {
-		return d
+	parsed, err := time.ParseDuration(os.Getenv(timeoutEnv))
+	if err == nil && parsed > 0 {
+		return parsed
 	}
 
 	return clientTimeout
@@ -165,14 +151,15 @@ func timeout() time.Duration {
 
 // rounds returns the number of the rounds of the failures of a run, from roundsEnv.
 func rounds() int {
-	if n, err := strconv.Atoi(os.Getenv(roundsEnv)); err == nil && n > 0 {
-		return n
+	parsed, err := strconv.Atoi(os.Getenv(roundsEnv))
+	if err == nil && parsed > 0 {
+		return parsed
 	}
 
 	return 1
 }
 
-// server is one replica of the apiserver in a run: its own client of MongoDB, a driver, a store and a watch cache.
+// server is one replica of the apiserver in a run: its own client of the database, a driver, a store and a watch cache.
 type server struct {
 	// name is the name of the apiserver, such as a.
 	name string
@@ -189,11 +176,8 @@ type server struct {
 
 // run is one robustness run on a new database: its apiservers, the reference watch, and the record of the history.
 type run struct {
-	// replicaSet is the replica set of the run.
-	replicaSet *mongodbtest.ReplicaSet
-
-	// database is the new database of the run.
-	database string
+	// backend is the database of the run.
+	backend backend
 
 	// servers are the apiservers of the run.
 	servers []*server
@@ -202,7 +186,7 @@ type run struct {
 	keys []string
 
 	// reference is the driver of the reference watch, on its own client.
-	reference *mongodb.Driver
+	reference mvcc.Driver
 
 	// start is the revision before the clients start.
 	start int64
@@ -222,8 +206,11 @@ type run struct {
 	// last is the last revision of each watch.
 	last map[string]*atomic.Int64
 
-	// traffic waits for the clients, and watchers for the watches.
-	traffic, watchers sync.WaitGroup
+	// traffic waits for the clients.
+	traffic sync.WaitGroup
+
+	// watchers waits for the watches.
+	watchers sync.WaitGroup
 
 	// mu guards the record: the operations, the sessions of the watches, the failures and the injected faults.
 	mu sync.Mutex
@@ -241,55 +228,42 @@ type run struct {
 	faults []string
 }
 
-// newRun returns a run with servers apiservers on a new database of the replica set.
-func newRun(ctx context.Context, replicaSet *mongodbtest.ReplicaSet, servers int) *run {
+// newRun returns a run with servers apiservers on the database of runBackend.
+func newRun(ctx context.Context, runBackend backend, servers int) *run {
 	GinkgoHelper()
 
-	r := &run{replicaSet: replicaSet, database: replicaSet.NewDatabase(), last: map[string]*atomic.Int64{},
-		watches: map[string][]session{}}
+	testRun := &run{
+		backend: runBackend,
+		last:    map[string]*atomic.Int64{},
+		watches: map[string][]session{},
+	}
 
 	for i := range keyCount {
-		r.keys = append(r.keys, fmt.Sprintf("%s%s/k%02d", prefix, namespace, i))
+		testRun.keys = append(testRun.keys, fmt.Sprintf("%s%s/k%02d", prefix, namespace, i))
 	}
 
 	for i := range servers {
-		r.servers = append(r.servers, r.newServer(ctx, string(rune('a'+i))))
+		testRun.servers = append(testRun.servers, testRun.newServer(ctx, string(rune('a'+i))))
 	}
 
-	reference, err := mongodb.Open(ctx, r.connect(ctx), r.database, "pods")
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(reference.Close)
+	testRun.reference = runBackend.open(ctx)
 
-	r.reference = reference
-
-	return r
-}
-
-// connect returns a new client of the replica set, and disconnects it at the end of the spec.
-func (r *run) connect(ctx context.Context) *mongo.Client {
-	GinkgoHelper()
-
-	client, err := mongodb.Connect(ctx, r.replicaSet.URI, timeout())
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(func() { Expect(mongodb.Disconnect(client)).To(Succeed()) })
-
-	return client
+	return testRun
 }
 
 // newServer returns an apiserver with its own client, driver and store. Its watch cache starts later.
 func (r *run) newServer(ctx context.Context, name string) *server {
 	GinkgoHelper()
 
-	d, err := mongodb.Open(ctx, r.connect(ctx), r.database, "pods")
+	store, err := mvcc.New(r.backend.open(ctx), mvcc.Config{
+		Codec:          codec,
+		ResourcePrefix: prefix,
+		GroupResource:  schema.GroupResource{Resource: "pods"},
+	})
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(d.Close)
+	DeferCleanup(store.Close)
 
-	s, err := mvcc.New(d, mvcc.Config{Codec: codec, ResourcePrefix: prefix,
-		GroupResource: schema.GroupResource{Resource: "pods"}})
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(s.Close)
-
-	return &server{name: name, store: s}
+	return &server{name: name, store: store}
 }
 
 // startCache starts the watch cache of the server as the apiserver does, and waits until it is ready.
@@ -312,7 +286,9 @@ func (s *server) startCache(ctx context.Context) {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	s.cache, s.cacher = cacher, cacherstorage.NewCacheDelegator(cacher, s.store)
+	s.cache = cacher
+	s.cacher = cacherstorage.NewCacheDelegator(cacher, s.store)
+
 	DeferCleanup(func() {
 		s.cacher.Stop()
 		cacher.Stop()
@@ -362,15 +338,26 @@ func (r *run) execute(ctx context.Context, rounds int) *history {
 // checkCaches compares the watch cache of each apiserver with its store, with the consistency checker of the cache.
 func (r *run) checkCaches(ctx context.Context) {
 	for _, s := range r.servers {
-		digests, err := consistency.NewChecker(prefix, schema.GroupResource{Resource: "pods"},
-			func() runtime.Object { return &example.PodList{} }, s.cache, s.store).CalculateDigests(ctx)
+		checker := consistency.NewChecker(
+			prefix,
+			schema.GroupResource{Resource: "pods"},
+			func() runtime.Object { return &example.PodList{} },
+			s.cache,
+			s.store,
+		)
+
+		digests, err := checker.CalculateDigests(ctx)
 
 		switch {
 		case err != nil:
 			r.fail(fmt.Errorf("the consistency check of the cache of %s failed: %w", s.name, err))
 		case digests.CacheDigest != digests.EtcdDigest || digests.DiffDetail != nil:
-			r.fail(fmt.Errorf("the cache of %s differs from its store at the revision %s: %+v", s.name,
-				digests.ResourceVersion, digests))
+			r.fail(fmt.Errorf(
+				"the cache of %s differs from its store at the revision %s: %+v",
+				s.name,
+				digests.ResourceVersion,
+				digests,
+			))
 		}
 	}
 }
@@ -379,18 +366,20 @@ func (r *run) checkCaches(ctx context.Context) {
 func (r *run) seed(ctx context.Context) {
 	GinkgoHelper()
 
-	for i, key := range r.keys[:keyCount/2] {
-		Expect(r.servers[0].store.Create(ctx, key, newPod(key, "seed-"+strconv.Itoa(i)), &example.Pod{}, 0)).
-			To(Succeed())
+	seeder := r.servers[0].store
+	for _, key := range r.keys[:keyCount/2] {
+		Expect(seeder.Create(ctx, key, newPod(key, "seed-"+path.Base(key)), &example.Pod{}, 0)).To(Succeed())
 	}
+
+	options := storage.ListOptions{Recursive: true, Predicate: storage.Everything}
 
 	for i, s := range r.servers {
 		list := &example.PodList{}
-		Expect(s.store.GetList(ctx, prefix, storage.ListOptions{Recursive: true, Predicate: storage.Everything},
-			list)).To(Succeed())
+		Expect(s.store.GetList(ctx, prefix, options, list)).To(Succeed())
 
 		if i == 0 {
-			r.start, r.initial = revisionOf(list.ResourceVersion), itemsOf(list.Items)
+			r.start = revisionOf(list.ResourceVersion)
+			r.initial = itemsOf(list.Items)
 		}
 
 		Expect(revisionOf(list.ResourceVersion)).To(Equal(r.start))
@@ -407,11 +396,11 @@ func (r *run) now() time.Duration {
 }
 
 // record adds an operation to the history.
-func (r *run) record(o op) {
+func (r *run) record(operation op) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.ops = append(r.ops, o)
+	r.ops = append(r.ops, operation)
 }
 
 // fail records a failure that the run found itself, such as a page of another revision.
@@ -423,11 +412,11 @@ func (r *run) fail(err error) {
 }
 
 // addSession adds a session of a watch to the history.
-func (r *run) addSession(name string, s session) {
+func (r *run) addSession(name string, recorded session) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.watches[name] = append(r.watches[name], s)
+	r.watches[name] = append(r.watches[name], recorded)
 }
 
 // storeSessions returns the number of the ended sessions of the watch of each store.
@@ -500,34 +489,37 @@ func (r *run) watchReference(ctx context.Context) {
 	after := r.start
 
 	for ctx.Err() == nil {
-		s := session{start: after}
+		recorded := session{start: after}
 
 		var failure error
 
-		for e, err := range r.reference.Watch(ctx, after) {
+		for event, err := range r.reference.Watch(ctx, after) {
 			if err != nil {
 				failure = err
 
 				break
 			}
 
-			c, err := commitOfEvent(e)
+			committed, err := commitOfEvent(event)
 			if err != nil {
 				failure = err
 
 				break
 			}
 
-			s.events = append(s.events, c)
-			after = c.revision
+			recorded.events = append(recorded.events, committed)
+			after = committed.revision
 			r.last[referenceWatch].Store(after)
 		}
 
-		r.addSession(referenceWatch, s)
+		r.addSession(referenceWatch, recorded)
 
 		if ctx.Err() == nil && failure != nil && !isTransient(failure) {
-			r.fail(fmt.Errorf("the reference watch cannot continue after the revision %d, so the history is not "+
-				"complete: %w", after, failure))
+			r.fail(fmt.Errorf(
+				"the reference watch cannot continue after the revision %d, so the history is not complete: %w",
+				after,
+				failure,
+			))
 
 			return
 		}
@@ -543,25 +535,33 @@ func isTransient(err error) bool {
 
 // watchStorage records the sessions of a watch until ctx ends, and lists after a 410 of the cache or empty sessions.
 func (r *run) watchStorage(ctx context.Context, name string, from storage.Interface, relistOnGone bool) {
-	after, relisted, empty := r.start, false, 0
+	after := r.start
+	relisted := false
+	empty := 0
 
 	for ctx.Err() == nil {
-		s, err := r.watchSession(ctx, name, from, after)
-		s.relisted = relisted
-		r.addSession(name, s)
+		recorded, started, err := r.watchSession(ctx, name, from, after)
+		recorded.relisted = relisted
+		r.addSession(name, recorded)
 
-		after, relisted = s.last(), false
+		after = recorded.last()
+		relisted = false
 
-		if len(s.events) > 0 {
+		switch {
+		case len(recorded.events) > 0:
 			empty = 0
-		} else {
+		case started:
 			empty++
 		}
 
 		gone := apierrors.IsResourceExpired(err) || apierrors.IsGone(err)
+		mustRelist := (relistOnGone && gone) || empty >= emptySessions
 
-		if ctx.Err() == nil && ((relistOnGone && gone) || empty >= emptySessions) {
-			after, relisted, empty = r.relist(ctx, name, from), true, 0
+		if ctx.Err() == nil && mustRelist {
+			after = r.relist(ctx, name, from)
+			relisted = true
+			empty = 0
+
 			r.last[name].Store(after)
 		}
 
@@ -569,56 +569,72 @@ func (r *run) watchStorage(ctx context.Context, name string, from storage.Interf
 	}
 }
 
-// watchSession records the events of one watch from the revision after, and returns the error that ended the watch.
-func (r *run) watchSession(ctx context.Context, name string, from storage.Interface, after int64) (session, error) {
-	s := session{start: after}
+// watchSession records one watch from the revision after, tells whether it started, and returns the error at its end.
+func (r *run) watchSession(
+	ctx context.Context,
+	name string,
+	from storage.Interface,
+	after int64,
+) (session, bool, error) {
+	recorded := session{start: after}
 
-	w, err := from.Watch(ctx, prefix, storage.ListOptions{ResourceVersion: strconv.FormatInt(after, 10),
-		Recursive: true, Predicate: storage.Everything})
+	podWatch, err := from.Watch(ctx, prefix, storage.ListOptions{
+		ResourceVersion: strconv.FormatInt(after, 10),
+		Recursive:       true,
+		Predicate:       storage.Everything,
+	})
 	if err != nil {
-		return s, err
+		return recorded, false, err
 	}
-	defer w.Stop()
+	defer podWatch.Stop()
 
-	for e := range w.ResultChan() {
-		switch e.Type {
+	for event := range podWatch.ResultChan() {
+		switch event.Type {
 		case watch.Added, watch.Modified, watch.Deleted:
-			c, err := commitOfObject(e.Type, e.Object)
+			committed, err := commitOfObject(event.Type, event.Object)
 			if err != nil {
 				r.fail(fmt.Errorf("the watch %s: %w", name, err))
 
-				return s, err
+				return recorded, true, err
 			}
 
-			s.events = append(s.events, c)
-			r.last[name].Store(c.revision)
+			recorded.events = append(recorded.events, committed)
+			r.last[name].Store(committed.revision)
 		case watch.Error:
-			return s, apierrors.FromObject(e.Object)
+			return recorded, true, apierrors.FromObject(event.Object)
 		default:
 		}
 	}
 
-	return s, nil
+	return recorded, true, nil
 }
 
 // relist lists the storage again until the list succeeds or ctx ends, records it, and returns its revision.
 func (r *run) relist(ctx context.Context, name string, from storage.Interface) int64 {
 	for {
-		o := op{client: name, path: "relist", kind: opList, mode: readConsistent, start: r.now()}
+		operation := op{
+			client: name,
+			path:   "relist",
+			kind:   opList,
+			mode:   readConsistent,
+			start:  r.now(),
+		}
 
 		list := &example.PodList{}
 		err := from.GetList(ctx, prefix, storage.ListOptions{Recursive: true, Predicate: storage.Everything}, list)
 
-		o.end = r.now()
+		operation.end = r.now()
 
 		if err == nil || ctx.Err() != nil {
-			o.revision, o.items, o.keys = revisionOf(list.ResourceVersion), itemsOf(list.Items), keysOf(list.Items)
-			r.recordRead(o, err)
+			operation.revision = revisionOf(list.ResourceVersion)
+			operation.items = itemsOf(list.Items)
+			operation.keys = keysOf(list.Items)
+			r.recordRead(operation, err)
 
-			return o.revision
+			return operation.revision
 		}
 
-		r.recordRead(o, err)
+		r.recordRead(operation, err)
 		sleep(ctx, retryDelay)
 	}
 }
@@ -658,62 +674,80 @@ func (r *run) startTraffic(ctx context.Context) {
 
 // newRand returns the random numbers of a client, from the seed of Ginkgo and the name of the client.
 func newRand(client string) *rand.Rand {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(client))
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(client))
 
-	return rand.New(rand.NewPCG(uint64(GinkgoRandomSeed()), h.Sum64()))
+	return rand.New(rand.NewPCG(uint64(GinkgoRandomSeed()), hash.Sum64()))
 }
 
 // write does one random write through the watch cache of an apiserver, as a handler does, and records it.
-func (r *run) write(ctx context.Context, s *server, client string, rng *rand.Rand) {
-	o := op{client: client, key: r.keys[rng.IntN(len(r.keys))], start: r.now()}
+func (r *run) write(ctx context.Context, apiserver *server, client string, rng *rand.Rand) {
+	operation := op{
+		client: client,
+		key:    r.keys[rng.IntN(len(r.keys))],
+		start:  r.now(),
+	}
 	out := &example.Pod{}
 
 	var err error
 
 	switch rng.IntN(4) {
 	case 0:
-		o.kind, o.token = opCreate, r.token(client)
-		err = s.cacher.Create(ctx, o.key, newPod(o.key, o.token), out, 0)
+		operation.kind = opCreate
+		operation.token = r.token(client)
+		err = apiserver.cacher.Create(ctx, operation.key, newPod(operation.key, operation.token), out, 0)
 	case 1:
-		o.kind = opDelete
-		err = s.cacher.Delete(ctx, o.key, out, nil, storage.ValidateAllObjectFunc, nil, storage.DeleteOptions{})
+		operation.kind = opDelete
+		err = apiserver.cacher.Delete(
+			ctx,
+			operation.key,
+			out,
+			nil,
+			storage.ValidateAllObjectFunc,
+			nil,
+			storage.DeleteOptions{},
+		)
 	default:
-		o.kind, o.token = opUpdate, r.token(client)
-		err = s.cacher.GuaranteedUpdate(ctx, o.key, out, false, nil, storage.SimpleUpdate(
-			func(in runtime.Object) (runtime.Object, error) {
-				pod, ok := in.(*example.Pod)
-				if !ok {
-					return nil, fmt.Errorf("not a Pod: %T", in)
-				}
+		operation.kind = opUpdate
+		operation.token = r.token(client)
 
-				pod.Labels = map[string]string{tokenLabel: o.token, prevLabel: pod.Labels[tokenLabel]}
+		update := storage.SimpleUpdate(func(in runtime.Object) (runtime.Object, error) {
+			pod, ok := in.(*example.Pod)
+			if !ok {
+				return nil, fmt.Errorf("not a Pod: %T", in)
+			}
 
-				return pod, nil
-			}), nil)
+			pod.Labels = map[string]string{tokenLabel: operation.token, prevLabel: pod.Labels[tokenLabel]}
+
+			return pod, nil
+		})
+		err = apiserver.cacher.GuaranteedUpdate(ctx, operation.key, out, false, nil, update, nil)
 	}
 
-	o.end = r.now()
+	operation.end = r.now()
 
 	switch {
 	case err == nil:
-		o.outcome, o.revision = outcomeDone, revisionOf(out.ResourceVersion)
-		r.written.Store(max(r.written.Load(), o.revision))
+		operation.outcome = outcomeDone
+		operation.revision = revisionOf(out.ResourceVersion)
+		r.written.Store(max(r.written.Load(), operation.revision))
 
-		switch o.kind {
+		switch operation.kind {
 		case opUpdate:
-			o.prev = out.Labels[prevLabel]
+			operation.prev = out.Labels[prevLabel]
 		case opDelete:
-			o.prev = out.Labels[tokenLabel]
+			operation.prev = out.Labels[tokenLabel]
 		default:
 		}
 	case storage.IsExist(err) || storage.IsNotFound(err):
-		o.outcome, o.err = outcomeRefused, err.Error()
+		operation.outcome = outcomeRefused
+		operation.err = err.Error()
 	default:
-		o.outcome, o.err = outcomeUnknown, err.Error()
+		operation.outcome = outcomeUnknown
+		operation.err = err.Error()
 	}
 
-	r.record(o)
+	r.record(operation)
 }
 
 // token returns a new token of a client.
@@ -722,8 +756,13 @@ func (r *run) token(client string) string {
 }
 
 // read does one random read of the apiserver through the store or the watch cache, and records it.
-func (r *run) read(ctx context.Context, s, next *server, client string, rng *rand.Rand) {
-	o := op{client: client, kind: opList, mode: readConsistent, start: r.now()}
+func (r *run) read(ctx context.Context, apiserver, next *server, client string, rng *rand.Rand) {
+	operation := op{
+		client: client,
+		kind:   opList,
+		mode:   readConsistent,
+		start:  r.now(),
+	}
 
 	var (
 		list *example.PodList
@@ -732,46 +771,58 @@ func (r *run) read(ctx context.Context, s, next *server, client string, rng *ran
 
 	switch rng.IntN(7) {
 	case 0:
-		o.path, o.kind, o.key = "store get", opGet, r.keys[rng.IntN(len(r.keys))]
-		o.found, o.item, err = get(ctx, s.store, o.key, "")
+		operation.path = "store get"
+		operation.kind = opGet
+		operation.key = r.keys[rng.IntN(len(r.keys))]
+		operation.found, operation.item, err = get(ctx, apiserver.store, operation.key, "")
 	case 1:
-		o.path, o.kind, o.key, o.mode = "cache get at 0", opGet, r.keys[rng.IntN(len(r.keys))], readCached
-		o.found, o.item, err = get(ctx, s.cacher, o.key, "0")
+		operation.path = "cache get at 0"
+		operation.kind = opGet
+		operation.key = r.keys[rng.IntN(len(r.keys))]
+		operation.mode = readCached
+		operation.found, operation.item, err = get(ctx, apiserver.cacher, operation.key, "0")
 	case 2:
-		o.path = "cache list"
-		list, err = getList(ctx, s.cacher, storage.ListOptions{})
+		operation.path = "cache list"
+		list, err = getList(ctx, apiserver.cacher, storage.ListOptions{})
 	case 3:
-		o.path, o.mode = "cache list at 0", readCached
-		list, err = getList(ctx, s.cacher, storage.ListOptions{ResourceVersion: "0"})
+		operation.path = "cache list at 0"
+		operation.mode = readCached
+		list, err = getList(ctx, apiserver.cacher, storage.ListOptions{ResourceVersion: "0"})
 	case 4:
-		o.path, o.mode = "store exact list", readExact
-		o.requested = max(r.start, r.written.Load()-rng.Int64N(recentRevisions))
-		list, err = getList(ctx, s.store, storage.ListOptions{ResourceVersion: strconv.FormatInt(o.requested, 10),
-			ResourceVersionMatch: metav1.ResourceVersionMatchExact})
+		operation.path = "store exact list"
+		operation.mode = readExact
+		operation.requested = max(r.start, r.written.Load()-rng.Int64N(recentRevisions))
+		list, err = getList(ctx, apiserver.store, storage.ListOptions{
+			ResourceVersion:      strconv.FormatInt(operation.requested, 10),
+			ResourceVersionMatch: metav1.ResourceVersionMatchExact,
+		})
 	case 5:
-		o.path = "store paged list"
-		list, err = r.pagedList(ctx, s.store, next.store)
+		operation.path = "store paged list"
+		list, err = r.pagedList(ctx, apiserver.store, next.store)
 	default:
-		o.path = "cache paged list"
-		list, err = r.pagedList(ctx, s.cacher, next.cacher)
+		operation.path = "cache paged list"
+		list, err = r.pagedList(ctx, apiserver.cacher, next.cacher)
 	}
 
-	o.end = r.now()
+	operation.end = r.now()
 
 	if list != nil {
-		o.revision, o.items, o.keys = revisionOf(list.ResourceVersion), itemsOf(list.Items), keysOf(list.Items)
+		operation.revision = revisionOf(list.ResourceVersion)
+		operation.items = itemsOf(list.Items)
+		operation.keys = keysOf(list.Items)
 	}
 
-	r.recordRead(o, err)
+	r.recordRead(operation, err)
 }
 
-// recordRead records a read with its error. A get with no object is done. A read that failed is refused.
-func (r *run) recordRead(o op, err error) {
+// recordRead records a read with its error. A get with no object is done. A read that failed gets the outcome refused.
+func (r *run) recordRead(operation op, err error) {
 	if err != nil {
-		o.outcome, o.err = outcomeRefused, err.Error()
+		operation.outcome = outcomeRefused
+		operation.err = err.Error()
 	}
 
-	r.record(o)
+	r.record(operation)
 }
 
 // get reads the object of key, and returns its version. It reports no object with no error.
@@ -792,7 +843,8 @@ func get(ctx context.Context, from storage.Interface, key, resourceVersion strin
 
 // getList lists the Pods of all the keys with the options.
 func getList(ctx context.Context, from storage.Interface, opts storage.ListOptions) (*example.PodList, error) {
-	opts.Recursive, opts.Predicate = true, storage.Everything
+	opts.Recursive = true
+	opts.Predicate = storage.Everything
 
 	list := &example.PodList{}
 	if err := from.GetList(ctx, prefix, opts, list); err != nil {
@@ -804,26 +856,36 @@ func getList(ctx context.Context, from storage.Interface, opts storage.ListOptio
 
 // pagedList lists the Pods in pages from first and then from rest, and fails a page with another revision.
 func (r *run) pagedList(ctx context.Context, first, rest storage.Interface) (*example.PodList, error) {
-	predicate := storage.SelectionPredicate{Label: labels.Everything(), Field: fields.Everything(), Limit: pageSize}
+	options := storage.ListOptions{
+		Recursive: true,
+		Predicate: storage.SelectionPredicate{
+			Label: labels.Everything(),
+			Field: fields.Everything(),
+			Limit: pageSize,
+		},
+	}
 
 	page := &example.PodList{}
-	if err := first.GetList(ctx, prefix, storage.ListOptions{Recursive: true, Predicate: predicate}, page); err != nil {
+	if err := first.GetList(ctx, prefix, options, page); err != nil {
 		return nil, err
 	}
 
 	all := &example.PodList{ListMeta: metav1.ListMeta{ResourceVersion: page.ResourceVersion}, Items: page.Items}
 
 	for page.Continue != "" {
-		predicate.Continue, page = page.Continue, &example.PodList{}
+		options.Predicate.Continue = page.Continue
+		page = &example.PodList{}
 
-		if err := rest.GetList(ctx, prefix, storage.ListOptions{Recursive: true, Predicate: predicate},
-			page); err != nil {
+		if err := rest.GetList(ctx, prefix, options, page); err != nil {
 			return nil, fmt.Errorf("failed to continue a list at the revision %s: %w", all.ResourceVersion, err)
 		}
 
 		if page.ResourceVersion != all.ResourceVersion {
-			err := fmt.Errorf("a page of a list has the revision %s, and the first page %s", page.ResourceVersion,
-				all.ResourceVersion)
+			err := fmt.Errorf(
+				"a page of a list has the revision %s, and the first page %s",
+				page.ResourceVersion,
+				all.ResourceVersion,
+			)
 			r.fail(err)
 
 			return nil, err
@@ -835,111 +897,21 @@ func (r *run) pagedList(ctx context.Context, first, rest storage.Interface) (*ex
 	return all, nil
 }
 
-// fault is one failure of the replica set.
+// fault is one failure of the database.
 type fault struct {
 	// name names the failure in the report.
 	name string
 
 	// inject injects the failure, and returns a detail for the report.
-	inject func(ctx context.Context, r *run) (string, error)
+	inject func(ctx context.Context, testRun *run) (string, error)
 }
 
-// faults are the failures of one round, in their order.
-var faults = []fault{
-	{name: "step down the primary", inject: func(ctx context.Context, r *run) (string, error) {
-		primary, err := r.replicaSet.Primary(ctx)
-		if err != nil {
-			return "", err
-		}
-
-		return fmt.Sprintf("member %d", primary), r.replicaSet.StepDown(ctx, stepDownSeconds)
-	}},
-	{name: "pause the primary", inject: func(ctx context.Context, r *run) (string, error) {
-		primary, err := r.replicaSet.Primary(ctx)
-		if err != nil {
-			return "", err
-		}
-
-		if err := r.replicaSet.Pause(ctx, primary); err != nil {
-			return "", err
-		}
-
-		sleep(ctx, pauseTime)
-
-		return fmt.Sprintf("member %d for %v", primary, pauseTime),
-			r.replicaSet.Unpause(context.WithoutCancel(ctx), primary)
-	}},
-	{name: "kill the cursors of the change streams", inject: func(ctx context.Context, r *run) (string, error) {
-		before := r.storeSessions()
-		killed := 0
-
-		var errs []error
-
-		for attempt := 1; attempt <= killAttempts; attempt++ {
-			n, err := r.replicaSet.KillChangeStreams(ctx, r.database)
-			killed += n
-
-			if err != nil {
-				errs = append(errs, err)
-			}
-
-			if !r.resumed(ctx, before) {
-				continue
-			}
-
-			detail := fmt.Sprintf("%d cursors in %d kills, and the watch of each store resumed", killed, attempt)
-			if len(errs) > 0 {
-				detail += fmt.Sprintf("; %d kills with an error: %s", len(errs),
-					strings.ReplaceAll(errors.Join(errs...).Error(), "\n", "; "))
-			}
-
-			return detail, nil
-		}
-
-		return fmt.Sprintf("%d cursors", killed), fmt.Errorf("a watch of a store did not resume after %d kills: %w",
-			killAttempts, errors.Join(errs...))
-	}},
-	{name: "restart a secondary", inject: func(ctx context.Context, r *run) (string, error) {
-		primary, err := r.replicaSet.Primary(ctx)
-		if err != nil {
-			return "", err
-		}
-
-		secondary := (primary + 1) % 3
-
-		return fmt.Sprintf("member %d", secondary), r.replicaSet.Restart(ctx, secondary)
-	}},
-	{name: "restart the primary", inject: func(ctx context.Context, r *run) (string, error) {
-		primary, err := r.replicaSet.Primary(ctx)
-		if err != nil {
-			return "", err
-		}
-
-		return fmt.Sprintf("member %d", primary), r.replicaSet.Restart(ctx, primary)
-	}},
-	{name: "abandon a transaction that holds the counter", inject: func(ctx context.Context, r *run) (string, error) {
-		held, err := r.replicaSet.AbandonTransaction(ctx, r.database, counterCollection, bson.D{{Key: "_id",
-			Value: counterID}}, bson.D{{Key: "$inc", Value: bson.D{{Key: "value", Value: int64(1)}}}})
-
-		return fmt.Sprintf("the counter was held for %v", held.Round(time.Millisecond)), err
-	}},
-}
-
-// The document of the counter of the revisions of the Pods, as the MongoDB driver keeps it.
-const (
-	// counterCollection is the collection of the counter.
-	counterCollection = "pods_meta"
-
-	// counterID is the ID of the document of the counter.
-	counterID = "revision"
-)
-
-// injectFaults injects rounds of failures, and waits after each one for a primary and two secondaries.
+// injectFaults injects rounds of the failures of the backend, and waits after each one until the database serves again.
 func (r *run) injectFaults(ctx context.Context, rounds int) {
 	GinkgoHelper()
 
 	for round := range rounds {
-		for _, f := range faults {
+		for _, f := range r.backend.faults() {
 			sleep(ctx, faultGap)
 
 			at := r.now()
@@ -947,14 +919,23 @@ func (r *run) injectFaults(ctx context.Context, rounds int) {
 			Expect(err).NotTo(HaveOccurred(), "failed to %s", f.name)
 
 			healthCtx, cancel := context.WithTimeout(ctx, healthTimeout)
-			err = r.replicaSet.WaitHealthy(healthCtx)
+			err = r.backend.waitHealthy(healthCtx)
 
 			cancel()
 			Expect(err).NotTo(HaveOccurred(), "after %s", f.name)
 
+			healthyAfter := (r.now() - at).Round(time.Millisecond)
+			report := fmt.Sprintf(
+				"round %d at %v: %s (%s), healthy after %v",
+				round+1,
+				at.Round(time.Millisecond),
+				f.name,
+				detail,
+				healthyAfter,
+			)
+
 			r.mu.Lock()
-			r.faults = append(r.faults, fmt.Sprintf("round %d at %v: %s (%s), healthy after %v", round+1,
-				at.Round(time.Millisecond), f.name, detail, (r.now()-at).Round(time.Millisecond)))
+			r.faults = append(r.faults, report)
 			r.mu.Unlock()
 		}
 	}
@@ -970,15 +951,19 @@ func (r *run) catchUp(ctx context.Context) int64 {
 
 	var final int64
 
-	Eventually(func() error {
+	readFinal := func() error {
 		var err error
 
 		final, err = r.reference.Revision(ctx)
 
 		return err
-	}).WithTimeout(time.Minute).Should(Succeed())
+	}
 
-	Eventually(func() map[string]int64 {
+	Eventually(readFinal).
+		WithTimeout(time.Minute).
+		Should(Succeed())
+
+	watchesBehind := func() map[string]int64 {
 		behind := map[string]int64{}
 
 		for name, last := range r.last {
@@ -988,8 +973,12 @@ func (r *run) catchUp(ctx context.Context) int64 {
 		}
 
 		return behind
-	}).WithTimeout(catchUpTimeout).WithPolling(retryDelay).Should(BeEmpty(),
-		"the watches that do not have the revision %d", final)
+	}
+
+	Eventually(watchesBehind).
+		WithTimeout(catchUpTimeout).
+		WithPolling(retryDelay).
+		Should(BeEmpty(), "the watches that do not have the revision %d", final)
 
 	return final
 }
@@ -999,17 +988,22 @@ func (r *run) history(final int64) *history {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	h := &history{start: r.start, initial: r.initial, ops: r.ops, watches: map[string][]session{},
-		resumable: map[string]bool{}}
+	runHistory := &history{
+		start:     r.start,
+		initial:   r.initial,
+		ops:       r.ops,
+		watches:   map[string][]session{},
+		resumable: map[string]bool{},
+	}
 
 	for _, s := range r.servers {
-		h.resumable[s.name+"/store"] = true
+		runHistory.resumable[s.name+"/store"] = true
 	}
 
 	for _, s := range r.watches[referenceWatch] {
 		for _, c := range s.events {
 			if c.revision <= final {
-				h.commits = append(h.commits, c)
+				runHistory.commits = append(runHistory.commits, c)
 			}
 		}
 	}
@@ -1020,31 +1014,40 @@ func (r *run) history(final int64) *history {
 				continue
 			}
 
-			s.events = slices.DeleteFunc(slices.Clone(s.events), func(c commit) bool { return c.revision > final })
-			h.watches[name] = append(h.watches[name], s)
+			afterFinal := func(committed commit) bool { return committed.revision > final }
+			s.events = slices.DeleteFunc(slices.Clone(s.events), afterFinal)
+			runHistory.watches[name] = append(runHistory.watches[name], s)
 		}
 	}
 
-	return h
+	return runHistory
 }
 
 // summary describes the failures, the commits, the outcomes and the watch sessions of a run.
-func (r *run) summary(h *history) string {
+func (r *run) summary(runHistory *history) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	var b strings.Builder
+	var report strings.Builder
 
-	fmt.Fprintf(&b, "%d apiservers, revisions %d to %d: %d commits in %v\n", len(r.servers), h.start, h.last(),
-		len(h.commits), r.now().Round(time.Second))
+	fmt.Fprintf(
+		&report,
+		"%d apiservers, revisions %d to %d: %d commits in %v\n",
+		len(r.servers),
+		runHistory.start,
+		runHistory.last(),
+		len(runHistory.commits),
+		r.now().Round(time.Second),
+	)
 
 	for _, f := range r.faults {
-		fmt.Fprintf(&b, "  failure: %s\n", f)
+		fmt.Fprintf(&report, "  failure: %s\n", f)
 	}
 
-	counts, causes := map[string]int{}, map[string]int{}
+	counts := map[string]int{}
+	causes := map[string]int{}
 
-	for _, o := range h.ops {
+	for _, o := range runHistory.ops {
 		name := o.kind.String()
 		if !o.kind.isWrite() {
 			name = o.path
@@ -1059,15 +1062,19 @@ func (r *run) summary(h *history) string {
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(counts)) {
-		fmt.Fprintf(&b, "  %s: %d\n", name, counts[name])
+		fmt.Fprintf(&report, "  %s: %d\n", name, counts[name])
 	}
 
 	for _, cause := range slices.Sorted(maps.Keys(causes)) {
-		fmt.Fprintf(&b, "  cause: %d x %s\n", causes[cause], cause)
+		fmt.Fprintf(&report, "  cause: %d x %s\n", causes[cause], cause)
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(h.watches)) {
-		sessions, relisted, events, skipped := h.watches[name], 0, 0, int64(0)
+	for _, name := range slices.Sorted(maps.Keys(runHistory.watches)) {
+		sessions := runHistory.watches[name]
+		relisted := 0
+		events := 0
+
+		var skipped int64
 
 		for i, s := range sessions {
 			events += len(s.events)
@@ -1077,26 +1084,33 @@ func (r *run) summary(h *history) string {
 			}
 		}
 
-		fmt.Fprintf(&b, "  watch %s: %d sessions, %d after a list, %d events, %d commits skipped behind the lists\n",
-			name, len(sessions), relisted, events, skipped)
+		fmt.Fprintf(
+			&report,
+			"  watch %s: %d sessions, %d after a list, %d events, %d commits skipped behind the lists\n",
+			name,
+			len(sessions),
+			relisted,
+			events,
+			skipped,
+		)
 	}
 
-	return b.String()
+	return report.String()
 }
 
 // commitOfEvent returns the commit of an event of the driver.
-func commitOfEvent(e mvcc.Event) (commit, error) {
-	obj, err := runtime.Decode(codec, e.Value)
+func commitOfEvent(event mvcc.Event) (commit, error) {
+	obj, err := runtime.Decode(codec, event.Value)
 	if err != nil {
-		return commit{}, fmt.Errorf("failed to decode the value of the revision %d: %w", e.Revision, err)
+		return commit{}, fmt.Errorf("failed to decode the value of the revision %d: %w", event.Revision, err)
 	}
 
 	pod, ok := obj.(*example.Pod)
 	if !ok {
-		return commit{}, fmt.Errorf("the value of the revision %d is not a Pod: %T", e.Revision, obj)
+		return commit{}, fmt.Errorf("the value of the revision %d is not a Pod: %T", event.Revision, obj)
 	}
 
-	return newCommit(e.Type, e.Revision, e.Key, pod), nil
+	return newCommit(event.Type, event.Revision, event.Key, pod), nil
 }
 
 // commitOfObject returns the commit of an event of a watch of the storage layer, also of an object of the watch cache.
@@ -1115,18 +1129,28 @@ func commitOfObject(eventType watch.EventType, obj runtime.Object) (commit, erro
 
 // newCommit returns the commit of a write of pod.
 func newCommit(eventType watch.EventType, revision int64, key string, pod *example.Pod) commit {
-	c := commit{revision: revision, kind: eventType, key: key, token: pod.Labels[tokenLabel]}
+	committed := commit{
+		revision: revision,
+		kind:     eventType,
+		key:      key,
+		token:    pod.Labels[tokenLabel],
+	}
 	if eventType == watch.Modified {
-		c.prev = pod.Labels[prevLabel]
+		committed.prev = pod.Labels[prevLabel]
 	}
 
-	return c
+	return committed
 }
 
 // newPod returns the Pod of key with a token.
 func newPod(key, token string) *example.Pod {
-	return &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: path.Base(key),
-		Labels: map[string]string{tokenLabel: token}}}
+	return &example.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace,
+			Name:      path.Base(key),
+			Labels:    map[string]string{tokenLabel: token},
+		},
+	}
 }
 
 // keyOf returns the key of a Pod.
@@ -1149,8 +1173,10 @@ func itemsOf(pods []example.Pod) map[string]itemState {
 	items := map[string]itemState{}
 
 	for i := range pods {
-		items[keyOf(&pods[i])] = itemState{revision: revisionOf(pods[i].ResourceVersion),
-			token: pods[i].Labels[tokenLabel]}
+		items[keyOf(&pods[i])] = itemState{
+			revision: revisionOf(pods[i].ResourceVersion),
+			token:    pods[i].Labels[tokenLabel],
+		}
 	}
 
 	return items
@@ -1171,10 +1197,10 @@ func prefixEnd(prefix string) string {
 	return prefix[:len(prefix)-1] + string(prefix[len(prefix)-1]+1)
 }
 
-// sleep waits for d, or until ctx ends.
-func sleep(ctx context.Context, d time.Duration) {
+// sleep waits for the duration, or until ctx ends.
+func sleep(ctx context.Context, duration time.Duration) {
 	select {
 	case <-ctx.Done():
-	case <-time.After(d):
+	case <-time.After(duration):
 	}
 }

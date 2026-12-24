@@ -12,25 +12,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// CRState is the state of a RemediationRequest, with CRStateRefused for a request that its plugin refused.
+// State is the state of a RemediationRequest, with StateRefused for a request that its plugin refused.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRState
-type CRState string
+type State string
 
 // The states of a RemediationRequest.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStateInProgress
 const (
-	// CRStateInProgress is the state of a request that did not end.
-	CRStateInProgress CRState = "InProgress"
-	// CRStateSucceeded is the state of a request whose condition Succeeded is True.
-	CRStateSucceeded CRState = "Succeeded"
-	// CRStateFailed is the state of a request whose condition Succeeded is False.
-	CRStateFailed CRState = "Failed"
-	// CRStateRefused is the state of a request whose plugin set the condition Accepted to False.
-	CRStateRefused CRState = "Refused"
+	// StateInProgress is the state of a request that did not end.
+	StateInProgress State = "InProgress"
+	// StateSucceeded is the state of a request whose condition Succeeded is True.
+	StateSucceeded State = "Succeeded"
+	// StateFailed is the state of a request whose condition Succeeded is False.
+	StateFailed State = "Failed"
+	// StateRefused is the state of a request whose plugin set the condition Accepted to False.
+	StateRefused State = "Refused"
 )
 
 // fieldManager is the field manager of the applies of the remediation controller.
@@ -43,66 +43,91 @@ type Client struct {
 	client client.Client
 }
 
-// NewClient returns a Client that reads the cache and writes with c.
-func NewClient(c client.Client) *Client {
-	return &Client{client: c}
+// NewClient returns a Client that reads the cache and writes with kubeClient.
+func NewClient(kubeClient client.Client) *Client {
+	return &Client{client: kubeClient}
 }
 
-// State reads the state of request from its conditions Succeeded and Accepted, with the condition that gives it.
+// StateOf reads the state of request from its conditions Succeeded and Accepted, with the condition that gives it.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.checkCondition
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.findConditionStatus
-func State(request *v1alpha1.RemediationRequest) (CRState, *metav1.Condition) {
-	succeeded := meta.FindStatusCondition(request.Status.Conditions, v1alpha1.ConditionSucceeded)
+func StateOf(remediationRequest *incidentv1alpha1.RemediationRequest) (State, *metav1.Condition) {
+	succeeded := meta.FindStatusCondition(remediationRequest.Status.Conditions, incidentv1alpha1.ConditionSucceeded)
 	if succeeded != nil && succeeded.Status == metav1.ConditionTrue {
-		return CRStateSucceeded, succeeded
+		return StateSucceeded, succeeded
 	}
 
 	if succeeded != nil && succeeded.Status == metav1.ConditionFalse {
-		return CRStateFailed, succeeded
+		return StateFailed, succeeded
 	}
 
-	if accepted := meta.FindStatusCondition(request.Status.Conditions, v1alpha1.ConditionAccepted); accepted != nil &&
-		accepted.Status == metav1.ConditionFalse {
-		return CRStateRefused, accepted
+	accepted := meta.FindStatusCondition(remediationRequest.Status.Conditions, incidentv1alpha1.ConditionAccepted)
+	if accepted != nil && accepted.Status == metav1.ConditionFalse {
+		return StateRefused, accepted
 	}
 
-	return CRStateInProgress, nil
+	return StateInProgress, nil
 }
 
 // Create applies the RemediationRequest of action on target with parameters, which incident controls.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: checkExistingMaintenanceCR
-func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, target v1alpha1.EntitySelector,
-	action string, parameters map[string]string) (*v1alpha1.RemediationRequest, error) {
-	name := RequestName(v1alpha1.NodeName(&incident.Spec), target, action)
-	request := &v1alpha1.RemediationRequest{
+func (c *Client) Create(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	target incidentv1alpha1.EntitySelector,
+	action string,
+	parameters map[string]string,
+) (*incidentv1alpha1.RemediationRequest, error) {
+	logger := klog.FromContext(ctx)
+
+	name := RequestName(incidentv1alpha1.NodeName(&incident.Spec), target, action)
+	remediationRequest := &incidentv1alpha1.RemediationRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.RemediationRequestSpec{
+		Spec: incidentv1alpha1.RemediationRequestSpec{
 			ImpactSelector: target,
 			RecoveryAction: action,
 			Parameters:     parameters,
 		},
 	}
 
-	if err := controllerutil.SetControllerReference(incident, request, c.client.Scheme(),
-		controllerutil.WithBlockOwnerDeletion(false)); err != nil {
+	err := controllerutil.SetControllerReference(
+		incident,
+		remediationRequest,
+		c.client.Scheme(),
+		controllerutil.WithBlockOwnerDeletion(false),
+	)
+	if err != nil {
 		return nil, fmt.Errorf("failed to set the owner of RemediationRequest %s: %w", name, err)
 	}
 
-	created, err := kubeclient.ApplyControlled(ctx, c.client, c.client, incident, request, fieldManager)
+	created, err := kubeclient.ApplyControlled(ctx, c.client, c.client, incident, remediationRequest, fieldManager)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the RemediationRequest %s: %w", name, err)
 	}
 
-	if !created && (request.Spec.ImpactSelector != target || request.Spec.RecoveryAction != action) {
-		return nil, fmt.Errorf("%w: RemediationRequest %s of Incident %s is for %s on %s %s, not for %s on %s %s",
-			kubeclient.ErrOwnerMismatch, name, incident.Name, request.Spec.RecoveryAction,
-			request.Spec.ImpactSelector.Kind, request.Spec.ImpactSelector.Match, action, target.Kind, target.Match)
+	sameWork := remediationRequest.Spec.ImpactSelector == target && remediationRequest.Spec.RecoveryAction == action
+	if !created && !sameWork {
+		return nil, fmt.Errorf(
+			"%w: RemediationRequest %s of Incident %s is for %s on %s %s, not for %s on %s %s",
+			kubeclient.ErrOwnerMismatch,
+			name,
+			incident.Name,
+			remediationRequest.Spec.RecoveryAction,
+			remediationRequest.Spec.ImpactSelector.Kind,
+			remediationRequest.Spec.ImpactSelector.Match,
+			action,
+			target.Kind,
+			target.Match,
+		)
 	}
 
-	klog.FromContext(ctx).V(2).Info("Applied the RemediationRequest", "node", v1alpha1.NodeName(&incident.Spec),
-		"request", name, "action", action, "created", created)
+	logger.V(2).Info("Applied the RemediationRequest",
+		"node", incidentv1alpha1.NodeName(&incident.Spec),
+		"remediationRequest", name,
+		"action", action,
+		"created", created)
 
-	return request, nil
+	return remediationRequest, nil
 }

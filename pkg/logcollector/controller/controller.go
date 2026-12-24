@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
@@ -30,11 +30,11 @@ const eventReason = "LogCollectorPassFailed"
 // The condition of the stage, and the reasons of its states: the terminal state and the work.
 const (
 	// conditionType is the condition of the stage.
-	conditionType = v1alpha1.ConditionLogCollected
-	// reasonSucceeded is the terminal state: the pod of the plan ended, timed out or was refused, or no rule is on.
-	reasonSucceeded = v1alpha1.ReasonSucceeded
+	conditionType = incidentv1alpha1.ConditionLogCollected
+	// reasonSucceeded is the terminal state: the pod ended or timed out, the API server refused it, or no rule is on.
+	reasonSucceeded = incidentv1alpha1.ReasonSucceeded
 	// reasonRunning is the state while the pod of the plan runs.
-	reasonRunning = v1alpha1.ReasonInProgress
+	reasonRunning = incidentv1alpha1.ReasonInProgress
 )
 
 // init adds 0 for each reason of the stage to the counter of the transitions of the stages.
@@ -57,20 +57,34 @@ type Reconciler struct {
 	clock clock.PassiveClock
 }
 
-// NewReconciler returns a Reconciler with the manager client c, the policies, the pod of the file, its namespace, clk.
-func NewReconciler(c client.Client, policies *pipelinepolicy.Policies, pod *corev1.Pod, namespace string,
-	clk clock.PassiveClock) *Reconciler {
-	return &Reconciler{client: c, policies: policies, pod: pod, namespace: namespace, clock: clk}
+// NewReconciler returns a Reconciler with the manager client kubeClient, policies, the pod, namespace and passiveClock.
+func NewReconciler(
+	kubeClient client.Client,
+	policies *pipelinepolicy.Policies,
+	pod *corev1.Pod,
+	namespace string,
+	passiveClock clock.PassiveClock,
+) *Reconciler {
+	return &Reconciler{
+		client:    kubeClient,
+		policies:  policies,
+		pod:       pod,
+		namespace: namespace,
+		clock:     passiveClock,
+	}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents and the log collector pods.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewControllerManagedBy(mgr).
+	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
+	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
+
+	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&v1alpha1.Incident{}).
+		For(&incidentv1alpha1.Incident{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(incidentOfPod)).
-		Complete(stage.TracedStage(Name, conditionType, mgr.GetCache(),
-			failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r))); err != nil {
+		Complete(traced)
+	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -80,7 +94,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.createRequest
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	incident := &v1alpha1.Incident{}
+	incident := &incidentv1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
@@ -130,7 +144,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // storedPlan returns the plan in the log collection section of incident and the generation of the section, or nil, 0.
-func storedPlan(incident *v1alpha1.Incident) (*v1alpha1.LogCollectionPlan, int64) {
+func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.LogCollectionPlan, int64) {
 	if logCollection := incident.Status.LogCollection; logCollection != nil {
 		return logCollection.Plan, logCollection.ObservedGeneration
 	}
@@ -139,27 +153,39 @@ func storedPlan(incident *v1alpha1.Incident) (*v1alpha1.LogCollectionPlan, int64
 }
 
 // logCollectedCondition returns the condition LogCollected with reason and message: True for success, else False.
-func logCollectedCondition(incident *v1alpha1.Incident, reason, message string) metav1.Condition {
+func logCollectedCondition(incident *incidentv1alpha1.Incident, reason, message string) metav1.Condition {
 	status := metav1.ConditionFalse
 	if reason == reasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
-	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
+	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
 // persist writes plan and the condition at the generation of incident when one changed, and returns the reply or nil.
-func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.LogCollectionPlan,
-	condition metav1.Condition) (*unstructured.Unstructured, error) {
+func (r *Reconciler) persist(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	plan *incidentv1alpha1.LogCollectionPlan,
+	condition metav1.Condition,
+) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
 
 	condition.ObservedGeneration = incident.Generation
-	if observedGeneration == incident.Generation && !stage.ConditionChanged(incident, condition) {
+
+	unchanged := observedGeneration == incident.Generation && !stage.ConditionChanged(incident, condition)
+	if unchanged {
 		return nil, nil
 	}
 
-	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
-		LogCollection: &v1alpha1.LogCollectionStatus{Plan: plan, ObservedGeneration: incident.Generation}}, condition)
+	status := &incidentv1alpha1.IncidentStatus{
+		LogCollection: &incidentv1alpha1.LogCollectionStatus{
+			Plan:               plan,
+			ObservedGeneration: incident.Generation,
+		},
+	}
+
+	reply, err := stage.Record(ctx, r.client, incident, Name, status, condition)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the log collection section: %w", err)
 	}

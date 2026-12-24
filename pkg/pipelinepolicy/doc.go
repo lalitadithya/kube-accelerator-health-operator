@@ -5,10 +5,10 @@
 //
 // The rules of all the policies have one order: the highest priority first, then the policy name, then the place of
 // the rule in its policy. For each stage, the first rule that has the section of the stage and that matches one of
-// the failures decides. The section can turn the stage off with its enabled field.
+// the entries decides. The section can turn the stage off with its enabled field.
 //
 // Each controller calls Decide with its own Stage. The quarantine, the drain, the log collection and the remediation
-// read the open failures. After the resolution, the rules read all the failures.
+// read the open entries. After the resolution, the rules read all the entries.
 //
 // A rule that fails to evaluate does not match, but the error names it. Each stage then returns the error, and the
 // pass runs again. The incident service has no Node, so each Node rule matches for it.

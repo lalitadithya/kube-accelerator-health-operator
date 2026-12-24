@@ -16,8 +16,12 @@ func addControllerFlags(fs *pflag.FlagSet, name string, client *config.ClientCon
 	fs.IntVar(&client.Burst, name+"-burst", client.Burst, "Set the burst of the "+name+" controller.")
 
 	if concurrentReconciles != nil {
-		fs.IntVar(concurrentReconciles, name+"-concurrent-reconciles", *concurrentReconciles,
-			"Set the number of reconciles that the "+name+" controller runs at the same time.")
+		fs.IntVar(
+			concurrentReconciles,
+			name+"-concurrent-reconciles",
+			*concurrentReconciles,
+			"Set the number of reconciles that the "+name+" controller runs at the same time.",
+		)
 	}
 }
 
@@ -27,8 +31,12 @@ func validateController(name string, client config.ClientConfiguration, concurre
 
 	switch {
 	case slices.Contains(EventControllers, name) && client.QPS < failevent.Limit:
-		errs = append(errs, fmt.Errorf("--%s-qps must be at least %d, the limit of the Events of the controller each "+
-			"second, got %v", name, failevent.Limit, client.QPS))
+		errs = append(errs, fmt.Errorf(
+			"--%s-qps must be at least the Event limit %d, got %v",
+			name,
+			failevent.Limit,
+			client.QPS,
+		))
 	case client.QPS <= 0:
 		errs = append(errs, fmt.Errorf("--%s-qps must be positive, got %v", name, client.QPS))
 	}
@@ -38,8 +46,7 @@ func validateController(name string, client config.ClientConfiguration, concurre
 	}
 
 	if concurrentReconciles != nil && *concurrentReconciles < 1 {
-		errs = append(errs, fmt.Errorf("--%s-concurrent-reconciles must be at least 1, got %d", name,
-			*concurrentReconciles))
+		errs = append(errs, fmt.Errorf("--%s-concurrent-reconciles must be at least 1, got %d", name, *concurrentReconciles))
 	}
 
 	return errs

@@ -1,0 +1,202 @@
+# The Apiserver
+
+## Overview
+
+The apiserver is the front door of the pipeline. Each report of an agent goes through it. It serves three APIs:
+
+- **The incident gRPC API**: the agents report their incidents, and the apiserver writes them into the `Incident` of
+  each node.
+- **The preflight webhook**: the kube-apiserver sends it the new pods, and it adds the preflight checks to them.
+- **The API of the Incidents**: in a database mode, it serves the Incidents and the IncidentReports from MongoDB or
+  PostgreSQL, as an aggregated API server.
+
+### Why Do You Need This?
+
+Many agents on many nodes report failures. Without one front door, each agent needs the rights to write the
+`Incident` of its node. Then a bad agent can change the failures of other nodes. The apiserver gives:
+
+- **One check for each call**: the token, the rights of the caller, the form of each incident, and the rate limits.
+- **One writer of the incidents**: only the apiserver creates an `Incident` and adds the impacts of the agents to it.
+- **A record of each call**: an audit event, and with the history on, an `IncidentReport` for each incident.
+
+## How It Works
+
+Each `Report` call goes through these steps, in order. The first step that refuses the call ends it:
+
+| Step | What it checks | Reply when it refuses |
+| --- | --- | --- |
+| 1. Metrics and log | Counts and logs each call, also a refused call. | |
+| 2. Audit | Writes an audit event for the call, also for a refused call. | |
+| 3. Token form | A bearer token, a compact JWS of three parts, with at most 8,192 bytes. | `UNAUTHENTICATED` |
+| 4. Calls in flight | At most 500 calls at one time in each replica. | `UNAVAILABLE` |
+| 5. Authentication | A `TokenReview` of the token for the audience of the API. | `UNAUTHENTICATED` or `UNAVAILABLE` |
+| 6. Authorization | The token names a pod and its node. `SubjectAccessReview`s check the verb `report` on `incidents`. | `PERMISSION_DENIED`, `INVALID_ARGUMENT` or `UNAVAILABLE` |
+| 7. Validation | The size of the call, and the form of each incident. | `INVALID_ARGUMENT`, `PERMISSION_DENIED` or `UNIMPLEMENTED` |
+| 8. Primary rate limit | The requests of each node. | `RESOURCE_EXHAUSTED` |
+| 9. Secondary rate limit | The state changes of each impact. | `RESOURCE_EXHAUSTED` |
+| 10. Override rules | The rules change the status or the ladder of an incident. Then the validation runs again. | `INVALID_ARGUMENT` or `UNAVAILABLE` |
+| 11. Write | The merge into the `Incident`, and the `IncidentReport`s of the history. | `INVALID_ARGUMENT` or `UNAVAILABLE` |
+
+The apiserver takes all the incidents of a call, or none. One bad incident refuses the call.
+
+### The Merge into the Incident
+
+The apiserver writes each call into the `Incident` with the name of the node of the call:
+
+1. It skips each `INFO` incident and each dry run. Only the history keeps them.
+2. It reads the live `Incident`, or starts an empty one with four entries.
+3. A `RESOLVED` incident resolves the open impacts of its reason and entity that the agent opened.
+4. Each `CRITICAL` or `WARNING` incident adds or updates one impact for each entity, by the key entity, reason and
+   agent.
+5. It drops the new impacts of an entry that no rule of the `PipelinePolicy`s selects. It never drops the end of a
+   failure.
+6. It refuses the write when a check fails. It does not write when no impact changed.
+
+The write checks refuse these calls:
+
+- A call for a deleted `Incident` that waits for its finalizer. Send the call again after the delete.
+- A call that gives a stored impact another ladder: the reply is `INVALID_ARGUMENT`.
+- A `RESOLVED` for an open impact with validation tests: a passed test resolves it.
+- A call that makes the `Incident` hold more than 8 impacts.
+
+Each refusal of the write, apart from a changed ladder, replies `UNAVAILABLE`. A call that loses a race with another
+write of the `Incident` also gets `UNAVAILABLE`: send it again.
+
+### Override Rules
+
+The override rules change an incident before the write. A rule is a CEL expression on the variable `report`: an
+incident of the call, as its `IncidentReport` has it. The first rule that matches an incident sets its status, its
+recovery ladder, or both:
+
+```yaml
+apiserver:
+  overrideRules:
+  - name: suppress-xid-109
+    when: "report.reason == 'SysLogsXIDError' && 'xid' in report.measurements && report.measurements.xid.value == '109'"
+    override:
+      status: INFO
+  - name: nvlink-reset-then-reboot
+    when: "report.reason == 'GpuNvlinkWatch' && report.status == 'CRITICAL'"
+    override:
+      recoveryLadder:
+      - scope: DEVICE
+        action: COMPONENT_RESET
+      - scope: NODE
+        action: RESTART_BM
+```
+
+The rules work in this way:
+
+- They run after the authentication, the RBAC and the validation. Thus a rule can raise an `INFO` incident.
+- The validation then checks the changed call again. A call that a rule makes invalid gets the reply of the validation.
+- The rate limits count the call as the agent sent it.
+- The history keeps the changed incident, with the rule in the annotation
+  `accelerator-health.node.x-k8s.io/override-rule` of its `IncidentReport`.
+- A rule that fails to evaluate fails its call with `UNAVAILABLE`.
+- A change of the rules can give an impact of an `Incident` another ladder. Then the apiserver refuses its reports.
+
+See [Override Rules](configuration/apiserver.md#override-rules) for the format.
+
+### Rate Limits
+
+Each replica of the apiserver keeps its own limits:
+
+| Limit | Default | Counts | Reply |
+| --- | --- | --- | --- |
+| Primary | 2 requests a minute, burst 2 | The requests of each node. | `RESOURCE_EXHAUSTED` |
+| Primary, `INFO` tier | 4 requests a minute, burst 4 | The requests of each node with only `INFO` incidents. | `RESOURCE_EXHAUSTED` |
+| Secondary | 2 changes in 5 minutes | The state changes of each impact: an open or a resolve. | `RESOURCE_EXHAUSTED` |
+| Calls in flight | 500 | The calls that a replica runs at one time. | `UNAVAILABLE` |
+
+An invalid call takes no token. A request over a rate limit also takes no token. An agent that gets
+`RESOURCE_EXHAUSTED` sends the call again later: its next periodic report also recovers the state.
+
+### History
+
+With `apiserver.history.enabled`, the apiserver creates one `IncidentReport` for each incident of each call that passes
+the steps 3 to 10:
+
+- It creates a report also for an `INFO` incident, a dry run, and a dropped incident.
+- The name of each report is a new UUID. A report that an agent sends again gets a new `IncidentReport`.
+- A failed create of a report does not fail the call. The metric
+  `accelerator_health_incident_service_lost_reports_total` counts the reports that the apiserver did not create.
+- No component deletes the reports. In the CRD mode, delete old reports yourself. In a database mode, the API has no
+  delete: remove old reports from the database.
+
+### The Preflight Webhook
+
+The apiserver serves the preflight webhook on its secure port, at the path `/preflight/mutate`. At its start, each
+replica writes the entry of the `MutatingWebhookConfiguration` from the `Preflight` rules of the `LifecyclePolicy`s.
+See [Preflight](preflight.md).
+
+### The API of the Incidents
+
+In the MongoDB and the PostgreSQL modes, the apiserver serves the Incidents and the IncidentReports in the API group
+`api.accelerator-health.node.x-k8s.io`. The kube-apiserver sends these requests to the apiserver through an
+`APIService`. `kubectl get incidents` works as in the CRD mode. See [Storage Modes](external-datastore.md).
+
+In these modes, the apiserver checks each write of the spec of an `Incident`. A user changes only
+`spec.responsePaused`. The incident controller only resolves impacts with tests, and adds the copies of escalations.
+
+## Configuration
+
+For each flag and chart value, see [Apiserver Configuration](configuration/apiserver.md). For the callers and their
+rights, see [Authentication](configuration/authentication.md).
+
+```yaml
+apiserver:
+  replicas: 2
+  grpcPort: 50051
+  history:
+    enabled: true
+  grpc:
+    primaryRateLimit:
+      enabled: true
+      perMinute: 2
+      burst: 2
+    secondaryRateLimit:
+      enabled: true
+      changes: 2
+      window: 5m
+```
+
+## Key Features
+
+### High Availability
+
+- Each replica serves the same APIs, keeps no state that another replica needs, and runs no controller.
+- The chart runs 2 to 10 replicas with a `HorizontalPodAutoscaler`, a `PodDisruptionBudget` and a spread across nodes.
+- A gRPC connection closes after 10 minutes, so that a rollout spreads the agents over the new replicas.
+- A connection with no call for 30 seconds closes. Keep the default load balancer `pick_first` of gRPC in an agent.
+
+### One Certificate
+
+The apiserver serves one certificate on all its ports: the secure port and the gRPC port. A certificate watcher loads
+the files again when they change. A bad certificate at the start stops the apiserver.
+
+### Graceful Shutdown
+
+At SIGTERM, `/readyz` fails first. The apiserver serves for 10 more seconds, so that the Service removes the pod. Then
+the gRPC server stops, and the calls in flight have 20 seconds to end. The generic server stops last.
+
+### Policies at the Start
+
+The apiserver reads the `PipelinePolicy`s, the `LifecyclePolicy`s, the `ValidationTest`s and the override rules once,
+at its start. A bad rule stops the start. After a change, restart the apiserver:
+
+```bash
+kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
+```
+
+## Troubleshooting
+
+- For each refusal of a call and its fix, see [Write an Agent](agents.md#troubleshoot-a-refused-call).
+- The line `gRPC call` of the log of the apiserver gives the code and the message of each call.
+- `kubectl -n kube-accelerator-health-operator logs deployment/apiserver` shows the log of one replica.
+
+## Known Limits
+
+- An `Incident` holds at most 8 impacts, and its impacts stay until its delete. A ninth impact gets `UNAVAILABLE`.
+- In the CRD mode, no webhook checks the user writes of an `Incident`. A user who can patch Incidents can change
+  impacts. Give the right to patch Incidents only to the operators.
+- In a database mode, the IncidentReports serve no watch and no delete.

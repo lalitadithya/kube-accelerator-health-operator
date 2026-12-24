@@ -13,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -28,67 +28,81 @@ const (
 	drainRuleName = "drain"
 )
 
-// failedExpression matches each failure of a node or of a device.
+// failedExpression matches each failed entry of a node or of a device.
 const failedExpression = "incident.type in ['NodeFailed', 'DeviceFailed']"
 
 // drainerPolicy returns the PipelinePolicy of the specs with the rules.
-func drainerPolicy(rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
-	return &v1alpha1.PipelinePolicy{
+func drainerPolicy(rules ...incidentv1alpha1.PipelineRule) *incidentv1alpha1.PipelinePolicy {
+	return &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName},
-		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
+		Spec:       incidentv1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 }
 
-// failedRule returns a rule for each failure of a node or of a device, with no section.
-func failedRule() v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{
-		Name:  "failed-nodes",
-		Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: failedExpression}}},
+// failedRule returns a rule for each failed entry of a node or of a device, with no section.
+func failedRule() incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
+		Name: "failed-nodes",
+		Match: incidentv1alpha1.Match{
+			All: []incidentv1alpha1.Rule{{
+				Kind:       incidentv1alpha1.RuleKindIncident,
+				Expression: failedExpression,
+			}},
+		},
 	}
 }
 
-// quarantineRule returns the rule that cordons the node of each failure, and also adds the label when it is not nil.
-func quarantineRule(label *v1alpha1.QuarantineLabel) v1alpha1.PipelineRule {
+// quarantineRule returns the rule that cordons the node of each entry, and also adds the label when it is not nil.
+func quarantineRule(label *incidentv1alpha1.QuarantineLabel) incidentv1alpha1.PipelineRule {
 	rule := failedRule()
-	rule.Quarantine = &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}, Label: label}
+	rule.Quarantine = &incidentv1alpha1.QuarantineSection{
+		Enabled: true,
+		Cordon:  &incidentv1alpha1.Cordon{},
+		Label:   label,
+	}
 
 	return rule
 }
 
-// withRemediation adds to rule a section that remediates each failure with the first step of its recovery ladder.
-func withRemediation(rule v1alpha1.PipelineRule) v1alpha1.PipelineRule {
-	rule.Remediation = &v1alpha1.RemediationSection{Enabled: true}
+// withRemediation adds to rule a section that remediates each entry with the first step of its recovery ladder.
+func withRemediation(rule incidentv1alpha1.PipelineRule) incidentv1alpha1.PipelineRule {
+	rule.Remediation = &incidentv1alpha1.RemediationSection{Enabled: true}
 
 	return rule
 }
 
 // drainRule returns the rule of a node with drainLabel. Its pod policies decide how the pods leave the node.
-func drainRule(podPolicies ...v1alpha1.PodPolicy) v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{
+func drainRule(podPolicies ...incidentv1alpha1.PodPolicy) incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
 		Name:  drainRuleName,
 		Match: nodeLabelMatch(drainLabel, ""),
-		Drain: &v1alpha1.DrainSection{Enabled: true, Policies: podPolicies},
+		Drain: &incidentv1alpha1.DrainSection{Enabled: true, Policies: podPolicies},
 	}
 }
 
 // nodeLabelMatch matches the nodes with the label key. A value that is not empty must also be the value of the label.
-func nodeLabelMatch(key, value string) v1alpha1.Match {
+func nodeLabelMatch(key, value string) incidentv1alpha1.Match {
 	expression := fmt.Sprintf("'%s' in node.metadata.labels", key)
 	if value != "" {
 		expression += fmt.Sprintf(" && node.metadata.labels['%s'] == '%s'", key, value)
 	}
 
-	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: expression}}}
+	return incidentv1alpha1.Match{
+		All: []incidentv1alpha1.Rule{{
+			Kind:       incidentv1alpha1.RuleKindNode,
+			Expression: expression,
+		}},
+	}
 }
 
 // podPolicy returns a pod policy with the mode for the pods of the namespaces, or of all the namespaces for none.
-func podPolicy(mode v1alpha1.DrainMode, namespaces ...string) v1alpha1.PodPolicy {
-	return v1alpha1.PodPolicy{Namespaces: namespaces, Mode: mode}
+func podPolicy(mode incidentv1alpha1.DrainMode, namespaces ...string) incidentv1alpha1.PodPolicy {
+	return incidentv1alpha1.PodPolicy{Namespaces: namespaces, Mode: mode}
 }
 
 // deleteAfterTimeout returns a pod policy with the mode DeleteAfterTimeout for the pods of the namespaces.
-func deleteAfterTimeout(timeout time.Duration, namespaces ...string) v1alpha1.PodPolicy {
-	policy := podPolicy(v1alpha1.DrainModeDeleteAfterTimeout, namespaces...)
+func deleteAfterTimeout(timeout time.Duration, namespaces ...string) incidentv1alpha1.PodPolicy {
+	policy := podPolicy(incidentv1alpha1.DrainModeDeleteAfterTimeout, namespaces...)
 	policy.Timeout = &metav1.Duration{Duration: timeout}
 
 	return policy
@@ -98,24 +112,24 @@ func deleteAfterTimeout(timeout time.Duration, namespaces ...string) v1alpha1.Po
 func selectNode(ctx context.Context, pool framework.Pool) string {
 	GinkgoHelper()
 
-	node := f.SelectNode(ctx, pool)
-	Expect(f.SetNodeLabels(ctx, node, map[string]string{drainLabel: "true"})).To(Succeed())
+	nodeName := f.SelectNode(ctx, pool)
+	Expect(f.SetNodeLabels(ctx, nodeName, map[string]string{drainLabel: "true"})).To(Succeed())
 
-	return node
+	return nodeName
 }
 
 // drainOf returns the drain section of the Incident of the node.
-func drainOf(ctx context.Context, node string) *v1alpha1.DrainStatus {
+func drainOf(ctx context.Context, nodeName string) *incidentv1alpha1.DrainStatus {
 	GinkgoHelper()
 
-	incident, err := f.GetIncident(ctx, node)
+	incident, err := f.GetIncident(ctx, nodeName)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(incident.Status.Drain).NotTo(BeNil(), "the Incident %s has no drain section", node)
+	Expect(incident.Status.Drain).NotTo(BeNil(), "the Incident %s has no drain section", nodeName)
 
 	return incident.Status.Drain
 }
 
-// expectPodsRunning checks that each pod is Running, with no deletion, as assertRunning of NVSentinel.
+// expectPodsRunning checks that each pod is Running, with no deletion.
 func expectPodsRunning(ctx context.Context, namespace string, names ...string) {
 	GinkgoHelper()
 
@@ -139,14 +153,17 @@ func consistentlyPodsStay(ctx context.Context, duration time.Duration, pods map[
 				g.Expect(pod.DeletionTimestamp).To(BeNil(), "the pod %s/%s has a deletion timestamp", namespace, name)
 			}
 		}
-	}).WithTimeout(duration).WithPolling(framework.Interval).Should(Succeed())
+	}).
+		WithTimeout(duration).
+		WithPolling(framework.Interval).
+		Should(Succeed())
 }
 
 // completePod sets the phase of the pod to Succeeded. KWOK does not run the container, so the spec ends the workload.
 func completePod(ctx context.Context, namespace, name string) {
 	GinkgoHelper()
 
-	Expect(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		pod, err := f.GetPod(ctx, namespace, name)
 		if err != nil {
 			return err
@@ -155,5 +172,6 @@ func completePod(ctx context.Context, namespace, name string) {
 		pod.Status.Phase = corev1.PodSucceeded
 
 		return f.Client.Status().Update(ctx, pod)
-	})).To(Succeed())
+	})
+	Expect(err).NotTo(HaveOccurred())
 }

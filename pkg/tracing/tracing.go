@@ -22,12 +22,12 @@ import (
 	tracingapi "k8s.io/component-base/tracing/api/v1"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
 
 // Annotation is the annotation of an object that holds a W3C trace context.
-const Annotation = v1alpha1.TraceparentAnnotation
+const Annotation = incidentv1alpha1.TraceparentAnnotation
 
 // traceparent is the key of the W3C trace context in a carrier.
 const traceparent = "traceparent"
@@ -60,8 +60,8 @@ func ReadConfiguration(path string) (*tracingapi.TracingConfiguration, error) {
 		return nil, fmt.Errorf("failed to decode the tracing configuration %s: %w", path, err)
 	}
 
-	if errs := tracingapi.ValidateTracingConfiguration(&config.TracingConfiguration, nil,
-		field.NewPath("tracing")); len(errs) > 0 {
+	errs := tracingapi.ValidateTracingConfiguration(&config.TracingConfiguration, nil, field.NewPath("tracing"))
+	if len(errs) > 0 {
 		return nil, fmt.Errorf("failed to validate the tracing configuration %s: %w", path, errs.ToAggregate())
 	}
 
@@ -81,7 +81,9 @@ func PassSampler(config *tracingapi.TracingConfiguration, always ...string) sdkt
 // newRootSampler returns the sampler of the roots: always for a root named in always, else the rate of config.
 func newRootSampler(config *tracingapi.TracingConfiguration, always ...string) rootSampler {
 	rate := sdktrace.NeverSample()
-	if config != nil && config.SamplingRatePerMillion != nil && *config.SamplingRatePerMillion > 0 {
+
+	hasRate := config != nil && config.SamplingRatePerMillion != nil && *config.SamplingRatePerMillion > 0
+	if hasRate {
 		rate = sdktrace.TraceIDRatioBased(float64(*config.SamplingRatePerMillion) / float64(1000000))
 	}
 
@@ -181,20 +183,30 @@ func (sharedExporter) Shutdown(context.Context) error {
 
 // NewProvider returns a tracer provider of the process service on the exporter, or a no-op one with no exporter.
 // Kubernetes: staging/src/k8s.io/component-base/tracing/utils.go: NewProvider
-func NewProvider(ctx context.Context, exporter sdktrace.SpanExporter, service string,
-	sampler sdktrace.Sampler) (componenttracing.TracerProvider, error) {
+func NewProvider(
+	ctx context.Context,
+	exporter sdktrace.SpanExporter,
+	service string,
+	sampler sdktrace.Sampler,
+) (componenttracing.TracerProvider, error) {
 	if exporter == nil {
 		return componenttracing.NewNoopTracerProvider(), nil
 	}
 
-	res, err := resource.New(ctx, resource.WithFromEnv(),
-		resource.WithAttributes(semconv.ServiceName(service), semconv.ServiceVersion(version.Get())))
+	serviceResource, err := resource.New(
+		ctx,
+		resource.WithFromEnv(),
+		resource.WithAttributes(semconv.ServiceName(service), semconv.ServiceVersion(productversion.Get())),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the resource of the spans: %w", err)
 	}
 
-	return sdktrace.NewTracerProvider(sdktrace.WithSampler(sampler), sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(res)), nil
+	return sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sampler),
+		sdktrace.WithBatcher(exporter),
+		sdktrace.WithResource(serviceResource),
+	), nil
 }
 
 // Propagator returns the propagator of the trace context on the HTTP and gRPC calls: W3C TraceContext.
@@ -265,6 +277,8 @@ func WithSpan(ctx context.Context) context.Context {
 		return ctx
 	}
 
-	return klog.NewContext(ctx, klog.FromContext(ctx).WithValues("trace_id", spanContext.TraceID().String(),
-		"span_id", spanContext.SpanID().String()))
+	logger := klog.FromContext(ctx).WithValues("trace_id", spanContext.TraceID().String(),
+		"span_id", spanContext.SpanID().String())
+
+	return klog.NewContext(ctx, logger)
 }

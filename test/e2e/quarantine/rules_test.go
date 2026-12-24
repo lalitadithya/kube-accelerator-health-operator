@@ -11,83 +11,104 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// basicMatchTaint is the taint of basicMatchPolicy, as the taint of basic-matching-configmap.yaml of NVSentinel.
-var basicMatchTaint = corev1.Taint{Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule}
+// basicMatchTaint is the taint of basicMatchPolicy, as the taint of basic-matching-configmap.yaml.
+var basicMatchTaint = corev1.Taint{
+	Key:    "AggregatedNodeHealth",
+	Value:  "False",
+	Effect: corev1.TaintEffectNoSchedule,
+}
 
-// basicMatchPolicy is basic-matching-configmap.yaml of NVSentinel: it cordons and taints a node for the default reason.
-func basicMatchPolicy() *v1alpha1.PipelinePolicy {
-	return &v1alpha1.PipelinePolicy{
+// basicMatchPolicy is the policy of basic-matching-configmap.yaml: it cordons and taints a node for the default reason.
+func basicMatchPolicy() *incidentv1alpha1.PipelinePolicy {
+	return &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-basic-match"},
-		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
-			Name: "basic-match-rule",
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{
-				Kind:       v1alpha1.RuleKindIncident,
-				Expression: "incident.impact.exists(i, i.reason == '" + framework.DefaultReason + "')",
-			}}},
-			Quarantine: &v1alpha1.QuarantineSection{
-				Enabled: true,
-				Cordon:  &v1alpha1.Cordon{},
-				Taint:   &basicMatchTaint,
-			},
-		}}},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{{
+				Name: "basic-match-rule",
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: "incident.impact.exists(i, i.reason == '" + framework.DefaultReason + "')",
+					}},
+				},
+				Quarantine: &incidentv1alpha1.QuarantineSection{
+					Enabled: true,
+					Cordon:  &incidentv1alpha1.Cordon{},
+					Taint:   &basicMatchTaint,
+				},
+			}},
+		},
 	}
 }
 
 var _ = Describe("Quarantine rules", Ordered, func() {
-	var node string
+	var nodeName string
 
 	BeforeAll(func(ctx SpecContext) {
 		f.UsePolicies(ctx, basicMatchPolicy())
 	})
 
 	BeforeEach(func(ctx SpecContext) {
-		node = f.SelectNode(ctx, framework.KWOK)
+		nodeName = f.SelectNode(ctx, framework.KWOK)
 	})
 
 	// NVSentinel: tests/fault_quarantine_test.go: TestDontCordonIfEventDoesntMatchCELExpression
 	It("drops a failure that no rule matches: no Incident and no quarantine, and an IncidentReport",
 		func(ctx SpecContext) {
-			unknown := framework.NewIncident(node).WithReason("UnknownCheck").
+			unknownIncident := framework.NewIncident(nodeName).
+				WithReason("UnknownCheck").
 				WithMeasurement("run", wrapperspb.String(string(uuid.NewUUID())))
-			f.Report(ctx, unknown)
+			f.Report(ctx, unknownIncident)
 
-			_, err := f.GetIncident(ctx, node)
-			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", node, err)
+			_, err := f.GetIncident(ctx, nodeName)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Incident of %s: %v", nodeName, err)
 
-			reports, err := f.Reports(ctx, unknown)
+			reports, err := f.Reports(ctx, unknownIncident)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(reports).To(HaveLen(1))
 
 			Consistently(ctx, func(g Gomega) {
-				n, err := f.GetNode(ctx, node)
+				node, err := f.GetNode(ctx, nodeName)
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(n.Spec.Unschedulable).To(BeFalse())
-				g.Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
-			}).WithTimeout(framework.NeverTimeout).WithPolling(framework.Interval).Should(Succeed())
+				g.Expect(node.Spec.Unschedulable).To(BeFalse())
+				g.Expect(node.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+			}).
+				WithTimeout(framework.NeverTimeout).
+				WithPolling(framework.Interval).
+				Should(Succeed())
 		})
 
 	It("quarantines a node for a failure that a rule matches, and lifts it when the failure ends",
 		func(ctx SpecContext) {
-			f.Report(ctx, framework.NewIncident(node))
+			f.Report(ctx, framework.NewIncident(nodeName))
 
-			f.WaitForCondition(ctx, node, v1alpha1.ConditionQuarantined, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			f.WaitForCondition(
+				ctx,
+				nodeName,
+				incidentv1alpha1.ConditionQuarantined,
+				metav1.ConditionTrue,
+				incidentv1alpha1.ReasonSucceeded,
+			)
 
-			n, err := f.GetNode(ctx, node)
+			node, err := f.GetNode(ctx, nodeName)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(n.Spec.Unschedulable).To(BeTrue())
-			Expect(n.Spec.Taints).To(ContainElement(And(HaveField("Key", basicMatchTaint.Key),
-				HaveField("Value", basicMatchTaint.Value), HaveField("Effect", basicMatchTaint.Effect))))
+			Expect(node.Spec.Unschedulable).To(BeTrue())
+			Expect(node.Spec.Taints).To(ContainElement(And(
+				HaveField("Key", basicMatchTaint.Key),
+				HaveField("Value", basicMatchTaint.Value),
+				HaveField("Effect", basicMatchTaint.Effect),
+			)))
 
-			f.Report(ctx, framework.NewIncident(node).Resolved())
-			waitForRelease(ctx, node)
+			f.Report(ctx, framework.NewIncident(nodeName).Resolved())
+			waitForRelease(ctx, nodeName)
 
-			n, err = f.GetNode(ctx, node)
+			node, err = f.GetNode(ctx, nodeName)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(n.Spec.Unschedulable).To(BeFalse())
-			Expect(n.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+			Expect(node.Spec.Unschedulable).To(BeFalse())
+			Expect(node.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
 		})
 })

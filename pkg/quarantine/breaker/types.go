@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-// CursorMode is the cursor of a breaker in its ConfigMap, from fault-quarantine. The stage supports only RESUME.
+// CursorMode is the cursor of a breaker in its ConfigMap. The stage supports only RESUME.
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: CursorMode
 type CursorMode string
 
@@ -57,8 +57,11 @@ type Config struct {
 	// ConfigMapName is the name of the ConfigMap that keeps the state of the breaker.
 	ConfigMapName string
 
-	// Policy and Breaker are the PipelinePolicy of the breaker and its name in the policy, for the metric labels.
-	Policy, Breaker string
+	// Policy is the PipelinePolicy of the breaker, for the metric labels.
+	Policy string
+
+	// Breaker is the name of the breaker in its policy, for the metric labels.
+	Breaker string
 
 	// ConfigMapNamespace is the namespace of the ConfigMap.
 	ConfigMapNamespace string

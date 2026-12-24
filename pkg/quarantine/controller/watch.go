@@ -11,6 +11,6 @@ import (
 
 // incidentOfNode returns the requests of the Incidents of a Node, from the index of their nodeMeta.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: nodeChangeQueuesPass
-func (r *Reconciler) incidentOfNode(ctx context.Context, obj client.Object) []reconcile.Request {
-	return stage.IncidentRequests(ctx, r.client, obj.GetName())
+func (r *Reconciler) incidentOfNode(ctx context.Context, node client.Object) []reconcile.Request {
+	return stage.IncidentRequests(ctx, r.client, node.GetName())
 }

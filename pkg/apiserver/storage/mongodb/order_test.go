@@ -3,6 +3,7 @@ package mongodb
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -43,7 +44,7 @@ var _ = Describe("The MongoDB driver with the writers of several apiservers", fu
 
 			createPod(ctx, stores[0], "shared")
 			start := listAll(ctx, stores[0])
-			w := watchFrom(ctx, stores[0], start)
+			live := watchFrom(ctx, stores[0], start)
 
 			var (
 				mu      sync.Mutex
@@ -52,18 +53,18 @@ var _ = Describe("The MongoDB driver with the writers of several apiservers", fu
 			)
 
 			for i := range orderWriters {
-				s := stores[i%orderClients]
+				store := stores[i%orderClients]
 
 				wg.Go(func() {
 					defer GinkgoRecover()
 
 					for j := range orderCreates {
 						name := fmt.Sprintf("w%02d-%03d", i, j)
-						revision := createPod(ctx, s, name)
-						updated := incrementShared(ctx, s)
+						created := createPod(ctx, store, name)
+						updated := incrementShared(ctx, store)
 
 						mu.Lock()
-						written[revision] = name
+						written[created] = name
 						written[updated] = "shared"
 						mu.Unlock()
 					}
@@ -75,51 +76,51 @@ var _ = Describe("The MongoDB driver with the writers of several apiservers", fu
 			total := int64(2 * orderWriters * orderCreates)
 			Expect(written).To(HaveLen(int(total)))
 
-			revisions := slices.Sorted(func(yield func(int64) bool) {
-				for revision := range written {
-					if !yield(revision) {
-						return
-					}
-				}
-			})
+			revisions := slices.Sorted(maps.Keys(written))
 			Expect(revisions[0]).To(Equal(start + 1))
 			Expect(revisions[len(revisions)-1]).To(Equal(start + total))
 
 			late := watchFrom(ctx, stores[0], start)
 
-			for _, watcher := range []watch.Interface{w, late} {
-				for i := range total {
+			for _, watcher := range []watch.Interface{live, late} {
+				for expected := start + 1; expected <= start+total; expected++ {
 					event := nextEvent(watcher)
 					Expect(event.Type).To(BeElementOf(watch.Added, watch.Modified))
-					Expect(event.Object).To(And(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(start+1+i)),
-						HaveField("ObjectMeta.Name", written[start+1+i])))
+					Expect(event.Object).To(And(
+						HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(expected)),
+						HaveField("ObjectMeta.Name", written[expected]),
+					))
 				}
 			}
 
 			shared := &example.Pod{}
 			Expect(stores[1].Get(ctx, "/pods/ns/shared", storage.GetOptions{}, shared)).To(Succeed())
-			Expect(shared.Labels).To(HaveKeyWithValue("count", strconv.Itoa(orderWriters*orderCreates)),
-				"an update of the shared Pod is lost")
+			Expect(shared.Labels).To(
+				HaveKeyWithValue("count", strconv.Itoa(orderWriters*orderCreates)),
+				"an update of the shared Pod is lost",
+			)
 		})
 })
 
 // incrementShared increments the label count of the shared Pod with a compare-and-swap, and returns the revision.
-func incrementShared(ctx context.Context, s *mvcc.Store) int64 {
+func incrementShared(ctx context.Context, store *mvcc.Store) int64 {
 	GinkgoHelper()
 
+	increment := func(obj runtime.Object) (runtime.Object, error) {
+		pod, ok := obj.(*example.Pod)
+		if !ok {
+			return nil, fmt.Errorf("not a Pod: %T", obj)
+		}
+
+		count, _ := strconv.Atoi(pod.Labels["count"])
+		pod.Labels = map[string]string{"count": strconv.Itoa(count + 1)}
+
+		return pod, nil
+	}
+
 	out := &example.Pod{}
-	Expect(s.GuaranteedUpdate(ctx, "/pods/ns/shared", out, false, nil,
-		storage.SimpleUpdate(func(obj runtime.Object) (runtime.Object, error) {
-			pod, ok := obj.(*example.Pod)
-			if !ok {
-				return nil, fmt.Errorf("not a Pod: %T", obj)
-			}
-
-			count, _ := strconv.Atoi(pod.Labels["count"])
-			pod.Labels = map[string]string{"count": strconv.Itoa(count + 1)}
-
-			return pod, nil
-		}), nil)).To(Succeed())
+	err := store.GuaranteedUpdate(ctx, "/pods/ns/shared", out, false, nil, storage.SimpleUpdate(increment), nil)
+	Expect(err).NotTo(HaveOccurred())
 
 	return revisionOf(out.ResourceVersion)
 }

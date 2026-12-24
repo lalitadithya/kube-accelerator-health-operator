@@ -26,12 +26,11 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBre
 	}
 
 	if state != StateClosed && state != StateTripped {
-		return nil, fmt.Errorf("the ConfigMap %s has the state %q: set it to %s or %s", cfg.ConfigMapName, state,
-			StateClosed, StateTripped)
+		return nil, fmt.Errorf("the ConfigMap %s has the unknown state %q", cfg.ConfigMapName, state)
 	}
 
 	numBuckets := int((cfg.Window + time.Second - 1) / time.Second)
-	b := &SlidingWindowBreaker{
+	breaker := &SlidingWindowBreaker{
 		cfg:          cfg,
 		bucketSize:   time.Second,
 		buckets:      make([]int, numBuckets),
@@ -42,12 +41,12 @@ func NewSlidingWindowBreaker(ctx context.Context, cfg Config) (*SlidingWindowBre
 	}
 
 	for i := range numBuckets {
-		b.indexToNodes[i] = make(map[string]bool)
+		breaker.indexToNodes[i] = make(map[string]bool)
 	}
 
-	b.recordState(state)
+	breaker.recordState(state)
 
-	return b, nil
+	return breaker, nil
 }
 
 // slideWindow moves the window forward to now, and forgets the cordons that leave it; the caller holds mu.
@@ -58,8 +57,8 @@ func (b *SlidingWindowBreaker) slideWindow(now time.Time) {
 		return
 	}
 
-	steps := int(elapsed / b.bucketSize)
-	if steps >= len(b.buckets) {
+	elapsedBuckets := int(elapsed / b.bucketSize)
+	if elapsedBuckets >= len(b.buckets) {
 		for i := range b.buckets {
 			b.buckets[i] = 0
 		}
@@ -75,7 +74,7 @@ func (b *SlidingWindowBreaker) slideWindow(now time.Time) {
 		return
 	}
 
-	for range steps {
+	for range elapsedBuckets {
 		if expiredNodes, ok := b.indexToNodes[0]; ok {
 			for nodeName := range expiredNodes {
 				delete(b.nodeToIndex, nodeName)
@@ -121,6 +120,7 @@ func (b *SlidingWindowBreaker) AddCordonEvent(nodeName string) {
 	klog.V(4).Info("Adding node to current bucket",
 		"node", nodeName,
 		"bucket", currentBucketIndex)
+
 	b.nodeToIndex[nodeName] = currentBucketIndex
 	b.indexToNodes[currentBucketIndex][nodeName] = true
 	b.buckets[currentBucketIndex]++
@@ -167,8 +167,10 @@ func (b *SlidingWindowBreaker) tripThreshold(totalNodes int) (int, error) {
 // standingBoundReached returns the bound maxQuarantined in nodes, the nodes in quarantine (-1: no bound), and a trip.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingThreshold
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingBoundReached
-func (b *SlidingWindowBreaker) standingBoundReached(ctx context.Context,
-	totalNodes int) (threshold, cordonedNodes int, reached bool, err error) {
+func (b *SlidingWindowBreaker) standingBoundReached(
+	ctx context.Context,
+	totalNodes int,
+) (threshold, cordonedNodes int, reached bool, err error) {
 	if threshold, err = nodesOf(b.cfg.MaxQuarantined, totalNodes); err != nil {
 		return 0, -1, false, fmt.Errorf("failed to read maxQuarantined: %w", err)
 	}
@@ -216,6 +218,7 @@ func (b *SlidingWindowBreaker) IsTripped(ctx context.Context) (bool, error) {
 // boundReached counts the nodes and the cordons, records the check, and reports whether a bound trips the breaker.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.getTotalNodes
 func (b *SlidingWindowBreaker) boundReached(ctx context.Context) (bool, error) {
+	logger := klog.FromContext(ctx)
 	start := time.Now()
 
 	totalNodes, err := b.cfg.K8sClient.GetTotalNodes(ctx)
@@ -241,24 +244,25 @@ func (b *SlidingWindowBreaker) boundReached(ctx context.Context) (bool, error) {
 
 	b.mu.Unlock()
 
-	reached, cordonedNodes := threshold > 0 && recentCordonedNodes >= threshold, -1
+	reached := threshold > 0 && recentCordonedNodes >= threshold
+	cordonedNodes := -1
 
 	if !reached {
-		var standing int
+		var standingThreshold int
 
-		standing, cordonedNodes, reached, err = b.standingBoundReached(ctx, totalNodes)
+		standingThreshold, cordonedNodes, reached, err = b.standingBoundReached(ctx, totalNodes)
 		if err != nil {
 			return false, fmt.Errorf("failed to check the standing bound: %w", err)
 		}
 
 		if reached {
-			threshold = standing
+			threshold = standingThreshold
 		}
 	}
 
 	b.recordCheck(recentCordonedNodes, threshold, start)
 
-	klog.FromContext(ctx).V(4).Info("Recent cordoned nodes status",
+	logger.V(4).Info("Recent cordoned nodes status",
 		"configMap", b.cfg.ConfigMapName,
 		"recentCordonedNodes", recentCordonedNodes,
 		"cordonedNodes", cordonedNodes,
@@ -268,9 +272,12 @@ func (b *SlidingWindowBreaker) boundReached(ctx context.Context) (bool, error) {
 		"threshold", threshold)
 
 	if reached {
-		klog.FromContext(ctx).Info("Circuit breaker tripped", "configMap", b.cfg.ConfigMapName,
-			"threshold", threshold, "recentCordonedNodes", recentCordonedNodes,
-			"cordonedNodes", cordonedNodes, "totalNodes", totalNodes)
+		logger.Info("Circuit breaker tripped",
+			"configMap", b.cfg.ConfigMapName,
+			"threshold", threshold,
+			"recentCordonedNodes", recentCordonedNodes,
+			"cordonedNodes", cordonedNodes,
+			"totalNodes", totalNodes)
 	}
 
 	return reached, nil
@@ -286,10 +293,17 @@ func (b *SlidingWindowBreaker) trip(ctx context.Context) error {
 	b.recordState(StateTripped)
 
 	err := b.cfg.K8sClient.WriteCircuitBreakerState(
-		ctx, b.cfg.ConfigMapName, b.cfg.ConfigMapNamespace, StateTripped, b.cfg.Owner)
+		ctx,
+		b.cfg.ConfigMapName,
+		b.cfg.ConfigMapNamespace,
+		StateTripped,
+		b.cfg.Owner,
+	)
 	if apierrors.IsNotFound(err) {
 		klog.FromContext(ctx).Info("The ConfigMap of the circuit breaker is gone: the breaker keeps the state until "+
-			"the controller restarts", "configMap", b.cfg.ConfigMapName, "state", StateTripped)
+			"the controller restarts",
+			"configMap", b.cfg.ConfigMapName,
+			"state", StateTripped)
 
 		return nil
 	}
@@ -298,7 +312,8 @@ func (b *SlidingWindowBreaker) trip(ctx context.Context) error {
 		return fmt.Errorf("failed to write the state %s: %w", StateTripped, err)
 	}
 
-	klog.FromContext(ctx).Info("Wrote the state of the circuit breaker", "configMap", b.cfg.ConfigMapName,
+	klog.FromContext(ctx).Info("Wrote the state of the circuit breaker",
+		"configMap", b.cfg.ConfigMapName,
 		"state", StateTripped)
 
 	return nil

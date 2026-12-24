@@ -25,9 +25,11 @@ func resourceClaimTransform(obj any) (any, error) {
 			UID:             claim.UID,
 			ResourceVersion: claim.ResourceVersion,
 		},
-		Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{
-			Requests: trimClaimRequests(claim.Spec.Devices.Requests),
-		}},
+		Spec: resourcev1.ResourceClaimSpec{
+			Devices: resourcev1.DeviceClaim{
+				Requests: trimClaimRequests(claim.Spec.Devices.Requests),
+			},
+		},
 		Status: resourcev1.ResourceClaimStatus{Allocation: trimClaimAllocation(claim.Status.Allocation)},
 	}, nil
 }
@@ -53,7 +55,7 @@ func trimClaimRequests(requests []resourcev1.DeviceRequest) []resourcev1.DeviceR
 	return cached
 }
 
-// trimClaimAllocation keeps one result for each request and driver, unlike NVSentinel, and nil with no allocation.
+// trimClaimAllocation keeps one result for each request and driver, and nil with no allocation.
 // NVSentinel: node-drainer/pkg/informers/informers.go: trimClaimAllocation
 func trimClaimAllocation(allocation *resourcev1.AllocationResult) *resourcev1.AllocationResult {
 	if allocation == nil {
@@ -63,11 +65,14 @@ func trimClaimAllocation(allocation *resourcev1.AllocationResult) *resourcev1.Al
 	var results []resourcev1.DeviceRequestAllocationResult
 
 	for _, result := range allocation.Devices.Results {
-		if !slices.ContainsFunc(results, func(kept resourcev1.DeviceRequestAllocationResult) bool {
+		alreadyKept := slices.ContainsFunc(results, func(kept resourcev1.DeviceRequestAllocationResult) bool {
 			return kept.Request == result.Request && kept.Driver == result.Driver
-		}) {
-			results = append(results, resourcev1.DeviceRequestAllocationResult{Request: result.Request,
-				Driver: result.Driver})
+		})
+		if !alreadyKept {
+			results = append(results, resourcev1.DeviceRequestAllocationResult{
+				Request: result.Request,
+				Driver:  result.Driver,
+			})
 		}
 	}
 

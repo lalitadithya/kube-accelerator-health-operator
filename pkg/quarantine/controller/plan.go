@@ -9,27 +9,31 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan recommends the QuarantinePlan of spec: Quarantine for the selected entry, else Unquarantine for the failures.
+// plan recommends the QuarantinePlan of spec: Quarantine for the selected entry, else Unquarantine for the entries.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.planPass
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateSessionActions
-func (r *Reconciler) plan(ctx context.Context,
-	spec *v1alpha1.IncidentSpec) (plan *v1alpha1.QuarantinePlan, enabled bool, err error) {
-	name := v1alpha1.NodeName(spec)
-	plan = &v1alpha1.QuarantinePlan{Operation: v1alpha1.QuarantineOperationUnquarantine}
+func (r *Reconciler) plan(
+	ctx context.Context,
+	spec *incidentv1alpha1.IncidentSpec,
+) (plan *incidentv1alpha1.QuarantinePlan, enabled bool, err error) {
+	logger := klog.FromContext(ctx)
+	name := incidentv1alpha1.NodeName(spec)
+	plan = &incidentv1alpha1.QuarantinePlan{Operation: incidentv1alpha1.QuarantineOperationUnquarantine}
 
 	selected := stage.SelectedEntry(spec)
 	if selected != nil {
-		plan.Operation, plan.Type = v1alpha1.QuarantineOperationQuarantine, selected.Type
+		plan.Operation = incidentv1alpha1.QuarantineOperationQuarantine
+		plan.Type = selected.Type
 	}
 
-	failures := planFailures(spec, selected)
-	if len(failures) == 0 {
-		klog.FromContext(ctx).V(2).Info("No failure gives a rule for the quarantine", "node", name)
+	entries := planEntries(spec, selected)
+	if len(entries) == 0 {
+		logger.V(2).Info("No entry gives a rule for the quarantine", "node", name)
 
 		return nil, false, nil
 	}
@@ -39,10 +43,10 @@ func (r *Reconciler) plan(ctx context.Context,
 		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	for _, failure := range failures {
-		rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Quarantine, failure, node)
+	for _, entry := range entries {
+		rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Quarantine, entry, node)
 		if err != nil {
-			return nil, false, fmt.Errorf("failed to find the rule of the failure %s: %w", failure.Type, err)
+			return nil, false, fmt.Errorf("failed to find the rule of the entry %s: %w", entry.Type, err)
 		}
 
 		if rule.Section != nil && rule.Section.Enabled {
@@ -53,42 +57,55 @@ func (r *Reconciler) plan(ctx context.Context,
 	}
 
 	if !enabled {
-		klog.FromContext(ctx).V(2).Info("No rule turns the quarantine on", "node", name, "operation", plan.Operation)
+		logger.V(2).Info("No rule turns the quarantine on", "node", name, "operation", plan.Operation)
 
 		return nil, false, nil
 	}
 
-	klog.FromContext(ctx).V(2).Info("Planned the quarantine", "node", name, "type", plan.Type, "operation",
-		plan.Operation, "cordon", plan.Cordon != nil, "taints", plan.Taints, "labels", plan.Labels)
+	logger.V(2).Info("Planned the quarantine",
+		"node", name,
+		"entryType", plan.Type,
+		"operation", plan.Operation,
+		"cordon", plan.Cordon != nil,
+		"taints", plan.Taints,
+		"labels", plan.Labels)
 
 	return plan, true, nil
 }
 
-// planFailures returns the failures whose rules give a plan: the selected entry, or with none each entry with impacts.
-func planFailures(spec *v1alpha1.IncidentSpec, selected *v1alpha1.IncidentEntry) []*v1alpha1.IncidentEntry {
+// planEntries returns the entries whose rules give a plan: the selected entry, or with none each entry with impacts.
+func planEntries(
+	spec *incidentv1alpha1.IncidentSpec,
+	selected *incidentv1alpha1.IncidentEntry,
+) []*incidentv1alpha1.IncidentEntry {
 	if selected != nil {
-		return []*v1alpha1.IncidentEntry{selected}
+		return []*incidentv1alpha1.IncidentEntry{selected}
 	}
 
-	var failures []*v1alpha1.IncidentEntry
+	var entries []*incidentv1alpha1.IncidentEntry
 
 	for i := range spec.Incidents {
 		if len(spec.Incidents[i].Impact) > 0 {
-			failures = append(failures, &spec.Incidents[i])
+			entries = append(entries, &spec.Incidents[i])
 		}
 	}
 
-	return failures
+	return entries
 }
 
 // withSection adds to plan the cordon, the taint and the label of section that plan does not have.
-func withSection(plan *v1alpha1.QuarantinePlan, section *v1alpha1.QuarantineSection) {
+func withSection(plan *incidentv1alpha1.QuarantinePlan, section *incidentv1alpha1.QuarantineSection) {
 	if section.Cordon != nil {
-		plan.Cordon = &v1alpha1.Cordon{}
+		plan.Cordon = &incidentv1alpha1.Cordon{}
 	}
 
 	if taint := section.Taint; taint != nil {
-		quarantineTaint := v1alpha1.QuarantineTaint{Key: taint.Key, Value: taint.Value, Effect: taint.Effect}
+		quarantineTaint := incidentv1alpha1.QuarantineTaint{
+			Key:    taint.Key,
+			Value:  taint.Value,
+			Effect: taint.Effect,
+		}
+
 		if !slices.Contains(plan.Taints, quarantineTaint) {
 			plan.Taints = append(plan.Taints, quarantineTaint)
 		}

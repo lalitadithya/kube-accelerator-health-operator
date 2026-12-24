@@ -18,12 +18,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The fake nodes of KWOK, from kwok/node.yaml.
 const (
-	// KWOKLabel is the label that marks the KWOK nodes, as in NVSentinel.
+	// KWOKLabel is the label that marks the KWOK nodes.
 	KWOKLabel = "type"
 	// KWOKLabelValue is the value of KWOKLabel on a KWOK node.
 	KWOKLabelValue = "kwok"
@@ -48,7 +48,7 @@ const (
 	// KWOK selects the fake nodes of KWOK. Their pods do not run: KWOK sets their status.
 	KWOK Pool = iota
 
-	// Real selects the worker nodes of kind. Their pods run.
+	// Real selects the real worker nodes of the cluster. Their pods run.
 	Real
 )
 
@@ -65,10 +65,11 @@ func (p Pool) String() string {
 func (f *Framework) EnsureKWOKNodes(ctx context.Context, count int) error {
 	names := make([]string, 0, count)
 
-	for i := range count {
-		name := fmt.Sprintf("%s%d", KWOKNodePrefix, i)
-		names = append(names, name)
+	for nodeNumber := range count {
+		names = append(names, fmt.Sprintf("%s%d", KWOKNodePrefix, nodeNumber))
+	}
 
+	for _, name := range names {
 		err := f.Client.Get(ctx, types.NamespacedName{Name: name}, &corev1.Node{})
 		if apierrors.IsNotFound(err) {
 			err = f.CreateKWOKNode(ctx, name)
@@ -88,22 +89,24 @@ func (f *Framework) EnsureKWOKNodes(ctx context.Context, count int) error {
 	return nil
 }
 
-// kwokNodeTemplate is the fake node of KWOK that Tilt creates with E2E=1. NODE_NAME stands for the name of the node.
+// kwokNodeTemplate is the fake KWOK node of the development environment. NODE_NAME stands for the name of the node.
 //
 //go:embed kwok/node.yaml
 var kwokNodeTemplate string
 
-// KWOKNode returns the fake node name of KWOK from the template of the KWOK nodes of Tilt, for a create.
+// KWOKNode returns a fake KWOK node with the name, from the template of the KWOK nodes, for a create.
 func KWOKNode(name string) (*corev1.Node, error) {
+	manifest := strings.ReplaceAll(kwokNodeTemplate, "NODE_NAME", name)
+
 	node := &corev1.Node{}
-	if err := yaml.Unmarshal([]byte(strings.ReplaceAll(kwokNodeTemplate, "NODE_NAME", name)), node); err != nil {
+	if err := yaml.Unmarshal([]byte(manifest), node); err != nil {
 		return nil, fmt.Errorf("failed to read the template of the KWOK nodes: %w", err)
 	}
 
 	return node, nil
 }
 
-// CreateKWOKNode creates a fake node from the template of the KWOK nodes of Tilt.
+// CreateKWOKNode creates a fake KWOK node with the name, from the template of the KWOK nodes.
 func (f *Framework) CreateKWOKNode(ctx context.Context, name string) error {
 	node, err := KWOKNode(name)
 	if err != nil {
@@ -131,7 +134,7 @@ func (f *Framework) DeleteNode(ctx context.Context, name string) error {
 	return nil
 }
 
-// Nodes returns the names of the nodes of the pool in name order; the [Real] nodes are the worker nodes of kind.
+// Nodes returns the names of the nodes of the pool, in name order.
 // NVSentinel: tests/helpers/kube.go: GetAllNodesNames
 // NVSentinel: tests/helpers/kube.go: AllRealNodeNames
 func (f *Framework) Nodes(ctx context.Context, pool Pool) ([]string, error) {
@@ -140,7 +143,9 @@ func (f *Framework) Nodes(ctx context.Context, pool Pool) ([]string, error) {
 		selector = KWOKLabel + "!=" + KWOKLabelValue + ",!node-role.kubernetes.io/control-plane"
 	}
 
-	nodes, err := f.Clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: selector})
+	nodes, err := f.Clientset.CoreV1().
+		Nodes().
+		List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the %s nodes: %w", pool, err)
 	}
@@ -191,8 +196,13 @@ func (f *Framework) SelectNodes(ctx context.Context, pool Pool, count int) []str
 	}
 
 	if len(selected) < count {
-		ginkgo.Fail(fmt.Sprintf("The spec needs %d clean %s nodes, and %d are clean. An earlier test did not clean "+
-			"up:\n  %s", count, pool, len(selected), strings.Join(dirty, "\n  ")))
+		ginkgo.Fail(fmt.Sprintf(
+			"The spec needs %d clean %s nodes, and %d are clean. An earlier test did not clean up:\n  %s",
+			count,
+			pool,
+			len(selected),
+			strings.Join(dirty, "\n  "),
+		))
 	}
 
 	ginkgo.GinkgoWriter.Printf("Selected the %s nodes %v\n", pool, selected)
@@ -236,7 +246,7 @@ func (f *Framework) NodeResidue(ctx context.Context, name string) (string, error
 		}
 	}
 
-	err := f.Client.Get(ctx, types.NamespacedName{Name: name}, &v1alpha1.Incident{})
+	err := f.Client.Get(ctx, types.NamespacedName{Name: name}, &incidentv1alpha1.Incident{})
 	if err == nil {
 		residue = append(residue, "Incident")
 	} else if !apierrors.IsNotFound(err) {
@@ -251,8 +261,10 @@ func (f *Framework) NodeResidue(ctx context.Context, name string) (string, error
 // CleanupNode returns the node to its clean state: no Incident, no request, no cordon, no test label and no test taint.
 // NVSentinel: tests/helpers/fault_quarantine.go: TeardownQuarantineTest
 func (f *Framework) CleanupNode(ctx context.Context, name string) error {
-	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	if err := f.DeleteAndWait(ctx, incident, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+	incident := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	foreground := client.PropagationPolicy(metav1.DeletePropagationForeground)
+
+	if err := f.DeleteAndWait(ctx, incident, foreground); err != nil {
 		return fmt.Errorf("failed to clean the node %s: %w", name, err)
 	}
 
@@ -288,7 +300,7 @@ func (f *Framework) cleanNodeObject(ctx context.Context, name string) error {
 
 	err = f.UpdateNode(ctx, name, func(node *corev1.Node) {
 		node.Spec.Unschedulable = false
-		node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(taint corev1.Taint) bool { return !baseTaint(taint) })
+		node.Spec.Taints = baseTaints(node.Spec.Taints)
 
 		for key := range node.Labels {
 			if strings.HasPrefix(key, TestLabelPrefix) {
@@ -344,7 +356,10 @@ func (f *Framework) SetNodeLabels(ctx context.Context, name string, labels map[s
 // Cordon sets spec.unschedulable of the node.
 // NVSentinel: tests/helpers/kube.go: SetNodeCordon
 func (f *Framework) Cordon(ctx context.Context, name string, cordoned bool) error {
-	if err := f.UpdateNode(ctx, name, func(node *corev1.Node) { node.Spec.Unschedulable = cordoned }); err != nil {
+	err := f.UpdateNode(ctx, name, func(node *corev1.Node) {
+		node.Spec.Unschedulable = cordoned
+	})
+	if err != nil {
 		return fmt.Errorf("failed to set the cordon of the node %s: %w", name, err)
 	}
 
@@ -364,34 +379,34 @@ func (f *Framework) GetNode(ctx context.Context, name string) (*corev1.Node, err
 
 // deleteRequestsOfNode deletes the requests of the node that are left after its Incident is gone.
 func (f *Framework) deleteRequestsOfNode(ctx context.Context, name string) error {
-	remediations, err := f.RemediationRequestsOfIncident(ctx, name)
+	remediationRequests, err := f.RemediationRequestsOfIncident(ctx, name)
 	if err != nil {
 		return fmt.Errorf("failed to find the RemediationRequests of the node %s: %w", name, err)
 	}
 
-	validations, err := f.ValidationRequestsOfNode(ctx, name)
+	validationRequests, err := f.ValidationRequestsOfNode(ctx, name)
 	if err != nil {
 		return fmt.Errorf("failed to find the ValidationRequests of the node %s: %w", name, err)
 	}
 
-	drains := &v1alpha1.DrainRequestList{}
-	if err := f.Client.List(ctx, drains); err != nil {
+	drainRequests := &incidentv1alpha1.DrainRequestList{}
+	if err := f.Client.List(ctx, drainRequests); err != nil {
 		return fmt.Errorf("failed to list the DrainRequests: %w", err)
 	}
 
 	var requests []client.Object
 
-	for i := range remediations {
-		requests = append(requests, &remediations[i])
+	for _, remediationRequest := range remediationRequests {
+		requests = append(requests, &remediationRequest)
 	}
 
-	for i := range validations {
-		requests = append(requests, &validations[i])
+	for _, validationRequest := range validationRequests {
+		requests = append(requests, &validationRequest)
 	}
 
-	for i := range drains.Items {
-		if drains.Items[i].Spec.NodeName == name {
-			requests = append(requests, &drains.Items[i])
+	for _, drainRequest := range drainRequests.Items {
+		if drainRequest.Spec.NodeName == name {
+			requests = append(requests, &drainRequest)
 		}
 	}
 
@@ -406,26 +421,37 @@ func (f *Framework) deleteRequestsOfNode(ctx context.Context, name string) error
 
 // WaitForNodeReady waits until the condition Ready of the node is True.
 func (f *Framework) WaitForNodeReady(ctx context.Context, name string) error {
-	return poll(ctx, func(ctx context.Context) (bool, error) {
-		node, err := f.GetNode(ctx, name)
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
+	return poll(
+		ctx,
+		func(ctx context.Context) (bool, error) {
+			node, err := f.GetNode(ctx, name)
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
 
-		return err == nil && nodeReady(node), err
-	}, "wait until the node %s is Ready", name)
+			return err == nil && nodeReady(node), err
+		},
+		"wait until the node %s is Ready",
+		name,
+	)
 }
 
 // WaitForGone waits until the object is gone. It reads the object into obj.
 func (f *Framework) WaitForGone(ctx context.Context, obj client.Object) error {
-	return poll(ctx, func(ctx context.Context) (bool, error) {
-		err := f.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
+	return poll(
+		ctx,
+		func(ctx context.Context) (bool, error) {
+			err := f.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+			if apierrors.IsNotFound(err) {
+				return true, nil
+			}
 
-		return false, err
-	}, "wait until the %T %s is gone", obj, obj.GetName())
+			return false, err
+		},
+		"wait until the %T %s is gone",
+		obj,
+		obj.GetName(),
+	)
 }
 
 // DeleteAndWait deletes the object when it exists, and waits until it is gone.
@@ -448,6 +474,19 @@ func poll(ctx context.Context, done wait.ConditionWithContextFunc, format string
 	}
 
 	return nil
+}
+
+// baseTaints returns the taints that belong to KWOK or to Kubernetes, with no taint of a test.
+func baseTaints(taints []corev1.Taint) []corev1.Taint {
+	var kept []corev1.Taint
+
+	for _, taint := range taints {
+		if baseTaint(taint) {
+			kept = append(kept, taint)
+		}
+	}
+
+	return kept
 }
 
 // baseTaint reports whether the taint belongs to KWOK or to Kubernetes, and not to a test.

@@ -1,4 +1,4 @@
-# The PipelinePolicy of the demo. A rule reads the failure (incident) and the node. Each stage takes its section from the rule with the highest priority that matches.
+# The PipelinePolicy of the demo. A rule reads the entry (incident) and the node. Each stage takes its section from the rule with the highest priority that matches and has a section for that stage.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: PipelinePolicy
 metadata:

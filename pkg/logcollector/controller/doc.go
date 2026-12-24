@@ -1,5 +1,4 @@
-// Package controller collects the logs of the node of a drained Incident in a pod, with the condition LogCollected. It
-// ports the log collector of NVSentinel.
+// Package controller collects the logs of the node of a drained Incident in a pod, with the condition LogCollected.
 //
 // A pass is level triggered, and trusts the cache. It holds the lock of package incidentlock. It acts when the Incident
 // is not deleted or paused, and Drained is Succeeded at the generation. When the generation changed, plan keeps the

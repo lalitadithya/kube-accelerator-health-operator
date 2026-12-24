@@ -33,8 +33,10 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	_, err = envtest.InstallCRDs(env.Config, envtest.CRDInstallOptions{Scheme: env.Scheme,
-		CRDs: []*apiextensionsv1.CustomResourceDefinition{standInPodGroupCRD()}})
+	_, err = envtest.InstallCRDs(env.Config, envtest.CRDInstallOptions{
+		Scheme: env.Scheme,
+		CRDs:   []*apiextensionsv1.CustomResourceDefinition{standInPodGroupCRD()},
+	})
 	Expect(err).NotTo(HaveOccurred())
 })
 

@@ -10,7 +10,7 @@
 // of the controller stay, as on a node with a kubelet.
 //
 // The environment turns on the history of the incident service, which writes the IncidentReports. The specs do not
-// stop the apiserver: in the MongoDB mode, the namespaces of the other specs cannot go while its APIService is not
+// stop the apiserver: in a database mode, the namespaces of the other specs cannot go while its APIService is not
 // Available.
 //
 // The health check client runs on each real worker node. Its spec writes the annotation of the client on a real

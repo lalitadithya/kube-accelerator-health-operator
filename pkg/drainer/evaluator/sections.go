@@ -7,16 +7,18 @@ import (
 
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
 // CompileSections compiles the drain sections of policies, and returns an error for each rule that does not compile.
 // NVSentinel: node-drainer/pkg/config/config.go: validateAndSetDefaults
-func CompileSections(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1alpha1.DeviceKinds) error {
+func CompileSections(ctx context.Context, policies *pipelinepolicy.Policies, kinds incidentv1alpha1.DeviceKinds) error {
+	logger := klog.FromContext(ctx)
+
 	var (
-		rules int
-		errs  []error
+		compiledRules int
+		errs          []error
 	)
 
 	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Drain) {
@@ -26,17 +28,17 @@ func CompileSections(ctx context.Context, policies *pipelinepolicy.Policies, kin
 			continue
 		}
 
-		rules++
+		compiledRules++
 	}
 
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("failed to initialize the drain sections of the PipelinePolicies: %w", err)
 	}
 
-	if rules == 0 {
-		klog.FromContext(ctx).Info("No rule of the PipelinePolicies has a drain section: the drainer drains no node")
+	if compiledRules == 0 {
+		logger.Info("No rule of the PipelinePolicies has a drain section: the drainer drains no node")
 	} else {
-		klog.FromContext(ctx).Info("Read the drain sections of the PipelinePolicies", "rules", rules)
+		logger.Info("Read the drain sections of the PipelinePolicies", "rules", compiledRules)
 	}
 
 	return nil

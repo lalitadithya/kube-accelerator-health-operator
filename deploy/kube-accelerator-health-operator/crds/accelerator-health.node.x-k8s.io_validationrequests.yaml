@@ -331,18 +331,18 @@ spec:
                             type: string
                           objectAPIVersion:
                             description: ObjectAPIVersion is the API version of the
-                              resource of the attempt.
+                              test object of the attempt.
                             maxLength: 317
                             type: string
                           objectKind:
-                            description: ObjectKind is the kind of the resource of
-                              the attempt.
+                            description: ObjectKind is the kind of the test object
+                              of the attempt.
                             maxLength: 63
                             type: string
                           objectName:
-                            description: 'ObjectName is the name of the resource of
-                              the attempt: a Job, a Pod, or the custom resource of
-                              a test runner.'
+                            description: 'ObjectName is the name of the test object
+                              of the attempt: a Job, a Pod, or the custom resource
+                              of a test runner.'
                             type: string
                           phase:
                             description: Phase is Pending, Running, Succeeded or Failed.
@@ -423,7 +423,7 @@ spec:
                       x-kubernetes-list-type: map
                     name:
                       description: Name identifies the group in the request, and names
-                        the resources of its attempts.
+                        the test objects of its attempts.
                       type: string
                     nodes:
                       description: Nodes are the nodes of the group.

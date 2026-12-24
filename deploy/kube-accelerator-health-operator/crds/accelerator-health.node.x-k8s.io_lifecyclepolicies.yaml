@@ -77,8 +77,7 @@ spec:
                           maxLength: 1024
                           type: string
                         name:
-                          description: Name is the name of the scheduler, such as
-                            volcano.
+                          description: Name is the name of the scheduler.
                           maxLength: 63
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
@@ -87,8 +86,7 @@ spec:
                             of the scheduler.
                           properties:
                             group:
-                              description: Group is the API group of the resource,
-                                such as scheduling.volcano.sh.
+                              description: Group is the API group of the resource.
                               maxLength: 253
                               minLength: 1
                               type: string

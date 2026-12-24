@@ -5,8 +5,12 @@ import (
 	"errors"
 	"iter"
 
+	"google.golang.org/grpc/codes"
 	"k8s.io/apimachinery/pkg/watch"
 )
+
+// MaxValueSize is the largest value that a driver writes: 1.5 MiB, the default limit of a kube-apiserver storage.
+const MaxValueSize = 3 << 19
 
 // Entry is the current value of a key in a Driver.
 type Entry struct {
@@ -83,7 +87,7 @@ type RangeResponse struct {
 	Count int64
 }
 
-// The errors of a Driver. Store gives them the errors and the messages of etcd3.
+// The errors of a Driver. Store converts them to the errors of the storage contract.
 var (
 	// ErrConflict tells that the mod revision of the key is not the expected one.
 	ErrConflict = errors.New("mvcc: the key changed after the read")
@@ -93,7 +97,23 @@ var (
 
 	// ErrFutureRevision tells that a revision is newer than the current revision.
 	ErrFutureRevision = errors.New("mvcc: the revision is newer than the current revision")
+
+	// ErrTooLarge tells that a value is over MaxValueSize: a driver returns it with no wrap, as the handlers expect it.
+	ErrTooLarge error = tooLargeError{}
 )
+
+// tooLargeError is the type of ErrTooLarge.
+type tooLargeError struct{}
+
+// Error returns the message that the handlers of the API server expect for a request that is too large.
+func (tooLargeError) Error() string {
+	return "etcdserver: request is too large"
+}
+
+// Code returns the gRPC code that the handlers of the API server expect with the message.
+func (tooLargeError) Code() codes.Code {
+	return codes.InvalidArgument
+}
 
 // Driver stores the entries of the keys and a counter of revisions, and sends its writes to a watch as they commit.
 type Driver interface {
@@ -141,7 +161,8 @@ func NewRangeResponse(request RangeRequest, entries []Entry, revision, count int
 	}
 
 	if request.Limit > 0 && int64(len(entries)) > request.Limit {
-		response.Entries, response.More = entries[:request.Limit], true
+		response.Entries = entries[:request.Limit]
+		response.More = true
 	}
 
 	return response

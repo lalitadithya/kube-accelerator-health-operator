@@ -1,6 +1,6 @@
 # The Stages of KWOK for the end-to-end tests. KWOK uses them to simulate the
 # kubelet of each fake node. They are the Stages of the KWOK stage-fast Helm
-# chart 0.3.0, as NVSentinel uses them:
+# chart 0.3.0:
 #   helm template kwok-stage-fast stage-fast --repo https://kwok.sigs.k8s.io/charts/ --version 0.3.0
 # The last Stage replaces pod-delete of the chart. It deletes a pod only after
 # its finalizers are gone, as a kubelet does. pod-complete also completes the
@@ -289,7 +289,7 @@ spec:
       phase: Running
       startTime: {{ $now | Quote }}
 ---
-# Source: kubernetes-sigs/kwok discussion 926, as NVSentinel uses it
+# Source: kubernetes-sigs/kwok discussion 926
 apiVersion: kwok.x-k8s.io/v1alpha1
 kind: Stage
 metadata:

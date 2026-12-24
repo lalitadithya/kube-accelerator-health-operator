@@ -13,19 +13,22 @@ import (
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: resourceSlicesVariable
 const ResourceSlicesVar = "resourceSlices"
 
-// CriteriaOptions returns the CEL options of the criteria of NVSentinel: resourceSlices, quantity(), now(), and more.
+// CriteriaOptions returns the CEL options of the readiness criteria: resourceSlices, quantity(), now(), and more.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: buildCELEnvironment
 func CriteriaOptions() []cel.EnvOption {
 	return []cel.EnvOption{
 		cel.Variable(ResourceSlicesVar, cel.ListType(cel.DynType)),
 		cel.CrossTypeNumericComparisons(true),
-		cel.Function("quantity",
-			cel.Overload("quantity_string", []*cel.Type{cel.StringType}, cel.DoubleType,
-				cel.UnaryBinding(quantityToDouble),
-			),
+		cel.Function(
+			"quantity",
+			cel.Overload("quantity_string", []*cel.Type{cel.StringType}, cel.DoubleType, cel.UnaryBinding(quantityToDouble)),
 		),
-		cel.Function("now",
-			cel.Overload("now_", nil, cel.TimestampType,
+		cel.Function(
+			"now",
+			cel.Overload(
+				"now_",
+				nil,
+				cel.TimestampType,
 				cel.FunctionBinding(func(_ ...ref.Val) ref.Val {
 					return types.Timestamp{Time: time.Now()}
 				}),
@@ -37,15 +40,15 @@ func CriteriaOptions() []cel.EnvOption {
 // quantityToDouble returns the value of a Kubernetes quantity in a string as a double, or the error of CEL.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: quantityToDouble
 func quantityToDouble(val ref.Val) ref.Val {
-	s, ok := val.Value().(string)
+	text, ok := val.Value().(string)
 	if !ok {
 		return types.NewErr("quantity: expected string, got %T", val.Value())
 	}
 
-	q, err := resource.ParseQuantity(s)
+	quantity, err := resource.ParseQuantity(text)
 	if err != nil {
-		return types.NewErr("quantity: parse %q: %v", s, err)
+		return types.NewErr("quantity: parse %q: %v", text, err)
 	}
 
-	return types.Double(q.AsApproximateFloat64())
+	return types.Double(quantity.AsApproximateFloat64())
 }

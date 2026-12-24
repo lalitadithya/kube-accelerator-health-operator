@@ -4,7 +4,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 var (
@@ -17,18 +17,24 @@ var (
 
 	// requestsCompleted counts the ValidationRequests that ended, by phase: Succeeded or Failed.
 	// NVSentinel: lifecycle-manager/pkg/metrics/metrics.go: ValidationRequestsCompletedTotal
-	requestsCompleted = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "accelerator_health_validation_requests_completed_total",
-		Help: "The ValidationRequests that ended, by phase: Succeeded or Failed.",
-	}, []string{"phase"})
+	requestsCompleted = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "accelerator_health_validation_requests_completed_total",
+			Help: "The ValidationRequests that ended, by phase: Succeeded or Failed.",
+		},
+		[]string{"phase"},
+	)
 
 	// requestsDuration is the time from the start of a ValidationRequest to its end, by phase.
 	// NVSentinel: lifecycle-manager/pkg/metrics/metrics.go: ValidationRequestsDurationSeconds
-	requestsDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "accelerator_health_validation_requests_duration_seconds",
-		Help:    "The time from the start of a ValidationRequest to its end, by phase: Succeeded or Failed.",
-		Buckets: prometheus.ExponentialBuckets(10, 2, 11),
-	}, []string{"phase"})
+	requestsDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "accelerator_health_validation_requests_duration_seconds",
+			Help:    "The time from the start of a ValidationRequest to its end, by phase: Succeeded or Failed.",
+			Buckets: prometheus.ExponentialBuckets(10, 2, 11),
+		},
+		[]string{"phase"},
+	)
 )
 
 // init registers the metrics of the ValidationRequests.
@@ -37,7 +43,7 @@ func init() {
 }
 
 // countPhase counts a status write of a ValidationRequest that changes its phase from before to status.
-func countPhase(before, status *v1alpha1.ValidationRequestStatus) {
+func countPhase(before, status *incidentv1alpha1.ValidationRequestStatus) {
 	if before.Phase == status.Phase {
 		return
 	}
@@ -46,14 +52,16 @@ func countPhase(before, status *v1alpha1.ValidationRequestStatus) {
 		requestsStarted.Inc()
 	}
 
-	if status.Phase != v1alpha1.ValidationPhaseSucceeded && status.Phase != v1alpha1.ValidationPhaseFailed {
+	ended := status.Phase == incidentv1alpha1.ValidationPhaseSucceeded ||
+		status.Phase == incidentv1alpha1.ValidationPhaseFailed
+	if !ended {
 		return
 	}
 
 	requestsCompleted.WithLabelValues(string(status.Phase)).Inc()
 
 	if status.StartTime != nil && status.CompletionTime != nil {
-		requestsDuration.WithLabelValues(string(status.Phase)).Observe(
-			status.CompletionTime.Sub(status.StartTime.Time).Seconds())
+		duration := status.CompletionTime.Sub(status.StartTime.Time).Seconds()
+		requestsDuration.WithLabelValues(string(status.Phase)).Observe(duration)
 	}
 }

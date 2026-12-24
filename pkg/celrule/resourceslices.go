@@ -44,7 +44,8 @@ func WatchResourceSlices(expressions []string) (ResourceSliceWatch, error) {
 			admitAllDrivers = true
 
 			klog.InfoS("The ResourceSlices of every driver wake the controllers and stay whole in the cache: an "+
-				"expression reads resourceSlices outside a comprehension that tests the driver", "expression", expression)
+				"expression reads resourceSlices outside a comprehension that tests the driver",
+				"expression", expression)
 
 			continue
 		}
@@ -74,15 +75,15 @@ func referencesVariable(checkedAST *cel.Ast, name string) bool {
 	return false
 }
 
-// resourceSliceDriverLiterals returns the drivers that limit each read of resourceSlices; stricter than NVSentinel.
+// resourceSliceDriverLiterals returns the drivers that limit each read of resourceSlices.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: resourceSliceDriverLiterals
 func resourceSliceDriverLiterals(checkedAST *cel.Ast) (drivers []string, derived bool) {
 	references := checkedAST.NativeRep().ReferenceMap()
 
-	reads := ast.MatchDescendants(ast.NavigateAST(checkedAST.NativeRep()), func(e ast.NavigableExpr) bool {
-		reference, found := references[e.ID()]
+	reads := ast.MatchDescendants(ast.NavigateAST(checkedAST.NativeRep()), func(expr ast.NavigableExpr) bool {
+		reference, found := references[expr.ID()]
 
-		return e.Kind() == ast.IdentKind && found && reference.Name == ResourceSlicesVar
+		return expr.Kind() == ast.IdentKind && found && reference.Name == ResourceSlicesVar
 	})
 	if len(reads) == 0 {
 		return nil, false
@@ -134,32 +135,37 @@ func comprehensionPredicate(comprehension ast.ComprehensionExpr) (ast.Expr, bool
 
 	call := step.AsCall()
 	args := call.Args()
+	accumulator := comprehension.AccuVar()
+
+	isOrStep := call.FunctionName() == operators.LogicalOr && len(args) == 2 && isIdent(args[0], accumulator)
+	isConditionalStep := call.FunctionName() == operators.Conditional && len(args) == 3 && isIdent(args[2], accumulator)
 
 	switch {
-	case call.FunctionName() == operators.LogicalOr && len(args) == 2 && isIdent(args[0], comprehension.AccuVar()):
+	case isOrStep:
 		return args[1], true
-	case call.FunctionName() == operators.Conditional && len(args) == 3 && isIdent(args[2], comprehension.AccuVar()):
+	case isConditionalStep:
 		return args[0], true
 	default:
 		return nil, false
 	}
 }
 
-// conjuncts returns the terms of e at the top level of its conjunction, or e alone.
-func conjuncts(e ast.Expr) []ast.Expr {
-	if e.Kind() != ast.CallKind || e.AsCall().FunctionName() != operators.LogicalAnd {
-		return []ast.Expr{e}
+// conjuncts returns the terms of expr at the top level of its conjunction, or expr alone.
+func conjuncts(expr ast.Expr) []ast.Expr {
+	isConjunction := expr.Kind() == ast.CallKind && expr.AsCall().FunctionName() == operators.LogicalAnd
+	if !isConjunction {
+		return []ast.Expr{expr}
 	}
 
 	var terms []ast.Expr
-	for _, arg := range e.AsCall().Args() {
+	for _, arg := range expr.AsCall().Args() {
 		terms = append(terms, conjuncts(arg)...)
 	}
 
 	return terms
 }
 
-// driverTestLiterals returns the literals of an == or in on the driver of iterVar; NVSentinel takes it anywhere.
+// driverTestLiterals returns the literals of an == or in on the driver of iterVar.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: driverTestLiterals
 func driverTestLiterals(term ast.Expr, iterVar string) []string {
 	if term.Kind() != ast.CallKind {
@@ -213,34 +219,45 @@ func membershipLiterals(call ast.CallExpr, iterVar string) []string {
 	return literals
 }
 
-// isDriverSelect reports whether e is the field access iterVar.spec.driver, and no presence test.
+// isDriverSelect reports whether expr is the field access iterVar.spec.driver, and no presence test.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: isDriverSelect
-func isDriverSelect(e ast.Expr, iterVar string) bool {
-	if e.Kind() != ast.SelectKind || e.AsSelect().IsTestOnly() || e.AsSelect().FieldName() != "driver" {
+func isDriverSelect(expr ast.Expr, iterVar string) bool {
+	if !isFieldSelect(expr, "driver") {
 		return false
 	}
 
-	spec := e.AsSelect().Operand()
-	if spec.Kind() != ast.SelectKind || spec.AsSelect().IsTestOnly() || spec.AsSelect().FieldName() != "spec" {
+	spec := expr.AsSelect().Operand()
+	if !isFieldSelect(spec, "spec") {
 		return false
 	}
 
 	return isIdent(spec.AsSelect().Operand(), iterVar)
 }
 
-// isIdent reports whether e is the identifier name.
-func isIdent(e ast.Expr, name string) bool {
-	return e.Kind() == ast.IdentKind && e.AsIdent() == name
+// isFieldSelect reports whether expr is a selection of the field, and no presence test.
+func isFieldSelect(expr ast.Expr, field string) bool {
+	if expr.Kind() != ast.SelectKind {
+		return false
+	}
+
+	selection := expr.AsSelect()
+
+	return !selection.IsTestOnly() && selection.FieldName() == field
 }
 
-// stringLiteral returns the value of e when e is a string literal.
+// isIdent reports whether expr is the identifier name.
+func isIdent(expr ast.Expr, name string) bool {
+	return expr.Kind() == ast.IdentKind && expr.AsIdent() == name
+}
+
+// stringLiteral returns the value of expr when expr is a string literal.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: stringLiteral
-func stringLiteral(e ast.Expr) (string, bool) {
-	if e.Kind() != ast.LiteralKind {
+func stringLiteral(expr ast.Expr) (string, bool) {
+	if expr.Kind() != ast.LiteralKind {
 		return "", false
 	}
 
-	value, ok := e.AsLiteral().(types.String)
+	value, ok := expr.AsLiteral().(types.String)
 
 	return string(value), ok
 }

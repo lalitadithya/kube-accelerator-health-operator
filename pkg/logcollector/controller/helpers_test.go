@@ -15,12 +15,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	clocktesting "k8s.io/utils/clock/testing"
+	testingclock "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -32,10 +32,10 @@ const namespace = metav1.NamespaceDefault
 // drainStage is the field manager of the drain stage, with which the specs record Drained.
 const drainStage = "drainer"
 
-// agent is the reporter that owns the impacts of the specs: namespace/name of its service account.
+// agent is the agent of the impacts of the specs: the namespace/name of its service account.
 const agent = "monitors/health-monitor"
 
-// xidError is the reason of the faults of the specs.
+// xidError is the reason of the impacts of the specs.
 const xidError = "XidError"
 
 // podFile is a pod file that sets each field that the stage sets, with other values, and a label of its own.
@@ -75,22 +75,27 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// collectRule is a rule for every failure whose log collection section is enabled or not.
-func collectRule(enabled bool) v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{Name: "logs", Match: matchAll(),
-		LogCollection: &v1alpha1.LogCollectionSection{Enabled: enabled}}
+// collectRule returns a rule for every entry, whose log collection section turns the collection on when enabled.
+func collectRule(enabled bool) incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
+		Name:          "logs",
+		Match:         matchAll(),
+		LogCollection: &incidentv1alpha1.LogCollectionSection{Enabled: enabled},
+	}
 }
 
-// matchAll matches every failure.
-func matchAll() v1alpha1.Match {
-	return v1alpha1.Match{Any: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: "true"}}}
+// matchAll matches every entry.
+func matchAll() incidentv1alpha1.Match {
+	return incidentv1alpha1.Match{
+		Any: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindIncident, Expression: "true"}},
+	}
 }
 
 // loadPolicies creates a PipelinePolicy with rules, loads the policies, and deletes the PipelinePolicy.
-func loadPolicies(ctx context.Context, rules ...v1alpha1.PipelineRule) *pipelinepolicy.Policies {
-	policy := &v1alpha1.PipelinePolicy{
+func loadPolicies(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) *pipelinepolicy.Policies {
+	policy := &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
-		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
+		Spec:       incidentv1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 
@@ -115,17 +120,18 @@ func loadPodFile(file string) *corev1.Pod {
 }
 
 // newCollector returns a log collection stage with policies and file, which reads the suite cache, and its clock.
-func newCollector(policies *pipelinepolicy.Policies,
-	file string) (*Reconciler, *clocktesting.FakePassiveClock) {
+func newCollector(policies *pipelinepolicy.Policies, file string) (*Reconciler, *testingclock.FakePassiveClock) {
 	GinkgoHelper()
 
-	c, err := client.New(env.Config, client.Options{Scheme: env.Scheme,
-		Cache: &client.CacheOptions{Reader: suiteCache}})
+	kubeClient, err := client.New(env.Config, client.Options{
+		Scheme: env.Scheme,
+		Cache:  &client.CacheOptions{Reader: suiteCache},
+	})
 	Expect(err).NotTo(HaveOccurred())
 
-	clk := clocktesting.NewFakePassiveClock(time.Now())
+	fakeClock := testingclock.NewFakePassiveClock(time.Now())
 
-	return NewReconciler(c, policies, loadPodFile(file), namespace, clk), clk
+	return NewReconciler(kubeClient, policies, loadPodFile(file), namespace, fakeClock), fakeClock
 }
 
 // startManager runs the logcollector controller with policies in a manager until the end of the spec.
@@ -137,9 +143,14 @@ func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
-	r := NewReconciler(mgr.GetClient(), policies, loadPodFile(podFile), namespace,
-		clocktesting.NewFakePassiveClock(time.Now()))
-	Expect(r.SetupWithManager(mgr)).To(Succeed())
+	reconciler := NewReconciler(
+		mgr.GetClient(),
+		policies,
+		loadPodFile(podFile),
+		namespace,
+		testingclock.NewFakePassiveClock(time.Now()),
+	)
+	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -157,12 +168,12 @@ func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	})
 }
 
-// drainedNode creates a Node and its Incident with the entries of entries, drained at its generation.
-func drainedNode(ctx context.Context, entries func(node string) []v1alpha1.IncidentEntry) string {
+// drainedNode creates a Node and its Incident with the entries of entriesOf, drained at its generation.
+func drainedNode(ctx context.Context, entriesOf func(nodeName string) []incidentv1alpha1.IncidentEntry) string {
 	name := uniqueName("node")
 	createNode(ctx, name)
-	createIncident(ctx, name, entries(name)...)
-	recordDrain(ctx, name, v1alpha1.ReasonSucceeded)
+	createIncident(ctx, name, entriesOf(name)...)
+	recordDrain(ctx, name, incidentv1alpha1.ReasonSucceeded)
 
 	return name
 }
@@ -177,14 +188,16 @@ func createNode(ctx context.Context, name string) {
 }
 
 // createIncident creates the Incident of the Node named name with entries, and deletes it and its pods at the end.
-func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
+func createIncident(ctx context.Context, name string, entries ...incidentv1alpha1.IncidentEntry) {
 	node := &corev1.Node{}
 	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, node)).To(Succeed())
 
-	incident := &v1alpha1.Incident{
+	incident := &incidentv1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.IncidentSpec{Incidents: entries,
-			NodeMeta: &v1alpha1.NodeMeta{Name: name, UID: node.UID}},
+		Spec: incidentv1alpha1.IncidentSpec{
+			Incidents: entries,
+			NodeMeta:  &incidentv1alpha1.NodeMeta{Name: name, UID: node.UID},
+		},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
@@ -196,32 +209,41 @@ func createIncident(ctx context.Context, name string, entries ...v1alpha1.Incide
 	})
 }
 
-// nodeFailure is an open failure of the node named node, whose recovery ladder reboots the node.
-func nodeFailure(node string) []v1alpha1.IncidentEntry {
-	return []v1alpha1.IncidentEntry{nodeEntry(node)}
+// nodeEntries are the open entries of the node nodeName, whose recovery ladder reboots the node.
+func nodeEntries(nodeName string) []incidentv1alpha1.IncidentEntry {
+	return []incidentv1alpha1.IncidentEntry{nodeEntry(nodeName)}
 }
 
-// nodeEntry is the NodeFailed entry of the node named node, with one open fault whose ladder reboots the node.
-func nodeEntry(node string) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed,
-		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
-		Impact: []v1alpha1.Impact{{Reason: xidError, Agent: agent,
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}}}}
+// nodeEntry is the NodeFailed entry of the node nodeName, with one open impact whose ladder reboots the node.
+func nodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
+	return incidentv1alpha1.IncidentEntry{
+		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
+		Selector: &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: nodeName},
+		Impact: []incidentv1alpha1.Impact{{
+			Reason:         xidError,
+			Agent:          agent,
+			RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
+		}},
+	}
 }
 
-// gpuEntry is the DeviceFailed entry with one open fault for each GPU of ids, whose ladder resets the GPU.
-func gpuEntry(ids ...string) v1alpha1.IncidentEntry {
-	entry := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed}
+// gpuEntry is the DeviceFailed entry with one open impact for each GPU of ids, whose ladder resets the GPU.
+func gpuEntry(ids ...string) incidentv1alpha1.IncidentEntry {
+	entry := incidentv1alpha1.IncidentEntry{Type: incidentv1alpha1.IncidentTypeDeviceFailed}
 	for _, id := range ids {
-		entry.Impact = append(entry.Impact, v1alpha1.Impact{Entity: "gpu/" + id, Reason: xidError, Agent: agent,
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}}})
+		entry.Impact = append(entry.Impact, incidentv1alpha1.Impact{
+			Entity:         "gpu/" + id,
+			Reason:         xidError,
+			Agent:          agent,
+			RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
+		})
 	}
 
 	return entry
 }
 
-// setEntries writes the failures of the Incident named name as the incident service does: a new generation.
-func setEntries(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
+// setEntries writes the entries of the Incident named name as the incident service does: a new generation.
+func setEntries(ctx context.Context, name string, entries ...incidentv1alpha1.IncidentEntry) {
 	incident := getIncident(ctx, name)
 	incident.Spec.Incidents = entries
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
@@ -232,33 +254,49 @@ func recordDrain(ctx context.Context, name, reason string) {
 	incident := getIncident(ctx, name)
 
 	status := metav1.ConditionFalse
-	if reason == v1alpha1.ReasonSucceeded {
+	if reason == incidentv1alpha1.ReasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
-	_, err := stage.Record(ctx, env.Client, incident, drainStage, &v1alpha1.IncidentStatus{
-		Drain: &v1alpha1.DrainStatus{Plan: &v1alpha1.DrainPlan{}, ObservedGeneration: incident.Generation}},
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, "set by the spec"))
+	drainStatus := &incidentv1alpha1.IncidentStatus{
+		Drain: &incidentv1alpha1.DrainStatus{
+			Plan:               &incidentv1alpha1.DrainPlan{},
+			ObservedGeneration: incident.Generation,
+		},
+	}
+	condition := incidentv1alpha1.StageCondition(
+		incident,
+		incidentv1alpha1.ConditionDrained,
+		status,
+		reason,
+		"set by the spec",
+	)
+
+	_, err := stage.Record(ctx, env.Client, incident, drainStage, drainStatus, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
 // getIncident reads the Incident named name from the API server.
-func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
-	incident := &v1alpha1.Incident{}
+func getIncident(ctx context.Context, name string) *incidentv1alpha1.Incident {
+	incident := &incidentv1alpha1.Incident{}
 	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
 
 	return incident
 }
 
 // logCollectedOf returns the condition LogCollected of incident.
-func logCollectedOf(incident *v1alpha1.Incident) *metav1.Condition {
-	return meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionLogCollected)
+func logCollectedOf(incident *incidentv1alpha1.Incident) *metav1.Condition {
+	return meta.FindStatusCondition(incident.Status.Conditions, incidentv1alpha1.ConditionLogCollected)
 }
 
 // beCondition matches a condition with status and reason, and a message that contains part.
 func beCondition(status metav1.ConditionStatus, reason, part string) gomegatypes.GomegaMatcher {
-	return And(Not(BeNil()), HaveField("Status", status), HaveField("Reason", reason),
-		HaveField("Message", ContainSubstring(part)))
+	return And(
+		Not(BeNil()),
+		HaveField("Status", status),
+		HaveField("Reason", reason),
+		HaveField("Message", ContainSubstring(part)),
+	)
 }
 
 // getPod reads the pod named name from the API server.
@@ -269,16 +307,20 @@ func getPod(ctx context.Context, name string) *corev1.Pod {
 	return pod
 }
 
-// podsOf returns the log collector pods of the node named node, from the API server.
-func podsOf(ctx context.Context, node string) []corev1.Pod {
-	list := &corev1.PodList{}
-	Expect(env.Client.List(ctx, list, client.InNamespace(namespace),
-		client.MatchingLabels{v1alpha1.LogCollectorLabel: podLabelValue})).To(Succeed())
+// podsOf returns the log collector pods of the node nodeName, from the API server.
+func podsOf(ctx context.Context, nodeName string) []corev1.Pod {
+	listed := &corev1.PodList{}
+	Expect(env.Client.List(
+		ctx,
+		listed,
+		client.InNamespace(namespace),
+		client.MatchingLabels{incidentv1alpha1.LogCollectorLabel: podLabelValue},
+	)).To(Succeed())
 
 	var pods []corev1.Pod
 
-	for _, pod := range list.Items {
-		if pod.Spec.NodeName == node {
+	for _, pod := range listed.Items {
+		if pod.Spec.NodeName == nodeName {
 			pods = append(pods, pod)
 		}
 	}
@@ -295,8 +337,9 @@ func endPod(ctx context.Context, name string, phase corev1.PodPhase) {
 
 // deletePod deletes the pod named name at once, as the kubelet does after the end of its grace period.
 func deletePod(ctx context.Context, name string) {
-	err := env.Clientset.CoreV1().Pods(namespace).Delete(ctx, name,
-		metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})
+	pods := env.Clientset.CoreV1().Pods(namespace)
+
+	err := pods.Delete(ctx, name, metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})
 	Expect(client.IgnoreNotFound(err)).To(Succeed())
 }
 
@@ -322,24 +365,24 @@ func syncPod(ctx context.Context, name string) {
 	}).Should(Succeed())
 }
 
-// pass runs one pass of r for the Incident named name, after the cache has the Incident of the API server.
-func pass(ctx context.Context, r *Reconciler, name string) (reconcile.Result, error) {
+// pass runs one pass of reconciler for the Incident named name, after the cache has the Incident of the API server.
+func pass(ctx context.Context, reconciler *Reconciler, name string) (reconcile.Result, error) {
 	live := getIncident(ctx, name)
 
 	Eventually(func(g Gomega) {
-		cached := &v1alpha1.Incident{}
+		cached := &incidentv1alpha1.Incident{}
 		g.Expect(suiteCache.Get(ctx, client.ObjectKey{Name: name}, cached)).To(Succeed())
 		g.Expect(cached.ResourceVersion).To(Equal(live.ResourceVersion))
 	}).Should(Succeed())
 
-	return r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+	return reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 }
 
 // mustPass runs one pass that must not fail, and returns its result.
-func mustPass(ctx context.Context, r *Reconciler, name string) reconcile.Result {
+func mustPass(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
 
-	result, err := pass(ctx, r, name)
+	result, err := pass(ctx, reconciler, name)
 	Expect(err).NotTo(HaveOccurred())
 
 	return result

@@ -1,9 +1,9 @@
-// Package gang ports the gang coordination of the preflight of NVSentinel: the names of the gang ConfigMaps and the
-// PodGroup lookups, which the webhook shares, and the preflight controller.
+// Package gang coordinates the gangs of the preflight checks: the names of the gang ConfigMaps and the PodGroup
+// lookups, which the webhook shares, and the preflight controller.
 //
-// The Preflight rule of a pod can have a gang discovery: native Kubernetes, or a PodGroup scheduler such as Volcano or
-// KAI. The pod names its PodGroup, which gives the size of the gang. At admission, the webhook adds the gang volume,
-// the gang variables and PreflightLabel, and records the rule, the PodGroup and the checks.
+// The Preflight rule of a pod can have a gang discovery: native Kubernetes, or a PodGroup scheduler. The pod names its
+// PodGroup, which gives the size of the gang. At admission, the webhook adds the gang volume, the gang variables and
+// PreflightLabel, and records the rule, the PodGroup and the checks.
 //
 // A new gang pod with the label, or one that gets a new IP, queues its gang. A pass reads its gang pods, and the
 // PodGroup with the account of the controller.

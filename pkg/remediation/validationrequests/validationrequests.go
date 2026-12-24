@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
@@ -42,65 +42,82 @@ type Client struct {
 	client client.Client
 }
 
-// NewClient returns a Client that reads the cache and writes with c.
-func NewClient(c client.Client) *Client {
-	return &Client{client: c}
+// NewClient returns a Client that reads the cache and writes with kubeClient.
+func NewClient(kubeClient client.Client) *Client {
+	return &Client{client: kubeClient}
 }
 
 // Create applies the ValidationRequest named name, which incident controls and which runs tests on target.
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.CreateValidationRequest
-func (c *Client) Create(ctx context.Context, incident *v1alpha1.Incident, name string, target v1alpha1.ValidationTarget,
-	tests []string) (*v1alpha1.ValidationRequest, error) {
-	request := &v1alpha1.ValidationRequest{
+func (c *Client) Create(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	name string,
+	target incidentv1alpha1.ValidationTarget,
+	tests []string,
+) (*incidentv1alpha1.ValidationRequest, error) {
+	logger := klog.FromContext(ctx)
+
+	validationRequest := &incidentv1alpha1.ValidationRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.ValidationRequestSpec{
-			Targets: []v1alpha1.ValidationTarget{target},
+		Spec: incidentv1alpha1.ValidationRequestSpec{
+			Targets: []incidentv1alpha1.ValidationTarget{target},
 			Tests:   tests,
-			Trigger: v1alpha1.ValidationTriggerRevalidation,
+			Trigger: incidentv1alpha1.ValidationTriggerRevalidation,
 		},
 	}
 
-	if err := controllerutil.SetControllerReference(incident, request, c.client.Scheme(),
-		controllerutil.WithBlockOwnerDeletion(false)); err != nil {
+	err := controllerutil.SetControllerReference(
+		incident,
+		validationRequest,
+		c.client.Scheme(),
+		controllerutil.WithBlockOwnerDeletion(false),
+	)
+	if err != nil {
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
 	}
 
-	created, err := kubeclient.ApplyControlled(ctx, c.client, c.client, incident, request, fieldManager)
+	created, err := kubeclient.ApplyControlled(ctx, c.client, c.client, incident, validationRequest, fieldManager)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the ValidationRequest %s: %w", name, err)
 	}
 
-	klog.FromContext(ctx).V(2).Info("Applied the ValidationRequest", "node", v1alpha1.NodeName(&incident.Spec),
-		"request", name, "tests", tests, "created", created)
+	logger.V(2).Info("Applied the ValidationRequest",
+		"node", incidentv1alpha1.NodeName(&incident.Spec),
+		"validationRequest", name,
+		"tests", tests,
+		"created", created)
 
-	return request, nil
+	return validationRequest, nil
 }
 
 // StateOf returns the state of request, with a message for a request that did not succeed.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.checkCondition
-func StateOf(request *v1alpha1.ValidationRequest) (State, string) {
-	switch request.Status.Phase {
-	case v1alpha1.ValidationPhaseSucceeded:
-		if skipped := request.Status.Skipped; skipped != nil && len(skipped.Nodes) > 0 {
-			return StateFailed, fmt.Sprintf("The ValidationRequest %s did not test its node: it no longer exists",
-				request.Name)
+func StateOf(validationRequest *incidentv1alpha1.ValidationRequest) (State, string) {
+	switch validationRequest.Status.Phase {
+	case incidentv1alpha1.ValidationPhaseSucceeded:
+		if skipped := validationRequest.Status.Skipped; skipped != nil && len(skipped.Nodes) > 0 {
+			return StateFailed, fmt.Sprintf(
+				"The ValidationRequest %s did not test its node: it no longer exists",
+				validationRequest.Name,
+			)
 		}
 
 		return StateSucceeded, ""
-	case v1alpha1.ValidationPhaseFailed:
-		return StateFailed, failureMessage(request)
-	case v1alpha1.ValidationPhasePending, v1alpha1.ValidationPhaseRunning:
+	case incidentv1alpha1.ValidationPhaseFailed:
+		return StateFailed, failureMessage(validationRequest)
+	case incidentv1alpha1.ValidationPhasePending, incidentv1alpha1.ValidationPhaseRunning:
 	}
 
 	return StateInProgress, ""
 }
 
 // failureMessage describes a ValidationRequest that failed, with the results of the tests that did not pass.
-func failureMessage(request *v1alpha1.ValidationRequest) string {
+func failureMessage(validationRequest *incidentv1alpha1.ValidationRequest) string {
 	var failed []string
 
-	for _, result := range request.Status.Results {
-		if result.Outcome == v1alpha1.ValidationOutcomePassed {
+	for _, result := range validationRequest.Status.Results {
+		if result.Outcome == incidentv1alpha1.ValidationOutcomePassed {
 			continue
 		}
 
@@ -117,12 +134,12 @@ func failureMessage(request *v1alpha1.ValidationRequest) string {
 	}
 
 	if len(failed) == 0 {
-		return fmt.Sprintf("The ValidationRequest %s failed", request.Name)
+		return fmt.Sprintf("The ValidationRequest %s failed", validationRequest.Name)
 	}
 
 	if len(failed) > maxReportedResults {
 		failed = append(failed[:maxReportedResults], fmt.Sprintf("%d more", len(failed)-maxReportedResults))
 	}
 
-	return fmt.Sprintf("The ValidationRequest %s failed: %s", request.Name, strings.Join(failed, "; "))
+	return fmt.Sprintf("The ValidationRequest %s failed: %s", validationRequest.Name, strings.Join(failed, "; "))
 }

@@ -3,6 +3,7 @@ package framework
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -12,39 +13,52 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
 // RemediationRequestName returns the name of the RemediationRequest of action on entity of node.
-func RemediationRequestName(node string, entity v1alpha1.EntitySelector, action string) string {
-	return remediationrequests.RequestName(node, entity, action)
+func RemediationRequestName(nodeName string, entity incidentv1alpha1.EntitySelector, action string) string {
+	return remediationrequests.RequestName(nodeName, entity, action)
 }
 
 // WaitForRemediationRequest waits until the RemediationRequest exists, and returns it.
-func (f *Framework) WaitForRemediationRequest(ctx context.Context, name string) *v1alpha1.RemediationRequest {
+func (f *Framework) WaitForRemediationRequest(ctx context.Context, name string) *incidentv1alpha1.RemediationRequest {
 	ginkgo.GinkgoHelper()
 
-	request := &v1alpha1.RemediationRequest{}
+	remediationRequest := &incidentv1alpha1.RemediationRequest{}
 
 	gomega.Eventually(ctx, func() error {
-		return f.Client.Get(ctx, types.NamespacedName{Name: name}, request)
-	}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.Succeed(), "no RemediationRequest %s", name)
+		return f.Client.Get(ctx, types.NamespacedName{Name: name}, remediationRequest)
+	}).
+		WithTimeout(Timeout).
+		WithPolling(Interval).
+		Should(gomega.Succeed(), "no RemediationRequest %s", name)
 
-	return request
+	return remediationRequest
 }
 
 // CompleteRemediationRequest sets the conditions Accepted and Succeeded of the request, as a remediation plugin does.
 func (f *Framework) CompleteRemediationRequest(ctx context.Context, name string, succeeded bool, message string) error {
-	result := metav1.ConditionTrue
+	succeededStatus := metav1.ConditionTrue
 	if !succeeded {
-		result = metav1.ConditionFalse
+		succeededStatus = metav1.ConditionFalse
 	}
 
-	err := f.SetRemediationRequestConditions(ctx, name,
-		metav1.Condition{Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionTrue, Reason: "Accepted",
-			Message: "The e2e test accepted the request"},
-		metav1.Condition{Type: v1alpha1.ConditionSucceeded, Status: result, Reason: "Done", Message: message})
+	acceptedCondition := metav1.Condition{
+		Type:    incidentv1alpha1.ConditionAccepted,
+		Status:  metav1.ConditionTrue,
+		Reason:  "Accepted",
+		Message: "The e2e test accepted the request",
+	}
+	succeededCondition := metav1.Condition{
+		Type:    incidentv1alpha1.ConditionSucceeded,
+		Status:  succeededStatus,
+		Reason:  "Done",
+		Message: message,
+	}
+
+	err := f.SetRemediationRequestConditions(ctx, name, acceptedCondition, succeededCondition)
 	if err != nil {
 		return fmt.Errorf("failed to complete the RemediationRequest %s: %w", name, err)
 	}
@@ -53,22 +67,24 @@ func (f *Framework) CompleteRemediationRequest(ctx context.Context, name string,
 }
 
 // SetRemediationRequestConditions sets the conditions in the status of the RemediationRequest, as a plugin does.
-func (f *Framework) SetRemediationRequestConditions(ctx context.Context, name string,
+func (f *Framework) SetRemediationRequestConditions(
+	ctx context.Context,
+	name string,
 	conditions ...metav1.Condition,
 ) error {
-	request := &v1alpha1.RemediationRequest{}
-	if err := f.Client.Get(ctx, types.NamespacedName{Name: name}, request); err != nil {
+	remediationRequest := &incidentv1alpha1.RemediationRequest{}
+	if err := f.Client.Get(ctx, types.NamespacedName{Name: name}, remediationRequest); err != nil {
 		return fmt.Errorf("failed to read the RemediationRequest %s: %w", name, err)
 	}
 
-	base := request.DeepCopy()
+	base := remediationRequest.DeepCopy()
 
 	for _, condition := range conditions {
 		condition.LastTransitionTime = metav1.NewTime(time.Now())
-		meta.SetStatusCondition(&request.Status.Conditions, condition)
+		meta.SetStatusCondition(&remediationRequest.Status.Conditions, condition)
 	}
 
-	if err := f.Client.Status().Patch(ctx, request, client.MergeFrom(base)); err != nil {
+	if err := f.Client.Status().Patch(ctx, remediationRequest, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("failed to set the conditions of the RemediationRequest %s: %w", name, err)
 	}
 
@@ -76,19 +92,23 @@ func (f *Framework) SetRemediationRequestConditions(ctx context.Context, name st
 }
 
 // RemediationRequestsOfIncident returns the RemediationRequests that the Incident of the node controls.
-func (f *Framework) RemediationRequestsOfIncident(ctx context.Context, node string) ([]v1alpha1.RemediationRequest,
-	error,
-) {
-	list := &v1alpha1.RemediationRequestList{}
+func (f *Framework) RemediationRequestsOfIncident(
+	ctx context.Context,
+	nodeName string,
+) ([]incidentv1alpha1.RemediationRequest, error) {
+	list := &incidentv1alpha1.RemediationRequestList{}
 	if err := f.Client.List(ctx, list); err != nil {
 		return nil, fmt.Errorf("failed to list the RemediationRequests: %w", err)
 	}
 
-	var found []v1alpha1.RemediationRequest
+	var found []incidentv1alpha1.RemediationRequest
 
-	for _, request := range list.Items {
-		if owner := metav1.GetControllerOf(&request); owner != nil && owner.Kind == "Incident" && owner.Name == node {
-			found = append(found, request)
+	for _, remediationRequest := range list.Items {
+		owner := metav1.GetControllerOf(&remediationRequest)
+
+		controlledByIncident := owner != nil && owner.Kind == "Incident" && owner.Name == nodeName
+		if controlledByIncident {
+			found = append(found, remediationRequest)
 		}
 	}
 
@@ -97,17 +117,23 @@ func (f *Framework) RemediationRequestsOfIncident(ctx context.Context, node stri
 
 // DrainRequestsOfIncident returns the DrainRequests that the Incident of the node controls.
 // NVSentinel: tests/helpers/custom_drain.go: listDrainRequests
-func (f *Framework) DrainRequestsOfIncident(ctx context.Context, node string) ([]v1alpha1.DrainRequest, error) {
-	list := &v1alpha1.DrainRequestList{}
+func (f *Framework) DrainRequestsOfIncident(
+	ctx context.Context,
+	nodeName string,
+) ([]incidentv1alpha1.DrainRequest, error) {
+	list := &incidentv1alpha1.DrainRequestList{}
 	if err := f.Client.List(ctx, list); err != nil {
 		return nil, fmt.Errorf("failed to list the DrainRequests: %w", err)
 	}
 
-	var found []v1alpha1.DrainRequest
+	var found []incidentv1alpha1.DrainRequest
 
-	for _, request := range list.Items {
-		if owner := metav1.GetControllerOf(&request); owner != nil && owner.Kind == "Incident" && owner.Name == node {
-			found = append(found, request)
+	for _, drainRequest := range list.Items {
+		owner := metav1.GetControllerOf(&drainRequest)
+
+		controlledByIncident := owner != nil && owner.Kind == "Incident" && owner.Name == nodeName
+		if controlledByIncident {
+			found = append(found, drainRequest)
 		}
 	}
 
@@ -116,58 +142,65 @@ func (f *Framework) DrainRequestsOfIncident(ctx context.Context, node string) ([
 
 // WaitForDrainRequest waits until the Incident of the node controls one DrainRequest, and returns it.
 // NVSentinel: tests/helpers/custom_drain.go: WaitForDrainRequest
-func (f *Framework) WaitForDrainRequest(ctx context.Context, node string) *v1alpha1.DrainRequest {
+func (f *Framework) WaitForDrainRequest(ctx context.Context, nodeName string) *incidentv1alpha1.DrainRequest {
 	ginkgo.GinkgoHelper()
 
-	var request *v1alpha1.DrainRequest
+	var drainRequest *incidentv1alpha1.DrainRequest
 
 	gomega.Eventually(ctx, func(g gomega.Gomega) {
-		requests, err := f.DrainRequestsOfIncident(ctx, node)
+		drainRequests, err := f.DrainRequestsOfIncident(ctx, nodeName)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
-		g.Expect(requests).To(gomega.HaveLen(1))
+		g.Expect(drainRequests).To(gomega.HaveLen(1))
 
-		request = &requests[0]
-	}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.Succeed(), "no DrainRequest of the Incident %s", node)
+		drainRequest = &drainRequests[0]
+	}).
+		WithTimeout(Timeout).
+		WithPolling(Interval).
+		Should(gomega.Succeed(), "no DrainRequest of the Incident %s", nodeName)
 
-	return request
+	return drainRequest
 }
 
 // CompleteDrainRequest sets the condition DrainComplete of the DrainRequest to True, as a drain plugin does.
 // NVSentinel: tests/helpers/custom_drain.go: CompleteDrainRequest
-func (f *Framework) CompleteDrainRequest(ctx context.Context, request *v1alpha1.DrainRequest) error {
-	current := &v1alpha1.DrainRequest{}
-	if err := f.Client.Get(ctx, client.ObjectKeyFromObject(request), current); err != nil {
-		return fmt.Errorf("failed to read the DrainRequest %s: %w", request.Name, err)
+func (f *Framework) CompleteDrainRequest(ctx context.Context, drainRequest *incidentv1alpha1.DrainRequest) error {
+	current := &incidentv1alpha1.DrainRequest{}
+	if err := f.Client.Get(ctx, client.ObjectKeyFromObject(drainRequest), current); err != nil {
+		return fmt.Errorf("failed to read the DrainRequest %s: %w", drainRequest.Name, err)
 	}
 
 	base := current.DeepCopy()
 
-	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDrainComplete,
-		Status: metav1.ConditionTrue, Reason: "DrainComplete", Message: "The e2e test moved the pods of the plugin",
-		LastTransitionTime: metav1.NewTime(time.Now())})
+	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
+		Type:               incidentv1alpha1.ConditionDrainComplete,
+		Status:             metav1.ConditionTrue,
+		Reason:             "DrainComplete",
+		Message:            "The e2e test moved the pods of the plugin",
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	})
 
 	if err := f.Client.Status().Patch(ctx, current, client.MergeFrom(base)); err != nil {
-		return fmt.Errorf("failed to complete the DrainRequest %s: %w", request.Name, err)
+		return fmt.Errorf("failed to complete the DrainRequest %s: %w", drainRequest.Name, err)
 	}
 
 	return nil
 }
 
 // ValidationRequestsOfNode returns the ValidationRequests that target the node.
-func (f *Framework) ValidationRequestsOfNode(ctx context.Context, node string) ([]v1alpha1.ValidationRequest, error) {
-	list := &v1alpha1.ValidationRequestList{}
+func (f *Framework) ValidationRequestsOfNode(
+	ctx context.Context,
+	nodeName string,
+) ([]incidentv1alpha1.ValidationRequest, error) {
+	list := &incidentv1alpha1.ValidationRequestList{}
 	if err := f.Client.List(ctx, list); err != nil {
 		return nil, fmt.Errorf("failed to list the ValidationRequests: %w", err)
 	}
 
-	var found []v1alpha1.ValidationRequest
+	var found []incidentv1alpha1.ValidationRequest
 
-	for _, request := range list.Items {
-		for _, target := range request.TargetNodeNames() {
-			if target == node {
-				found = append(found, request)
-				break
-			}
+	for _, validationRequest := range list.Items {
+		if slices.Contains(validationRequest.TargetNodeNames(), nodeName) {
+			found = append(found, validationRequest)
 		}
 	}
 

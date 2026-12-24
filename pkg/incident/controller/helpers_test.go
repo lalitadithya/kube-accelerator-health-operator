@@ -24,29 +24,29 @@ import (
 	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// The agents of the faults of the specs: the service accounts of their tokens, as namespace/name.
+// The agents of the impacts of the specs: the service accounts of their tokens, as namespace/name.
 const (
-	// gpuMonitor is the agent of the faults of the GPUs.
+	// gpuMonitor is the agent of the impacts of the GPUs.
 	gpuMonitor = "monitors/gpu-monitor"
-	// nodeMonitor is the agent of the faults of the node.
+	// nodeMonitor is the agent of the impacts of the node.
 	nodeMonitor = "monitors/node-monitor"
 	// controllerAgent is the agent of the copies: the service account of the controller.
 	controllerAgent = "kube-accelerator-health-operator/incident-controller"
 )
 
-// The reasons of the faults of the specs.
+// The reasons of the impacts of the specs.
 const (
 	// fellOffBus is the reason of a GPU that fell off the bus, which the node monitor reports for the node.
 	fellOffBus = "DeviceFellOffBus"
@@ -62,7 +62,7 @@ const (
 	pcieDown = "PcieLinkDown"
 )
 
-// The recovery actions of the faults of the specs.
+// The recovery actions of the impacts of the specs.
 const (
 	// reset is the reset of a GPU.
 	reset = "COMPONENT_RESET"
@@ -76,9 +76,9 @@ const (
 
 // The validation tests that an agent asks for.
 const (
-	// dcgmDiag is the diagnostic of DCGM.
+	// dcgmDiag is a diagnostic test of the GPUs.
 	dcgmDiag = "dcgm-diag"
-	// ncclTest is a test of NCCL, which a later report of a fault asks for.
+	// ncclTest is a test of the links between the GPUs, which a later report of an impact asks for.
 	ncclTest = "nccl-test"
 )
 
@@ -99,11 +99,13 @@ const testTTL = 24 * time.Hour
 const goneNodeUID types.UID = "uid-of-a-gone-node"
 
 // start is the time of the fake clocks of the condition specs: before each Incident, in whole seconds.
-var start = time.Now().UTC().Truncate(time.Second)
+var start = time.Now().
+	UTC().
+	Truncate(time.Second)
 
-// at matches a time of a condition at the instant t, in any time zone, because the API server returns local times.
-func at(t time.Time) gomegatypes.GomegaMatcher {
-	return HaveField("Time", BeTemporally("==", t))
+// at matches a time of a condition at instant, in any time zone: the API server returns local times.
+func at(instant time.Time) gomegatypes.GomegaMatcher {
+	return HaveField("Time", BeTemporally("==", instant))
 }
 
 // uniqueName returns a name for an object of one spec: the specs share the API server.
@@ -111,66 +113,76 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// nodeImpact is an open fault of the node with the reason and a reboot, from an incident with no tests.
-func nodeImpact(reason string) v1alpha1.Impact {
-	return v1alpha1.Impact{
+// nodeImpact is an open impact of the node with the reason and a reboot, from an entry with no tests.
+func nodeImpact(reason string) incidentv1alpha1.Impact {
+	return incidentv1alpha1.Impact{
 		Reason:         reason,
 		Agent:          nodeMonitor,
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: reboot}},
+		RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: reboot}},
 	}
 }
 
-// gpuImpact is an open fault of the GPU gpu with the reason and a reset of the GPU, from an incident with no tests.
-func gpuImpact(gpu, reason string) v1alpha1.Impact {
-	return v1alpha1.Impact{
-		Entity:         v1alpha1.EntityOf(v1alpha1.EntitySelector{Kind: "gpu", Match: gpu}),
+// gpuImpact is an open impact of the GPU gpu with the reason and a reset of the GPU, from an entry with no tests.
+func gpuImpact(gpu, reason string) incidentv1alpha1.Impact {
+	return incidentv1alpha1.Impact{
+		Entity:         incidentv1alpha1.EntityOf(incidentv1alpha1.EntitySelector{Kind: "gpu", Match: gpu}),
 		Reason:         reason,
 		Agent:          gpuMonitor,
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: reset}},
+		RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: reset}},
 	}
 }
 
-// widerLadder is an open fault of the GPU gpu with the reason, whose ladder also has steps on the node after the reset.
-func widerLadder(gpu, reason string) v1alpha1.Impact {
+// widerLadder is an open impact of the GPU gpu with the reason, with node steps after the reset in its ladder.
+func widerLadder(gpu, reason string) incidentv1alpha1.Impact {
 	impact := gpuImpact(gpu, reason)
-	impact.RecoveryLadder = append(impact.RecoveryLadder, v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode,
-		Action: reboot}, v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeDevice, Action: fieldDiag},
-		v1alpha1.RecoveryStep{Scope: v1alpha1.ScopeNode, Action: contactSupport})
+	impact.RecoveryLadder = append(
+		impact.RecoveryLadder,
+		incidentv1alpha1.RecoveryStep{Scope: incidentv1alpha1.ScopeNode, Action: reboot},
+		incidentv1alpha1.RecoveryStep{Scope: incidentv1alpha1.ScopeDevice, Action: fieldDiag},
+		incidentv1alpha1.RecoveryStep{Scope: incidentv1alpha1.ScopeNode, Action: contactSupport},
+	)
 
 	return impact
 }
 
-// copyOf returns the copy of an widerLadder impact as the controller writes it: its agent, and no device step.
-func copyOf(impact v1alpha1.Impact) v1alpha1.Impact {
+// copyOf returns the copy of a widerLadder impact as the controller writes it: its agent, and no device step.
+func copyOf(impact incidentv1alpha1.Impact) incidentv1alpha1.Impact {
 	impact.Agent = controllerAgent
-	impact.RecoveryLadder = []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: reboot},
-		{Scope: v1alpha1.ScopeNode, Action: contactSupport}}
+	impact.RecoveryLadder = []incidentv1alpha1.RecoveryStep{
+		{Scope: incidentv1alpha1.ScopeNode, Action: reboot},
+		{Scope: incidentv1alpha1.ScopeNode, Action: contactSupport},
+	}
 
 	return impact
 }
 
 // escalation returns the Escalation request of impact in the entry of the type, as the remediation stage writes it.
-func escalation(entryType v1alpha1.IncidentType, impact v1alpha1.Impact) v1alpha1.StageRequest {
-	return v1alpha1.StageRequest{Type: v1alpha1.StageRequestEscalation, IncidentType: entryType, Agent: impact.Agent,
-		Entity: impact.Entity, Reason: impact.Reason}
+func escalation(entryType incidentv1alpha1.IncidentType, impact incidentv1alpha1.Impact) incidentv1alpha1.StageRequest {
+	return incidentv1alpha1.StageRequest{
+		Type:         incidentv1alpha1.StageRequestEscalation,
+		IncidentType: entryType,
+		Agent:        impact.Agent,
+		Entity:       impact.Entity,
+		Reason:       impact.Reason,
+	}
 }
 
-// withTests returns impact as the API server records it for an incident with validation tests.
-func withTests(impact v1alpha1.Impact) v1alpha1.Impact {
+// withTests returns impact as the API server records it for an entry with validation tests.
+func withTests(impact incidentv1alpha1.Impact) incidentv1alpha1.Impact {
 	impact.ValidationTests = []string{dcgmDiag}
 
 	return impact
 }
 
-// resolvedImpact returns impact after the end of its fault.
-func resolvedImpact(impact v1alpha1.Impact) v1alpha1.Impact {
+// resolvedImpact returns impact after its end.
+func resolvedImpact(impact incidentv1alpha1.Impact) incidentv1alpha1.Impact {
 	impact.Resolved = true
 
 	return impact
 }
 
-// resolved returns entry with each impact resolved, as the incident service records the end of each fault.
-func resolved(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
+// resolved returns entry with each impact resolved, as the incident service records the end of each impact.
+func resolved(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEntry {
 	entry.Impact = slices.Clone(entry.Impact)
 	for i := range entry.Impact {
 		entry.Impact[i] = resolvedImpact(entry.Impact[i])
@@ -179,29 +191,42 @@ func resolved(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	return entry
 }
 
-// nodeEntry is a failure of the given type of the node named node with the impacts, as the API server records it.
-func nodeEntry(entryType v1alpha1.IncidentType, node string, impacts ...v1alpha1.Impact) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{Type: entryType,
-		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}, Impact: impacts}
+// nodeEntry is an entry of the given type of the node nodeName with the impacts, as the API server records it.
+func nodeEntry(
+	entryType incidentv1alpha1.IncidentType,
+	nodeName string,
+	impacts ...incidentv1alpha1.Impact,
+) incidentv1alpha1.IncidentEntry {
+	return incidentv1alpha1.IncidentEntry{
+		Type:     entryType,
+		Selector: &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: nodeName},
+		Impact:   impacts,
+	}
 }
 
-// deviceEntry is a failure of the given device type with the impacts, as the API server records it.
-func deviceEntry(entryType v1alpha1.IncidentType, impacts ...v1alpha1.Impact) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{Type: entryType, Impact: impacts}
+// deviceEntry is an entry of the given device type with the impacts, as the API server records it.
+func deviceEntry(
+	entryType incidentv1alpha1.IncidentType,
+	impacts ...incidentv1alpha1.Impact,
+) incidentv1alpha1.IncidentEntry {
+	return incidentv1alpha1.IncidentEntry{Type: entryType, Impact: impacts}
 }
 
-// nodeFailure is an open failure of the node named node: the GPU fell off the bus, and the recovery is a reboot.
-func nodeFailure(node string) v1alpha1.IncidentEntry {
-	return nodeEntry(v1alpha1.IncidentTypeNodeFailed, node, nodeImpact(fellOffBus))
+// openNodeEntry is an open entry of the node nodeName: the GPU fell off the bus, and the recovery is a reboot.
+func openNodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
+	return nodeEntry(incidentv1alpha1.IncidentTypeNodeFailed, nodeName, nodeImpact(fellOffBus))
 }
 
-// validatedFailure is an open failure of the type with one fault from an incident with validation tests.
-func validatedFailure(entryType v1alpha1.IncidentType, node string) v1alpha1.IncidentEntry {
-	if entryType == v1alpha1.IncidentTypeDeviceFailed || entryType == v1alpha1.IncidentTypeDeviceDegraded {
+// validatedEntry is an open entry of the type with one impact from an entry with validation tests.
+func validatedEntry(entryType incidentv1alpha1.IncidentType, nodeName string) incidentv1alpha1.IncidentEntry {
+	deviceType := entryType == incidentv1alpha1.IncidentTypeDeviceFailed ||
+		entryType == incidentv1alpha1.IncidentTypeDeviceDegraded
+
+	if deviceType {
 		return deviceEntry(entryType, withTests(gpuImpact("GPU-0", xidError)))
 	}
 
-	return nodeEntry(entryType, node, withTests(nodeImpact(kernelPanic)))
+	return nodeEntry(entryType, nodeName, withTests(nodeImpact(kernelPanic)))
 }
 
 // createNode creates the Node named name with the condition Ready of its kubelet, and deletes it after the spec.
@@ -211,15 +236,20 @@ func createNode(ctx context.Context, name string) *corev1.Node {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	Expect(env.Client.Create(ctx, node)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
-		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}))).
-			To(Succeed())
+		key := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, key))).To(Succeed())
 	})
 
-	node.Status.Conditions = []corev1.NodeCondition{{
-		Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady",
-		Message: "kubelet is posting ready status", LastHeartbeatTime: metav1.NewTime(start),
-		LastTransitionTime: metav1.NewTime(start),
-	}}
+	node.Status.Conditions = []corev1.NodeCondition{
+		{
+			Type:               corev1.NodeReady,
+			Status:             corev1.ConditionTrue,
+			Reason:             "KubeletReady",
+			Message:            "kubelet is posting ready status",
+			LastHeartbeatTime:  metav1.NewTime(start),
+			LastTransitionTime: metav1.NewTime(start),
+		},
+	}
 	Expect(env.Client.Status().Update(ctx, node, client.FieldOwner(kubeletManager))).To(Succeed())
 
 	return node
@@ -244,7 +274,7 @@ func getNode(ctx context.Context, name string) *corev1.Node {
 }
 
 // conditionOf returns the condition of the given type of the Node named name, from the API server, or nil.
-func conditionOf(ctx context.Context, name string, conditionType v1alpha1.IncidentType) *corev1.NodeCondition {
+func conditionOf(ctx context.Context, name string, conditionType incidentv1alpha1.IncidentType) *corev1.NodeCondition {
 	GinkgoHelper()
 
 	return findCondition(getNode(ctx, name).Status.Conditions, corev1.NodeConditionType(conditionType))
@@ -254,29 +284,36 @@ func conditionOf(ctx context.Context, name string, conditionType v1alpha1.Incide
 func typesOf(ctx context.Context, name string) []corev1.NodeConditionType {
 	GinkgoHelper()
 
-	var conditionTypes []corev1.NodeConditionType
+	var nodeConditionTypes []corev1.NodeConditionType
 	for _, condition := range getNode(ctx, name).Status.Conditions {
-		conditionTypes = append(conditionTypes, condition.Type)
+		nodeConditionTypes = append(nodeConditionTypes, condition.Type)
 	}
 
-	return conditionTypes
+	return nodeConditionTypes
 }
 
 // createIncident creates the Incident of the Node named name with nodeUID and entries, and deletes it after the spec.
-func createIncident(ctx context.Context, name string, nodeUID types.UID,
-	entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
+func createIncident(
+	ctx context.Context,
+	name string,
+	nodeUID types.UID,
+	entries ...incidentv1alpha1.IncidentEntry,
+) *incidentv1alpha1.Incident {
 	GinkgoHelper()
 
-	incident := &v1alpha1.Incident{
+	incident := &incidentv1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.IncidentSpec{Incidents: entries,
-			NodeMeta: &v1alpha1.NodeMeta{Name: name, UID: nodeUID}},
+		Spec: incidentv1alpha1.IncidentSpec{
+			Incidents: entries,
+			NodeMeta:  &incidentv1alpha1.NodeMeta{Name: name, UID: nodeUID},
+		},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
-		key := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
-		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, key,
-			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+		key := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		noFinalizers := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+
+		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, key, noFinalizers))).To(Succeed())
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, key))).To(Succeed())
 	})
 
@@ -284,10 +321,10 @@ func createIncident(ctx context.Context, name string, nodeUID types.UID,
 }
 
 // getIncident reads the Incident named name from the API server.
-func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
+func getIncident(ctx context.Context, name string) *incidentv1alpha1.Incident {
 	GinkgoHelper()
 
-	incident := &v1alpha1.Incident{}
+	incident := &incidentv1alpha1.Incident{}
 	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
 
 	return incident
@@ -297,7 +334,7 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 func gone(ctx context.Context, name string) bool {
 	GinkgoHelper()
 
-	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.Incident{})
+	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, &incidentv1alpha1.Incident{})
 	if apierrors.IsNotFound(err) {
 		return true
 	}
@@ -307,8 +344,8 @@ func gone(ctx context.Context, name string) bool {
 	return false
 }
 
-// setFailures replaces the failures of the Incident named name, as the incident service does.
-func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
+// setEntries replaces the entries of the Incident named name, as the incident service does.
+func setEntries(ctx context.Context, name string, entries ...incidentv1alpha1.IncidentEntry) {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, name)
@@ -329,7 +366,7 @@ func setPaused(ctx context.Context, name string, paused bool) {
 func deleteIncident(ctx context.Context, name string) {
 	GinkgoHelper()
 
-	Expect(env.Client.Delete(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+	Expect(env.Client.Delete(ctx, &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
 }
 
 // markDeleted deletes the Incident named name while the finalizer of another owner keeps it.
@@ -347,22 +384,37 @@ func markDeleted(ctx context.Context, name string) {
 func recordQuarantine(ctx context.Context, name string, status metav1.ConditionStatus, reason string) {
 	GinkgoHelper()
 
-	section := &v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
-		Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{}}}
-	if reason == v1alpha1.ReasonUnquarantined {
-		section.Plan.Operation = v1alpha1.QuarantineOperationUnquarantine
+	section := &incidentv1alpha1.QuarantineStatus{
+		Plan: &incidentv1alpha1.QuarantinePlan{
+			Operation: incidentv1alpha1.QuarantineOperationQuarantine,
+			Cordon:    &incidentv1alpha1.Cordon{},
+		},
+	}
+	if reason == incidentv1alpha1.ReasonUnquarantined {
+		section.Plan.Operation = incidentv1alpha1.QuarantineOperationUnquarantine
 	}
 
 	incident := getIncident(ctx, name)
-	_, err := stage.Record(ctx, env.Client, incident, "quarantine", &v1alpha1.IncidentStatus{Quarantine: section},
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, "set by the spec"))
+	condition := incidentv1alpha1.StageCondition(
+		incident,
+		incidentv1alpha1.ConditionQuarantined,
+		status,
+		reason,
+		"set by the spec",
+	)
+
+	incidentStatus := &incidentv1alpha1.IncidentStatus{Quarantine: section}
+
+	_, err := stage.Record(ctx, env.Client, incident, "quarantine", incidentStatus, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
 // stageManagers are the field managers of the stage conditions: the stages that write them.
 var stageManagers = map[string]string{
-	v1alpha1.ConditionQuarantined: "quarantine", v1alpha1.ConditionDrained: "drainer",
-	v1alpha1.ConditionLogCollected: "logcollector", v1alpha1.ConditionRemediated: remediationStage,
+	incidentv1alpha1.ConditionQuarantined:  "quarantine",
+	incidentv1alpha1.ConditionDrained:      "drainer",
+	incidentv1alpha1.ConditionLogCollected: "logcollector",
+	incidentv1alpha1.ConditionRemediated:   remediationStage,
 }
 
 // recordStage records conditionType with the reason at generation in the Incident named name, as its stage does.
@@ -370,36 +422,42 @@ func recordStage(ctx context.Context, name, conditionType, reason string, genera
 	GinkgoHelper()
 
 	status := metav1.ConditionFalse
-	if reason == v1alpha1.ReasonSucceeded {
+	if reason == incidentv1alpha1.ReasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
 	incident := getIncident(ctx, name)
-	condition := v1alpha1.StageCondition(incident, conditionType, status, reason, "set by the spec")
+	condition := incidentv1alpha1.StageCondition(incident, conditionType, status, reason, "set by the spec")
 	condition.ObservedGeneration = generation
 
-	_, err := stage.Record(ctx, env.Client, incident, stageManagers[conditionType], &v1alpha1.IncidentStatus{},
-		condition)
+	owner := stageManagers[conditionType]
+
+	_, err := stage.Record(ctx, env.Client, incident, owner, &incidentv1alpha1.IncidentStatus{}, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
 // stateOf returns the value of the state label of the Node named name, from the API server, or "" with no label.
-func stateOf(ctx context.Context, name string) v1alpha1.NodeState {
+func stateOf(ctx context.Context, name string) incidentv1alpha1.NodeState {
 	GinkgoHelper()
 
-	return v1alpha1.NodeState(getNode(ctx, name).Labels[v1alpha1.NodeStateLabel])
+	return incidentv1alpha1.NodeState(getNode(ctx, name).Labels[incidentv1alpha1.NodeStateLabel])
 }
 
-// recordAt records the condition conditionType of the stage owner in the Incident named name, with transition time at.
-func recordAt(ctx context.Context, name, owner, conditionType string, at time.Time) {
+// recordAt records the condition conditionType of the stage owner in the Incident named name, at transitionTime.
+func recordAt(ctx context.Context, name, owner, conditionType string, transitionTime time.Time) {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, name)
-	condition := v1alpha1.StageCondition(incident, conditionType, metav1.ConditionTrue, v1alpha1.ReasonInProgress,
-		"set by the spec")
-	condition.LastTransitionTime = metav1.NewTime(at)
+	condition := incidentv1alpha1.StageCondition(
+		incident,
+		conditionType,
+		metav1.ConditionTrue,
+		incidentv1alpha1.ReasonInProgress,
+		"set by the spec",
+	)
+	condition.LastTransitionTime = metav1.NewTime(transitionTime)
 
-	_, err := stage.Record(ctx, env.Client, incident, owner, &v1alpha1.IncidentStatus{}, condition)
+	_, err := stage.Record(ctx, env.Client, incident, owner, &incidentv1alpha1.IncidentStatus{}, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -408,48 +466,75 @@ func recordRemediated(ctx context.Context, name, reason string) {
 	GinkgoHelper()
 
 	status := metav1.ConditionFalse
-	if reason == v1alpha1.ReasonSucceeded {
+	if reason == incidentv1alpha1.ReasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
 	incident := getIncident(ctx, name)
-	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &v1alpha1.IncidentStatus{},
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, "set by the spec"))
+	condition := incidentv1alpha1.StageCondition(
+		incident,
+		incidentv1alpha1.ConditionRemediated,
+		status,
+		reason,
+		"set by the spec",
+	)
+
+	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &incidentv1alpha1.IncidentStatus{}, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
 // recordRequests records the requests and Remediated with the reason in the Incident named name, as the stage does.
-func recordRequests(ctx context.Context, name, reason string, requests ...v1alpha1.StageRequest) {
+func recordRequests(ctx context.Context, name, reason string, requests ...incidentv1alpha1.StageRequest) {
 	GinkgoHelper()
 
 	status := metav1.ConditionFalse
-	if reason == v1alpha1.ReasonSucceeded {
+	if reason == incidentv1alpha1.ReasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
 	incident := getIncident(ctx, name)
-	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &v1alpha1.IncidentStatus{
-		Remediation: &v1alpha1.RemediationStatus{ObservedGeneration: incident.Generation, Requests: requests}},
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, "set by the spec"))
+	section := &incidentv1alpha1.RemediationStatus{
+		ObservedGeneration: incident.Generation,
+		Requests:           requests,
+	}
+	condition := incidentv1alpha1.StageCondition(
+		incident,
+		incidentv1alpha1.ConditionRemediated,
+		status,
+		reason,
+		"set by the spec",
+	)
+
+	incidentStatus := &incidentv1alpha1.IncidentStatus{Remediation: section}
+
+	_, err := stage.Record(ctx, env.Client, incident, remediationStage, incidentStatus, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
 // report applies the entries to the Incident named name as their agent with force, as the API server applies a call.
-func report(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) error {
-	incident := &v1alpha1.Incident{}
+func report(ctx context.Context, name string, entries ...incidentv1alpha1.IncidentEntry) error {
+	incident := &incidentv1alpha1.Incident{}
 	if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, incident); err != nil {
-		return err
+		return fmt.Errorf("failed to read the Incident %s: %w", name, err)
 	}
 
-	_, err := kubeclient.ApplySpec(ctx, env.Client, incident, &v1alpha1.IncidentSpec{Incidents: entries},
-		entries[0].Impact[0].Agent, false)
+	spec := &incidentv1alpha1.IncidentSpec{Incidents: entries}
+	agent := entries[0].Impact[0].Agent
 
-	return err
+	if _, err := kubeclient.ApplySpec(ctx, env.Client, incident, spec, agent, false); err != nil {
+		return fmt.Errorf("failed to apply the entries to the Incident %s: %w", name, err)
+	}
+
+	return nil
 }
 
 // impactOf returns the impact of the entry type with the key of impact in the Incident named name.
-func impactOf(ctx context.Context, name string, entryType v1alpha1.IncidentType,
-	impact v1alpha1.Impact) v1alpha1.Impact {
+func impactOf(
+	ctx context.Context,
+	name string,
+	entryType incidentv1alpha1.IncidentType,
+	impact incidentv1alpha1.Impact,
+) incidentv1alpha1.Impact {
 	GinkgoHelper()
 
 	for _, entry := range getIncident(ctx, name).Spec.Incidents {
@@ -458,35 +543,42 @@ func impactOf(ctx context.Context, name string, entryType v1alpha1.IncidentType,
 		}
 
 		for _, stored := range entry.Impact {
-			if stored.Entity == impact.Entity && stored.Reason == impact.Reason && stored.Agent == impact.Agent {
+			sameKey := stored.Entity == impact.Entity && stored.Reason == impact.Reason && stored.Agent == impact.Agent
+			if sameKey {
 				return stored
 			}
 		}
 	}
 
-	Fail(fmt.Sprintf("the Incident %s has no impact %q %q %q in the entry %s", name, impact.Entity, impact.Reason,
-		impact.Agent, entryType))
+	Fail(fmt.Sprintf(
+		"the Incident %s has no impact %q %q %q in the entry %s",
+		name,
+		impact.Entity,
+		impact.Reason,
+		impact.Agent,
+		entryType,
+	))
 
-	return v1alpha1.Impact{}
+	return incidentv1alpha1.Impact{}
 }
 
 // ownedFields returns the leaf fields of incident that the resolves of the controller own, as paths.
-func ownedFields(incident *v1alpha1.Incident) []string {
+func ownedFields(incident *incidentv1alpha1.Incident) []string {
 	GinkgoHelper()
 
 	var fields []string
 
-	for _, entry := range incident.ManagedFields {
-		if entry.Manager != Name {
+	for _, managed := range incident.ManagedFields {
+		if managed.Manager != Name {
 			continue
 		}
 
-		Expect(entry.Operation).To(Equal(metav1.ManagedFieldsOperationApply))
-		Expect(entry.Subresource).To(BeEmpty())
+		Expect(managed.Operation).To(Equal(metav1.ManagedFieldsOperationApply))
+		Expect(managed.Subresource).To(BeEmpty())
 
-		set := &fieldpath.Set{}
-		Expect(set.FromJSON(bytes.NewReader(entry.FieldsV1.Raw))).To(Succeed())
-		set.Leaves().Iterate(func(path fieldpath.Path) {
+		ownedSet := &fieldpath.Set{}
+		Expect(ownedSet.FromJSON(bytes.NewReader(managed.FieldsV1.Raw))).To(Succeed())
+		ownedSet.Leaves().Iterate(func(path fieldpath.Path) {
 			fields = append(fields, path.String())
 		})
 	}
@@ -495,10 +587,12 @@ func ownedFields(incident *v1alpha1.Incident) []string {
 }
 
 // resolvedField returns the path of resolved of the impact of the entry type in an Incident.
-func resolvedField(entryType v1alpha1.IncidentType, impact v1alpha1.Impact) string {
-	return fieldpath.MakePathOrDie("spec", "incidents", fieldpath.KeyByFields("type", string(entryType)), "impact",
-		fieldpath.KeyByFields("agent", impact.Agent, "entity", impact.Entity, "reason", impact.Reason),
-		"resolved").String()
+func resolvedField(entryType incidentv1alpha1.IncidentType, impact incidentv1alpha1.Impact) string {
+	entryKey := fieldpath.KeyByFields("type", string(entryType))
+	impactKey := fieldpath.KeyByFields("agent", impact.Agent, "entity", impact.Entity, "reason", impact.Reason)
+	path := fieldpath.MakePathOrDie("spec", "incidents", entryKey, "impact", impactKey, "resolved")
+
+	return path.String()
 }
 
 // newClock returns a fake clock at the start time of the condition specs.
@@ -513,9 +607,9 @@ func clockAt(ctx context.Context, name string, age time.Duration) *testingclock.
 	return testingclock.NewFakePassiveClock(getIncident(ctx, name).CreationTimestamp.Add(age))
 }
 
-// newReconciler returns the reconciler as the controller-manager wires it, with the client c and the clock clk.
-func newReconciler(c client.Client, clk *testingclock.FakePassiveClock) *Reconciler {
-	return NewReconciler(c, env.Client, testTTL, clk, controllerAgent)
+// newReconciler returns the reconciler as the controller-manager wires it, with the cache client and the fake clock.
+func newReconciler(kubeClient client.Client, fakeClock *testingclock.FakePassiveClock) *Reconciler {
+	return NewReconciler(kubeClient, env.Client, testTTL, fakeClock, controllerAgent)
 }
 
 // synced waits until reader has the Incident and the Node named name as the API server has them.
@@ -523,8 +617,8 @@ func synced(ctx context.Context, reader client.Reader, name string) {
 	GinkgoHelper()
 
 	Eventually(func(g Gomega) {
-		g.Expect(versionOf(ctx, g, reader, name, &v1alpha1.Incident{})).
-			To(Equal(versionOf(ctx, g, env.Client, name, &v1alpha1.Incident{})))
+		g.Expect(versionOf(ctx, g, reader, name, &incidentv1alpha1.Incident{})).
+			To(Equal(versionOf(ctx, g, env.Client, name, &incidentv1alpha1.Incident{})))
 		g.Expect(versionOf(ctx, g, reader, name, &corev1.Node{})).
 			To(Equal(versionOf(ctx, g, env.Client, name, &corev1.Node{})))
 	}).Should(Succeed())
@@ -550,25 +644,25 @@ func requestOf(name string) reconcile.Request {
 	return reconcile.Request{NamespacedName: types.NamespacedName{Name: name}}
 }
 
-// pass runs one pass of r for the Incident named name, after the cache of the suite has the objects of the API server.
-func pass(ctx context.Context, r *Reconciler, name string) reconcile.Result {
+// pass runs one pass of reconciler for the Incident named name, after the cache of the suite has the API objects.
+func pass(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
 
 	synced(ctx, informers, name)
 
-	result, err := r.Reconcile(ctx, requestOf(name))
+	result, err := reconciler.Reconcile(ctx, requestOf(name))
 	Expect(err).NotTo(HaveOccurred())
 
 	return result
 }
 
-// settle runs the passes of r until a pass writes nothing or the Incident is gone, and returns the last result.
-func settle(ctx context.Context, r *Reconciler, name string) reconcile.Result {
+// settle runs passes of reconciler until a pass writes nothing or the Incident is gone, and returns the last result.
+func settle(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
 
 	for range 10 {
 		before := objectVersions(ctx, name)
-		result := pass(ctx, r, name)
+		result := pass(ctx, reconciler, name)
 
 		if gone(ctx, name) || objectVersions(ctx, name) == before {
 			return result
@@ -584,25 +678,27 @@ func settle(ctx context.Context, r *Reconciler, name string) reconcile.Result {
 func objectVersions(ctx context.Context, name string) string {
 	GinkgoHelper()
 
-	return versionOf(ctx, Default, env.Client, name, &v1alpha1.Incident{}) + " " +
+	return versionOf(ctx, Default, env.Client, name, &incidentv1alpha1.Incident{}) + " " +
 		versionOf(ctx, Default, env.Client, name, &corev1.Node{})
 }
 
-// removal runs the pass of r that removes the conditions of the Incident named name, and asks for a later pass.
-func removal(ctx context.Context, r *Reconciler, name string) {
+// removal runs the pass of reconciler that removes the conditions of the Incident named name, and expects a requeue.
+func removal(ctx context.Context, reconciler *Reconciler, name string) {
 	GinkgoHelper()
 
-	Expect(pass(ctx, r, name)).To(Equal(reconcile.Result{RequeueAfter: removalCheckDelay}),
-		"no change of the cache shows the change of the field managers of the Node")
+	Expect(pass(ctx, reconciler, name)).To(
+		Equal(reconcile.Result{RequeueAfter: removalCheckDelay}),
+		"no change of the cache shows the change of the field managers of the Node",
+	)
 }
 
 // applied runs the two passes of a new Incident: the first adds the finalizer, and the second applies the conditions.
-func applied(ctx context.Context, r *Reconciler, name string) {
+func applied(ctx context.Context, reconciler *Reconciler, name string) {
 	GinkgoHelper()
 
-	pass(ctx, r, name)
-	Expect(getIncident(ctx, name).Finalizers).To(ContainElement(v1alpha1.NodeConditionsFinalizer))
-	pass(ctx, r, name)
+	pass(ctx, reconciler, name)
+	Expect(getIncident(ctx, name).Finalizers).To(ContainElement(incidentv1alpha1.NodeConditionsFinalizer))
+	pass(ctx, reconciler, name)
 }
 
 // writes counts the applies of a client: to the status and the label of the Nodes, and to the Incidents.
@@ -619,38 +715,49 @@ type writes struct {
 	copies atomic.Int32
 }
 
-// countWrites returns a client that writes with c, and counts its writes in w.
-func countWrites(c client.WithWatch, w *writes) client.WithWatch {
-	return interceptor.NewClient(c, interceptor.Funcs{
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
-			opts ...client.ApplyOption) error {
-			switch (&client.ApplyOptions{}).ApplyOptions(opts).FieldManager {
+// countWrites returns a client that writes with writer, and counts its writes in counts.
+func countWrites(writer client.WithWatch, counts *writes) client.WithWatch {
+	return interceptor.NewClient(writer, interceptor.Funcs{
+		Apply: func(
+			ctx context.Context,
+			wrapped client.WithWatch,
+			obj runtime.ApplyConfiguration,
+			opts ...client.ApplyOption,
+		) error {
+			fieldManager := (&client.ApplyOptions{}).ApplyOptions(opts).FieldManager
+
+			switch fieldManager {
 			case Name:
-				w.resolves.Add(1)
+				counts.resolves.Add(1)
 			case escalationManager:
-				w.copies.Add(1)
+				counts.copies.Add(1)
 			case stateManager:
-				w.states.Add(1)
+				counts.states.Add(1)
 			default:
-				w.finalizers.Add(1)
+				counts.finalizers.Add(1)
 			}
 
-			return c.Apply(ctx, obj, opts...)
+			return wrapped.Apply(ctx, obj, opts...)
 		},
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration,
-			opts ...client.SubResourceApplyOption) error {
-			w.nodes.Add(1)
+		SubResourceApply: func(
+			ctx context.Context,
+			wrapped client.Client,
+			subResource string,
+			obj runtime.ApplyConfiguration,
+			opts ...client.SubResourceApplyOption,
+		) error {
+			counts.nodes.Add(1)
 
-			return c.SubResource(subResource).Apply(ctx, obj, opts...)
+			return wrapped.SubResource(subResource).Apply(ctx, obj, opts...)
 		},
 	})
 }
 
 // frozenCache returns a stopped cache, which still serves the Incident and the Node named name as they are now.
-func frozenCache(ctx context.Context, name string) cache.Cache {
+func frozenCache(ctx context.Context, name string) ctrlcache.Cache {
 	GinkgoHelper()
 
-	frozen, err := cache.New(env.Config, cacheOptions())
+	frozen, err := ctrlcache.New(env.Config, cacheOptions())
 	Expect(err).NotTo(HaveOccurred())
 
 	cacheCtx, stop := context.WithCancel(context.Background())
@@ -673,11 +780,13 @@ func frozenCache(ctx context.Context, name string) cache.Cache {
 func clientOf(reader client.Reader) client.WithWatch {
 	GinkgoHelper()
 
-	c, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
-		Cache: &client.CacheOptions{Reader: reader}})
+	readerClient, err := client.NewWithWatch(env.Config, client.Options{
+		Scheme: env.Scheme,
+		Cache:  &client.CacheOptions{Reader: reader},
+	})
 	Expect(err).NotTo(HaveOccurred())
 
-	return c
+	return readerClient
 }
 
 // splitReader reads the Incidents with incidents, and the Nodes with nodes.
@@ -704,11 +813,26 @@ func (r splitReader) List(ctx context.Context, list client.ObjectList, opts ...c
 
 // chartRules are the rules of the ClusterRole of the controller in the chart, which needs no other rule.
 var chartRules = []rbacv1.PolicyRule{
-	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
-		Verbs: []string{"get", "list", "watch", "patch", "delete"}},
-	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "watch", "patch"}},
-	{APIGroups: []string{""}, Resources: []string{"nodes/status"}, Verbs: []string{"patch"}},
-	{APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"selfsubjectreviews"}, Verbs: []string{"create"}},
+	{
+		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+		Resources: []string{"incidents"},
+		Verbs:     []string{"get", "list", "watch", "patch", "delete"},
+	},
+	{
+		APIGroups: []string{""},
+		Resources: []string{"nodes"},
+		Verbs:     []string{"get", "list", "watch", "patch"},
+	},
+	{
+		APIGroups: []string{""},
+		Resources: []string{"nodes/status"},
+		Verbs:     []string{"patch"},
+	},
+	{
+		APIGroups: []string{"authentication.k8s.io"},
+		Resources: []string{"selfsubjectreviews"},
+		Verbs:     []string{"create"},
+	},
 }
 
 // configWithChartRules returns a config of a user with only chartRules, after the authorizer allows the rules.
@@ -719,8 +843,18 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: chartRules}
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: user},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     user,
+		},
+		Subjects: []rbacv1.Subject{
+			{
+				APIGroup: rbacv1.GroupName,
+				Kind:     rbacv1.UserKind,
+				Name:     user,
+			},
+		},
 	}
 
 	for _, obj := range []client.Object{role, binding} {
@@ -730,27 +864,41 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 		})
 	}
 
+	checkedAttributes := []*authorizationv1.ResourceAttributes{
+		{
+			Verb:     "delete",
+			Group:    incidentv1alpha1.GroupVersion.Group,
+			Resource: "incidents",
+		},
+		{Verb: "patch", Resource: "nodes"},
+		{
+			Verb:        "patch",
+			Resource:    "nodes",
+			Subresource: "status",
+		},
+	}
+
 	Eventually(func(g Gomega) {
-		for _, attributes := range []*authorizationv1.ResourceAttributes{
-			{Verb: "delete", Group: v1alpha1.GroupVersion.Group, Resource: "incidents"},
-			{Verb: "patch", Resource: "nodes"},
-			{Verb: "patch", Resource: "nodes", Subresource: "status"},
-		} {
-			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-				User: user, ResourceAttributes: attributes}}
+		for _, attributes := range checkedAttributes {
+			review := &authorizationv1.SubjectAccessReview{
+				Spec: authorizationv1.SubjectAccessReviewSpec{
+					User:               user,
+					ResourceAttributes: attributes,
+				},
+			}
 			g.Expect(env.Client.Create(ctx, review)).To(Succeed())
 			g.Expect(review.Status.Allowed).To(BeTrue())
 		}
 	}).Should(Succeed())
 
-	cfg := rest.CopyConfig(env.Config)
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: user}
+	config := rest.CopyConfig(env.Config)
+	config.Impersonate = rest.ImpersonationConfig{UserName: user}
 
-	return cfg
+	return config
 }
 
-// startManager runs the controller with the clients of cfg in a manager, as the controller-manager does, counted in w.
-func startManager(ctx context.Context, cfg *rest.Config, w *writes) {
+// startManager runs the controller in a manager with the clients of config, and counts its writes in counts.
+func startManager(ctx context.Context, config *rest.Config, counts *writes) {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
@@ -760,14 +908,18 @@ func startManager(ctx context.Context, cfg *rest.Config, w *writes) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
-	c, err := client.NewWithWatch(cfg, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper(),
-		Cache: &client.CacheOptions{Reader: mgr.GetCache()}})
+	cachedClient, err := client.NewWithWatch(config, client.Options{
+		Scheme: env.Scheme,
+		Mapper: mgr.GetRESTMapper(),
+		Cache:  &client.CacheOptions{Reader: mgr.GetCache()},
+	})
 	Expect(err).NotTo(HaveOccurred())
 
-	live, err := client.New(cfg, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper()})
+	live, err := client.New(config, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper()})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(NewReconciler(countWrites(c, w), live, testTTL, clock.RealClock{}, controllerAgent).SetupWithManager(mgr)).
-		To(Succeed())
+
+	reconciler := NewReconciler(countWrites(cachedClient, counts), live, testTTL, clock.RealClock{}, controllerAgent)
+	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

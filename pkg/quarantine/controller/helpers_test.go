@@ -23,12 +23,12 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -45,55 +45,84 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, nameCounter.Add(1))
 }
 
-// incidentMatch matches the failures for which every expression is true.
-func incidentMatch(expressions ...string) v1alpha1.Match {
-	rules := make([]v1alpha1.Rule, 0, len(expressions))
+// incidentMatch matches the entries for which every expression is true.
+func incidentMatch(expressions ...string) incidentv1alpha1.Match {
+	rules := make([]incidentv1alpha1.Rule, 0, len(expressions))
 	for _, expression := range expressions {
-		rules = append(rules, v1alpha1.Rule{Kind: v1alpha1.RuleKindIncident, Expression: expression})
+		rules = append(rules, incidentv1alpha1.Rule{Kind: incidentv1alpha1.RuleKindIncident, Expression: expression})
 	}
 
-	return v1alpha1.Match{All: rules}
+	return incidentv1alpha1.Match{All: rules}
 }
 
-// matchAll matches every failure.
-func matchAll() v1alpha1.Match {
+// matchAll matches every entry.
+func matchAll() incidentv1alpha1.Match {
 	return incidentMatch("true")
 }
 
 // pipelinePolicy returns a PipelinePolicy with the name and the rules.
-func pipelinePolicy(name string, rules ...v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
-	return &v1alpha1.PipelinePolicy{
+func pipelinePolicy(name string, rules ...incidentv1alpha1.PipelineRule) *incidentv1alpha1.PipelinePolicy {
+	return &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
+		Spec:       incidentv1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 }
 
 // sectionRule returns a rule with an enabled quarantine section: the cordon, the taint and the label of section.
-func sectionRule(name string, match v1alpha1.Match, section v1alpha1.QuarantineSection) v1alpha1.PipelineRule {
+func sectionRule(
+	name string,
+	match incidentv1alpha1.Match,
+	section incidentv1alpha1.QuarantineSection,
+) incidentv1alpha1.PipelineRule {
 	section.Enabled = true
 
-	return v1alpha1.PipelineRule{Name: name, Match: match, Quarantine: &section}
+	return incidentv1alpha1.PipelineRule{
+		Name:       name,
+		Match:      match,
+		Quarantine: &section,
+	}
 }
 
-// cordonRule returns a rule that cordons the node of a failure of match.
-func cordonRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
-	return sectionRule(name, match, v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}})
+// cordonRule returns a rule that cordons the node of an entry of match.
+func cordonRule(name string, match incidentv1alpha1.Match) incidentv1alpha1.PipelineRule {
+	return sectionRule(name, match, incidentv1alpha1.QuarantineSection{Cordon: &incidentv1alpha1.Cordon{}})
 }
 
-// taintRule returns a rule that taints the node of a failure of match.
-func taintRule(name string, match v1alpha1.Match, key, value string, effect corev1.TaintEffect) v1alpha1.PipelineRule {
-	return sectionRule(name, match,
-		v1alpha1.QuarantineSection{Taint: &corev1.Taint{Key: key, Value: value, Effect: effect}})
+// taintRule returns a rule that taints the node of an entry of match.
+func taintRule(
+	name string,
+	match incidentv1alpha1.Match,
+	key string,
+	value string,
+	effect corev1.TaintEffect,
+) incidentv1alpha1.PipelineRule {
+	section := incidentv1alpha1.QuarantineSection{
+		Taint: &corev1.Taint{
+			Key:    key,
+			Value:  value,
+			Effect: effect,
+		},
+	}
+
+	return sectionRule(name, match, section)
 }
 
-// labelRule returns a rule that labels the node of a failure of match.
-func labelRule(name string, match v1alpha1.Match, key, value string) v1alpha1.PipelineRule {
-	return sectionRule(name, match, v1alpha1.QuarantineSection{Label: &v1alpha1.QuarantineLabel{Key: key, Value: value}})
+// labelRule returns a rule that labels the node of an entry of match.
+func labelRule(name string, match incidentv1alpha1.Match, key, value string) incidentv1alpha1.PipelineRule {
+	section := incidentv1alpha1.QuarantineSection{
+		Label: &incidentv1alpha1.QuarantineLabel{Key: key, Value: value},
+	}
+
+	return sectionRule(name, match, section)
 }
 
-// optOutRule returns a rule whose quarantine section has enabled false, which keeps its failures out of the quarantine.
-func optOutRule(name string, match v1alpha1.Match) v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{Name: name, Match: match, Quarantine: &v1alpha1.QuarantineSection{}}
+// optOutRule returns a rule whose quarantine section has enabled false, which keeps its entries out of the quarantine.
+func optOutRule(name string, match incidentv1alpha1.Match) incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
+		Name:       name,
+		Match:      match,
+		Quarantine: &incidentv1alpha1.QuarantineSection{},
+	}
 }
 
 // createPolicies creates the policies of a spec, which the stage reads when it starts.
@@ -110,7 +139,7 @@ func createPolicies(ctx context.Context, policies ...client.Object) {
 type quarantineStage struct {
 	*Reconciler
 	// informers is the cache of the manager of the stage.
-	informers cache.Cache
+	informers ctrlcache.Cache
 }
 
 // splitReader reads the Nodes with nodes, and any other object with incidents.
@@ -161,18 +190,20 @@ func startStageWith(ctx context.Context, nodeInformers client.Reader) *quarantin
 	breakers, err := LoadCircuitBreakers(ctx, policies, stageInformers, env.Clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
+	reader := splitReader{incidents: stageInformers, nodes: nodeInformers}
+	reconciler := NewReconciler(cachedClient(reader), env.Clientset.CoreV1().Nodes(), policies, breakers)
+
 	return &quarantineStage{
-		Reconciler: NewReconciler(cachedClient(splitReader{incidents: stageInformers, nodes: nodeInformers}),
-			env.Clientset.CoreV1().Nodes(), policies, breakers),
-		informers: stageInformers,
+		Reconciler: reconciler,
+		informers:  stageInformers,
 	}
 }
 
 // startCache starts a cache with options, waits until it has the Nodes and the Incidents, and stops it after the spec.
-func startCache(ctx context.Context, options cache.Options) cache.Cache {
+func startCache(ctx context.Context, options ctrlcache.Options) ctrlcache.Cache {
 	GinkgoHelper()
 
-	started, err := cache.New(env.Config, withScheme(options))
+	started, err := ctrlcache.New(env.Config, withScheme(options))
 	Expect(err).NotTo(HaveOccurred())
 
 	cacheCtx, stop := context.WithCancel(context.Background())
@@ -184,7 +215,9 @@ func startCache(ctx context.Context, options cache.Options) cache.Cache {
 
 	DeferCleanup(func() {
 		stop()
-		Eventually(done).WithTimeout(30 * time.Second).Should(Receive(Not(HaveOccurred())))
+		Eventually(done).
+			WithTimeout(30 * time.Second).
+			Should(Receive(Not(HaveOccurred())))
 	})
 
 	Expect(started.WaitForCacheSync(cacheCtx)).To(BeTrue())
@@ -193,14 +226,17 @@ func startCache(ctx context.Context, options cache.Options) cache.Cache {
 	return started
 }
 
-// cachedClient returns a client that reads from c, as the client of a manager does, and writes to the API server.
-func cachedClient(c client.Reader) client.Client {
+// cachedClient returns a client that reads from reader, as the client of a manager does, and writes to the API server.
+func cachedClient(reader client.Reader) client.Client {
 	GinkgoHelper()
 
-	cl, err := client.New(env.Config, client.Options{Scheme: env.Scheme, Cache: &client.CacheOptions{Reader: c}})
+	kubeClient, err := client.New(env.Config, client.Options{
+		Scheme: env.Scheme,
+		Cache:  &client.CacheOptions{Reader: reader},
+	})
 	Expect(err).NotTo(HaveOccurred())
 
-	return cl
+	return kubeClient
 }
 
 // newStage creates the policies, and starts the stage with them.
@@ -260,22 +296,23 @@ func objectVersions(ctx context.Context, name string) string {
 
 	var versions string
 
-	for _, obj := range []client.Object{&v1alpha1.Incident{}, &corev1.Node{}} {
+	for _, obj := range []client.Object{&incidentv1alpha1.Incident{}, &corev1.Node{}} {
 		err := env.Client.Get(ctx, client.ObjectKey{Name: name}, obj)
 		Expect(client.IgnoreNotFound(err)).To(Succeed())
+
 		versions += "/" + obj.GetResourceVersion()
 	}
 
 	return versions
 }
 
-// syncCache waits until c holds the Nodes and the Incidents of the API server.
-func syncCache(ctx context.Context, c client.Reader) {
+// syncCache waits until reader holds the Nodes and the Incidents of the API server.
+func syncCache(ctx context.Context, reader client.Reader) {
 	GinkgoHelper()
 
-	for _, list := range []client.ObjectList{&corev1.NodeList{}, &v1alpha1.IncidentList{}} {
+	for _, list := range []client.ObjectList{&corev1.NodeList{}, &incidentv1alpha1.IncidentList{}} {
 		Eventually(func(g Gomega) {
-			g.Expect(listVersions(ctx, g, c, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
+			g.Expect(listVersions(ctx, g, reader, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
 		}).Should(Succeed())
 	}
 }
@@ -303,7 +340,7 @@ func listVersions(ctx context.Context, g Gomega, reader client.Reader, list clie
 }
 
 // runController runs the controller with the clients of cfg in a manager, until the spec ends or calls stop.
-func runController(cfg *rest.Config) (stop func()) {
+func runController(config *rest.Config) (stop func()) {
 	GinkgoHelper()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -318,18 +355,21 @@ func runController(cfg *rest.Config) (stop func()) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
-	c, err := client.New(cfg, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper(),
-		Cache: &client.CacheOptions{Reader: mgr.GetCache()}})
+	kubeClient, err := client.New(config, client.Options{
+		Scheme: env.Scheme,
+		Mapper: mgr.GetRESTMapper(),
+		Cache:  &client.CacheOptions{Reader: mgr.GetCache()},
+	})
 	Expect(err).NotTo(HaveOccurred())
 
-	clientset, err := kubernetes.NewForConfig(cfg)
+	clientset, err := kubernetes.NewForConfig(config)
 	Expect(err).NotTo(HaveOccurred())
 
 	breakers, err := LoadCircuitBreakers(ctx, policies, mgr.GetCache(), clientset, breakerNamespace)
 	Expect(err).NotTo(HaveOccurred())
 
-	r := NewReconciler(c, clientset.CoreV1().Nodes(), policies, breakers)
-	Expect(r.SetupWithManager(mgr)).To(Succeed())
+	reconciler := NewReconciler(kubeClient, clientset.CoreV1().Nodes(), policies, breakers)
+	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	done := make(chan error, 1)
 
@@ -346,8 +386,11 @@ func runController(cfg *rest.Config) (stop func()) {
 		stopped = true
 
 		cancel()
-		Eventually(done).WithTimeout(30 * time.Second).Should(Receive(Not(HaveOccurred())))
+		Eventually(done).
+			WithTimeout(30 * time.Second).
+			Should(Receive(Not(HaveOccurred())))
 	}
+
 	DeferCleanup(stop)
 
 	return stop
@@ -355,55 +398,106 @@ func runController(cfg *rest.Config) (stop func()) {
 
 // chartRules are the rules of the ClusterRole of the controller in the chart.
 var chartRules = []rbacv1.PolicyRule{
-	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
-		Verbs: []string{"get", "list", "watch"}},
-	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents/status"},
-		Verbs: []string{"patch"}},
-	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"list", "watch", "patch"}},
+	{
+		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+		Resources: []string{"incidents"},
+		Verbs:     []string{"get", "list", "watch"},
+	},
+	{
+		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+		Resources: []string{"incidents/status"},
+		Verbs:     []string{"patch"},
+	},
+	{
+		APIGroups: []string{""},
+		Resources: []string{"nodes"},
+		Verbs:     []string{"list", "watch", "patch"},
+	},
 }
 
 // chartConfigMapRules are the rules of the Role of the controller in the chart, for the ConfigMaps of the breakers.
-var chartConfigMapRules = []rbacv1.PolicyRule{
-	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "create", "patch"}},
-}
+var chartConfigMapRules = []rbacv1.PolicyRule{{
+	APIGroups: []string{""},
+	Resources: []string{"configmaps"},
+	Verbs:     []string{"get", "create", "patch"},
+}}
 
 // configWithChartRules returns a config of a user with only the rules of the chart, after the authorizer allows them.
 func configWithChartRules(ctx context.Context) *rest.Config {
 	GinkgoHelper()
 
 	user := uniqueName("quarantine")
-	subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}
+	subjects := []rbacv1.Subject{{
+		APIGroup: rbacv1.GroupName,
+		Kind:     rbacv1.UserKind,
+		Name:     user,
+	}}
 
 	for _, obj := range []client.Object{
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: chartRules},
-		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user}, Subjects: subjects,
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user}},
-		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: breakerNamespace},
-			Rules: chartConfigMapRules},
-		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: breakerNamespace},
-			Subjects: subjects, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: user}},
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: user},
+			Rules:      chartRules,
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: user},
+			Subjects:   subjects,
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "ClusterRole",
+				Name:     user,
+			},
+		},
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: breakerNamespace},
+			Rules:      chartConfigMapRules,
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: breakerNamespace},
+			Subjects:   subjects,
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "Role",
+				Name:     user,
+			},
+		},
 	} {
 		Expect(env.Client.Create(ctx, obj)).To(Succeed())
 		DeferCleanup(deleteObject, obj)
 	}
 
 	for _, attributes := range []authorizationv1.ResourceAttributes{
-		{Verb: "patch", Group: v1alpha1.GroupVersion.Group, Resource: "incidents", Subresource: "status"},
-		{Verb: "patch", Resource: "nodes"},
-		{Verb: "create", Resource: "configmaps", Namespace: breakerNamespace},
+		{
+			Verb:        "patch",
+			Group:       incidentv1alpha1.GroupVersion.Group,
+			Resource:    "incidents",
+			Subresource: "status",
+		},
+		{
+			Verb:     "patch",
+			Resource: "nodes",
+		},
+		{
+			Verb:      "create",
+			Resource:  "configmaps",
+			Namespace: breakerNamespace,
+		},
 	} {
 		Eventually(func(g Gomega) {
-			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-				User: user, ResourceAttributes: &attributes}}
+			review := &authorizationv1.SubjectAccessReview{
+				Spec: authorizationv1.SubjectAccessReviewSpec{
+					User:               user,
+					ResourceAttributes: &attributes,
+				},
+			}
 			g.Expect(env.Client.Create(ctx, review)).To(Succeed())
 			g.Expect(review.Status.Allowed).To(BeTrue())
 		}).Should(Succeed())
 	}
 
-	cfg := rest.CopyConfig(env.Config)
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: user}
+	config := rest.CopyConfig(env.Config)
+	config.Impersonate = rest.ImpersonationConfig{UserName: user}
 
-	return cfg
+	return config
 }
 
 // notReadyTaint is the taint that the admission plugin TaintNodesByCondition of the API server adds to a new Node.
@@ -413,8 +507,12 @@ const notReadyTaint = "node.kubernetes.io/not-ready"
 func createNode(ctx context.Context, name string, options ...func(*corev1.Node)) *corev1.Node {
 	GinkgoHelper()
 
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name,
-		Labels: map[string]string{corev1.LabelHostname: name}}}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: map[string]string{corev1.LabelHostname: name},
+		},
+	}
 	for _, option := range options {
 		option(node)
 	}
@@ -520,32 +618,40 @@ func taintsOf(node *corev1.Node) []corev1.Taint {
 
 // The agents of the reports of the specs: namespace/name of their service accounts.
 const (
-	// monitor is the agent of each failure of the specs.
+	// monitor is the agent of each impact of the specs.
 	monitor = "monitors/gpu-monitor"
-	// secondMonitor is the agent of a second report of a failure.
+	// secondMonitor is the agent of a second report of an impact.
 	secondMonitor = "monitors/second-gpu-monitor"
 )
 
-// checkFailure is the open failure of a report of the check on the GPU: DeviceFailed when fatal, else DeviceDegraded.
-func checkFailure(check, gpu string, fatal bool) v1alpha1.IncidentEntry {
-	incidentType := v1alpha1.IncidentTypeDeviceDegraded
+// checkEntry is the open entry of a report of the check on the GPU: DeviceFailed when fatal, else DeviceDegraded.
+func checkEntry(check, gpu string, fatal bool) incidentv1alpha1.IncidentEntry {
+	entryType := incidentv1alpha1.IncidentTypeDeviceDegraded
 	if fatal {
-		incidentType = v1alpha1.IncidentTypeDeviceFailed
+		entryType = incidentv1alpha1.IncidentTypeDeviceFailed
 	}
 
-	return v1alpha1.IncidentEntry{Type: incidentType, Impact: []v1alpha1.Impact{{
-		Entity: v1alpha1.EntityOf(v1alpha1.EntitySelector{Kind: "gpu", Match: gpu}), Reason: check, Agent: monitor}}}
+	return incidentv1alpha1.IncidentEntry{
+		Type: entryType,
+		Impact: []incidentv1alpha1.Impact{{
+			Entity: incidentv1alpha1.EntityOf(incidentv1alpha1.EntitySelector{Kind: "gpu", Match: gpu}),
+			Reason: check,
+			Agent:  monitor,
+		}},
+	}
 }
 
-// nodeFailure is the open failure of a report of the check on the node name: NodeFailed, with the node as selector.
-func nodeFailure(check, name string) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeNodeFailed,
-		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: name},
-		Impact:   []v1alpha1.Impact{{Reason: check, Agent: monitor}}}
+// nodeEntry is the open entry of a report of the check on the node name: NodeFailed, with the node as selector.
+func nodeEntry(check, name string) incidentv1alpha1.IncidentEntry {
+	return incidentv1alpha1.IncidentEntry{
+		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
+		Selector: &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: name},
+		Impact:   []incidentv1alpha1.Impact{{Reason: check, Agent: monitor}},
+	}
 }
 
-// reportedAgain returns the failure with one more impact: its first impact, which secondMonitor reports.
-func reportedAgain(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
+// reportedAgain returns the entry with one more impact: its first impact, which secondMonitor reports.
+func reportedAgain(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEntry {
 	again := *entry.DeepCopy()
 	impact := *again.Impact[0].DeepCopy()
 	impact.Agent = secondMonitor
@@ -554,23 +660,23 @@ func reportedAgain(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	return again
 }
 
-// checkMatch matches the failures of the check, which is the reason of an impact of a failure.
-func checkMatch(check string) v1alpha1.Match {
+// checkMatch matches the entries of the check, which is the reason of an impact of an entry.
+func checkMatch(check string) incidentv1alpha1.Match {
 	return incidentMatch(checkExpression(check))
 }
 
-// fatalCheckMatch matches the fatal failures of the check, as isFatal of fault-quarantine does.
-func fatalCheckMatch(check string) v1alpha1.Match {
+// fatalCheckMatch matches the fatal entries of the check.
+func fatalCheckMatch(check string) incidentv1alpha1.Match {
 	return incidentMatch(checkExpression(check), "incident.type == 'DeviceFailed'")
 }
 
-// checkExpression returns the expression of an Incident rule that matches the failures of the check.
+// checkExpression returns the expression of an Incident rule that matches the entries of the check.
 func checkExpression(check string) string {
 	return fmt.Sprintf("incident.impact.exists(i, i.reason == '%s')", check)
 }
 
-// resolvedFailure returns the failure with each of its impacts resolved.
-func resolvedFailure(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
+// resolvedEntry returns the entry with each of its impacts resolved.
+func resolvedEntry(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEntry {
 	resolved := *entry.DeepCopy()
 	for i := range resolved.Impact {
 		resolved.Impact[i].Resolved = true
@@ -579,45 +685,51 @@ func resolvedFailure(entry v1alpha1.IncidentEntry) v1alpha1.IncidentEntry {
 	return resolved
 }
 
-// failuresOf merges the failures as the incident service does: one entry for each type, with the impacts in order.
-func failuresOf(entries []v1alpha1.IncidentEntry) []v1alpha1.IncidentEntry {
-	var failures []v1alpha1.IncidentEntry
+// entriesOf merges the entries as the incident service does: one entry for each type, with the impacts in order.
+func entriesOf(entries []incidentv1alpha1.IncidentEntry) []incidentv1alpha1.IncidentEntry {
+	var merged []incidentv1alpha1.IncidentEntry
 
 	for _, entry := range entries {
-		i := slices.IndexFunc(failures, func(f v1alpha1.IncidentEntry) bool { return f.Type == entry.Type })
-		if i < 0 {
-			failures = append(failures, *entry.DeepCopy())
+		index := slices.IndexFunc(merged, func(mergedEntry incidentv1alpha1.IncidentEntry) bool {
+			return mergedEntry.Type == entry.Type
+		})
+		if index < 0 {
+			merged = append(merged, *entry.DeepCopy())
 
 			continue
 		}
 
-		failures[i].Impact = append(failures[i].Impact, entry.DeepCopy().Impact...)
+		merged[index].Impact = append(merged[index].Impact, entry.DeepCopy().Impact...)
 	}
 
-	return failures
+	return merged
 }
 
 // nodeMetaOf returns the name and the UID of the Node name, or the UID name-uid when no such Node exists.
-func nodeMetaOf(ctx context.Context, name string) *v1alpha1.NodeMeta {
+func nodeMetaOf(ctx context.Context, name string) *incidentv1alpha1.NodeMeta {
 	GinkgoHelper()
 
 	node := &corev1.Node{}
 	if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "error: %v", err)
 
-		return &v1alpha1.NodeMeta{Name: name, UID: types.UID(name + "-uid")}
+		return &incidentv1alpha1.NodeMeta{Name: name, UID: types.UID(name + "-uid")}
 	}
 
-	return &v1alpha1.NodeMeta{Name: name, UID: node.UID}
+	return &incidentv1alpha1.NodeMeta{Name: name, UID: node.UID}
 }
 
-// createIncident creates the Incident of the node with the failures and nodeMeta, as the incident service does.
-func createIncident(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
+// createIncident creates the Incident of the node with the entries and nodeMeta, as the incident service does.
+func createIncident(
+	ctx context.Context,
+	name string,
+	entries ...incidentv1alpha1.IncidentEntry,
+) *incidentv1alpha1.Incident {
 	GinkgoHelper()
 
-	incident := &v1alpha1.Incident{
+	incident := &incidentv1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.IncidentSpec{Incidents: failuresOf(entries), NodeMeta: nodeMetaOf(ctx, name)},
+		Spec:       incidentv1alpha1.IncidentSpec{Incidents: entriesOf(entries), NodeMeta: nodeMetaOf(ctx, name)},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(removeIncident, name)
@@ -626,11 +738,11 @@ func createIncident(ctx context.Context, name string, entries ...v1alpha1.Incide
 }
 
 // updateIncident changes the spec of the Incident with mutate, as the incident service or a user does.
-func updateIncident(ctx context.Context, name string, mutate func(*v1alpha1.IncidentSpec)) {
+func updateIncident(ctx context.Context, name string, mutate func(*incidentv1alpha1.IncidentSpec)) {
 	GinkgoHelper()
 
 	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		incident := &v1alpha1.Incident{}
+		incident := &incidentv1alpha1.Incident{}
 		if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, incident); err != nil {
 			return err
 		}
@@ -641,25 +753,25 @@ func updateIncident(ctx context.Context, name string, mutate func(*v1alpha1.Inci
 	})).To(Succeed())
 }
 
-// setFailures replaces the failures of the Incident, as the incident service does.
-func setFailures(ctx context.Context, name string, entries ...v1alpha1.IncidentEntry) {
+// setEntries replaces the entries of the Incident, as the incident service does.
+func setEntries(ctx context.Context, name string, entries ...incidentv1alpha1.IncidentEntry) {
 	GinkgoHelper()
 
-	updateIncident(ctx, name, func(spec *v1alpha1.IncidentSpec) { spec.Incidents = failuresOf(entries) })
+	updateIncident(ctx, name, func(spec *incidentv1alpha1.IncidentSpec) { spec.Incidents = entriesOf(entries) })
 }
 
 // setPaused sets responsePaused of the Incident, as a user does.
 func setPaused(ctx context.Context, name string, paused bool) {
 	GinkgoHelper()
 
-	updateIncident(ctx, name, func(spec *v1alpha1.IncidentSpec) { spec.ResponsePaused = paused })
+	updateIncident(ctx, name, func(spec *incidentv1alpha1.IncidentSpec) { spec.ResponsePaused = paused })
 }
 
 // getIncident reads the Incident name from the API server.
-func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
+func getIncident(ctx context.Context, name string) *incidentv1alpha1.Incident {
 	GinkgoHelper()
 
-	incident := &v1alpha1.Incident{}
+	incident := &incidentv1alpha1.Incident{}
 	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
 
 	return incident
@@ -669,16 +781,20 @@ func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
 func quarantined(ctx context.Context, name string) *metav1.Condition {
 	GinkgoHelper()
 
-	return meta.FindStatusCondition(getIncident(ctx, name).Status.Conditions, v1alpha1.ConditionQuarantined)
+	return meta.FindStatusCondition(getIncident(ctx, name).Status.Conditions, incidentv1alpha1.ConditionQuarantined)
 }
 
 // expectQuarantined checks the condition Quarantined of the Incident, and returns the Incident.
-func expectQuarantined(ctx context.Context, name string, status metav1.ConditionStatus,
-	reason string) *v1alpha1.Incident {
+func expectQuarantined(
+	ctx context.Context,
+	name string,
+	status metav1.ConditionStatus,
+	reason string,
+) *incidentv1alpha1.Incident {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, name)
-	condition := meta.FindStatusCondition(incident.Status.Conditions, v1alpha1.ConditionQuarantined)
+	condition := meta.FindStatusCondition(incident.Status.Conditions, incidentv1alpha1.ConditionQuarantined)
 	Expect(condition).NotTo(BeNil(), "the Incident has no condition Quarantined")
 	Expect(condition.Status).To(Equal(status), "message: %s", condition.Message)
 	Expect(condition.Reason).To(Equal(reason), "message: %s", condition.Message)
@@ -688,7 +804,7 @@ func expectQuarantined(ctx context.Context, name string, status metav1.Condition
 
 // removeIncident removes the finalizers of the Incident, and deletes it.
 func removeIncident(ctx context.Context, name string) {
-	incident := &v1alpha1.Incident{}
+	incident := &incidentv1alpha1.Incident{}
 
 	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, incident)
 	if apierrors.IsNotFound(err) {
@@ -698,8 +814,8 @@ func removeIncident(ctx context.Context, name string) {
 	Expect(err).NotTo(HaveOccurred())
 
 	if len(incident.Finalizers) > 0 {
-		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, incident,
-			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+		patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, incident, patch))).To(Succeed())
 	}
 
 	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
@@ -710,13 +826,20 @@ func (s *quarantineStage) recordRemediated(ctx context.Context, name, reason str
 	GinkgoHelper()
 
 	status := metav1.ConditionFalse
-	if reason == v1alpha1.ReasonSucceeded {
+	if reason == incidentv1alpha1.ReasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
 	incident := getIncident(ctx, name)
-	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &v1alpha1.IncidentStatus{},
-		v1alpha1.StageCondition(incident, v1alpha1.ConditionRemediated, status, reason, "Recorded by the spec"))
+	condition := incidentv1alpha1.StageCondition(
+		incident,
+		incidentv1alpha1.ConditionRemediated,
+		status,
+		reason,
+		"Recorded by the spec",
+	)
+
+	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &incidentv1alpha1.IncidentStatus{}, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -726,7 +849,7 @@ func deleteObject(ctx context.Context, obj client.Object) {
 }
 
 // frozenInformers returns informers that have the objects of the API server as they are now, and then stop.
-func frozenInformers(ctx context.Context) cache.Cache {
+func frozenInformers(ctx context.Context) ctrlcache.Cache {
 	GinkgoHelper()
 
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
@@ -736,10 +859,10 @@ func frozenInformers(ctx context.Context) cache.Cache {
 }
 
 // frozenCache returns a cache with options that has the objects of the API server as they are now, and then stops.
-func frozenCache(ctx context.Context, options cache.Options) cache.Cache {
+func frozenCache(ctx context.Context, options ctrlcache.Options) ctrlcache.Cache {
 	GinkgoHelper()
 
-	frozen, err := cache.New(env.Config, withScheme(options))
+	frozen, err := ctrlcache.New(env.Config, withScheme(options))
 	Expect(err).NotTo(HaveOccurred())
 
 	cacheCtx, stop := context.WithCancel(context.Background())
@@ -752,14 +875,16 @@ func frozenCache(ctx context.Context, options cache.Options) cache.Cache {
 
 	Expect(frozen.WaitForCacheSync(cacheCtx)).To(BeTrue())
 
-	for _, list := range []client.ObjectList{&corev1.NodeList{}, &v1alpha1.IncidentList{}} {
+	for _, list := range []client.ObjectList{&corev1.NodeList{}, &incidentv1alpha1.IncidentList{}} {
 		Eventually(func(g Gomega) {
 			g.Expect(listVersions(ctx, g, frozen, list)).To(Equal(listVersions(ctx, g, env.Client, list)))
 		}).Should(Succeed())
 	}
 
 	stop()
-	Eventually(done).WithTimeout(30 * time.Second).Should(Receive(Not(HaveOccurred())))
+	Eventually(done).
+		WithTimeout(30 * time.Second).
+		Should(Receive(Not(HaveOccurred())))
 
 	return frozen
 }
@@ -815,10 +940,11 @@ func denyUpdates(ctx context.Context, obj client.Object, subresource string) (al
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 	Expect(env.Client.Create(ctx, binding)).To(Succeed())
 	Eventually(func() error { return dryRunUpdate(ctx, obj, subresource) }).
-		WithTimeout(10 * time.Second).Should(Satisfy(apierrors.IsForbidden))
+		WithTimeout(10 * time.Second).
+		Should(Satisfy(apierrors.IsForbidden))
 
 	allowed := false
-	lift := func(ctx context.Context) {
+	allowUpdates := func(ctx context.Context) {
 		if allowed {
 			return
 		}
@@ -828,11 +954,13 @@ func denyUpdates(ctx context.Context, obj client.Object, subresource string) (al
 		deleteObject(ctx, binding)
 		deleteObject(ctx, policy)
 		Eventually(func() error { return dryRunUpdate(ctx, obj, subresource) }).
-			WithTimeout(10 * time.Second).Should(Succeed())
+			WithTimeout(10 * time.Second).
+			Should(Succeed())
 	}
-	DeferCleanup(lift)
 
-	return func() { lift(ctx) }
+	DeferCleanup(allowUpdates)
+
+	return func() { allowUpdates(ctx) }
 }
 
 // dryRunUpdate sends a dry-run update of the current object or its subresource.
@@ -858,8 +986,8 @@ func countUpdates(ctx context.Context, obj client.Object) (count func() int) {
 	GinkgoHelper()
 
 	var list client.ObjectList = &corev1.NodeList{}
-	if _, ok := obj.(*v1alpha1.Incident); ok {
-		list = &v1alpha1.IncidentList{}
+	if _, ok := obj.(*incidentv1alpha1.Incident); ok {
+		list = &incidentv1alpha1.IncidentList{}
 	}
 
 	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
@@ -867,8 +995,12 @@ func countUpdates(ctx context.Context, obj client.Object) (count func() int) {
 	watchCtx, stop := context.WithCancel(ctx)
 	DeferCleanup(stop)
 
-	watcher, err := env.Client.Watch(watchCtx, list, client.MatchingFields{"metadata.name": obj.GetName()},
-		&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: obj.GetResourceVersion()}})
+	watcher, err := env.Client.Watch(
+		watchCtx,
+		list,
+		client.MatchingFields{"metadata.name": obj.GetName()},
+		&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: obj.GetResourceVersion()}},
+	)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(watcher.Stop)
 

@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The limits of a report.
@@ -51,10 +51,19 @@ const (
 // The values of the enums.
 var (
 	// statuses are the values of the status of a report.
-	statuses = []string{string(v1alpha1.ReportStatusCritical), string(v1alpha1.ReportStatusWarning),
-		string(v1alpha1.ReportStatusResolved), string(v1alpha1.ReportStatusInfo)}
+	statuses = []string{
+		string(incidentv1alpha1.ReportStatusCritical),
+		string(incidentv1alpha1.ReportStatusWarning),
+		string(incidentv1alpha1.ReportStatusResolved),
+		string(incidentv1alpha1.ReportStatusInfo),
+	}
+
 	// scopes are the values of a scope.
-	scopes = []string{string(v1alpha1.ScopeDevice), string(v1alpha1.ScopeNode), string(v1alpha1.ScopeNodeGroup)}
+	scopes = []string{
+		string(incidentv1alpha1.ScopeDevice),
+		string(incidentv1alpha1.ScopeNode),
+		string(incidentv1alpha1.ScopeNodeGroup),
+	}
 )
 
 // pascalCase is the format of a reason: PascalCase, letters and digits.
@@ -68,23 +77,20 @@ var uuidName = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 // ValidateIncidentReport checks a new report: a UUID name, no generateName, no resourceVersion, and the spec.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunder
-func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
+func ValidateIncidentReport(report *incidentv1alpha1.IncidentReport) field.ErrorList {
 	allErrs := field.ErrorList{}
 	metadata := field.NewPath("metadata")
 
 	if !uuidName.MatchString(report.Name) {
-		allErrs = append(allErrs, field.Invalid(metadata.Child("name"), report.Name,
-			"must be a UUID in lowercase: leave the name empty, and the apiserver sets one"))
+		allErrs = append(allErrs, field.Invalid(metadata.Child("name"), report.Name, "must be a UUID in lowercase"))
 	}
 
 	if report.GenerateName != "" {
-		allErrs = append(allErrs, field.Forbidden(metadata.Child("generateName"),
-			"the name is a UUID: leave the name empty, and the apiserver sets one"))
+		allErrs = append(allErrs, field.Forbidden(metadata.Child("generateName"), "the apiserver sets the name"))
 	}
 
 	if report.ResourceVersion != "" {
-		allErrs = append(allErrs, field.Forbidden(metadata.Child("resourceVersion"),
-			"must be empty in a create"))
+		allErrs = append(allErrs, field.Forbidden(metadata.Child("resourceVersion"), "must be empty in a create"))
 	}
 
 	return append(allErrs, validateSpec(&report.Spec, field.NewPath("spec"))...)
@@ -92,7 +98,7 @@ func ValidateIncidentReport(report *v1alpha1.IncidentReport) field.ErrorList {
 
 // validateSpec checks the spec of a report.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunderSpec
-func validateSpec(spec *v1alpha1.IncidentReportSpec, path *field.Path) field.ErrorList {
+func validateSpec(spec *incidentv1alpha1.IncidentReportSpec, path *field.Path) field.ErrorList {
 	allErrs := validateNode(spec.Node, path.Child("node"))
 	allErrs = append(allErrs, validateAgent(spec.Agent, path.Child("agent"))...)
 	allErrs = append(allErrs, validateReasonName(spec.Reason, path.Child("reason"))...)
@@ -102,8 +108,10 @@ func validateSpec(spec *v1alpha1.IncidentReportSpec, path *field.Path) field.Err
 		allErrs = append(allErrs, field.TooMany(path.Child("impacts"), len(spec.Impacts), MaxReportImpacts))
 	}
 
+	impactsPath := path.Child("impacts")
+
 	for i := range spec.Impacts {
-		allErrs = append(allErrs, validateImpact(&spec.Impacts[i], path.Child("impacts").Index(i))...)
+		allErrs = append(allErrs, validateImpact(&spec.Impacts[i], impactsPath.Index(i))...)
 	}
 
 	allErrs = append(allErrs, validateRecoveryLadder(spec.RecoveryLadder, path.Child("recoveryLadder"))...)
@@ -113,25 +121,39 @@ func validateSpec(spec *v1alpha1.IncidentReportSpec, path *field.Path) field.Err
 }
 
 // validateImpact checks the impact of a report: the scope, the kind in lowercase, the lengths, one identifier at most.
-func validateImpact(impact *v1alpha1.ReportImpact, path *field.Path) field.ErrorList {
+func validateImpact(impact *incidentv1alpha1.ReportImpact, path *field.Path) field.ErrorList {
 	allErrs := oneOf(string(impact.Scope), scopes, path.Child("scope"))
 	allErrs = append(allErrs, validateKind(impact.ComponentKind, path.Child("componentKind"))...)
 	allErrs = append(allErrs, maxLength(impact.ID, MaxNameLength, path.Child("id"))...)
 	allErrs = append(allErrs, maxLength(impact.Name, MaxNameLength, path.Child("name"))...)
 	allErrs = append(allErrs, maxLength(impact.Label, MaxLabelLength, path.Child("label"))...)
 
-	first := ""
+	identifiers := []struct {
+		name  string
+		value string
+	}{
+		{name: "id", value: impact.ID},
+		{name: "name", value: impact.Name},
+		{name: "label", value: impact.Label},
+	}
 
-	for _, identifier := range []struct{ name, value string }{{"id", impact.ID}, {"name", impact.Name},
-		{"label", impact.Label}} {
-		switch {
-		case identifier.value == "":
-		case first == "":
-			first = identifier.name
-		default:
-			allErrs = append(allErrs, field.Forbidden(path.Child(identifier.name), fmt.Sprintf(
-				"may not be set with %s: at most one of id, name and label identifies the entity", first)))
+	firstIdentifier := ""
+
+	for _, identifier := range identifiers {
+		if identifier.value == "" {
+			continue
 		}
+
+		if firstIdentifier == "" {
+			firstIdentifier = identifier.name
+
+			continue
+		}
+
+		allErrs = append(allErrs, field.Forbidden(
+			path.Child(identifier.name),
+			fmt.Sprintf("may not be set with %s: at most one of id, name and label identifies the entity", firstIdentifier),
+		))
 	}
 
 	return allErrs
@@ -152,14 +174,14 @@ func validateKind(kind string, path *field.Path) field.ErrorList {
 }
 
 // validateNode checks the node of a report: a name of a Node is required.
-func validateNode(node string, path *field.Path) field.ErrorList {
-	if node == "" {
+func validateNode(nodeName string, path *field.Path) field.ErrorList {
+	if nodeName == "" {
 		return field.ErrorList{field.Required(path, "the node of the call")}
 	}
 
 	allErrs := field.ErrorList{}
-	for _, msg := range validation.IsDNS1123Subdomain(node) {
-		allErrs = append(allErrs, field.Invalid(path, node, msg))
+	for _, msg := range validation.IsDNS1123Subdomain(nodeName) {
+		allErrs = append(allErrs, field.Invalid(path, nodeName, msg))
 	}
 
 	return allErrs
@@ -167,14 +189,16 @@ func validateNode(node string, path *field.Path) field.ErrorList {
 
 // validateAgent checks an agent: namespace/name of a service account, with at most MaxAgentLength bytes.
 func validateAgent(agent string, path *field.Path) field.ErrorList {
-	namespace, name, found := strings.Cut(agent, "/")
+	namespace, name, hasSlash := strings.Cut(agent, "/")
+	validNamespace := len(validation.IsDNS1123Label(namespace)) == 0
+	validName := len(validation.IsDNS1123Subdomain(name)) == 0
 
 	switch {
 	case agent == "":
 		return field.ErrorList{field.Required(path, "the service account of the agent, as namespace/name")}
 	case len(agent) > MaxAgentLength:
 		return field.ErrorList{field.TooLong(path, "", MaxAgentLength)}
-	case !found || len(validation.IsDNS1123Label(namespace)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0:
+	case !hasSlash || !validNamespace || !validName:
 		return field.ErrorList{field.Invalid(path, agent, "must be namespace/name of a service account")}
 	}
 
@@ -189,30 +213,29 @@ func validateReasonName(reason string, path *field.Path) field.ErrorList {
 	case len(reason) > MaxReasonLength:
 		return field.ErrorList{field.TooLong(path, "", MaxReasonLength)}
 	case !pascalCase.MatchString(reason):
-		return field.ErrorList{field.Invalid(path, reason, "must be PascalCase: letters and digits, the first in "+
-			"upper case")}
+		return field.ErrorList{field.Invalid(path, reason, "must be PascalCase: letters and digits, the first in upper case")}
 	}
 
 	return nil
 }
 
 // validateRecoveryLadder checks each step of a recovery ladder: its scope and its action are required.
-func validateRecoveryLadder(ladder []v1alpha1.RecoveryStep, path *field.Path) field.ErrorList {
+func validateRecoveryLadder(ladder []incidentv1alpha1.RecoveryStep, path *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	if len(ladder) > MaxSteps {
 		allErrs = append(allErrs, field.TooMany(path, len(ladder), MaxSteps))
 	}
 
-	for i := range ladder {
-		step := path.Index(i)
-		allErrs = append(allErrs, oneOf(string(ladder[i].Scope), scopes, step.Child("scope"))...)
+	for i, step := range ladder {
+		stepPath := path.Index(i)
+		allErrs = append(allErrs, oneOf(string(step.Scope), scopes, stepPath.Child("scope"))...)
 
-		if ladder[i].Action == "" {
-			allErrs = append(allErrs, field.Required(step.Child("action"), "the recovery action of the step"))
+		if step.Action == "" {
+			allErrs = append(allErrs, field.Required(stepPath.Child("action"), "the recovery action of the step"))
 		}
 
-		allErrs = append(allErrs, maxLength(ladder[i].Action, MaxTokenLength, step.Child("action"))...)
+		allErrs = append(allErrs, maxLength(step.Action, MaxTokenLength, stepPath.Child("action"))...)
 	}
 
 	return allErrs
@@ -228,28 +251,39 @@ func validateMeasurements(measurements map[string]runtime.RawExtension, path *fi
 
 	for _, key := range slices.Sorted(maps.Keys(measurements)) {
 		if key == "" || len(key) > MaxTokenLength {
-			allErrs = append(allErrs, field.Invalid(path, key, fmt.Sprintf(
-				"the key of a measurement must have 1 to %d bytes", MaxTokenLength)))
+			allErrs = append(allErrs, field.Invalid(
+				path,
+				key,
+				fmt.Sprintf("the key of a measurement must have 1 to %d bytes", MaxTokenLength),
+			))
 		}
+
+		keyPath := path.Key(key)
 
 		value := measurements[key].Raw
 		if len(value) > MaxMeasurementBytes {
-			allErrs = append(allErrs, field.TooLong(path.Key(key), "", MaxMeasurementBytes))
+			allErrs = append(allErrs, field.TooLong(keyPath, "", MaxMeasurementBytes))
+
 			continue
 		}
 
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(value, &object); err != nil || object == nil {
-			allErrs = append(allErrs, field.Invalid(path.Key(key), string(value),
-				"must be a JSON object: a google.protobuf.Any in its JSON form"))
+			allErrs = append(allErrs, field.Invalid(
+				keyPath,
+				string(value),
+				"must be a JSON object: a google.protobuf.Any in its JSON form",
+			))
 
 			continue
 		}
 
 		var typeURL string
 		if err := json.Unmarshal(object["@type"], &typeURL); err != nil || typeURL == "" {
-			allErrs = append(allErrs, field.Required(path.Key(key).Child("@type"),
-				"a string: the type URL of the message of the google.protobuf.Any"))
+			allErrs = append(allErrs, field.Required(
+				keyPath.Child("@type"),
+				"a string: the type URL of the message of the google.protobuf.Any",
+			))
 		}
 	}
 
@@ -265,11 +299,13 @@ func validateTests(tests []string, path *field.Path) field.ErrorList {
 	}
 
 	for i, test := range tests {
+		testPath := path.Index(i)
+
 		if test == "" {
-			allErrs = append(allErrs, field.Required(path.Index(i), "the name of a ValidationTest"))
+			allErrs = append(allErrs, field.Required(testPath, "the name of a ValidationTest"))
 		}
 
-		allErrs = append(allErrs, maxLength(test, MaxNameLength, path.Index(i))...)
+		allErrs = append(allErrs, maxLength(test, MaxNameLength, testPath)...)
 	}
 
 	return allErrs

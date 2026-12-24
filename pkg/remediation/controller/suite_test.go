@@ -8,11 +8,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
@@ -28,7 +28,7 @@ var (
 	// env is the API server of the suite.
 	env *testenv.Environment
 	// suiteCache is the cache of the Incidents and the Nodes of the passes, with the options of production.
-	suiteCache cache.Cache
+	suiteCache ctrlcache.Cache
 	// stopCache stops suiteCache.
 	stopCache context.CancelFunc
 )
@@ -48,10 +48,10 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil, nil)
 	options.Scheme = env.Scheme
-	suiteCache, err = cache.New(env.Config, options)
+	suiteCache, err = ctrlcache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 
-	for _, kind := range []client.Object{&v1alpha1.Incident{}, &corev1.Node{}} {
+	for _, kind := range []client.Object{&incidentv1alpha1.Incident{}, &corev1.Node{}} {
 		_, err = suiteCache.GetInformer(ctx, kind)
 		Expect(err).NotTo(HaveOccurred())
 	}

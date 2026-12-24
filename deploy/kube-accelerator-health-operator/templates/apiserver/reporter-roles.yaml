@@ -1,5 +1,5 @@
-# The Roles of the callers of the incident gRPC API: the verb report on a subresource of incidents. The chart binds none
-# of them. Bind each health check to one Role with a RoleBinding in this namespace.
+# The Roles of the callers of the incident gRPC API: the verb report on a subresource of incidents. The chart binds only
+# the node-agent, to reporter-incidents-info. Bind each health check to one Role with a RoleBinding in this namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

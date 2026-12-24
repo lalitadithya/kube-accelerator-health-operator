@@ -3,10 +3,10 @@
 //
 // The client watches an annotation of its node. After each change, it reports the incident of the annotation to the
 // incident gRPC API. The annotation holds one Incident message of the IncidentServiceV1 API, as JSON. With no impact,
-// the client reports a fault of its node.
+// the client adds an impact on its node.
 //
 // The apiserver does not process an incident with the status INFO, or with "dryRun": true. It refuses a CRITICAL or
-// WARNING incident with no remediation step that has an action. Report an incident that needs no remediation as INFO.
+// WARNING incident with no recovery step that has an action. Report an incident that needs no remediation as INFO.
 //
 // The client sends the token of its pod, and checks the certificate of the apiserver with the CA bundle of --ca-file.
 // A unix target in --address is the socket of the node-agent, which needs no token.

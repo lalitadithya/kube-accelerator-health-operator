@@ -64,14 +64,15 @@ type change struct {
 // Watch implements mvcc.Driver with a change stream on <resource>_objects, from a known cluster time of the driver.
 func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, error] {
 	return func(yield func(mvcc.Event, error) bool) {
-		proof := watchProofTime.WithLabelValues(d.resource)
+		proof := mvcc.WatchProof(d.resource)
 
 		start, ok := d.times.at(after)
 		if !ok {
 			tooOld.WithLabelValues(d.resource, tooOldNoClusterTime).Inc()
-			watchEnds.WithLabelValues(d.resource, endTooOld).Inc()
-			yield(mvcc.Event{}, fmt.Errorf("%w: the storage knows no cluster time at or before the revision %d",
-				mvcc.ErrTooOld, after))
+			mvcc.CountWatchEnd(d.resource, endTooOld)
+
+			tooOldErr := fmt.Errorf("%w: the storage knows no cluster time at or before the revision %d", mvcc.ErrTooOld, after)
+			yield(mvcc.Event{}, tooOldErr)
 
 			return
 		}
@@ -79,7 +80,7 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 		stream, err := d.objects.Watch(ctx, mongo.Pipeline{}, options.ChangeStream().SetStartAtOperationTime(&start))
 		if err != nil {
 			if ctx.Err() == nil {
-				watchEnds.WithLabelValues(d.resource, endOpenFailed).Inc()
+				mvcc.CountWatchEnd(d.resource, endOpenFailed)
 				yield(mvcc.Event{}, fmt.Errorf("failed to open the change stream: %w", err))
 			}
 
@@ -87,25 +88,30 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 		}
 		defer closeStream(ctx, stream)
 
-		s := &changeStream{stream: stream, cursor: stream.ID(), after: after, proof: proof}
+		changes := &changeStream{
+			stream: stream,
+			cursor: stream.ID(),
+			after:  after,
+			proof:  proof,
+		}
 
 		for {
-			e, at, err := s.next(ctx)
+			event, at, err := changes.next(ctx)
 
 			switch {
 			case ctx.Err() != nil:
 				return
 			case err != nil:
-				watchEnds.WithLabelValues(d.resource, endReason(err)).Inc()
+				mvcc.CountWatchEnd(d.resource, endReason(err))
 				yield(mvcc.Event{}, fmt.Errorf("failed to read the next event: %w", err))
 
 				return
 			}
 
-			d.times.add(eventTimes, e.Revision, at)
+			d.times.add(eventTimes, event.Revision, at)
 			proof.Set(float64(at.T))
 
-			if !yield(e, nil) {
+			if !yield(event, nil) {
 				return
 			}
 		}
@@ -140,7 +146,7 @@ type changeStream struct {
 	proof metrics.GaugeMetric
 }
 
-// endReason returns the reason of the end of a change stream with err, for the metric watchEnds.
+// endReason returns the reason of the end of a change stream with err, for the metric of the watch ends.
 func endReason(err error) string {
 	switch {
 	case errors.Is(err, errClosedCursor):
@@ -169,18 +175,18 @@ func (s *changeStream) next(ctx context.Context) (mvcc.Event, bson.Timestamp, er
 			return mvcc.Event{}, bson.Timestamp{}, errNewCursor
 		}
 
-		var c change
-		if err := s.stream.Decode(&c); err != nil {
+		var decoded change
+		if err := s.stream.Decode(&decoded); err != nil {
 			return mvcc.Event{}, bson.Timestamp{}, fmt.Errorf("failed to decode an event of the change stream: %w", err)
 		}
 
-		e, skip, err := s.event(&c)
+		event, skip, err := s.event(&decoded)
 		if err != nil {
 			return mvcc.Event{}, bson.Timestamp{}, fmt.Errorf("failed to read the event of a change: %w", err)
 		}
 
 		if !skip {
-			return e, c.ClusterTime, nil
+			return event, decoded.ClusterTime, nil
 		}
 	}
 }
@@ -203,34 +209,40 @@ func (s *changeStream) ended(ctx context.Context) error {
 }
 
 // event returns the event of a change, or skip for a write up to after or the delete of a tombstone, else an error.
-func (s *changeStream) event(c *change) (mvcc.Event, bool, error) {
-	switch c.OperationType {
+func (s *changeStream) event(changeEvent *change) (mvcc.Event, bool, error) {
+	switch changeEvent.OperationType {
 	case operationInsert, operationReplace:
-		e, skip, err := s.write(c)
+		event, skip, err := s.write(changeEvent)
 		if err != nil {
 			return mvcc.Event{}, false, fmt.Errorf("failed to read the write of a document: %w", err)
 		}
 
-		return e, skip, nil
+		return event, skip, nil
 	case operationDelete:
-		if s.tombstone == "" || c.DocumentKey.ID != s.tombstone {
-			return mvcc.Event{}, false, fmt.Errorf("the change stream has a delete of the document %q with no "+
-				"tombstone", c.DocumentKey.ID)
+		documentID := changeEvent.DocumentKey.ID
+		if s.tombstone == "" || documentID != s.tombstone {
+			return mvcc.Event{}, false, fmt.Errorf(
+				"the change stream has a delete of the document %q with no tombstone",
+				documentID,
+			)
 		}
 
 		s.tombstone = ""
 
 		return mvcc.Event{}, true, nil
 	default:
-		return mvcc.Event{}, false, fmt.Errorf("the change stream has an event %s", c.OperationType)
+		return mvcc.Event{}, false, fmt.Errorf("the change stream has an event %s", changeEvent.OperationType)
 	}
 }
 
 // write returns the event of an insert or a replace, and reports skip for a write up to the revision after.
-func (s *changeStream) write(c *change) (mvcc.Event, bool, error) {
-	doc := c.FullDocument
+func (s *changeStream) write(changeEvent *change) (mvcc.Event, bool, error) {
+	doc := changeEvent.FullDocument
 	if doc == nil {
-		return mvcc.Event{}, false, fmt.Errorf("the change stream has an event %s with no document", c.OperationType)
+		return mvcc.Event{}, false, fmt.Errorf(
+			"the change stream has an event %s with no document",
+			changeEvent.OperationType,
+		)
 	}
 
 	key, err := decodeKey(doc.Key)
@@ -241,9 +253,10 @@ func (s *changeStream) write(c *change) (mvcc.Event, bool, error) {
 	eventType := watch.Added
 
 	switch {
-	case c.OperationType == operationReplace && doc.Deleted:
-		eventType, s.tombstone = watch.Deleted, doc.Key
-	case c.OperationType == operationReplace:
+	case changeEvent.OperationType == operationReplace && doc.Deleted:
+		eventType = watch.Deleted
+		s.tombstone = doc.Key
+	case changeEvent.OperationType == operationReplace:
 		eventType = watch.Modified
 	}
 
@@ -251,8 +264,15 @@ func (s *changeStream) write(c *change) (mvcc.Event, bool, error) {
 		return mvcc.Event{}, true, nil
 	}
 
-	return mvcc.Event{Type: eventType, Revision: doc.Rev, Key: key, Value: nonNil(doc.Value),
-		CreateRevision: doc.CreateRev}, false, nil
+	event := mvcc.Event{
+		Type:           eventType,
+		Revision:       doc.Rev,
+		Key:            key,
+		Value:          nonNil(doc.Value),
+		CreateRevision: doc.CreateRev,
+	}
+
+	return event, false, nil
 }
 
 // The sources of the cluster times of a driver, in the order in which a later source wins a tie.
@@ -316,7 +336,10 @@ func (c *clusterTimes) at(revision int64) (bson.Timestamp, bool) {
 
 	for i := range c.sources {
 		for _, known := range c.sources[i] {
-			if known.revision > 0 && known.revision <= revision && known.revision >= newest.revision {
+			atOrBefore := known.revision > 0 && known.revision <= revision
+			notOlder := known.revision >= newest.revision
+
+			if atOrBefore && notOlder {
 				newest = known
 			}
 		}

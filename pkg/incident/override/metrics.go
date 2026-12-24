@@ -25,13 +25,16 @@ const (
 var (
 	// overridesApplied counts the fields of the incidents that the override rules changed, by rule and field.
 	// NVSentinel: platform-connectors/pkg/transformers/overrides/metrics.go: overridesApplied
-	overridesApplied = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace:      metricsNamespace,
-		Subsystem:      metricsSubsystem,
-		Name:           "overrides_applied_total",
-		Help:           "The fields of the incidents that the override rules changed, by rule and field.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"rule", "field"})
+	overridesApplied = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace:      metricsNamespace,
+			Subsystem:      metricsSubsystem,
+			Name:           "overrides_applied_total",
+			Help:           "The fields of the incidents that the override rules changed, by rule and field.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{"rule", "field"},
+	)
 
 	// evaluationErrors counts the evaluations of the override rules that failed, each of which fails its call.
 	// NVSentinel: platform-connectors/pkg/transformers/overrides/metrics.go: evaluationErrors
@@ -43,13 +46,13 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	})
 
-	// register registers the metrics once.
-	register sync.Once
+	// registerOnce registers the metrics once.
+	registerOnce sync.Once
 )
 
 // registerMetrics adds the metrics to the registry of /metrics; a second call does nothing.
 func registerMetrics() {
-	register.Do(func() {
+	registerOnce.Do(func() {
 		legacyregistry.MustRegister(overridesApplied, evaluationErrors)
 	})
 }

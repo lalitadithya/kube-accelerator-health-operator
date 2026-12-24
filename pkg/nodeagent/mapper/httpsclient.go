@@ -82,7 +82,7 @@ func newKubeletHTTPSClient(url, tokenFile string) *kubeletHTTPSClient {
 		httpRoundTripper: transport.TokenSourceWrapTransport(projectedTokenFile(tokenFile))(&http.Transport{
 			TLSClientConfig: &tls.Config{
 				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: true, //nolint:gosec // a kubelet can serve a self-signed certificate, as in NVSentinel
+				InsecureSkipVerify: true, //nolint:gosec // a kubelet can serve a self-signed certificate
 			},
 			TLSHandshakeTimeout:   transportTimeout,
 			IdleConnTimeout:       transportTimeout,
@@ -231,8 +231,14 @@ func decodePodItems(decoder *json.Decoder) ([]KubeletPod, error) {
 func newKubeletPod(item kubeletPodJSON) KubeletPod {
 	annotation, hasAnnotation := item.Metadata.Annotations[devices.PodDeviceAnnotationName]
 
-	return KubeletPod{Namespace: item.Metadata.Namespace, Name: item.Metadata.Name, UID: item.Metadata.UID,
-		Phase: item.Status.Phase, Annotation: annotation, HasAnnotation: hasAnnotation}
+	return KubeletPod{
+		Namespace:     item.Metadata.Namespace,
+		Name:          item.Metadata.Name,
+		UID:           item.Metadata.UID,
+		Phase:         item.Status.Phase,
+		Annotation:    annotation,
+		HasAnnotation: hasAnnotation,
+	}
 }
 
 // expectDelim returns an error when the next token is not the delimiter want.

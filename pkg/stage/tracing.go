@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
@@ -39,32 +39,50 @@ type traced struct {
 	reconciler reconcile.Reconciler
 }
 
-// Traced returns r with a span <name>.reconcile for each pass, a child of the annotation of the object of the pass.
+// Traced returns reconciler with a span <name>.reconcile for each pass, a child of the annotation of its object.
 func Traced[T any, PT interface {
 	*T
 	client.Object
-}](name string, reader client.Reader, r reconcile.Reconciler) reconcile.Reconciler {
-	return &traced{name: name, parentOf: readObject[T, PT](reader), reconciler: r}
+}](name string, reader client.Reader, reconciler reconcile.Reconciler) reconcile.Reconciler {
+	return &traced{
+		name:       name,
+		parentOf:   readObject[T, PT](reader),
+		reconciler: reconciler,
+	}
 }
 
-// TracedStage returns r as Traced, where a resync pass of the stage conditionType also needs its stage ended.
-func TracedStage(name, conditionType string, reader client.Reader, r reconcile.Reconciler) reconcile.Reconciler {
-	return &traced{name: name, parentOf: readObject[v1alpha1.Incident](reader), ended: func(obj client.Object) bool {
-		incident, ok := obj.(*v1alpha1.Incident)
-		if !ok {
-			return false
-		}
+// TracedStage returns reconciler as Traced, where a resync pass also needs the end of the stage conditionType.
+func TracedStage(
+	name string,
+	conditionType string,
+	reader client.Reader,
+	reconciler reconcile.Reconciler,
+) reconcile.Reconciler {
+	return &traced{
+		name:     name,
+		parentOf: readObject[incidentv1alpha1.Incident](reader),
+		ended: func(obj client.Object) bool {
+			incident, ok := obj.(*incidentv1alpha1.Incident)
+			if !ok {
+				return false
+			}
 
-		condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
+			condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
 
-		return condition != nil && condition.ObservedGeneration == incident.Generation &&
-			condition.Reason != v1alpha1.ReasonInProgress
-	}, reconciler: r}
+			return condition != nil && condition.ObservedGeneration == incident.Generation &&
+				condition.Reason != incidentv1alpha1.ReasonInProgress
+		},
+		reconciler: reconciler,
+	}
 }
 
-// TracedBy returns r with a span <name>.reconcile for each pass, a child of the context of parentOf, or a new trace.
-func TracedBy(name string, parentOf ParentFunc, r reconcile.Reconciler) reconcile.Reconciler {
-	return &traced{name: name, parentOf: parentOf, reconciler: r}
+// TracedBy returns reconciler with a span <name>.reconcile for each pass, a child of parentOf or a new trace.
+func TracedBy(name string, parentOf ParentFunc, reconciler reconcile.Reconciler) reconcile.Reconciler {
+	return &traced{
+		name:       name,
+		parentOf:   parentOf,
+		reconciler: reconciler,
+	}
 }
 
 // readObject returns the ParentFunc that reads the object of a pass with reader: the object holds its trace context.
@@ -89,8 +107,12 @@ func (t *traced) Reconcile(ctx context.Context, req reconcile.Request) (reconcil
 		obj, carrier = t.parentOf(ctx, req)
 	}
 
-	options := []trace.SpanStartOption{trace.WithAttributes(attribute.String("k8s.object.name", req.Name),
-		attribute.String("reconcile.id", string(controller.ReconcileIDFromContext(ctx))))}
+	options := []trace.SpanStartOption{
+		trace.WithAttributes(
+			attribute.String("k8s.object.name", req.Name),
+			attribute.String("reconcile.id", string(controller.ReconcileIDFromContext(ctx))),
+		),
+	}
 
 	if carrier == nil {
 		t.versions.Delete(req.NamespacedName)
@@ -102,7 +124,7 @@ func (t *traced) Reconcile(ctx context.Context, req reconcile.Request) (reconcil
 		}
 	}
 
-	node := nodeOf(obj)
+	nodeName := nodeOf(obj)
 
 	ctx, span := otel.Tracer(tracerName).Start(ctx, t.name+".reconcile", options...)
 	defer span.End()
@@ -111,11 +133,11 @@ func (t *traced) Reconcile(ctx context.Context, req reconcile.Request) (reconcil
 		span.SetAttributes(attribute.Int64("k8s.object.generation", obj.GetGeneration()))
 	}
 
-	if node != "" {
-		span.SetAttributes(tracing.NodeKey.String(node))
+	if nodeName != "" {
+		span.SetAttributes(tracing.NodeKey.String(nodeName))
 	}
 
-	ctx = tracing.WithSteps(tracing.WithSpan(ctx), t.name, node)
+	ctx = tracing.WithSteps(tracing.WithSpan(ctx), t.name, nodeName)
 
 	result, err := t.reconciler.Reconcile(ctx, req)
 	tracing.EndSteps(ctx, err)
@@ -125,8 +147,8 @@ func (t *traced) Reconcile(ctx context.Context, req reconcile.Request) (reconcil
 	}
 
 	if result.RequeueAfter > 0 {
-		span.SetAttributes(attribute.String("reconcile.requeue_after", result.RequeueAfter.Round(time.Millisecond).
-			String()))
+		requeueAfter := result.RequeueAfter.Round(time.Millisecond)
+		span.SetAttributes(attribute.String("reconcile.requeue_after", requeueAfter.String()))
 	}
 
 	return result, err
@@ -141,14 +163,14 @@ func (t *traced) resync(req reconcile.Request, carrier client.Object) bool {
 
 // nodeOf returns the node of obj: of an Incident, of a Node, or of a ValidationRequest with one target, else "".
 func nodeOf(obj client.Object) string {
-	switch o := obj.(type) {
-	case *v1alpha1.Incident:
-		return v1alpha1.NodeName(&o.Spec)
+	switch typed := obj.(type) {
+	case *incidentv1alpha1.Incident:
+		return incidentv1alpha1.NodeName(&typed.Spec)
 	case *corev1.Node:
-		return o.Name
-	case *v1alpha1.ValidationRequest:
-		if len(o.Spec.Targets) == 1 {
-			return o.Spec.Targets[0].Name
+		return typed.Name
+	case *incidentv1alpha1.ValidationRequest:
+		if len(typed.Spec.Targets) == 1 {
+			return typed.Spec.Targets[0].Name
 		}
 	}
 

@@ -15,8 +15,9 @@ var handlingBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05,
 
 var (
 	// serverMetrics are the standard metrics of the gRPC servers of the process, such as grpc_server_handled_total.
-	serverMetrics = grpcprom.NewServerMetrics(grpcprom.WithServerHandlingTimeHistogram(
-		grpcprom.WithHistogramBuckets(handlingBuckets)))
+	serverMetrics = grpcprom.NewServerMetrics(
+		grpcprom.WithServerHandlingTimeHistogram(grpcprom.WithHistogramBuckets(handlingBuckets)),
+	)
 
 	// openConnections is the number of the open connections of the gRPC server.
 	openConnections = metrics.NewGauge(&metrics.GaugeOpts{
@@ -58,8 +59,8 @@ func (connectionStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) contex
 }
 
 // HandleConn counts each connection that begins, and each connection that ends.
-func (connectionStats) HandleConn(_ context.Context, s stats.ConnStats) {
-	switch s.(type) {
+func (connectionStats) HandleConn(_ context.Context, connectionEvent stats.ConnStats) {
+	switch connectionEvent.(type) {
 	case *stats.ConnBegin:
 		openConnections.Inc()
 	case *stats.ConnEnd:

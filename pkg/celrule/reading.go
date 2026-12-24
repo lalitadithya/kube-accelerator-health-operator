@@ -11,17 +11,17 @@ import (
 	"github.com/google/cel-go/common/operators"
 	"github.com/google/cel-go/common/types"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// Reading tells what an Incident rule reads of a failure.
+// Reading tells what an Incident rule reads of an entry.
 type Reading int
 
 const (
-	// ReadsType is a rule that reads only the type and the selector of a failure, as incident.type == 'NodeFailed'.
+	// ReadsType is a rule that reads only the type and the selector of an entry, as incident.type == 'NodeFailed'.
 	ReadsType Reading = iota
 
-	// ReadsOneIncident is a rule that matches a failure only when one of its incidents alone matches the rule.
+	// ReadsOneIncident is a rule that matches an entry only when one of its incidents alone matches the rule.
 	ReadsOneIncident
 
 	// ReadsAggregate is each other rule: it can need more than one incident, or a new incident can stop its match.
@@ -45,7 +45,7 @@ func (r Reading) Or(other Reading) Reading {
 	return max(r, other)
 }
 
-// Reading returns what the rule reads of a failure, from a parse with no macros, so that exists stays a call.
+// Reading returns what the rule reads of an entry, from a parse with no macros, so that exists stays a call.
 func (ir *IncidentRule) Reading() Reading {
 	env, err := cel.NewEnv(cel.ClearMacros())
 	if err != nil {
@@ -57,11 +57,11 @@ func (ir *IncidentRule) Reading() Reading {
 		return ReadsAggregate
 	}
 
-	return scope{}.failure(parsed.NativeRep().Expr())
+	return scope{}.entryReading(parsed.NativeRep().Expr())
 }
 
-// EvaluateType reports whether a failure with the type of entry, and its selector when set, can match the rule.
-func (ir *IncidentRule) EvaluateType(ctx context.Context, entry *v1alpha1.IncidentEntry) (bool, error) {
+// EvaluateType reports whether an entry with the type of entry, and its selector when set, can match the rule.
+func (ir *IncidentRule) EvaluateType(ctx context.Context, entry *incidentv1alpha1.IncidentEntry) (bool, error) {
 	env, checked, err := typeCheck(IncidentVar, ir.expression)
 	if err != nil {
 		return false, fmt.Errorf("failed to check the Incident rule: %w", err)
@@ -72,14 +72,14 @@ func (ir *IncidentRule) EvaluateType(ctx context.Context, entry *v1alpha1.Incide
 		return false, fmt.Errorf("failed to compile the Incident rule: %w", err)
 	}
 
-	failure := failureView(&v1alpha1.IncidentEntry{Type: entry.Type, Selector: entry.Selector})
+	typeView := entryView(&incidentv1alpha1.IncidentEntry{Type: entry.Type, Selector: entry.Selector})
 
 	unknowns := []*cel.AttributePatternType{cel.AttributePattern(IncidentVar).QualString("impact")}
 	if entry.Selector == nil {
 		unknowns = append(unknowns, cel.AttributePattern(IncidentVar).QualString("selector"))
 	}
 
-	activation, err := cel.PartialVars(map[string]any{IncidentVar: failure}, unknowns...)
+	activation, err := cel.PartialVars(map[string]any{IncidentVar: typeView}, unknowns...)
 	if err != nil {
 		return false, fmt.Errorf("failed to create the activation: %w", err)
 	}
@@ -107,45 +107,45 @@ type binding int
 const (
 	// unbound is a name that no exists call binds.
 	unbound binding = iota
-	// boundImpact is the variable of incident.impact.exists: one impact of the failure.
+	// boundImpact is the variable of incident.impact.exists: one impact of the entry.
 	boundImpact
 )
 
 // scope holds the variables of the exists calls around an expression, by name.
 type scope map[string]binding
 
-// with returns a copy of s with name bound to b.
-func (s scope) with(name string, b binding) scope {
+// with returns a copy of s with name bound to value.
+func (s scope) with(name string, value binding) scope {
 	inner := maps.Clone(s)
 	if inner == nil {
 		inner = scope{}
 	}
 
-	inner[name] = b
+	inner[name] = value
 
 	return inner
 }
 
-// failure returns what e reads of the failure.
-func (s scope) failure(e ast.Expr) Reading {
-	if s.constant(e) {
+// entryReading returns what expr reads of the entry.
+func (s scope) entryReading(expr ast.Expr) Reading {
+	if s.constant(expr) {
 		return ReadsType
 	}
 
-	if e.Kind() != ast.CallKind {
+	if expr.Kind() != ast.CallKind {
 		return ReadsAggregate
 	}
 
-	call := e.AsCall()
+	call := expr.AsCall()
 
 	switch call.FunctionName() {
 	case operators.LogicalAnd:
-		return s.failure(call.Args()[0]).And(s.failure(call.Args()[1]))
+		return s.entryReading(call.Args()[0]).And(s.entryReading(call.Args()[1]))
 	case operators.LogicalOr:
-		return s.failure(call.Args()[0]).Or(s.failure(call.Args()[1]))
+		return s.entryReading(call.Args()[0]).Or(s.entryReading(call.Args()[1]))
 	case operators.Exists:
-		name, condition, ok := s.exists(call, s.isImpacts)
-		if ok && s.with(name, boundImpact).impact(condition) != ReadsAggregate {
+		name, condition, ok := s.impactExists(call)
+		if ok && s.with(name, boundImpact).impactReading(condition) != ReadsAggregate {
 			return ReadsOneIncident
 		}
 	}
@@ -153,60 +153,68 @@ func (s scope) failure(e ast.Expr) Reading {
 	return ReadsAggregate
 }
 
-// impact returns what e, the condition of incident.impact.exists, reads of one impact: the fields of one incident.
-func (s scope) impact(e ast.Expr) Reading {
-	if s.constant(e) {
+// impactReading returns what expr, the condition of incident.impact.exists, reads of one impact.
+func (s scope) impactReading(expr ast.Expr) Reading {
+	if s.constant(expr) {
 		return ReadsType
 	}
 
-	if e.Kind() != ast.CallKind {
+	if expr.Kind() != ast.CallKind {
 		return ReadsAggregate
 	}
 
-	call := e.AsCall()
+	call := expr.AsCall()
 
 	switch call.FunctionName() {
 	case operators.LogicalAnd:
-		return s.impact(call.Args()[0]).And(s.impact(call.Args()[1]))
+		return s.impactReading(call.Args()[0]).And(s.impactReading(call.Args()[1]))
 	case operators.LogicalOr:
-		return s.impact(call.Args()[0]).Or(s.impact(call.Args()[1]))
+		return s.impactReading(call.Args()[0]).Or(s.impactReading(call.Args()[1]))
 	}
 
 	return ReadsAggregate
 }
 
-// exists returns the variable and the condition of target.exists(variable, condition), when isTarget accepts target.
-func (s scope) exists(call ast.CallExpr, isTarget func(ast.Expr) bool) (string, ast.Expr, bool) {
+// impactExists returns the variable and the condition of incident.impact.exists(variable, condition).
+func (s scope) impactExists(call ast.CallExpr) (string, ast.Expr, bool) {
 	args := call.Args()
-	if !call.IsMemberFunction() || len(args) != 2 || args[0].Kind() != ast.IdentKind || !isTarget(call.Target()) {
+
+	isMemberCall := call.IsMemberFunction()
+	hasVariable := len(args) == 2 && args[0].Kind() == ast.IdentKind
+
+	if !isMemberCall || !hasVariable {
+		return "", nil, false
+	}
+
+	if !s.isImpacts(call.Target()) {
 		return "", nil, false
 	}
 
 	return args[0].AsIdent(), args[1], true
 }
 
-// isImpacts reports whether e is incident.impact, the impacts of the failure.
-func (s scope) isImpacts(e ast.Expr) bool {
-	root, path := fieldChain(e)
+// isImpacts reports whether expr is incident.impact, the impacts of the entry.
+func (s scope) isImpacts(expr ast.Expr) bool {
+	root, path := fieldChain(expr)
 
 	return root == IncidentVar && s[root] == unbound && slices.Equal(path, []string{"impact"})
 }
 
-// constant reports whether e has one value for all the incidents of a failure, of an impact, or of a reason.
-func (s scope) constant(e ast.Expr) bool {
-	switch e.Kind() {
+// constant reports whether expr has one value for all the incidents of an entry, of an impact, or of a reason.
+func (s scope) constant(expr ast.Expr) bool {
+	switch expr.Kind() {
 	case ast.LiteralKind:
 		return true
 	case ast.IdentKind:
 		return false
 	case ast.SelectKind:
-		return s.constantField(e) || s.constant(e.AsSelect().Operand())
+		return s.constantField(expr) || s.constant(expr.AsSelect().Operand())
 	case ast.CallKind:
-		return s.constantCall(e.AsCall())
+		return s.constantCall(expr.AsCall())
 	case ast.ListKind:
-		return every(e.AsList().Elements(), s.constant)
+		return s.constantAll(expr.AsList().Elements())
 	case ast.MapKind:
-		return every(e.AsMap().Entries(), s.constantEntry)
+		return s.constantEntries(expr.AsMap().Entries())
 	case ast.UnspecifiedExprKind, ast.ComprehensionKind, ast.StructKind:
 		return false
 	}
@@ -216,17 +224,38 @@ func (s scope) constant(e ast.Expr) bool {
 
 // constantCall reports whether the call has a constant target, if any, and constant arguments.
 func (s scope) constantCall(call ast.CallExpr) bool {
-	return (!call.IsMemberFunction() || s.constant(call.Target())) && every(call.Args(), s.constant)
+	hasConstantTarget := !call.IsMemberFunction() || s.constant(call.Target())
+
+	return hasConstantTarget && s.constantAll(call.Args())
 }
 
-// constantEntry reports whether the entry of a map literal has a constant key and a constant value.
-func (s scope) constantEntry(entry ast.EntryExpr) bool {
-	return s.constant(entry.AsMapEntry().Key()) && s.constant(entry.AsMapEntry().Value())
+// constantAll reports whether each expression of exprs is constant.
+func (s scope) constantAll(exprs []ast.Expr) bool {
+	for _, expr := range exprs {
+		if !s.constant(expr) {
+			return false
+		}
+	}
+
+	return true
 }
 
-// constantField reports whether the field chain e is the type or the selector of a failure, or a field of an incident.
-func (s scope) constantField(e ast.Expr) bool {
-	root, path := fieldChain(e)
+// constantEntries reports whether each entry of a map literal has a constant key and a constant value.
+func (s scope) constantEntries(entries []ast.EntryExpr) bool {
+	for _, entry := range entries {
+		mapEntry := entry.AsMapEntry()
+
+		if !s.constant(mapEntry.Key()) || !s.constant(mapEntry.Value()) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// constantField reports whether the field chain expr is the type or selector of an entry, or a field of an incident.
+func (s scope) constantField(expr ast.Expr) bool {
+	root, path := fieldChain(expr)
 	if root == "" {
 		return false
 	}
@@ -241,23 +270,18 @@ func (s scope) constantField(e ast.Expr) bool {
 	return false
 }
 
-// fieldChain returns the name at the root of the chain of field selections e and the fields from it, or no root.
-func fieldChain(e ast.Expr) (string, []string) {
+// fieldChain returns the name at the root of the chain of field selections expr and the fields from it, or no root.
+func fieldChain(expr ast.Expr) (string, []string) {
 	var path []string
 
-	for e.Kind() == ast.SelectKind {
-		path = append([]string{e.AsSelect().FieldName()}, path...)
-		e = e.AsSelect().Operand()
+	for expr.Kind() == ast.SelectKind {
+		path = append([]string{expr.AsSelect().FieldName()}, path...)
+		expr = expr.AsSelect().Operand()
 	}
 
-	if e.Kind() != ast.IdentKind || len(path) == 0 {
+	if expr.Kind() != ast.IdentKind || len(path) == 0 {
 		return "", nil
 	}
 
-	return e.AsIdent(), path
-}
-
-// every reports whether ok accepts each item.
-func every[T any](items []T, ok func(T) bool) bool {
-	return !slices.ContainsFunc(items, func(item T) bool { return !ok(item) })
+	return expr.AsIdent(), path
 }

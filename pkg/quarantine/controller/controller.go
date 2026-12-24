@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	v1 "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
@@ -32,13 +32,13 @@ const eventReason = "QuarantinePassFailed"
 // The condition of the stage, and the reasons of its states: the terminal states and the work.
 const (
 	// conditionType is the condition of the stage.
-	conditionType = v1alpha1.ConditionQuarantined
+	conditionType = incidentv1alpha1.ConditionQuarantined
 	// reasonSucceeded is the state of a quarantined node: Quarantine, or Unquarantine that waits for the remediation.
-	reasonSucceeded = v1alpha1.ReasonSucceeded
+	reasonSucceeded = incidentv1alpha1.ReasonSucceeded
 	// reasonUnquarantined is the terminal state of Unquarantine, and the stop state: the stage lifted the plan.
-	reasonUnquarantined = v1alpha1.ReasonUnquarantined
+	reasonUnquarantined = incidentv1alpha1.ReasonUnquarantined
 	// reasonRunning is the state while a new quarantine waits for a circuit breaker.
-	reasonRunning = v1alpha1.ReasonInProgress
+	reasonRunning = incidentv1alpha1.ReasonInProgress
 )
 
 // init adds 0 for each reason of the stage to the counter of the transitions of the stages.
@@ -61,23 +61,34 @@ type Reconciler struct {
 	nodeKeys nodecache.Keys
 }
 
-// NewReconciler returns a Reconciler with the manager client c, the Node client, the policies and the breakers.
+// NewReconciler returns a Reconciler with the manager client, the Node client, the policies and the breakers.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: NewReconciler
-func NewReconciler(c client.Client, nodes typedcorev1.NodeInterface, policies *pipelinepolicy.Policies,
-	breakers CircuitBreakers) *Reconciler {
-	return &Reconciler{client: c, nodes: nodes, policies: policies, breakers: breakers,
-		nodeKeys: healthcache.NodeKeys(policies)}
+func NewReconciler(
+	kubeClient client.Client,
+	nodes typedcorev1.NodeInterface,
+	policies *pipelinepolicy.Policies,
+	breakers CircuitBreakers,
+) *Reconciler {
+	return &Reconciler{
+		client:   kubeClient,
+		nodes:    nodes,
+		policies: policies,
+		breakers: breakers,
+		nodeKeys: healthcache.NodeKeys(policies),
+	}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents and their Nodes.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
+	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
+
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&v1alpha1.Incident{}).
-		Watches(&v1.Node{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfNode)).
-		Complete(stage.TracedStage(Name, conditionType, mgr.GetCache(),
-			failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)))
+		For(&incidentv1alpha1.Incident{}).
+		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfNode)).
+		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
@@ -88,7 +99,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	incident := &v1alpha1.Incident{}
+	incident := &incidentv1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
@@ -113,8 +124,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		plan, enabled, err := r.plan(ctx, &incident.Spec)
 		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("failed to plan the quarantine of node %s: %w",
-				v1alpha1.NodeName(&incident.Spec), err)
+			return reconcile.Result{}, fmt.Errorf(
+				"failed to plan the quarantine of node %s: %w",
+				incidentv1alpha1.NodeName(&incident.Spec),
+				err,
+			)
 		}
 
 		if !enabled {
@@ -149,7 +163,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // storedPlan returns the plan in the quarantine section of incident and the generation of the section, or nil and 0.
-func storedPlan(incident *v1alpha1.Incident) (*v1alpha1.QuarantinePlan, int64) {
+func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.QuarantinePlan, int64) {
 	if quarantine := incident.Status.Quarantine; quarantine != nil {
 		return quarantine.Plan, quarantine.ObservedGeneration
 	}
@@ -158,28 +172,40 @@ func storedPlan(incident *v1alpha1.Incident) (*v1alpha1.QuarantinePlan, int64) {
 }
 
 // quarantinedCondition returns the condition Quarantined with reason and message: True for success, else False.
-func quarantinedCondition(incident *v1alpha1.Incident, reason, message string) metav1.Condition {
+func quarantinedCondition(incident *incidentv1alpha1.Incident, reason, message string) metav1.Condition {
 	status := metav1.ConditionFalse
 	if reason == reasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
-	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
+	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
 // persist writes plan, the condition and generation when one changed, and returns the reply, or nil with no write.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
-func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.QuarantinePlan,
-	generation int64, condition metav1.Condition) (*unstructured.Unstructured, error) {
+func (r *Reconciler) persist(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	plan *incidentv1alpha1.QuarantinePlan,
+	generation int64,
+	condition metav1.Condition,
+) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
 	condition.ObservedGeneration = generation
 
-	if generation == observedGeneration && !stage.ConditionChanged(incident, condition) {
+	nothingChanged := generation == observedGeneration && !stage.ConditionChanged(incident, condition)
+	if nothingChanged {
 		return nil, nil
 	}
 
-	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
-		Quarantine: &v1alpha1.QuarantineStatus{Plan: plan, ObservedGeneration: generation}}, condition)
+	status := &incidentv1alpha1.IncidentStatus{
+		Quarantine: &incidentv1alpha1.QuarantineStatus{
+			Plan:               plan,
+			ObservedGeneration: generation,
+		},
+	}
+
+	reply, err := stage.Record(ctx, r.client, incident, Name, status, condition)
 	if err != nil {
 		return nil, fmt.Errorf("failed to record the quarantine section: %w", err)
 	}

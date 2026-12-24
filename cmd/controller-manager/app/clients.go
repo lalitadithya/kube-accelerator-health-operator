@@ -5,8 +5,6 @@ import (
 	"net/http"
 
 	"github.com/go-logr/logr"
-	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
@@ -27,25 +25,31 @@ func ServiceAccountName(name string) string {
 	return name + "-controller"
 }
 
-// newClientBuilder returns the builder of the clients of the controllers, with the token of each controller or base.
+// newClientBuilder returns the builder of the clients of the controllers, with the token of each one or baseConfig.
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: createClientBuilders
-func newClientBuilder(opts options.CompletedOptions, base *rest.Config,
-	manager kubernetes.Interface) clientbuilder.ControllerClientBuilder {
+func newClientBuilder(
+	opts options.CompletedOptions,
+	baseConfig *rest.Config,
+	managerClientset kubernetes.Interface,
+) clientbuilder.ControllerClientBuilder {
 	if !opts.UseServiceAccountCredentials {
-		return clientbuilder.SimpleControllerClientBuilder{ClientConfig: base}
+		return clientbuilder.SimpleControllerClientBuilder{ClientConfig: baseConfig}
 	}
 
-	return clientbuilder.NewDynamicClientBuilder(rest.AnonymousClientConfig(base), manager.CoreV1(),
-		opts.ServiceAccountNamespace)
+	return clientbuilder.NewDynamicClientBuilder(
+		rest.AnonymousClientConfig(baseConfig),
+		managerClientset.CoreV1(),
+		opts.ServiceAccountNamespace,
+	)
 }
 
-// withRateLimit sets the rate limit of cfg: one token bucket for all the requests of the clients of cfg.
-func withRateLimit(cfg *rest.Config, limits config.ClientConfiguration) *rest.Config {
-	cfg.QPS = limits.QPS
-	cfg.Burst = limits.Burst
-	cfg.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(limits.QPS, limits.Burst)
+// withRateLimit sets the rate limit of clientConfig: one token bucket for all the requests of its clients.
+func withRateLimit(clientConfig *rest.Config, limits config.ClientConfiguration) *rest.Config {
+	clientConfig.QPS = limits.QPS
+	clientConfig.Burst = limits.Burst
+	clientConfig.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(limits.QPS, limits.Burst)
 
-	return cfg
+	return clientConfig
 }
 
 // controllerClients are the clients of one controller, with its credentials, its rate limit and its user agent.
@@ -54,39 +58,51 @@ type controllerClients struct {
 	config *rest.Config
 	// httpClient is the HTTP client of the clients.
 	httpClient *http.Client
-	// reader reads the API server, not the cache.
-	reader client.Reader
+	// apiReader reads the API server, not the cache.
+	apiReader client.Reader
 	// clientset is the typed client of the controller.
 	clientset kubernetes.Interface
 }
 
-// newControllerClients returns the clients of the controller name, with the rate limit of limits.
-func newControllerClients(builder clientbuilder.ControllerClientBuilder, name string,
-	limits config.ClientConfiguration, tracerProvider componenttracing.TracerProvider, scheme *runtime.Scheme,
-	mapper meta.RESTMapper) (*controllerClients, error) {
-	cfg, err := builder.Config(ServiceAccountName(name))
+// newControllerClients returns the clients of the controller name, on the shared parts, with the rate limit of limits.
+func newControllerClients(
+	shared sharedClients,
+	name string,
+	limits config.ClientConfiguration,
+) (*controllerClients, error) {
+	controllerConfig, err := shared.builder.Config(ServiceAccountName(name))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get the client configuration: %w", err)
 	}
 
-	withRateLimit(cfg, limits).Wrap(componenttracing.WrapperFor(tracerProvider))
+	withRateLimit(controllerConfig, limits)
+	controllerConfig.Wrap(componenttracing.WrapperFor(shared.tracerProvider))
 
-	httpClient, err := rest.HTTPClientFor(cfg)
+	httpClient, err := rest.HTTPClientFor(controllerConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the HTTP client: %w", err)
 	}
 
-	reader, err := client.New(cfg, client.Options{HTTPClient: httpClient, Scheme: scheme, Mapper: mapper})
+	apiReader, err := client.New(controllerConfig, client.Options{
+		HTTPClient: httpClient,
+		Scheme:     shared.scheme,
+		Mapper:     shared.mapper,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
-	clientset, err := kubernetes.NewForConfigAndClient(cfg, httpClient)
+	clientset, err := kubernetes.NewForConfigAndClient(controllerConfig, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
-	return &controllerClients{config: cfg, httpClient: httpClient, reader: reader, clientset: clientset}, nil
+	return &controllerClients{
+		config:     controllerConfig,
+		httpClient: httpClient,
+		apiReader:  apiReader,
+		clientset:  clientset,
+	}, nil
 }
 
 // controllerManager is the manager as one controller sees it: the shared cache, its clients, its Events and its logger.
@@ -105,17 +121,32 @@ type controllerManager struct {
 	concurrentReconciles int
 }
 
-// newControllerManager returns mgr as the controller of clients and of the recorder events sees it.
-func newControllerManager(mgr ctrl.Manager, clients *controllerClients, events record.EventRecorderLogger,
-	fieldManager string, logger logr.Logger, concurrentReconciles int) (*controllerManager, error) {
-	c, err := client.New(clients.config, client.Options{HTTPClient: clients.httpClient, Scheme: mgr.GetScheme(),
-		Mapper: mgr.GetRESTMapper(), Cache: &client.CacheOptions{Reader: mgr.GetCache()}})
+// newControllerManager returns mgr as the controller of clients, of the recorder events and of settings sees it.
+func newControllerManager(
+	mgr ctrl.Manager,
+	clients *controllerClients,
+	events record.EventRecorderLogger,
+	settings controllerSettings,
+	logger logr.Logger,
+) (*controllerManager, error) {
+	cachedClient, err := client.New(clients.config, client.Options{
+		HTTPClient: clients.httpClient,
+		Scheme:     mgr.GetScheme(),
+		Mapper:     mgr.GetRESTMapper(),
+		Cache:      &client.CacheOptions{Reader: mgr.GetCache()},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
-	return &controllerManager{Manager: mgr, clients: clients, events: events,
-		client: client.WithFieldOwner(c, fieldManager), logger: logger, concurrentReconciles: concurrentReconciles}, nil
+	return &controllerManager{
+		Manager:              mgr,
+		clients:              clients,
+		events:               events,
+		client:               client.WithFieldOwner(cachedClient, settings.fieldManager),
+		logger:               logger,
+		concurrentReconciles: settings.concurrentReconciles,
+	}, nil
 }
 
 // GetClient returns the client of the controller, which reads the shared cache.
@@ -139,7 +170,7 @@ func (m *controllerManager) GetEventRecorderFor(string) record.EventRecorder {
 
 // GetAPIReader returns the client of the controller that reads the API server.
 func (m *controllerManager) GetAPIReader() client.Reader {
-	return m.clients.reader
+	return m.clients.apiReader
 }
 
 // GetConfig returns the configuration of the clients of the controller.

@@ -47,10 +47,17 @@ func (o *Options) Complete() (CompletedOptions, error) {
 	}, nil
 }
 
-// completeNamespaces sets podNamespace as the namespace of the lease, ServiceAccounts, tests, logs and DrainRequests.
+// completeNamespaces sets podNamespace in each empty namespace: lease, ServiceAccounts, tests, logs, DrainRequests.
 func (o *Options) completeNamespaces(podNamespace string) {
-	for _, namespace := range []*string{&o.LeaderElection.ResourceNamespace, &o.ServiceAccountNamespace,
-		&o.Lifecycle.TestNamespace, &o.LogCollector.Namespace, &o.Drainer.Namespace} {
+	namespaces := []*string{
+		&o.LeaderElection.ResourceNamespace,
+		&o.ServiceAccountNamespace,
+		&o.Lifecycle.TestNamespace,
+		&o.LogCollector.Namespace,
+		&o.Drainer.Namespace,
+	}
+
+	for _, namespace := range namespaces {
 		if *namespace == "" {
 			*namespace = podNamespace
 		}

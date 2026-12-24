@@ -22,16 +22,18 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/cache"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
 // retryPolicy is the gRPC service config that sends a call again after UNAVAILABLE: 5 tries, a backoff of 0.1 to 2 s.
-var retryPolicy = fmt.Sprintf(`{"methodConfig": [{"name": [{"service": %q}], "retryPolicy": {"maxAttempts": 5, `+
-	`"initialBackoff": "0.1s", "maxBackoff": "2s", "backoffMultiplier": 2, "retryableStatusCodes": ["UNAVAILABLE"]}}]}`,
-	incidentv1.IncidentServiceV1_ServiceDesc.ServiceName)
+var retryPolicy = fmt.Sprintf(
+	`{"methodConfig": [{"name": [{"service": %q}], "retryPolicy": {"maxAttempts": 5, `+
+		`"initialBackoff": "0.1s", "maxBackoff": "2s", "backoffMultiplier": 2, "retryableStatusCodes": ["UNAVAILABLE"]}}]}`,
+	incidentv1.IncidentServiceV1_ServiceDesc.ServiceName,
+)
 
 // The exit codes of the check of --once.
 const (
@@ -52,18 +54,32 @@ func main() {
 func run() int {
 	klog.InitFlags(nil)
 
-	nodeName := flag.String("node-name", os.Getenv("NODE_NAME"),
-		"Set the node of the annotation.")
-	annotation := flag.String("annotation", "health-check-client/incident",
-		"Set the node annotation that holds the incident, as JSON.")
-	address := flag.String("address", "apiserver.kube-accelerator-health-operator.svc:50051",
-		"Set the address of the incident gRPC API: the apiserver, or a unix target of the socket of the node-agent.")
-	caFile := flag.String("ca-file", "/var/run/incident-service/ca.crt",
-		"Set the CA bundle that checks the certificate of the apiserver.")
-	tokenFile := flag.String("token-file", "/var/run/incident-service/token",
-		"Set the file of the pod token for the audience of the apiserver.")
-	once := flag.Bool("once", false,
-		"Read the annotation once, as a preflight check: report its incident and exit 1, or exit 0 with no incident.")
+	nodeName := flag.String("node-name", os.Getenv("NODE_NAME"), "Set the node of the annotation.")
+	annotation := flag.String(
+		"annotation",
+		"health-check-client/incident",
+		"Set the node annotation that holds the incident, as JSON.",
+	)
+	address := flag.String(
+		"address",
+		"apiserver.kube-accelerator-health-operator.svc:50051",
+		"Set the address of the incident gRPC API: the apiserver, or a unix target of the socket of the node-agent.",
+	)
+	caFile := flag.String(
+		"ca-file",
+		"/var/run/incident-service/ca.crt",
+		"Set the CA bundle that checks the certificate of the apiserver.",
+	)
+	tokenFile := flag.String(
+		"token-file",
+		"/var/run/incident-service/token",
+		"Set the file of the pod token for the audience of the apiserver.",
+	)
+	once := flag.Bool(
+		"once",
+		false,
+		"Read the annotation once, as a preflight check: report its incident and exit 1, or exit 0 with no incident.",
+	)
 
 	flag.Parse()
 
@@ -81,19 +97,19 @@ func run() int {
 		klog.Fatalf("Failed to load the in-cluster config: %v", err)
 	}
 
-	options, err := credentialsOf(*address, *caFile, *tokenFile)
+	dialOptions, err := credentialsOf(*address, *caFile, *tokenFile)
 	if err != nil {
 		klog.Fatalf("Failed to make the credentials of the gRPC API: %v", err)
 	}
 
-	conn, err := grpc.NewClient(*address, append(options, grpc.WithDefaultServiceConfig(retryPolicy))...)
+	conn, err := grpc.NewClient(*address, append(dialOptions, grpc.WithDefaultServiceConfig(retryPolicy))...)
 	if err != nil {
 		klog.Fatalf("Failed to create the client of the gRPC API: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
 
-	r := &reporter{
-		node:       *nodeName,
+	healthAgent := &agent{
+		nodeName:   *nodeName,
 		annotation: *annotation,
 		incidents:  incidentv1.NewIncidentServiceV1Client(conn),
 	}
@@ -101,17 +117,22 @@ func run() int {
 	clientset := kubernetes.NewForConfigOrDie(config)
 
 	if *once {
-		return r.check(ctx, clientset)
+		return healthAgent.check(ctx, clientset)
 	}
 
-	factory := informers.NewSharedInformerFactoryWithOptions(clientset, 30*time.Second,
-		informers.WithTweakListOptions(func(options *metav1.ListOptions) {
-			options.FieldSelector = fields.OneTermEqualSelector("metadata.name", *nodeName).String()
-		}))
+	selectNode := informers.WithTweakListOptions(func(options *metav1.ListOptions) {
+		options.FieldSelector = fields.OneTermEqualSelector("metadata.name", *nodeName).String()
+	})
+	factory := informers.NewSharedInformerFactoryWithOptions(clientset, 30*time.Second, selectNode)
 
-	_, err = factory.Core().V1().Nodes().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(obj any) { r.report(ctx, obj) },
-		UpdateFunc: func(_, obj any) { r.report(ctx, obj) },
+	nodeInformer := factory.Core().
+		V1().
+		Nodes().
+		Informer()
+
+	_, err = nodeInformer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		AddFunc:    func(obj any) { healthAgent.report(ctx, obj) },
+		UpdateFunc: func(_, obj any) { healthAgent.report(ctx, obj) },
 	})
 	if err != nil {
 		klog.Fatalf("Failed to watch node %s: %v", *nodeName, err)
@@ -137,8 +158,10 @@ func credentialsOf(address, caFile, tokenFile string) ([]grpc.DialOption, error)
 		return nil, fmt.Errorf("failed to load the CA bundle of the apiserver: %w", err)
 	}
 
-	return []grpc.DialOption{grpc.WithTransportCredentials(transport),
-		grpc.WithPerRPCCredentials(tokenFromFile(tokenFile))}, nil
+	return []grpc.DialOption{
+		grpc.WithTransportCredentials(transport),
+		grpc.WithPerRPCCredentials(tokenFromFile(tokenFile)),
+	}, nil
 }
 
 // transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle.
@@ -174,10 +197,10 @@ func (tokenFromFile) RequireTransportSecurity() bool {
 	return true
 }
 
-// reporter reports the incident annotation of a node to the incident gRPC API, from the one goroutine of the informer.
-type reporter struct {
-	// node is the name of the node.
-	node string
+// agent reports the incident annotation of a node to the incident gRPC API, from the one goroutine of the informer.
+type agent struct {
+	// nodeName is the name of the node.
+	nodeName string
 	// annotation is the key of the annotation that holds the incident.
 	annotation string
 	// incidents is the client of the incident gRPC API.
@@ -188,73 +211,78 @@ type reporter struct {
 }
 
 // report reports the incident in the annotation of the node obj, once for each value of the annotation.
-func (r *reporter) report(ctx context.Context, obj any) {
+func (a *agent) report(ctx context.Context, obj any) {
 	node, ok := obj.(*corev1.Node)
 	if !ok {
 		return
 	}
 
-	value := node.Annotations[r.annotation]
+	value := node.Annotations[a.annotation]
 	if value == "" {
-		r.reported = ""
+		a.reported = ""
 		return
 	}
 
-	if value == r.reported {
+	if value == a.reported {
 		return
 	}
 
-	incident, err := r.incidentOf(value)
+	incident, err := a.incidentOf(value)
 	if err != nil {
-		klog.ErrorS(err, "The annotation does not hold an incident", "node", r.node, "annotation", r.annotation)
-		r.reported = value
+		klog.ErrorS(err, "The annotation does not hold an incident", "node", a.nodeName, "annotation", a.annotation)
+		a.reported = value
 
 		return
 	}
 
-	if err := r.send(ctx, incident); err != nil {
-		klog.ErrorS(err, "Failed to report the incident, retrying at the next resync", "node", r.node)
+	if err := a.send(ctx, incident); err != nil {
+		klog.ErrorS(err, "Failed to report the incident, retrying at the next resync", "node", a.nodeName)
 		return
 	}
 
-	r.reported = value
+	a.reported = value
 
-	klog.InfoS("Reported the incident", "node", r.node, "reason", incident.GetReason(), "status", incident.GetStatus(),
+	klog.InfoS("Reported the incident",
+		"node", a.nodeName,
+		"reason", incident.GetReason(),
+		"status", incident.GetStatus(),
 		"dryRun", incident.GetDryRun())
 }
 
 // check reads the annotation of the node once, reports its incident, and returns the exit code of a preflight check.
-func (r *reporter) check(ctx context.Context, clientset kubernetes.Interface) int {
-	node, err := clientset.CoreV1().Nodes().Get(ctx, r.node, metav1.GetOptions{})
+func (a *agent) check(ctx context.Context, clientset kubernetes.Interface) int {
+	node, err := clientset.CoreV1().
+		Nodes().
+		Get(ctx, a.nodeName, metav1.GetOptions{})
 	if err != nil {
-		klog.ErrorS(err, "Failed to read the node", "node", r.node)
+		klog.ErrorS(err, "Failed to read the node", "node", a.nodeName)
 		return exitError
 	}
 
-	value := node.Annotations[r.annotation]
+	value := node.Annotations[a.annotation]
 	if value == "" {
-		klog.InfoS("The node has no incident: the check passes", "node", r.node, "annotation", r.annotation)
+		klog.InfoS("The node has no incident: the check passes", "node", a.nodeName, "annotation", a.annotation)
 		return exitPassed
 	}
 
-	incident, err := r.incidentOf(value)
+	incident, err := a.incidentOf(value)
 	if err != nil {
-		klog.ErrorS(err, "The annotation does not hold an incident", "node", r.node, "annotation", r.annotation)
+		klog.ErrorS(err, "The annotation does not hold an incident", "node", a.nodeName, "annotation", a.annotation)
 		return exitError
 	}
 
-	if err := r.send(ctx, incident); err != nil {
-		klog.ErrorS(err, "Failed to report the incident", "node", r.node)
+	if err := a.send(ctx, incident); err != nil {
+		klog.ErrorS(err, "Failed to report the incident", "node", a.nodeName)
 		return exitError
 	}
 
-	klog.InfoS("Reported the incident: the check fails", "node", r.node, "reason", incident.GetReason())
+	klog.InfoS("Reported the incident: the check fails", "node", a.nodeName, "reason", incident.GetReason())
 
 	return exitFailed
 }
 
 // incidentOf returns the incident of an annotation value, with an impact on the node when the value names none.
-func (r *reporter) incidentOf(value string) (*incidentv1.Incident, error) {
+func (a *agent) incidentOf(value string) (*incidentv1.Incident, error) {
 	incident := &incidentv1.Incident{}
 	if err := protojson.Unmarshal([]byte(value), incident); err != nil {
 		return nil, fmt.Errorf("failed to decode the incident: %w", err)
@@ -264,7 +292,7 @@ func (r *reporter) incidentOf(value string) (*incidentv1.Incident, error) {
 		incident.Impact = []*incidentv1.Impact{{
 			Scope:         incidentv1.ScopeType_NODE,
 			ComponentKind: incidentv1.ComponentKindNode,
-			Identifier:    &incidentv1.Impact_Name{Name: r.node},
+			Identifier:    &incidentv1.Impact_Name{Name: a.nodeName},
 		}}
 	}
 
@@ -272,12 +300,12 @@ func (r *reporter) incidentOf(value string) (*incidentv1.Incident, error) {
 }
 
 // send reports the incident to the incident gRPC API, in one call of at most 10 seconds.
-func (r *reporter) send(ctx context.Context, incident *incidentv1.Incident) error {
+func (a *agent) send(ctx context.Context, incident *incidentv1.Incident) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	incidents := &incidentv1.Incidents{Version: 1, Incidents: []*incidentv1.Incident{incident}}
-	if _, err := r.incidents.Report(ctx, incidents); err != nil {
+	call := &incidentv1.Incidents{Version: 1, Incidents: []*incidentv1.Incident{incident}}
+	if _, err := a.incidents.Report(ctx, call); err != nil {
 		return fmt.Errorf("failed to call Report: %w", err)
 	}
 

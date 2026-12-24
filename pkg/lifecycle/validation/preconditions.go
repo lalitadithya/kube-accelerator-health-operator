@@ -9,21 +9,23 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
 // checkPreconditions is step 1: it skips a deleted request, and a Pending request whose node is not ready or is held.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcilePending
-func (r *Reconciler) checkPreconditions(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (bool,
-	error) {
+func (r *Reconciler) checkPreconditions(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+) (bool, error) {
 	if !validationRequest.DeletionTimestamp.IsZero() {
 		return false, nil
 	}
 
-	if validationRequest.Status.Phase != v1alpha1.ValidationPhasePending {
+	if validationRequest.Status.Phase != incidentv1alpha1.ValidationPhasePending {
 		return true, nil
 	}
 
@@ -37,14 +39,19 @@ func (r *Reconciler) checkPreconditions(ctx context.Context, validationRequest *
 
 // nodeHeld reports whether another request runs on the node.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
-func (r *Reconciler) nodeHeld(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	node string) (bool, error) {
-	list := &v1alpha1.ValidationRequestList{}
-	if err := r.List(ctx, list, client.MatchingFields{cache.ValidationRequestNodeField: node}); err != nil {
-		return false, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", node, err)
+func (r *Reconciler) nodeHeld(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	nodeName string,
+) (bool, error) {
+	list := &incidentv1alpha1.ValidationRequestList{}
+	nodeField := client.MatchingFields{healthcache.ValidationRequestNodeField: nodeName}
+
+	if err := r.List(ctx, list, nodeField); err != nil {
+		return false, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", nodeName, err)
 	}
 
-	claimed := r.claimOf(node)
+	claimed := r.claimOf(nodeName)
 
 	for _, other := range list.Items {
 		if other.UID == validationRequest.UID || other.DeletionTimestamp != nil {
@@ -52,7 +59,9 @@ func (r *Reconciler) nodeHeld(ctx context.Context, validationRequest *v1alpha1.V
 		}
 
 		if holdsNode(&other, claimed) {
-			klog.FromContext(ctx).Info("Node claimed by another validation request, waiting", "node", node,
+			logger := klog.FromContext(ctx)
+			logger.Info("Node claimed by another validation request, waiting",
+				"node", nodeName,
 				"activeValidationRequest", other.Name)
 
 			return true, nil
@@ -64,25 +73,27 @@ func (r *Reconciler) nodeHeld(ctx context.Context, validationRequest *v1alpha1.V
 
 // classifyPendingNodes splits the target nodes into ready and deleted nodes, and reports whether all others are ready.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.classifyPendingNodes
-func (r *Reconciler) classifyPendingNodes(ctx context.Context, validationRequest *v1alpha1.ValidationRequest) (
-	existingNodes map[string]bool, deletedNodes []string, allReady bool, err error) {
-	nodes := validationRequest.TargetNodeNames()
-	existingNodes = make(map[string]bool, len(nodes))
+func (r *Reconciler) classifyPendingNodes(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+) (existingNodes map[string]bool, deletedNodes []string, allReady bool, err error) {
+	nodeNames := validationRequest.TargetNodeNames()
+	existingNodes = make(map[string]bool, len(nodeNames))
 	allReady = true
 
-	for _, name := range nodes {
-		exists, ready, err := r.checkEligibility(ctx, validationRequest, name)
+	for _, nodeName := range nodeNames {
+		exists, ready, err := r.checkEligibility(ctx, validationRequest, nodeName)
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("failed to check node %s: %w", name, err)
+			return nil, nil, false, fmt.Errorf("failed to check node %s: %w", nodeName, err)
 		}
 
 		switch {
 		case !exists:
-			deletedNodes = append(deletedNodes, name)
+			deletedNodes = append(deletedNodes, nodeName)
 		case !ready:
 			allReady = false
 		default:
-			existingNodes[name] = true
+			existingNodes[nodeName] = true
 		}
 	}
 
@@ -91,11 +102,14 @@ func (r *Reconciler) classifyPendingNodes(ctx context.Context, validationRequest
 
 // checkEligibility reports whether the node exists, and whether no other request holds it and it meets the criteria.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
-func (r *Reconciler) checkEligibility(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	name string) (exists, ready bool, err error) {
+func (r *Reconciler) checkEligibility(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	nodeName string,
+) (exists, ready bool, err error) {
 	node := &corev1.Node{}
 
-	exists, err = kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: name}, node)
+	exists, err = kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: nodeName}, node)
 	if err != nil {
 		return false, false, fmt.Errorf("failed to read the node: %w", err)
 	}
@@ -104,7 +118,7 @@ func (r *Reconciler) checkEligibility(ctx context.Context, validationRequest *v1
 		return false, false, nil
 	}
 
-	held, err := r.nodeHeld(ctx, validationRequest, name)
+	held, err := r.nodeHeld(ctx, validationRequest, nodeName)
 	if err != nil {
 		return true, false, fmt.Errorf("failed to check the claims of the node: %w", err)
 	}
@@ -119,7 +133,7 @@ func (r *Reconciler) checkEligibility(ctx context.Context, validationRequest *v1
 	}
 
 	if len(failedCriterion) != 0 {
-		klog.FromContext(ctx).Info("Node not ready, waiting", "node", name, "criterion", failedCriterion)
+		klog.FromContext(ctx).Info("Node not ready, waiting", "node", nodeName, "criterion", failedCriterion)
 
 		return true, false, nil
 	}
@@ -128,13 +142,13 @@ func (r *Reconciler) checkEligibility(ctx context.Context, validationRequest *v1
 }
 
 // holdsNode reports whether other holds a node: it is Running, or it is the claimed request and has not ended.
-func holdsNode(other *v1alpha1.ValidationRequest, claimed types.UID) bool {
+func holdsNode(other *incidentv1alpha1.ValidationRequest, claimed types.UID) bool {
 	switch other.Status.Phase {
-	case v1alpha1.ValidationPhaseRunning:
+	case incidentv1alpha1.ValidationPhaseRunning:
 		return true
-	case v1alpha1.ValidationPhaseSucceeded, v1alpha1.ValidationPhaseFailed:
+	case incidentv1alpha1.ValidationPhaseSucceeded, incidentv1alpha1.ValidationPhaseFailed:
 		return false
-	case v1alpha1.ValidationPhasePending:
+	case incidentv1alpha1.ValidationPhasePending:
 		fallthrough
 	default:
 		return other.UID == claimed
@@ -143,30 +157,33 @@ func holdsNode(other *v1alpha1.ValidationRequest, claimed types.UID) bool {
 
 // claim records that the request runs on its nodes.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.setActiveValidationRequest
-func (r *Reconciler) claim(validationRequest *v1alpha1.ValidationRequest) {
+func (r *Reconciler) claim(validationRequest *incidentv1alpha1.ValidationRequest) {
 	r.claimsMu.Lock()
 	defer r.claimsMu.Unlock()
 
-	for _, node := range validationRequest.TargetNodeNames() {
-		r.claims[node] = validationRequest.UID
+	for _, nodeName := range validationRequest.TargetNodeNames() {
+		r.claims[nodeName] = validationRequest.UID
 	}
 }
 
 // claimOf returns the UID of the request that the controller started last on node.
-func (r *Reconciler) claimOf(node string) types.UID {
+func (r *Reconciler) claimOf(nodeName string) types.UID {
 	r.claimsMu.Lock()
 	defer r.claimsMu.Unlock()
 
-	return r.claims[node]
+	return r.claims[nodeName]
 }
 
-// fetchDeletedAndNotReadyNodes returns the nodes of g that no longer exist, and those that do not meet the criteria.
+// fetchDeletedAndNotReadyNodes returns the nodes of group that no longer exist, and those that miss the criteria.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.fetchDeletedAndNotReadyNodes
-func (r *Reconciler) fetchDeletedAndNotReadyNodes(ctx context.Context, validationRequest *v1alpha1.ValidationRequest,
-	g *v1alpha1.TestGroupStatus) ([]string, []string, error) {
+func (r *Reconciler) fetchDeletedAndNotReadyNodes(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	group *incidentv1alpha1.TestGroupStatus,
+) ([]string, []string, error) {
 	var deletedNodes, nodesFailingReadiness []string
 
-	for _, nodeName := range g.Nodes {
+	for _, nodeName := range group.Nodes {
 		node := &corev1.Node{}
 
 		exists, err := kubeclient.GetCachedOrLive(ctx, r.Client, r.APIReader, client.ObjectKey{Name: nodeName}, node)
@@ -186,8 +203,7 @@ func (r *Reconciler) fetchDeletedAndNotReadyNodes(ctx context.Context, validatio
 		}
 
 		if len(failedCriterion) != 0 {
-			klog.FromContext(ctx).Info("Node not ready", "testGroup", g.Name, "node", nodeName,
-				"criterion", failedCriterion)
+			klog.FromContext(ctx).Info("Node not ready", "testGroup", group.Name, "node", nodeName, "criterion", failedCriterion)
 
 			nodesFailingReadiness = append(nodesFailingReadiness, nodeName)
 		}

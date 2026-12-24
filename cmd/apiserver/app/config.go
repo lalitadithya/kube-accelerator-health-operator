@@ -27,12 +27,13 @@ import (
 	netutils "k8s.io/utils/net"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
+	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
@@ -52,7 +53,7 @@ const serviceName = "accelerator-health-apiserver"
 // Config is the configuration of the apiserver: the generic API server, the gRPC server and the clients.
 type Config struct {
 	// Options are the completed options of the apiserver.
-	Options options.CompletedOptions
+	Options apiserveroptions.CompletedOptions
 
 	// APIServer is the configuration of the generic API server.
 	APIServer *server.Config
@@ -82,7 +83,7 @@ type Config struct {
 // completedConfig is the Config after Complete.
 type completedConfig struct {
 	// Options are the completed options of the apiserver.
-	Options options.CompletedOptions
+	Options apiserveroptions.CompletedOptions
 
 	// APIServer is the completed configuration of the generic API server.
 	APIServer server.CompletedConfig
@@ -131,7 +132,7 @@ func (c *Config) Complete() CompletedConfig {
 }
 
 // NewConfig returns the configuration of the apiserver, with its clients and its listeners, but runs nothing.
-func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, err error) {
+func NewConfig(ctx context.Context, opts apiserveroptions.CompletedOptions) (_ *Config, err error) {
 	exporter, err := tracing.NewExporter(ctx, opts.Tracing)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the exporter of the spans: %w", err)
@@ -148,40 +149,48 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions) (_ *Config, e
 		}
 	}()
 
-	c := &Config{Options: opts, APIServer: apiServer, GRPC: &grpcserver.Config{}}
+	config := &Config{
+		Options:   opts,
+		APIServer: apiServer,
+		GRPC:      &grpcserver.Config{},
+	}
 
-	if err = c.newClient(); err != nil {
+	if err = config.newClient(); err != nil {
 		return nil, fmt.Errorf("failed to create the clients: %w", err)
 	}
 
 	registerMetrics()
 
-	if err = c.loadRules(ctx); err != nil {
+	if err = config.loadRules(ctx); err != nil {
 		return nil, fmt.Errorf("failed to load the rules of the incident service: %w", err)
 	}
 
-	if c.Preflight, err = newPreflightWebhook(ctx, opts, c.Client); err != nil {
+	if config.Preflight, err = newPreflightWebhook(ctx, opts, config.Client); err != nil {
 		return nil, fmt.Errorf("failed to create the preflight webhook: %w", err)
 	}
 
 	secure := opts.RecommendedOptions.SecureServing
-	opts.GRPC.CertFile, opts.GRPC.KeyFile = secure.ServerCert.CertKey.CertFile, secure.ServerCert.CertKey.KeyFile
-	opts.GRPC.CipherSuites, opts.GRPC.MinTLSVersion = secure.CipherSuites, secure.MinTLSVersion
+	opts.GRPC.CertFile = secure.ServerCert.CertKey.CertFile
+	opts.GRPC.KeyFile = secure.ServerCert.CertKey.KeyFile
+	opts.GRPC.CipherSuites = secure.CipherSuites
+	opts.GRPC.MinTLSVersion = secure.MinTLSVersion
 
-	if err = opts.GRPC.ApplyTo(ctx, &c.GRPC.SecureServing); err != nil {
+	if err = opts.GRPC.ApplyTo(ctx, &config.GRPC.SecureServing); err != nil {
 		return nil, fmt.Errorf("failed to apply the serving options of the gRPC API: %w", err)
 	}
 
-	if c.Tracer, err = tracing.NewProvider(ctx, exporter, serviceName,
-		tracing.RootSampler(opts.Tracing, incidentservice.WriteSpanName)); err != nil {
+	rootSampler := tracing.RootSampler(opts.Tracing, incidentservice.WriteSpanName)
+
+	config.Tracer, err = tracing.NewProvider(ctx, exporter, serviceName, rootSampler)
+	if err != nil {
 		return nil, fmt.Errorf("failed to create the tracer provider of the incident service: %w", err)
 	}
 
 	if exporter != nil {
-		c.GRPC.TracerProvider = c.Tracer
+		config.GRPC.TracerProvider = config.Tracer
 	}
 
-	return c, nil
+	return config, nil
 }
 
 // loadRules reads the PipelinePolicies and the override rules of the incident service.
@@ -198,8 +207,11 @@ func (c *Config) loadRules(ctx context.Context) (err error) {
 }
 
 // newPreflightWebhook reads the LifecyclePolicies, the ValidationTests and the entry template, and returns the webhook.
-func newPreflightWebhook(ctx context.Context, opts options.CompletedOptions, reader client.Reader) (*preflight.Webhook,
-	error) {
+func newPreflightWebhook(
+	ctx context.Context,
+	opts apiserveroptions.CompletedOptions,
+	reader client.Reader,
+) (*preflight.Webhook, error) {
 	policies, err := lifecyclepolicy.Load(ctx, reader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the LifecyclePolicies: %w", err)
@@ -258,7 +270,7 @@ func (c *Config) newClient() error {
 
 // newReviewClient returns the client of the reviews of the callers, with its own rate limit and a timeout.
 // NVSentinel: platform-connectors/pkg/auth/validator.go: NewTokenReviewValidator
-func newReviewClient(base *rest.Config, opts options.CompletedOptions) (kubernetes.Interface, error) {
+func newReviewClient(base *rest.Config, opts apiserveroptions.CompletedOptions) (kubernetes.Interface, error) {
 	reviews := rest.CopyConfig(base)
 	reviews.QPS = opts.AuthReviewQPS
 	reviews.Burst = opts.AuthReviewBurst
@@ -275,18 +287,22 @@ func newReviewClient(base *rest.Config, opts options.CompletedOptions) (kubernet
 // NewAPIServerConfig returns the configuration of the generic API server, whose tracer provider shares the exporter.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: WardleServerOptions.Config
 // metrics-server: cmd/metrics-server/app/options/options.go: Options.ApiserverConfig
-func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions,
-	exporter sdktrace.SpanExporter) (*server.Config, error) {
+func NewAPIServerConfig(
+	ctx context.Context,
+	opts apiserveroptions.CompletedOptions,
+	exporter sdktrace.SpanExporter,
+) (*server.Config, error) {
 	recommended := opts.RecommendedOptions
+	alternateIPs := []net.IP{netutils.ParseIPSloppy("127.0.0.1")}
 
-	if err := recommended.SecureServing.MaybeDefaultWithSelfSignedCerts("localhost", nil,
-		[]net.IP{netutils.ParseIPSloppy("127.0.0.1")}); err != nil {
+	err := recommended.SecureServing.MaybeDefaultWithSelfSignedCerts("localhost", nil, alternateIPs)
+	if err != nil {
 		return nil, fmt.Errorf("failed to create the self-signed server certificate: %w", err)
 	}
 
 	config := genericapiserver.NewRecommendedConfig(server.Codecs)
 
-	if err := opts.GenericServerRunOptions.ApplyTo(&config.Config); err != nil {
+	if err = opts.GenericServerRunOptions.ApplyTo(&config.Config); err != nil {
 		return nil, fmt.Errorf("failed to apply the generic server run options: %w", err)
 	}
 
@@ -296,13 +312,12 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions,
 	config.OpenAPIV3Config = genericapiserver.DefaultOpenAPIV3Config(generatedopenapi.GetOpenAPIDefinitions, namer)
 	config.OpenAPIV3Config.Info.Title = openAPITitle
 
-	if err := recommended.ApplyTo(config); err != nil {
+	if err = recommended.ApplyTo(config); err != nil {
 		return nil, fmt.Errorf("failed to apply the recommended options: %w", err)
 	}
 
-	var err error
-	if config.TracerProvider, err = tracing.NewProvider(ctx, tracing.Shared(exporter), serviceName,
-		tracing.ChildSampler()); err != nil {
+	config.TracerProvider, err = tracing.NewProvider(ctx, tracing.Shared(exporter), serviceName, tracing.ChildSampler())
+	if err != nil {
 		return nil, fmt.Errorf("failed to create the tracer provider of the API server: %w", err)
 	}
 
@@ -318,17 +333,25 @@ func NewAPIServerConfig(ctx context.Context, opts options.CompletedOptions,
 		return nil, fmt.Errorf("failed to apply the audit options: %w", err)
 	}
 
-	if opts.MongoDB() {
-		if extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider); err != nil {
-			return nil, fmt.Errorf("failed to create the storages on MongoDB: %w", err)
-		}
+	switch {
+	case opts.MongoDB():
+		extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider)
+	case opts.PostgreSQL():
+		extra.Storage, extra.Disconnect, err = postgreSQLStorage(ctx, opts)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the storages of the database: %w", err)
 	}
 
 	return &server.Config{GenericConfig: config, ExtraConfig: extra}, nil
 }
 
 // applyAudit removes the old audit files, applies the audit options, and returns the policy of the gRPC calls.
-func applyAudit(opts options.CompletedOptions, config *genericapiserver.Config) (audit.PolicyRuleEvaluator, error) {
+func applyAudit(
+	opts apiserveroptions.CompletedOptions,
+	config *genericapiserver.Config,
+) (audit.PolicyRuleEvaluator, error) {
 	if err := auditfile.Prune(opts.Audit.LogOptions.Path, opts.Audit.LogOptions.MaxAge); err != nil {
 		return nil, fmt.Errorf("failed to remove the old audit files: %w", err)
 	}
@@ -338,7 +361,7 @@ func applyAudit(opts options.CompletedOptions, config *genericapiserver.Config) 
 	}
 
 	policy := config.AuditPolicyRuleEvaluator
-	if !opts.MongoDB() && policy != nil {
+	if opts.CRDMode() && policy != nil {
 		config.AuditPolicyRuleEvaluator = noRESTAudit{}
 	}
 
@@ -354,8 +377,11 @@ func (noRESTAudit) EvaluatePolicyRule(authorizer.Attributes) audit.RequestAuditC
 }
 
 // mongoDBStorage returns the storages of the resources on one client of MongoDB, and a function that disconnects it.
-func mongoDBStorage(ctx context.Context, opts options.CompletedOptions, tracerProvider trace.TracerProvider) (
-	generic.StorageDecorator, func(), error) {
+func mongoDBStorage(
+	ctx context.Context,
+	opts apiserveroptions.CompletedOptions,
+	tracerProvider trace.TracerProvider,
+) (generic.StorageDecorator, func(), error) {
 	client, err := connectMongoDB(ctx, opts, tracerProvider)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the client of MongoDB: %w", err)
@@ -371,8 +397,11 @@ func mongoDBStorage(ctx context.Context, opts options.CompletedOptions, tracerPr
 }
 
 // connectMongoDB connects to the MongoDB of --mongodb-uri-file; its errors never show the connection string.
-func connectMongoDB(ctx context.Context, opts options.CompletedOptions, tracerProvider trace.TracerProvider) (
-	*mongo.Client, error) {
+func connectMongoDB(
+	ctx context.Context,
+	opts apiserveroptions.CompletedOptions,
+	tracerProvider trace.TracerProvider,
+) (*mongo.Client, error) {
 	data, err := os.ReadFile(opts.MongoDBURIFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the connection string of MongoDB: %w", err)
@@ -394,8 +423,56 @@ func connectMongoDB(ctx context.Context, opts options.CompletedOptions, tracerPr
 
 	client, err := mongodb.Connect(ctx, strings.TrimSpace(string(data)), opts.MongoDBTimeout, connectOptions...)
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to MongoDB with the connection string in %s: %w",
-			opts.MongoDBURIFile, err)
+		return nil, fmt.Errorf(
+			"failed to connect to MongoDB with the connection string in %s: %w",
+			opts.MongoDBURIFile,
+			err,
+		)
+	}
+
+	return client, nil
+}
+
+// postgreSQLStorage returns the storages of the resources on one client of PostgreSQL, and a function that closes it.
+func postgreSQLStorage(
+	ctx context.Context,
+	opts apiserveroptions.CompletedOptions,
+) (generic.StorageDecorator, func(), error) {
+	client, err := connectPostgreSQL(ctx, opts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create the client of PostgreSQL: %w", err)
+	}
+
+	closeClient := func() {
+		if err := client.Close(); err != nil {
+			klog.ErrorS(err, "Failed to close the client of PostgreSQL")
+		}
+	}
+
+	return postgresql.NewDecorator(client, opts.PostgreSQLSchema), closeClient, nil
+}
+
+// connectPostgreSQL connects to the PostgreSQL of --postgresql-uri-file; its errors never show the connection string.
+func connectPostgreSQL(ctx context.Context, opts apiserveroptions.CompletedOptions) (*postgresql.Client, error) {
+	data, err := os.ReadFile(opts.PostgreSQLURIFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the connection string of PostgreSQL: %w", err)
+	}
+
+	connectOptions := postgresql.ConnectOptions{
+		SSLMode:  opts.PostgreSQLSSLMode,
+		CAFile:   opts.PostgreSQLCAFile,
+		CertFile: opts.PostgreSQLCertFile,
+		KeyFile:  opts.PostgreSQLKeyFile,
+	}
+
+	client, err := postgresql.Connect(ctx, strings.TrimSpace(string(data)), opts.PostgreSQLTimeout, connectOptions)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"failed to connect to PostgreSQL with the connection string in %s: %w",
+			opts.PostgreSQLURIFile,
+			err,
+		)
 	}
 
 	return client, nil

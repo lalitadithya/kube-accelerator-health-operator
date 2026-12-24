@@ -5,7 +5,7 @@
 //  2. A TTL rule matches: delete the Incident.
 //  3. Remediated is Succeeded: resolve the open impacts with validation tests.
 //  4. An Escalation request has no current copy: apply the copies.
-//  5. The failure conditions of the Node differ: apply the finalizer, then the conditions.
+//  5. The conditions of the entry types on the Node differ: apply the finalizer, then the conditions.
 //  6. The state label of the Node differs: apply or remove it.
 //
 // A pause stops case 3 and the TTL rule of no activity. The garbage collector deletes the Incident of a deleted or

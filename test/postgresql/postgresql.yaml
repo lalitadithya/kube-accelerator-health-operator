@@ -1,0 +1,181 @@
+# The PostgreSQL of the development environment: one server, with TLS from a
+# private CA. It is for the Tiltfile only. The chart has no PostgreSQL server:
+# a user brings it. test/postgresql/secrets.sh prints the Secrets
+# postgresql-auth, postgresql-tls, postgresql-apiserver-tls and postgresql-uri.
+
+# Each TCP connection has TLS. The user postgres connects with its password.
+# The apiserver connects with its client certificate and the certificate
+# authentication. At the first start, the image makes the database
+# accelerator_health, and runs init.sql, which makes the user apiserver and its
+# schema. The image is also the image of the tests of the PostgreSQL driver:
+# Image in pkg/apiserver/storage/postgresql/postgresqltest. Change the two
+# together.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgresql-config
+  namespace: kube-accelerator-health-operator
+  labels:
+    app.kubernetes.io/name: postgresql
+data:
+  # The socket of the pod is for the scripts of the image at the first start,
+  # and for psql in the pod. A TCP connection without TLS has no line, so the
+  # server refuses it.
+  pg_hba.conf: |
+    local    all  all             scram-sha-256
+    hostssl  all  apiserver  all  cert
+    hostssl  all  all        all  scram-sha-256
+  # The user apiserver owns the schema of the chart values, and has no right on
+  # the database: it makes only its tables.
+  init.sql: |
+    CREATE ROLE apiserver LOGIN;
+    CREATE SCHEMA accelerator_health AUTHORIZATION apiserver;
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgresql
+  namespace: kube-accelerator-health-operator
+  labels:
+    app.kubernetes.io/name: postgresql
+spec:
+  # The name postgresql.kube-accelerator-health-operator.svc of the connection
+  # string is the address of the ready pod.
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: postgresql
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgresql
+  namespace: kube-accelerator-health-operator
+  labels:
+    app.kubernetes.io/name: postgresql
+spec:
+  serviceName: postgresql
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgresql
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgresql
+    spec:
+      initContainers:
+        # PostgreSQL refuses a server key that other users can read. The volume
+        # of a Secret cannot set the owner, so this container copies the TLS
+        # files for the user postgres of the image (999).
+        - name: tls
+          image: docker.io/library/postgres:18.7
+          command:
+            - install
+            - -m
+            - "0600"
+            - -o
+            - "999"
+            - -g
+            - "999"
+            - /etc/postgresql-tls/ca.crt
+            - /etc/postgresql-tls/server.crt
+            - /etc/postgresql-tls/server.key
+            - /var/run/postgresql-tls
+          volumeMounts:
+            - name: tls-secret
+              mountPath: /etc/postgresql-tls
+              readOnly: true
+            - name: tls
+              mountPath: /var/run/postgresql-tls
+      containers:
+        # At the first start, the entrypoint of the image sets the password of
+        # the user postgres, makes the database, and runs init.sql.
+        - name: postgres
+          image: docker.io/library/postgres:18.7
+          args:
+            - postgres
+            - -c
+            - ssl=on
+            # The CA checks the client certificates.
+            - -c
+            - ssl_ca_file=/var/run/postgresql-tls/ca.crt
+            - -c
+            - ssl_cert_file=/var/run/postgresql-tls/server.crt
+            - -c
+            - ssl_key_file=/var/run/postgresql-tls/server.key
+            - -c
+            - hba_file=/etc/postgresql-config/pg_hba.conf
+            # Each apiserver replica opens at most 27 connections, and the
+            # autoscaler of the chart starts at most 10 replicas.
+            - -c
+            - max_connections=300
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-auth
+                  key: password
+            - name: POSTGRES_DB
+              value: accelerator_health
+          ports:
+            - name: postgresql
+              containerPort: 5432
+          # pg_isready needs no password: a server that asks for one is ready.
+          # The TCP port opens only after the first start.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "--quiet", "--host", "127.0.0.1", "--username", "postgres", "--dbname",
+                "accelerator_health"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: tls
+              mountPath: /var/run/postgresql-tls
+              readOnly: true
+            - name: config
+              mountPath: /etc/postgresql-config
+              readOnly: true
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        # The CA, and the certificate of the server with its key.
+        - name: tls-secret
+          secret:
+            secretName: postgresql-tls
+        - name: tls
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: postgresql-config
+            items:
+              - key: pg_hba.conf
+                path: pg_hba.conf
+        - name: init
+          configMap:
+            name: postgresql-config
+            items:
+              - key: init.sql
+                path: init.sql
+  # The volume keeps the data and the password of the user postgres across a
+  # restart of the pod.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

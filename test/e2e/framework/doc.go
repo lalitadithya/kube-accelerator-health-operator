@@ -1,8 +1,7 @@
-// Package framework is the shared code of the end-to-end tests. It ports the helpers of the end-to-end tests of
-// NVSentinel (tests/helpers).
+// Package framework is the shared code of the end-to-end tests.
 //
-// The tests run against the development environment that Tilt deploys with E2E=1. The framework uses the kubeconfig
-// context kind-accelerator-health, or the context in E2E_KUBE_CONTEXT.
+// The tests run against the development environment of `make e2e-env`. The framework uses the kubeconfig context
+// kind-accelerator-health, or the context in E2E_KUBE_CONTEXT.
 //
 // Setup fails the suite when the cluster lacks a component, or has policies that are not of the tests. It removes the
 // test policies and tests, and the breaker states of an earlier run, and creates the KWOK nodes that are gone. The

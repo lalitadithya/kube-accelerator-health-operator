@@ -82,7 +82,7 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 rules:
-  {{- if not (include "kube-accelerator-health-operator.mongoDB" .) }}
+  {{- if not (include "kube-accelerator-health-operator.databaseMode" .) }}
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:

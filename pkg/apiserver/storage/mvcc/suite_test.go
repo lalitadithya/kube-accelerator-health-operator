@@ -72,11 +72,11 @@ func init() {
 func openDriver(ctx context.Context, database string) *mongodb.Driver {
 	GinkgoHelper()
 
-	d, err := mongodb.Open(ctx, mongoClient, database, "pods")
+	driver, err := mongodb.Open(ctx, mongoClient, database, "pods")
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(d.Close)
+	DeferCleanup(driver.Close)
 
-	return d
+	return driver
 }
 
 // newStore returns a store of the example Pods in a new database of MongoDB, and closes it at the end of the spec.
@@ -90,49 +90,56 @@ func newStore(ctx context.Context) *mvcc.Store {
 func newStoreOver(driver mvcc.Driver) *mvcc.Store {
 	GinkgoHelper()
 
-	s, err := mvcc.New(driver, config)
+	store, err := mvcc.New(driver, config)
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(s.Close)
+	DeferCleanup(store.Close)
 
-	return s
+	return store
 }
 
 // config is the configuration of the stores of the example Pods.
-var config = mvcc.Config{Codec: codec, ResourcePrefix: "/pods/", GroupResource: schema.GroupResource{Resource: "pods"}}
+var config = mvcc.Config{
+	Codec:          codec,
+	ResourcePrefix: "/pods/",
+	GroupResource:  schema.GroupResource{Resource: "pods"},
+}
 
-// create creates the Pods ns/<prefix>-<i> for i in [0, n), and returns the resourceVersion of the last one.
-func create(ctx context.Context, s storage.Interface, prefix string, n int) string {
+// create creates the Pods ns/<prefix>-<number> for each number below count, and returns the last resourceVersion.
+func create(ctx context.Context, store storage.Interface, prefix string, count int) string {
 	GinkgoHelper()
 
 	out := &example.Pod{}
 
-	for i := range n {
+	for i := range count {
 		pod := &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: fmt.Sprintf("%s-%04d", prefix, i)}}
-		Expect(s.Create(ctx, "/pods/ns/"+pod.Name, pod, out, 0)).To(Succeed())
+		Expect(store.Create(ctx, "/pods/ns/"+pod.Name, pod, out, 0)).To(Succeed())
 	}
 
 	return out.ResourceVersion
 }
 
 // list lists all the Pods of the store, and returns the resourceVersion of the list.
-func list(ctx context.Context, s *mvcc.Store) string {
+func list(ctx context.Context, store *mvcc.Store) string {
 	GinkgoHelper()
 
+	options := storage.ListOptions{Recursive: true, Predicate: storage.Everything}
 	pods := &example.PodList{}
-	Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything}, pods)).
-		To(Succeed())
+	Expect(store.GetList(ctx, "/pods/", options, pods)).To(Succeed())
 
 	return pods.ResourceVersion
 }
 
 // watchFrom starts a watch of all the Pods of the store from the resourceVersion, and stops it at the end of the spec.
-func watchFrom(ctx context.Context, s *mvcc.Store, resourceVersion string) watch.Interface {
+func watchFrom(ctx context.Context, store *mvcc.Store, resourceVersion string) watch.Interface {
 	GinkgoHelper()
 
-	w, err := s.Watch(ctx, "/pods/", storage.ListOptions{ResourceVersion: resourceVersion, Recursive: true,
-		Predicate: storage.Everything})
+	podWatch, err := store.Watch(ctx, "/pods/", storage.ListOptions{
+		ResourceVersion: resourceVersion,
+		Recursive:       true,
+		Predicate:       storage.Everything,
+	})
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(w.Stop)
+	DeferCleanup(podWatch.Stop)
 
-	return w
+	return podWatch
 }

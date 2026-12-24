@@ -15,14 +15,14 @@ import (
 // NVSentinel: commons/pkg/celfields/fields.go: FieldPaths
 // NVSentinel: commons/pkg/celfields/fields.go: walkExpression
 func FieldPaths(compiled *cel.Ast, objectVar string) (fieldPaths [][]string, isComplete bool) {
-	w := &fieldWalker{objectVar: objectVar, ok: true}
-	w.walk(compiled.NativeRep().Expr())
+	walker := &fieldWalker{objectVar: objectVar, ok: true}
+	walker.walk(compiled.NativeRep().Expr())
 
-	if !w.ok {
+	if !walker.ok {
 		return nil, false
 	}
 
-	return sortedUniquePaths(w.paths), true
+	return sortedUniquePaths(walker.paths), true
 }
 
 // sortedUniquePaths sorts paths, and drops the duplicates.
@@ -46,40 +46,40 @@ type fieldWalker struct {
 	ok bool
 }
 
-// walk records e as a membership test or as a chain, or else walks the children of e.
+// walk records expr as a membership test or as a chain, or else walks the children of expr.
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walk
-func (w *fieldWalker) walk(e ast.Expr) {
-	if e == nil || !w.ok {
+func (w *fieldWalker) walk(expr ast.Expr) {
+	if expr == nil || !w.ok {
 		return
 	}
 
-	if w.recordMembership(e) {
+	if w.recordMembership(expr) {
 		return
 	}
 
-	if w.recordChain(e) {
+	if w.recordChain(expr) {
 		return
 	}
 
-	w.walkChildren(e)
+	w.walkChildren(expr)
 }
 
-// recordChain reports whether e is a chain of field accesses from a root that a cache can hold, and records it.
+// recordChain reports whether expr is a chain of field accesses from a root that a cache can hold, and records it.
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.recordChain
-func (w *fieldWalker) recordChain(e ast.Expr) bool {
-	base, path, _ := w.resolveChain(e)
+func (w *fieldWalker) recordChain(expr ast.Expr) bool {
+	base, path, _ := w.resolveChain(expr)
 
-	return w.record(base, path, e)
+	return w.record(base, path, expr)
 }
 
-// recordMembership records `"key" in <chain>` as a read of that one key, and reports whether e was such a test.
+// recordMembership records `"key" in <chain>` as a read of that one key, and reports whether expr is such a test.
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.recordMembership
-func (w *fieldWalker) recordMembership(e ast.Expr) bool {
-	if e.Kind() != ast.CallKind {
+func (w *fieldWalker) recordMembership(expr ast.Expr) bool {
+	if expr.Kind() != ast.CallKind {
 		return false
 	}
 
-	call := e.AsCall()
+	call := expr.AsCall()
 	if !isInCall(call) {
 		return false
 	}
@@ -129,24 +129,24 @@ func (w *fieldWalker) isObjectVar(base ast.Expr) bool {
 	return base.Kind() == ast.IdentKind && base.AsIdent() == w.objectVar && w.shadowed == 0
 }
 
-// walkChildren walks the children of e.
+// walkChildren walks the children of expr.
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkChildren
-func (w *fieldWalker) walkChildren(e ast.Expr) {
-	switch e.Kind() {
+func (w *fieldWalker) walkChildren(expr ast.Expr) {
+	switch expr.Kind() {
 	case ast.SelectKind:
-		w.walk(e.AsSelect().Operand())
+		w.walk(expr.AsSelect().Operand())
 	case ast.CallKind:
-		w.walkCall(e.AsCall())
+		w.walkCall(expr.AsCall())
 	case ast.ListKind:
-		for _, element := range e.AsList().Elements() {
+		for _, element := range expr.AsList().Elements() {
 			w.walk(element)
 		}
 	case ast.MapKind:
-		w.walkMapEntries(e.AsMap().Entries())
+		w.walkMapEntries(expr.AsMap().Entries())
 	case ast.StructKind:
-		w.walkStructFields(e.AsStruct().Fields())
+		w.walkStructFields(expr.AsStruct().Fields())
 	case ast.ComprehensionKind:
-		w.walkComprehension(e.AsComprehension())
+		w.walkComprehension(expr.AsComprehension())
 	case ast.IdentKind, ast.LiteralKind, ast.UnspecifiedExprKind:
 	}
 }
@@ -181,49 +181,49 @@ func (w *fieldWalker) walkStructFields(fields []ast.EntryExpr) {
 	}
 }
 
-// walkComprehension walks c with its bindings in scope for the loop, and only the accumulator in scope for the result.
+// walkComprehension walks comprehension: its bindings are in scope for the loop, only the accumulator for the result.
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkComprehension
-func (w *fieldWalker) walkComprehension(c ast.ComprehensionExpr) {
-	w.walk(c.IterRange())
-	w.walk(c.AccuInit())
+func (w *fieldWalker) walkComprehension(comprehension ast.ComprehensionExpr) {
+	w.walk(comprehension.IterRange())
+	w.walk(comprehension.AccuInit())
 
-	w.pushBinding(c.AccuVar())
-	w.pushBinding(c.IterVar())
+	w.pushBinding(comprehension.AccuVar())
+	w.pushBinding(comprehension.IterVar())
 
-	if c.HasIterVar2() {
-		w.pushBinding(c.IterVar2())
+	if comprehension.HasIterVar2() {
+		w.pushBinding(comprehension.IterVar2())
 	}
 
-	w.walk(c.LoopCondition())
-	w.walk(c.LoopStep())
+	w.walk(comprehension.LoopCondition())
+	w.walk(comprehension.LoopStep())
 
-	if c.HasIterVar2() {
-		w.popBinding(c.IterVar2())
+	if comprehension.HasIterVar2() {
+		w.popBinding(comprehension.IterVar2())
 	}
 
-	w.popBinding(c.IterVar())
+	w.popBinding(comprehension.IterVar())
 
-	w.walk(c.Result())
+	w.walk(comprehension.Result())
 
-	w.popBinding(c.AccuVar())
+	w.popBinding(comprehension.AccuVar())
 }
 
-// walkIndexKeys walks the computed keys of the index operations of the chain e, because they read the object too.
+// walkIndexKeys walks the computed keys of the index operations of the chain expr, because they read the object too.
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.walkIndexKeys
-func (w *fieldWalker) walkIndexKeys(e ast.Expr) {
+func (w *fieldWalker) walkIndexKeys(expr ast.Expr) {
 	for w.ok {
-		switch e.Kind() {
+		switch expr.Kind() {
 		case ast.SelectKind:
-			e = e.AsSelect().Operand()
+			expr = expr.AsSelect().Operand()
 		case ast.CallKind:
-			call := e.AsCall()
+			call := expr.AsCall()
 			if !isIndexCall(call) {
 				return
 			}
 
 			w.walk(call.Args()[1])
 
-			e = call.Args()[0]
+			expr = call.Args()[0]
 		case ast.ComprehensionKind, ast.IdentKind, ast.ListKind,
 			ast.LiteralKind, ast.MapKind, ast.StructKind, ast.UnspecifiedExprKind:
 			return
@@ -231,20 +231,20 @@ func (w *fieldWalker) walkIndexKeys(e ast.Expr) {
 	}
 }
 
-// resolveChain returns the root of the chain e or nil, the path from the root, and false for a computed index.
+// resolveChain returns the root of the chain expr or nil, the path from the root, and false for a computed index.
 // NVSentinel: commons/pkg/celfields/fields.go: fieldWalker.resolveChain
-func (w *fieldWalker) resolveChain(e ast.Expr) (base ast.Expr, path []string, exact bool) {
-	switch e.Kind() {
+func (w *fieldWalker) resolveChain(expr ast.Expr) (base ast.Expr, path []string, exact bool) {
+	switch expr.Kind() {
 	case ast.IdentKind:
-		return e, nil, true
+		return expr, nil, true
 	case ast.SelectKind:
-		return w.resolveSelectChain(e.AsSelect())
+		return w.resolveSelectChain(expr.AsSelect())
 	case ast.CallKind:
-		if call := e.AsCall(); isIndexCall(call) {
+		if call := expr.AsCall(); isIndexCall(call) {
 			return w.resolveIndexChain(call)
 		}
 
-		return e, nil, true
+		return expr, nil, true
 	case ast.ComprehensionKind, ast.ListKind, ast.LiteralKind,
 		ast.MapKind, ast.StructKind, ast.UnspecifiedExprKind:
 		return nil, nil, false
@@ -312,14 +312,14 @@ func isInCall(call ast.CallExpr) bool {
 	return !call.IsMemberFunction() && len(call.Args()) == 2
 }
 
-// stringLiteral returns the value of e when e is a string literal.
+// stringLiteral returns the value of expr when expr is a string literal.
 // NVSentinel: commons/pkg/celfields/fields.go: stringLiteral
-func stringLiteral(e ast.Expr) (string, bool) {
-	if e.Kind() != ast.LiteralKind {
+func stringLiteral(expr ast.Expr) (string, bool) {
+	if expr.Kind() != ast.LiteralKind {
 		return "", false
 	}
 
-	value, ok := e.AsLiteral().(types.String)
+	value, ok := expr.AsLiteral().(types.String)
 	if !ok {
 		return "", false
 	}

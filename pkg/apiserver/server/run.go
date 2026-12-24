@@ -39,9 +39,11 @@ type PreparedServer struct {
 
 // PrepareRun adds the readiness of the gRPC server to /readyz, and prepares the generic server and the gRPC server.
 func (s *Server) PrepareRun() (PreparedServer, error) {
-	if err := s.GenericAPIServer.AddReadyzChecks(healthz.NamedCheck("grpc", func(*http.Request) error {
+	grpcCheck := healthz.NamedCheck("grpc", func(*http.Request) error {
 		return s.GRPC.ReadinessCheck()
-	})); err != nil {
+	})
+
+	if err := s.GenericAPIServer.AddReadyzChecks(grpcCheck); err != nil {
 		return PreparedServer{}, fmt.Errorf("failed to add the readiness check of the gRPC server: %w", err)
 	}
 
@@ -79,10 +81,13 @@ func (s PreparedServer) Run(ctx context.Context) error {
 		return <-grpcDone
 	})
 
-	if err := s.generic.AddPreShutdownHook(stopHook, func() error {
+	stopBeforeShutdown := func() error {
 		_ = stop()
+
 		return nil
-	}); err != nil {
+	}
+
+	if err := s.generic.AddPreShutdownHook(stopHook, stopBeforeShutdown); err != nil {
 		return errors.Join(fmt.Errorf("failed to add the hook %s: %w", stopHook, err), stop())
 	}
 

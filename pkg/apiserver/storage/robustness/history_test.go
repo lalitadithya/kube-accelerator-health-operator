@@ -118,8 +118,11 @@ type op struct {
 	// key is the key of a write or of a get.
 	key string
 
-	// start and end are the times of the call and of the return.
-	start, end time.Duration
+	// start is the time of the call.
+	start time.Duration
+
+	// end is the time of the return.
+	end time.Duration
 
 	// outcome is the outcome of the operation.
 	outcome outcome
@@ -228,7 +231,12 @@ func (h *history) versions() map[string][]commit {
 
 	for _, key := range slices.Sorted(maps.Keys(h.initial)) {
 		item := h.initial[key]
-		byKey[key] = append(byKey[key], commit{revision: item.revision, kind: watch.Added, key: key, token: item.token})
+		byKey[key] = append(byKey[key], commit{
+			revision: item.revision,
+			kind:     watch.Added,
+			key:      key,
+			token:    item.token,
+		})
 	}
 
 	for _, c := range h.commits {
@@ -253,11 +261,11 @@ func (h *history) statesAt(revisions []int64) map[int64]map[string]itemState {
 
 	for _, revision := range slices.Compact(revisions) {
 		for ; next < len(h.commits) && h.commits[next].revision <= revision; next++ {
-			c := h.commits[next]
-			if c.kind == watch.Deleted {
-				delete(state, c.key)
+			nextCommit := h.commits[next]
+			if nextCommit.kind == watch.Deleted {
+				delete(state, nextCommit.key)
 			} else {
-				state[c.key] = itemState{revision: c.revision, token: c.token}
+				state[nextCommit.key] = itemState{revision: nextCommit.revision, token: nextCommit.token}
 			}
 		}
 
@@ -275,8 +283,11 @@ func (h *history) checkDense() []error {
 
 	for _, c := range h.commits {
 		if c.revision != previous+1 {
-			errs = append(errs, fmt.Errorf("the commit after the revision %d has the revision %d: the revisions are "+
-				"not dense", previous, c.revision))
+			errs = append(errs, fmt.Errorf(
+				"the commit after the revision %d has the revision %d: the revisions are not dense",
+				previous,
+				c.revision,
+			))
 		}
 
 		previous = c.revision
@@ -302,14 +313,26 @@ func (h *history) checkVersions() []error {
 
 			switch {
 			case c.kind == watch.Added && before != nil:
-				errs = append(errs, fmt.Errorf("the revision %d creates %s, which has the version %d", c.revision, key,
-					before.revision))
+				errs = append(errs, fmt.Errorf(
+					"the revision %d creates %s, which has the version %d",
+					c.revision,
+					key,
+					before.revision,
+				))
 			case c.kind == watch.Modified && (before == nil || before.token != c.prev):
-				errs = append(errs, fmt.Errorf("the revision %d updates %s from the token %q, which is not the "+
-					"version before it: a lost update", c.revision, key, c.prev))
+				errs = append(errs, fmt.Errorf(
+					"the revision %d updates %s from the token %q, which is not the version before it: a lost update",
+					c.revision,
+					key,
+					c.prev,
+				))
 			case c.kind == watch.Deleted && (before == nil || before.token != c.token):
-				errs = append(errs, fmt.Errorf("the revision %d deletes %s with the token %q, which is not its last "+
-					"value", c.revision, key, c.token))
+				errs = append(errs, fmt.Errorf(
+					"the revision %d deletes %s with the token %q, which is not its last value",
+					c.revision,
+					key,
+					c.token,
+				))
 			}
 		}
 	}
@@ -335,29 +358,43 @@ func (h *history) checkWrites() []error {
 	claimed := map[int64]*op{}
 
 	for i := range h.ops {
-		o := &h.ops[i]
-		if !o.kind.isWrite() {
+		write := &h.ops[i]
+		if !write.kind.isWrite() {
 			continue
 		}
 
-		if o.token != "" {
-			written[o.token] = true
+		if write.token != "" {
+			written[write.token] = true
 		}
 
-		if other, ok := claimed[o.revision]; ok && o.outcome == outcomeDone {
-			errs = append(errs, fmt.Errorf("the %s of %s by %s and the %s of %s by %s are both done at the revision "+
-				"%d, which is one commit", other.kind, other.key, other.client, o.kind, o.key, o.client, o.revision))
-		} else if o.outcome == outcomeDone {
-			claimed[o.revision] = o
+		other, claimedBefore := claimed[write.revision]
+
+		switch {
+		case claimedBefore && write.outcome == outcomeDone:
+			errs = append(errs, fmt.Errorf(
+				"the %s of %s by %s and the %s of %s by %s are both done at the revision %d, which is one commit",
+				other.kind,
+				other.key,
+				other.client,
+				write.kind,
+				write.key,
+				write.client,
+				write.revision,
+			))
+		case write.outcome == outcomeDone:
+			claimed[write.revision] = write
 		}
 
-		errs = append(errs, checkWrite(o, byToken, byRevision)...)
+		errs = append(errs, checkWrite(write, byToken, byRevision)...)
 	}
 
 	for _, token := range slices.Sorted(maps.Keys(byToken)) {
 		if !written[token] {
-			errs = append(errs, fmt.Errorf("the revision %d writes the token %q, which no client wrote",
-				byToken[token][0].revision, token))
+			errs = append(errs, fmt.Errorf(
+				"the revision %d writes the token %q, which no client wrote",
+				byToken[token][0].revision,
+				token,
+			))
 		}
 	}
 
@@ -369,49 +406,83 @@ func (h *history) checkWrites() []error {
 }
 
 // checkWrite checks one write against the commits.
-func checkWrite(o *op, byToken map[string][]commit, byRevision map[int64]commit) []error {
+func checkWrite(write *op, byToken map[string][]commit, byRevision map[int64]commit) []error {
 	var commits []commit
-	if o.token != "" {
-		commits = byToken[o.token]
+	if write.token != "" {
+		commits = byToken[write.token]
 	}
 
 	switch {
 	case len(commits) > 1:
-		return []error{fmt.Errorf("the %s of %s with the token %q has %d commits", o.kind, o.key, o.token,
-			len(commits))}
-	case o.outcome == outcomeRefused && len(commits) > 0:
-		return []error{fmt.Errorf("the refused %s of %s with the token %q has the commit %d", o.kind, o.key, o.token,
-			commits[0].revision)}
-	case o.outcome != outcomeDone:
+		return []error{fmt.Errorf(
+			"the %s of %s with the token %q has %d commits",
+			write.kind,
+			write.key,
+			write.token,
+			len(commits),
+		)}
+	case write.outcome == outcomeRefused && len(commits) > 0:
+		return []error{fmt.Errorf(
+			"the refused %s of %s with the token %q has the commit %d",
+			write.kind,
+			write.key,
+			write.token,
+			commits[0].revision,
+		)}
+	case write.outcome != outcomeDone:
 		return nil
 	}
 
-	c, ok := byRevision[o.revision]
+	committed, ok := byRevision[write.revision]
+	otherWrite := committed.key != write.key || committed.kind != kindOf(write.kind)
 
 	switch {
 	case !ok:
-		return []error{fmt.Errorf("the %s of %s has the revision %d, which has no commit", o.kind, o.key, o.revision)}
-	case c.key != o.key || c.kind != kindOf(o.kind):
-		return []error{fmt.Errorf("the %s of %s has the revision %d, which is a %s of %s", o.kind, o.key, o.revision,
-			c.kind, c.key)}
-	case o.token != "" && c.token != o.token:
-		return []error{fmt.Errorf("the %s of %s has the revision %d, whose token %q is not %q", o.kind, o.key,
-			o.revision, c.token, o.token)}
-	case o.kind != opCreate && o.prev != replaced(c):
-		return []error{fmt.Errorf("the %s of %s at the revision %d replaced the token %q, but its commit replaced %q",
-			o.kind, o.key, o.revision, o.prev, replaced(c))}
+		return []error{fmt.Errorf(
+			"the %s of %s has the revision %d, which has no commit",
+			write.kind,
+			write.key,
+			write.revision,
+		)}
+	case otherWrite:
+		return []error{fmt.Errorf(
+			"the %s of %s has the revision %d, which is a %s of %s",
+			write.kind,
+			write.key,
+			write.revision,
+			committed.kind,
+			committed.key,
+		)}
+	case write.token != "" && committed.token != write.token:
+		return []error{fmt.Errorf(
+			"the %s of %s has the revision %d, whose token %q is not %q",
+			write.kind,
+			write.key,
+			write.revision,
+			committed.token,
+			write.token,
+		)}
+	case write.kind != opCreate && write.prev != replaced(committed):
+		return []error{fmt.Errorf(
+			"the %s of %s at the revision %d replaced the token %q, but its commit replaced %q",
+			write.kind,
+			write.key,
+			write.revision,
+			write.prev,
+			replaced(committed),
+		)}
 	default:
 		return nil
 	}
 }
 
 // replaced returns the token of the version that the commit of an update or a delete replaced.
-func replaced(c commit) string {
-	if c.kind == watch.Deleted {
-		return c.token
+func replaced(committed commit) string {
+	if committed.kind == watch.Deleted {
+		return committed.token
 	}
 
-	return c.prev
+	return committed.prev
 }
 
 // kindOf returns the type of the event of a write.
@@ -454,14 +525,18 @@ func (h *history) deleteWriters() (map[int64]time.Duration, []error) {
 
 		free := unknown[c.key]
 		if len(free) == 0 || done.maxBefore(free[0]) >= c.revision {
-			errs = append(errs, fmt.Errorf("the revision %d deletes %s, but no delete of a client can do it: no "+
-				"delete with an unknown outcome is free, or each one started after a write of a later revision ended",
-				c.revision, c.key))
+			errs = append(errs, fmt.Errorf(
+				"the revision %d deletes %s, but no delete of a client can do it: no delete with an unknown outcome "+
+					"is free, or each one started after a write of a later revision ended",
+				c.revision,
+				c.key,
+			))
 
 			continue
 		}
 
-		starts[c.revision], unknown[c.key] = free[0], free[1:]
+		starts[c.revision] = free[0]
+		unknown[c.key] = free[1:]
 	}
 
 	return starts, errs
@@ -488,8 +563,14 @@ func (h *history) checkRealTime(byToken map[string][]commit) []error {
 		}
 
 		if before := done.maxBefore(o.start); before >= revision {
-			errs = append(errs, fmt.Errorf("the %s of %s at %v has the revision %d, but a write that ended before it "+
-				"started has the revision %d", o.kind, o.key, o.start, revision, before))
+			errs = append(errs, fmt.Errorf(
+				"the %s of %s at %v has the revision %d, but a write that ended before it started has the revision %d",
+				o.kind,
+				o.key,
+				o.start,
+				revision,
+				before,
+			))
 		}
 	}
 
@@ -517,26 +598,27 @@ func doneWrites(ops []op) writeTimes {
 
 	sort.Slice(done, func(i, j int) bool { return done[i].end < done[j].end })
 
-	t := writeTimes{ends: make([]time.Duration, len(done)), max: make([]int64, len(done))}
+	times := writeTimes{ends: make([]time.Duration, len(done)), max: make([]int64, len(done))}
 
 	var largest int64
 
 	for i, o := range done {
 		largest = max(largest, o.revision)
-		t.ends[i], t.max[i] = o.end, largest
+		times.ends[i] = o.end
+		times.max[i] = largest
 	}
 
-	return t
+	return times
 }
 
 // maxBefore returns the largest revision of the writes that ended before at, or 0.
 func (t writeTimes) maxBefore(at time.Duration) int64 {
-	i := sort.Search(len(t.ends), func(i int) bool { return t.ends[i] >= at })
-	if i == 0 {
+	firstAfter := sort.Search(len(t.ends), func(i int) bool { return t.ends[i] >= at })
+	if firstAfter == 0 {
 		return 0
 	}
 
-	return t.max[i-1]
+	return t.max[firstAfter-1]
 }
 
 // commitStarts are the starts of the writes of the commits, in the order of the revisions.
@@ -563,8 +645,10 @@ func (h *history) commitStarts() commitStarts {
 
 	deletes, _ := h.deleteWriters()
 
-	s := commitStarts{}
-	latest, writer := time.Duration(-1), int64(0)
+	starts := commitStarts{}
+	latest := time.Duration(-1)
+
+	var writer int64
 
 	for _, c := range h.commits {
 		at := byToken[c.token]
@@ -573,25 +657,26 @@ func (h *history) commitStarts() commitStarts {
 		}
 
 		if at > latest {
-			latest, writer = at, c.revision
+			latest = at
+			writer = c.revision
 		}
 
-		s.revisions = append(s.revisions, c.revision)
-		s.latest = append(s.latest, latest)
-		s.writer = append(s.writer, writer)
+		starts.revisions = append(starts.revisions, c.revision)
+		starts.latest = append(starts.latest, latest)
+		starts.writer = append(starts.writer, writer)
 	}
 
-	return s
+	return starts
 }
 
 // latestUpTo returns the latest start of the writes of the commits up to revision and its revision, or -1 for none.
 func (s commitStarts) latestUpTo(revision int64) (time.Duration, int64) {
-	i := sort.Search(len(s.revisions), func(i int) bool { return s.revisions[i] > revision })
-	if i == 0 {
+	firstAfter := sort.Search(len(s.revisions), func(i int) bool { return s.revisions[i] > revision })
+	if firstAfter == 0 {
 		return -1, 0
 	}
 
-	return s.latest[i-1], s.writer[i-1]
+	return s.latest[firstAfter-1], s.writer[firstAfter-1]
 }
 
 // checkWatches checks the sessions of each watch, their starts, and that the last session ends at the last commit.
@@ -606,20 +691,24 @@ func (h *history) checkWatches() []error {
 	for _, name := range slices.Sorted(maps.Keys(h.watches)) {
 		sessions := h.watches[name]
 
-		if n := len(sessions); n == 0 || sessions[n-1].last() != h.last() {
+		endsAtLastCommit := len(sessions) > 0 && sessions[len(sessions)-1].last() == h.last()
+		if !endsAtLastCommit {
 			errs = append(errs, fmt.Errorf("the watch %s does not end at the last commit %d", name, h.last()))
 		}
 
 		for i, s := range sessions {
 			if i > 0 && s.relisted && h.resumable[name] {
-				errs = append(errs, fmt.Errorf("the watch %s listed again at the revision %d: it skips %d commits, "+
-					"but it must resume at its last revision", name, s.start, s.start-sessions[i-1].last()))
+				errs = append(errs, fmt.Errorf(
+					"the watch %s listed again at the revision %d: it skips %d commits, but it must resume at its last revision",
+					name,
+					s.start,
+					s.start-sessions[i-1].last(),
+				))
 			}
 
 			if i > 0 && !s.relisted {
 				if last := sessions[i-1].last(); s.start != last {
-					errs = append(errs, fmt.Errorf("the watch %s resumes at %d after the revision %d", name, s.start,
-						last))
+					errs = append(errs, fmt.Errorf("the watch %s resumes at %d after the revision %d", name, s.start, last))
 				}
 			}
 
@@ -636,32 +725,40 @@ func (h *history) checkWatches() []error {
 
 // last returns the revision of the last event of the session, or its start.
 func (s session) last() int64 {
-	if n := len(s.events); n > 0 {
-		return s.events[n-1].revision
+	if len(s.events) > 0 {
+		return s.events[len(s.events)-1].revision
 	}
 
 	return s.start
 }
 
 // checkSession checks the events of one session: each revision after its start, once, in order, as the commits are.
-func checkSession(name string, s session, byRevision map[int64]commit) []error {
+func checkSession(name string, watchSession session, byRevision map[int64]commit) []error {
 	var errs []error
 
-	for j, e := range s.events {
-		want := s.start + 1 + int64(j)
+	for j, event := range watchSession.events {
+		want := watchSession.start + 1 + int64(j)
 
-		c, ok := byRevision[e.revision]
+		committed, ok := byRevision[event.revision]
+		otherWrite := committed.kind != event.kind || committed.key != event.key || committed.token != event.token
 
 		switch {
-		case e.revision != want:
-			return append(errs, fmt.Errorf("the watch %s sends the revision %d where %d must be", name, e.revision,
-				want))
+		case event.revision != want:
+			return append(errs, fmt.Errorf("the watch %s sends the revision %d where %d must be", name, event.revision, want))
 		case !ok:
-			errs = append(errs, fmt.Errorf("the watch %s sends the revision %d, which has no commit", name,
-				e.revision))
-		case c.kind != e.kind || c.key != e.key || c.token != e.token:
-			errs = append(errs, fmt.Errorf("the watch %s sends %s %s %q at %d, where the commit is %s %s %q",
-				name, e.kind, e.key, e.token, e.revision, c.kind, c.key, c.token))
+			errs = append(errs, fmt.Errorf("the watch %s sends the revision %d, which has no commit", name, event.revision))
+		case otherWrite:
+			errs = append(errs, fmt.Errorf(
+				"the watch %s sends %s %s %q at %d, where the commit is %s %s %q",
+				name,
+				event.kind,
+				event.key,
+				event.token,
+				event.revision,
+				committed.kind,
+				committed.key,
+				committed.token,
+			))
 		}
 	}
 
@@ -686,42 +783,68 @@ func (h *history) checkReads() []error {
 	states := h.statesAt(revisions)
 
 	for i := range h.ops {
-		o := &h.ops[i]
-		if o.kind.isWrite() && o.outcome == outcomeRefused {
-			consistent = append(consistent, o)
+		operation := &h.ops[i]
+		if operation.kind.isWrite() && operation.outcome == outcomeRefused {
+			consistent = append(consistent, operation)
 
 			continue
 		}
 
-		if o.outcome != outcomeDone || o.kind.isWrite() {
+		if operation.outcome != outcomeDone || operation.kind.isWrite() {
 			continue
 		}
 
 		var err error
 
 		switch {
-		case o.kind == opList && !sorted(o.keys):
-			err = fmt.Errorf("the %s list of %s at the revision %d has a key twice, or keys out of order: %v",
-				o.mode, o.client, o.revision, o.keys)
-		case o.kind == opGet:
-			if _, ok := place(o, versions[o.key], h.start); !ok {
-				err = fmt.Errorf("the %s get of %s %s has the version %v (found %t), which the key never has in the "+
-					"run", o.mode, o.client, o.key, o.item, o.found)
+		case operation.kind == opList && !sorted(operation.keys):
+			err = fmt.Errorf(
+				"the %s list of %s at the revision %d has a key twice, or keys out of order: %v",
+				operation.mode,
+				operation.client,
+				operation.revision,
+				operation.keys,
+			)
+		case operation.kind == opGet:
+			if _, ok := place(operation, versions[operation.key], h.start); !ok {
+				err = fmt.Errorf(
+					"the %s get of %s %s has the version %v (found %t), which the key never has in the run",
+					operation.mode,
+					operation.client,
+					operation.key,
+					operation.item,
+					operation.found,
+				)
 			}
-		case o.revision < h.start:
-			err = fmt.Errorf("the %s list of %s has the revision %d, before the run", o.mode, o.client, o.revision)
-		case o.mode == readExact && o.revision != o.requested:
-			err = fmt.Errorf("the exact list of %s at %d has the revision %d", o.client, o.requested, o.revision)
-		case !maps.Equal(states[o.revision], o.items):
-			err = fmt.Errorf("the %s list of %s at the revision %d is not the fold of the commits up to it: %s",
-				o.mode, o.client, o.revision, diff(states[o.revision], o.items))
+		case operation.revision < h.start:
+			err = fmt.Errorf(
+				"the %s list of %s has the revision %d, before the run",
+				operation.mode,
+				operation.client,
+				operation.revision,
+			)
+		case operation.mode == readExact && operation.revision != operation.requested:
+			err = fmt.Errorf(
+				"the exact list of %s at %d has the revision %d",
+				operation.client,
+				operation.requested,
+				operation.revision,
+			)
+		case !maps.Equal(states[operation.revision], operation.items):
+			err = fmt.Errorf(
+				"the %s list of %s at the revision %d is not the fold of the commits up to it: %s",
+				operation.mode,
+				operation.client,
+				operation.revision,
+				diff(states[operation.revision], operation.items),
+			)
 		}
 
 		switch {
 		case err != nil:
 			errs = append(errs, err)
-		case o.mode == readConsistent:
-			consistent = append(consistent, o)
+		case operation.mode == readConsistent:
+			consistent = append(consistent, operation)
 		}
 	}
 
@@ -738,12 +861,14 @@ func (h *history) checkConsistentReads(reads []*op, versions map[string][]commit
 	sort.SliceStable(reads, func(i, j int) bool { return reads[i].start < reads[j].start })
 
 	ended := &placedReads{}
-	floor, floorOf := h.start, ""
+	floor := h.start
+	floorOf := ""
 
 	for _, r := range reads {
 		for ended.Len() > 0 && (*ended)[0].end < r.start {
-			if p, ok := heap.Pop(ended).(placedRead); ok && p.revision > floor {
-				floor, floorOf = p.revision, p.client
+			if popped, ok := heap.Pop(ended).(placedRead); ok && popped.revision > floor {
+				floor = popped.revision
+				floorOf = popped.client
 			}
 		}
 
@@ -761,20 +886,43 @@ func (h *history) checkConsistentReads(reads []*op, versions map[string][]commit
 
 			continue
 		case started >= r.end && r.kind.isWrite():
-			errs = append(errs, fmt.Errorf("the refused %s of %s by %s from %v to %v (%s) has its state first at the "+
-				"revision %d, after the write of the revision %d, which started at %v, after the refusal ended",
-				r.kind, r.key, r.client, r.start, r.end, r.err, revision, writer, started))
+			errs = append(errs, fmt.Errorf(
+				"the refused %s of %s by %s from %v to %v (%s) has its state first at the revision %d, after the "+
+					"write of the revision %d, which started at %v, after the refusal ended",
+				r.kind,
+				r.key,
+				r.client,
+				r.start,
+				r.end,
+				r.err,
+				revision,
+				writer,
+				started,
+			))
 
 			continue
 		case started >= r.end:
-			errs = append(errs, fmt.Errorf("the consistent %s of %s %s from %v to %v is at the revision %d: it has "+
-				"the write of the revision %d, which started at %v, after the read ended", r.kind, r.client, r.key,
-				r.start, r.end, revision, writer, started))
+			errs = append(errs, fmt.Errorf(
+				"the consistent %s of %s %s from %v to %v is at the revision %d: it has the write of the revision %d, "+
+					"which started at %v, after the read ended",
+				r.kind,
+				r.client,
+				r.key,
+				r.start,
+				r.end,
+				revision,
+				writer,
+				started,
+			))
 
 			continue
 		}
 
-		heap.Push(ended, placedRead{end: r.end, revision: revision, client: r.client})
+		heap.Push(ended, placedRead{
+			end:      r.end,
+			revision: revision,
+			client:   r.client,
+		})
 	}
 
 	return errs
@@ -792,31 +940,58 @@ func sorted(keys []string) bool {
 }
 
 // refusedWrite returns the error of a refused write whose key has the reported state at no revision of its time.
-func refusedWrite(r *op, lower int64) error {
+func refusedWrite(refused *op, lower int64) error {
 	state := "no object"
-	if r.kind == opCreate {
+	if refused.kind == opCreate {
 		state = "an object"
 	}
 
-	return fmt.Errorf("the refused %s of %s by %s from %v to %v (%s) reports %s, but the key has %s at no revision "+
-		"from %d that its time allows", r.kind, r.key, r.client, r.start, r.end, r.err, state, state, lower)
+	return fmt.Errorf(
+		"the refused %s of %s by %s from %v to %v (%s) reports %s, but the key has %s at no revision from %d that its "+
+			"time allows",
+		refused.kind,
+		refused.key,
+		refused.client,
+		refused.start,
+		refused.end,
+		refused.err,
+		state,
+		state,
+		lower,
+	)
 }
 
 // staleRead returns the error of a consistent read whose result is older than a write or a read before it.
-func staleRead(r *op, written, floor int64, floorOf string) error {
-	result := fmt.Sprintf("the revision %d", r.revision)
-	if r.kind == opGet {
-		result = fmt.Sprintf("the version %v (found %t)", r.item, r.found)
+func staleRead(read *op, written, floor int64, floorOf string) error {
+	result := fmt.Sprintf("the revision %d", read.revision)
+	if read.kind == opGet {
+		result = fmt.Sprintf("the version %v (found %t)", read.item, read.found)
 	}
 
 	if written >= floor {
-		return fmt.Errorf("the consistent %s of %s %s at %v has %s, but a write that ended before it started has the "+
-			"revision %d: a stale read", r.kind, r.client, r.key, r.start, result, written)
+		return fmt.Errorf(
+			"the consistent %s of %s %s at %v has %s, but a write that ended before it started has the revision %d: a "+
+				"stale read",
+			read.kind,
+			read.client,
+			read.key,
+			read.start,
+			result,
+			written,
+		)
 	}
 
-	return fmt.Errorf("the consistent %s of %s %s at %v has %s, but a consistent read of %s that ended before it "+
-		"started is at the revision %d: a read went back in time", r.kind, r.client, r.key, r.start, result, floorOf,
-		floor)
+	return fmt.Errorf(
+		"the consistent %s of %s %s at %v has %s, but a consistent read of %s that ended before it started is at the "+
+			"revision %d: a read went back in time",
+		read.kind,
+		read.client,
+		read.key,
+		read.start,
+		result,
+		floorOf,
+		floor,
+	)
 }
 
 // placedRead is a consistent read with its place, for the reads that start later.
@@ -844,31 +1019,31 @@ func (p placedReads) Less(i, j int) bool { return p[i].end < p[j].end }
 func (p placedReads) Swap(i, j int) { p[i], p[j] = p[j], p[i] }
 
 // Push implements heap.Interface.
-func (p *placedReads) Push(x any) {
-	if r, ok := x.(placedRead); ok {
-		*p = append(*p, r)
+func (p *placedReads) Push(item any) {
+	if read, ok := item.(placedRead); ok {
+		*p = append(*p, read)
 	}
 }
 
 // Pop implements heap.Interface.
 func (p *placedReads) Pop() any {
 	old := *p
-	r := old[len(old)-1]
+	last := old[len(old)-1]
 	*p = old[:len(old)-1]
 
-	return r
+	return last
 }
 
 // noEnd is a revision after each revision of a run.
 const noEnd = int64(1) << 62
 
 // place returns the smallest revision from lower at which the result of a read is the state, if one exists.
-func place(r *op, versions []commit, lower int64) (int64, bool) {
-	if r.kind == opList {
-		return r.revision, r.revision >= lower
+func place(read *op, versions []commit, lower int64) (int64, bool) {
+	if read.kind == opList {
+		return read.revision, read.revision >= lower
 	}
 
-	for _, span := range spans(r, versions) {
+	for _, span := range spans(read, versions) {
 		if at := max(span[0], lower); at < span[1] {
 			return at, true
 		}
@@ -878,17 +1053,17 @@ func place(r *op, versions []commit, lower int64) (int64, bool) {
 }
 
 // spans returns the ranges of the revisions at which the key of a read has its result: pairs of a first and an end.
-func spans(r *op, versions []commit) [][2]int64 {
+func spans(read *op, versions []commit) [][2]int64 {
 	switch {
-	case r.kind == opCreate:
+	case read.kind == opCreate:
 		return presentSpans(versions)
-	case r.kind.isWrite():
+	case read.kind.isWrite():
 		return spans(&op{kind: opGet}, versions)
 	}
 
 	var spans [][2]int64
 
-	if !r.found {
+	if !read.found {
 		first := noEnd
 		if len(versions) > 0 {
 			first = versions[0].revision
@@ -903,10 +1078,12 @@ func spans(r *op, versions []commit) [][2]int64 {
 			next = versions[i+1].revision
 		}
 
+		foundVersion := c.kind != watch.Deleted && c.revision == read.item.revision && c.token == read.item.token
+
 		switch {
-		case !r.found && c.kind == watch.Deleted:
+		case !read.found && c.kind == watch.Deleted:
 			spans = append(spans, [2]int64{c.revision, next})
-		case r.found && c.kind != watch.Deleted && c.revision == r.item.revision && c.token == r.item.token:
+		case read.found && foundVersion:
 			spans = append(spans, [2]int64{c.revision, next})
 		}
 	}
@@ -939,7 +1116,7 @@ func diff(want, got map[string]itemState) string {
 	var parts []string
 
 	for _, key := range slices.Sorted(maps.Keys(want)) {
-		if g, ok := got[key]; !ok || g != want[key] {
+		if gotState, ok := got[key]; !ok || gotState != want[key] {
 			parts = append(parts, fmt.Sprintf("%s: want %v, got %v", key, want[key], got[key]))
 		}
 	}

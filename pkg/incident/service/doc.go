@@ -11,7 +11,7 @@
 //  3. The live read gets the Incident, or an empty one in memory.
 //
 //  4. A loop applies the resolves to each live entry. A RESOLVED of a device ends a node-entry impact only when no
-//     device entry has its fault open. Then the loop adds the impacts of the call by key, unless no rule selects the
+//     device entry has an open impact. Then the loop adds the impacts of the call by key, unless no rule selects the
 //     merged entry (shouldSkipEntry logs the drop).
 //
 //  5. The write checks refuse a deleted Incident, another ladder for a stored impact, a RESOLVED for an open impact

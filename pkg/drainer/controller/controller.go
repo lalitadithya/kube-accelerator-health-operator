@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	v1 "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
@@ -33,15 +33,15 @@ const eventReason = "DrainerPassFailed"
 // The condition of the stage, and the reasons of its states: the terminal states, the stop state and the work.
 const (
 	// conditionType is the condition of the stage.
-	conditionType = v1alpha1.ConditionDrained
+	conditionType = incidentv1alpha1.ConditionDrained
 	// reasonSucceeded is the terminal state of success: no selected pod of the plan is on the node.
-	reasonSucceeded = v1alpha1.ReasonSucceeded
+	reasonSucceeded = incidentv1alpha1.ReasonSucceeded
 	// reasonFailed is the terminal state of failure: the drain of the plan cannot run.
-	reasonFailed = v1alpha1.ReasonFailed
-	// reasonStopped is the stop state: no failure is open after an older plan.
-	reasonStopped = v1alpha1.ReasonStopped
+	reasonFailed = incidentv1alpha1.ReasonFailed
+	// reasonStopped is the stop state: no entry is open after an older plan.
+	reasonStopped = incidentv1alpha1.ReasonStopped
 	// reasonRunning is the state while the drain moves pods.
-	reasonRunning = v1alpha1.ReasonInProgress
+	reasonRunning = incidentv1alpha1.ReasonInProgress
 )
 
 // init adds 0 for each reason of the stage to the counter of the transitions of the stages.
@@ -57,7 +57,7 @@ type Reconciler struct {
 	// clientset evicts and deletes pods.
 	clientset kubernetes.Interface
 	// kinds are the device kinds of the node-agent, which a partial drain reads.
-	kinds v1alpha1.DeviceKinds
+	kinds incidentv1alpha1.DeviceKinds
 	// evaluator gives the drain section of a plan and the next steps of a drain.
 	evaluator *evaluator.NodeDrainEvaluator
 	// podLabelKeys are the pod label keys that the cache of the manager keeps, for the selectors of the plans.
@@ -66,24 +66,39 @@ type Reconciler struct {
 	namespace string
 }
 
-// NewReconciler returns a Reconciler with the manager client c, clientset, kinds, evaluator, policies and namespace.
+// NewReconciler returns a Reconciler with kubeClient, clientset, kinds, evaluator, policies and namespace.
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: NewReconciler
-func NewReconciler(c client.Client, clientset kubernetes.Interface, kinds v1alpha1.DeviceKinds,
-	evaluator *evaluator.NodeDrainEvaluator, policies *pipelinepolicy.Policies, namespace string) *Reconciler {
-	return &Reconciler{client: c, clientset: clientset, kinds: kinds, evaluator: evaluator,
-		podLabelKeys: healthcache.PodLabelKeys(policies), namespace: namespace}
+func NewReconciler(
+	kubeClient client.Client,
+	clientset kubernetes.Interface,
+	kinds incidentv1alpha1.DeviceKinds,
+	evaluator *evaluator.NodeDrainEvaluator,
+	policies *pipelinepolicy.Policies,
+	namespace string,
+) *Reconciler {
+	return &Reconciler{
+		client:       kubeClient,
+		clientset:    clientset,
+		kinds:        kinds,
+		evaluator:    evaluator,
+		podLabelKeys: healthcache.PodLabelKeys(policies),
+		namespace:    namespace,
+	}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents, the pods and the DrainRequests.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.RunNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewControllerManagedBy(mgr).
+	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
+	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
+
+	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&v1alpha1.Incident{}).
-		Watches(&v1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfPod)).
-		Watches(&v1alpha1.DrainRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfDrainRequest)).
-		Complete(stage.TracedStage(Name, conditionType, mgr.GetCache(),
-			failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r))); err != nil {
+		For(&incidentv1alpha1.Incident{}).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfPod)).
+		Watches(&incidentv1alpha1.DrainRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfDrainRequest)).
+		Complete(traced)
+	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -93,7 +108,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.drainNode
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	incident := &v1alpha1.Incident{}
+	incident := &incidentv1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
@@ -154,7 +169,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // storedPlan returns the plan in the drain section of incident and the generation of the section, or nil and zero.
-func storedPlan(incident *v1alpha1.Incident) (*v1alpha1.DrainPlan, int64) {
+func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.DrainPlan, int64) {
 	if drain := incident.Status.Drain; drain != nil {
 		return drain.Plan, drain.ObservedGeneration
 	}
@@ -163,28 +178,40 @@ func storedPlan(incident *v1alpha1.Incident) (*v1alpha1.DrainPlan, int64) {
 }
 
 // drainedCondition returns the condition Drained with reason and message: True for success, else False.
-func drainedCondition(incident *v1alpha1.Incident, reason, message string) metav1.Condition {
+func drainedCondition(incident *incidentv1alpha1.Incident, reason, message string) metav1.Condition {
 	status := metav1.ConditionFalse
 	if reason == reasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
-	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
+	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
 // persist writes plan and the condition at the generation of incident when one changed, and returns the reply or nil.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
-func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.DrainPlan,
-	condition metav1.Condition) (*unstructured.Unstructured, error) {
+func (r *Reconciler) persist(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	plan *incidentv1alpha1.DrainPlan,
+	condition metav1.Condition,
+) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
 
 	condition.ObservedGeneration = incident.Generation
-	if observedGeneration == incident.Generation && !stage.ConditionChanged(incident, condition) {
+
+	unchanged := observedGeneration == incident.Generation && !stage.ConditionChanged(incident, condition)
+	if unchanged {
 		return nil, nil
 	}
 
-	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
-		Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: incident.Generation}}, condition)
+	status := &incidentv1alpha1.IncidentStatus{
+		Drain: &incidentv1alpha1.DrainStatus{
+			Plan:               plan,
+			ObservedGeneration: incident.Generation,
+		},
+	}
+
+	reply, err := stage.Record(ctx, r.client, incident, Name, status, condition)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the drain section: %w", err)
 	}

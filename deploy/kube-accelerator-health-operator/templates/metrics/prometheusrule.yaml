@@ -1,7 +1,7 @@
 {{- if .Values.metrics.prometheusRule.enabled }}
 # The alerts of the pipeline: the alerts of the docs of NVSentinel, and the alerts of this operator. Set the thresholds.
 {{- $ns := printf "namespace=%q" .Release.Namespace }}
-{{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
+{{- $databaseMode := include "kube-accelerator-health-operator.databaseMode" . }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -51,7 +51,7 @@ spec:
           annotations:
             summary: A failure of a node is open for more than one day.
             description: >-
-              The oldest Incident with an open failure was made
+              The oldest Incident with an open entry was made
               {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
               "kubectl get incidents", and check that its health check runs.
         # The gRPC API refuses callers: a bad token, or a report for another node.
@@ -68,8 +68,8 @@ spec:
               second. The metric accelerator_health_grpc_auth_refusals_total
               counts the refusals by gRPC code. The line "gRPC call" of the log
               of the apiserver gives the message of each refusal.
-        {{- if $mongoDB }}
-        # A change stream of the MongoDB storage is late, so the watch cache of the apiserver is late.
+        {{- if $databaseMode }}
+        # A watch of the database is late, so the watch cache of the apiserver is late.
         - alert: AcceleratorHealthWatchBehind
           expr: |
             time() - accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}} > 900
@@ -78,12 +78,12 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: A change stream of the MongoDB storage is behind.
+            summary: A watch of the database is behind.
             description: >-
-              The change stream of {{`{{ $labels.resource }}`}} on
+              The database watch of {{`{{ $labels.resource }}`}} on
               {{`{{ $labels.pod }}`}} has no proof that it is caught up since
               {{`{{ $value | humanizeDuration }}`}}.
-        # A change stream that never proved that it is caught up.
+        # A watch of the database that never proved that it is caught up.
         - alert: AcceleratorHealthWatchLagUnknown
           expr: |
             accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}} == 0
@@ -91,9 +91,9 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: A change stream of the MongoDB storage has no known lag.
+            summary: A watch of the database has no known lag.
             description: >-
-              The change stream of {{`{{ $labels.resource }}`}} on
+              The database watch of {{`{{ $labels.resource }}`}} on
               {{`{{ $labels.pod }}`}} did not prove that it is caught up since
               its start.
         {{- end }}
@@ -170,7 +170,7 @@ spec:
             description: >-
               {{`{{ $value | humanize }}`}} IncidentReports were lost with the
               reason {{`{{ $labels.reason }}`}} in 10 minutes.
-        {{- if $mongoDB }}
+        {{- if $databaseMode }}
         # The kube-apiserver cannot reach the apiserver, so the API of the Incidents is not available.
         - alert: AcceleratorHealthAPIServiceUnavailable
           expr: |
@@ -183,7 +183,7 @@ spec:
             description: >-
               The kube-apiserver marks the APIService {{`{{ $labels.name }}`}}
               as unavailable.
-        # The watch cache of the apiserver differs from the MongoDB storage.
+        # The watch cache of the apiserver differs from the database.
         - alert: AcceleratorHealthCacheInconsistent
           expr: |
             sum by (namespace, resource) (increase(apiserver_storage_consistency_checks_total{ {{- $ns }}, status="failure"}[10m])) > 0

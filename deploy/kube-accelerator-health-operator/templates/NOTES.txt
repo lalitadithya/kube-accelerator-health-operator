@@ -15,7 +15,7 @@ the ServiceAccount node-agent, to reporter-incidents-info.
                            in the metadata key accelerator-health-node
 
 The apiserver writes an audit event of audit.k8s.io/v1 for each call of the
-incident gRPC API{{ if include "kube-accelerator-health-operator.mongoDB" . }}, and for each request of its API{{ end }}. Each apiserver pod
+incident gRPC API{{ if include "kube-accelerator-health-operator.databaseMode" . }}, and for each request of its API{{ end }}. Each apiserver pod
 writes its events to the file <pod name>.log in the folder
 {{ .Values.apiserver.audit.logDir }} of its node: a node log shipper must collect it.
 The value apiserver.audit.policy sets the audit policy.
@@ -83,6 +83,12 @@ To list the reports:
 The MongoDB mode is on: the apiserver serves the Incidents and the
 IncidentReports in the aggregated API group api.accelerator-health.node.x-k8s.io,
 from the MongoDB database {{ .Values.apiserver.mongodb.database }}, and the incident
+service and the controllers use them there. The chart has no CRD of them.
+{{- else if include "kube-accelerator-health-operator.postgreSQL" . }}
+
+The PostgreSQL mode is on: the apiserver serves the Incidents and the
+IncidentReports in the aggregated API group api.accelerator-health.node.x-k8s.io,
+from the PostgreSQL schema {{ .Values.apiserver.postgresql.schema }}, and the incident
 service and the controllers use them there. The chart has no CRD of them.
 {{- else }}
 

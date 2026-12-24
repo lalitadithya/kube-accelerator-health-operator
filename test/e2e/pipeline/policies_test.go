@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -21,7 +21,7 @@ const policyName = "e2e-pipeline"
 const (
 	// basicMatchRule is the name of the quarantine rule of basic-matching-configmap.yaml.
 	basicMatchRule = "basic-match-rule"
-	// gpuFatalErrorRule is the name of the quarantine rule of the GPU fatal errors of the Tilt environment.
+	// gpuFatalErrorRule is the name of the quarantine rule of the GPU fatal errors.
 	gpuFatalErrorRule = "gpu-fatal-error"
 	// allModesRule is the name of the drain rule of nd-all-modes.yaml.
 	allModesRule = "all-modes"
@@ -33,7 +33,7 @@ const (
 	collectLogsRule = "collect-logs"
 )
 
-// The prefixes of the namespaces of the pods, one for each mode of nd-all-modes.yaml of NVSentinel.
+// The prefixes of the namespaces of the pods, one for each mode of nd-all-modes.yaml.
 const (
 	// immediatePrefix starts the namespaces of the pods of the mode Evict.
 	immediatePrefix = "e2e-pipeline-immediate"
@@ -46,112 +46,130 @@ const (
 // deleteAfterTimeout is the timeout of the mode DeleteAfterTimeout: deleteAfterTimeoutMinutes of nd-all-modes.yaml.
 const deleteAfterTimeout = time.Minute
 
-// dcgmDiagTest is the ValidationTest after a reboot, as in the validation rule set of basic-matching-configmap.yaml.
+// dcgmDiagTest is the ValidationTest after a reboot, as in basic-matching-configmap.yaml.
 const dcgmDiagTest = "dcgm-diag-test"
 
-// failedTypes matches each failure of a node or of a device, as the fatal health events of NVSentinel.
+// failedTypes matches each failed entry of a node or of a device.
 const failedTypes = "incident.type in ['NodeFailed', 'DeviceFailed']"
 
 // aggregatedNodeHealthTaint is the taint of basic-matching-configmap.yaml.
 var aggregatedNodeHealthTaint = corev1.Taint{
-	Key: "AggregatedNodeHealth", Value: "False", Effect: corev1.TaintEffectNoSchedule,
+	Key:    "AggregatedNodeHealth",
+	Value:  "False",
+	Effect: corev1.TaintEffectNoSchedule,
 }
 
-// smokePolicies are the policies of the smoke tests: basic-matching-configmap.yaml and nd-all-modes.yaml of NVSentinel.
+// smokePolicies are the policies of the smoke tests: basic-matching-configmap.yaml and nd-all-modes.yaml.
 func smokePolicies() []client.Object {
 	return []client.Object{pipelinePolicy(basicMatchQuarantine()), dcgmDiagTestPolicy()}
 }
 
-// defaultPolicies are the policies of the fault management tests: the Tilt environment of NVSentinel, and nd-all-modes.
+// defaultPolicies are the policies of the fault management tests: the GPU fatal error rule, and nd-all-modes.yaml.
 func defaultPolicies() []client.Object {
 	return []client.Object{pipelinePolicy(gpuFatalErrorQuarantine()), dcgmDiagTestPolicy()}
 }
 
-// logCollectionPolicies are defaultPolicies with a rule that collects the logs of the node of each failure.
+// logCollectionPolicies are defaultPolicies with a rule that collects the logs of the node of each entry.
 func logCollectionPolicies() []client.Object {
 	policy := pipelinePolicy(gpuFatalErrorQuarantine())
-	policy.Spec.Rules = append(policy.Spec.Rules, v1alpha1.PipelineRule{
+	policy.Spec.Rules = append(policy.Spec.Rules, incidentv1alpha1.PipelineRule{
 		Name:          collectLogsRule,
 		Match:         incidentMatch(failedTypes),
-		LogCollection: &v1alpha1.LogCollectionSection{Enabled: true},
+		LogCollection: &incidentv1alpha1.LogCollectionSection{Enabled: true},
 	})
 
 	return []client.Object{policy, dcgmDiagTestPolicy()}
 }
 
 // pipelinePolicy returns the PipelinePolicy of the suite with the quarantine rule, and the rules of the other stages.
-func pipelinePolicy(quarantine v1alpha1.PipelineRule) *v1alpha1.PipelinePolicy {
-	return &v1alpha1.PipelinePolicy{
+func pipelinePolicy(quarantine incidentv1alpha1.PipelineRule) *incidentv1alpha1.PipelinePolicy {
+	return &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: policyName},
-		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{
-			quarantine, allModesDrain(), failedNodesRemediation(), postRebootRevalidation(),
-		}},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{
+				quarantine,
+				allModesDrain(),
+				failedNodesRemediation(),
+				postRebootRevalidation(),
+			},
+		},
 	}
 }
 
-// basicMatchQuarantine is the rule of basic-matching-configmap.yaml. It cordons and taints a node for each failure.
-func basicMatchQuarantine() v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{
+// basicMatchQuarantine is the rule of basic-matching-configmap.yaml. It cordons and taints a node for each entry.
+func basicMatchQuarantine() incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
 		Name:  basicMatchRule,
 		Match: incidentMatch(failedTypes),
-		Quarantine: &v1alpha1.QuarantineSection{
+		Quarantine: &incidentv1alpha1.QuarantineSection{
 			Enabled: true,
-			Cordon:  &v1alpha1.Cordon{},
+			Cordon:  &incidentv1alpha1.Cordon{},
 			Taint:   &aggregatedNodeHealthTaint,
 		},
 	}
 }
 
-// gpuFatalErrorQuarantine is the GPU fatal error rule set of the Tilt environment of NVSentinel: it only cordons.
-func gpuFatalErrorQuarantine() v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{
+// gpuFatalErrorQuarantine is the quarantine rule of the GPU fatal errors: it only cordons.
+func gpuFatalErrorQuarantine() incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
 		Name:       gpuFatalErrorRule,
 		Match:      incidentMatch(failedTypes),
-		Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}},
+		Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: true, Cordon: &incidentv1alpha1.Cordon{}},
 	}
 }
 
 // allModesDrain is the drain rule of nd-all-modes.yaml: the namespaces of each prefix have their own mode.
-func allModesDrain() v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{
+func allModesDrain() incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
 		Name: allModesRule,
-		Match: v1alpha1.Match{All: []v1alpha1.Rule{{
-			Kind:       v1alpha1.RuleKindNode,
-			Expression: "true",
-		}}},
-		Drain: &v1alpha1.DrainSection{Enabled: true, Policies: []v1alpha1.PodPolicy{
-			{Namespaces: []string{immediatePrefix + "-*"}, Mode: v1alpha1.DrainModeEvict},
-			{Namespaces: []string{allowCompletionPrefix + "-*"}, Mode: v1alpha1.DrainModeWaitForCompletion},
-			{
-				Namespaces: []string{deleteTimeoutPrefix + "-*"},
-				Mode:       v1alpha1.DrainModeDeleteAfterTimeout,
-				Timeout:    &metav1.Duration{Duration: deleteAfterTimeout},
+		Match: incidentv1alpha1.Match{
+			All: []incidentv1alpha1.Rule{{
+				Kind:       incidentv1alpha1.RuleKindNode,
+				Expression: "true",
+			}},
+		},
+		Drain: &incidentv1alpha1.DrainSection{
+			Enabled: true,
+			Policies: []incidentv1alpha1.PodPolicy{
+				{
+					Namespaces: []string{immediatePrefix + "-*"},
+					Mode:       incidentv1alpha1.DrainModeEvict,
+				},
+				{
+					Namespaces: []string{allowCompletionPrefix + "-*"},
+					Mode:       incidentv1alpha1.DrainModeWaitForCompletion,
+				},
+				{
+					Namespaces: []string{deleteTimeoutPrefix + "-*"},
+					Mode:       incidentv1alpha1.DrainModeDeleteAfterTimeout,
+					Timeout:    &metav1.Duration{Duration: deleteAfterTimeout},
+				},
 			},
-		}},
+		},
 	}
 }
 
-// failedNodesRemediation is the remediation rule of the suite: it remediates each failure with no test, as Tilt does.
-func failedNodesRemediation() v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{
+// failedNodesRemediation is the remediation rule of the suite: it remediates each entry with no test.
+func failedNodesRemediation() incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
 		Name:         failedNodesRule,
 		Match:        incidentMatch(failedTypes),
-		Remediation:  &v1alpha1.RemediationSection{Enabled: true},
-		Revalidation: &v1alpha1.RevalidationSection{Enabled: true},
+		Remediation:  &incidentv1alpha1.RemediationSection{Enabled: true},
+		Revalidation: &incidentv1alpha1.RevalidationSection{Enabled: true},
 	}
 }
 
 // postRebootRevalidation is the rule of a reboot, with dcgmDiagTest as basic-matching-configmap.yaml, and remediates.
-func postRebootRevalidation() v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{
+func postRebootRevalidation() incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
 		Name:     postRebootValidation,
 		Priority: 10,
 		Match: incidentMatch("incident.type == 'NodeFailed' && incident.impact.exists(i, " +
 			"i.recoveryLadder != null && i.recoveryLadder.exists(s, s.action == 'REBOOT'))"),
-		Remediation: &v1alpha1.RemediationSection{Enabled: true},
-		Revalidation: &v1alpha1.RevalidationSection{
+		Remediation: &incidentv1alpha1.RemediationSection{Enabled: true},
+		Revalidation: &incidentv1alpha1.RevalidationSection{
 			Enabled: true,
-			Tests:   []v1alpha1.ValidationTestReference{{Name: dcgmDiagTest}},
+			Tests:   []incidentv1alpha1.ValidationTestReference{{Name: dcgmDiagTest}},
 		},
 	}
 }
@@ -161,17 +179,22 @@ const dcgmDiagTestJob = `{"apiVersion": "batch/v1", "kind": "Job", "spec": {"tem
 	`{"name": "test", "image": "` + framework.PauseImage + `", "command": ["/pause", "-v"]}]}}}}`
 
 // dcgmDiagTestPolicy is a simulated dcgmDiagTest that passes at once, as examples/validationtest-simulated.yaml.
-func dcgmDiagTestPolicy() *v1alpha1.ValidationTest {
-	return &v1alpha1.ValidationTest{
+func dcgmDiagTestPolicy() *incidentv1alpha1.ValidationTest {
+	return &incidentv1alpha1.ValidationTest{
 		ObjectMeta: metav1.ObjectMeta{Name: dcgmDiagTest},
-		Spec: v1alpha1.ValidationTestSpec{
+		Spec: incidentv1alpha1.ValidationTestSpec{
 			Template: &runtime.RawExtension{Raw: []byte(dcgmDiagTestJob)},
 			Timeout:  &metav1.Duration{Duration: 5 * time.Minute},
 		},
 	}
 }
 
-// incidentMatch matches the failures for which expression is true.
-func incidentMatch(expression string) v1alpha1.Match {
-	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: expression}}}
+// incidentMatch matches the entries for which expression is true.
+func incidentMatch(expression string) incidentv1alpha1.Match {
+	return incidentv1alpha1.Match{
+		All: []incidentv1alpha1.Rule{{
+			Kind:       incidentv1alpha1.RuleKindIncident,
+			Expression: expression,
+		}},
+	}
 }

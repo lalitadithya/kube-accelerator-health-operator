@@ -10,6 +10,6 @@
 //
 // Step starts each step of a pass as a child span, which the error of the step marks. NodeKey names the node of a span.
 //
-// With no TracingConfiguration, a process records no span. The spans of the API calls and of the MongoDB commands
-// record only under a sampled parent. A pass with no trace context starts a trace at the configured rate.
+// With no TracingConfiguration, a process records no span. The spans of the API calls and of the storage calls record
+// only under a sampled parent. A pass with no trace context starts a trace at the configured rate.
 package tracing

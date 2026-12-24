@@ -3,7 +3,7 @@ package cache
 import (
 	"slices"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
@@ -16,7 +16,7 @@ func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 	keys := nodecache.NewPruningKeys()
 
 	// needed by incident: the state label that it sets on the Node
-	keys.AddLabel(v1alpha1.NodeStateLabel)
+	keys.AddLabel(incidentv1alpha1.NodeStateLabel)
 
 	for _, policy := range policies.Items() {
 		for _, rule := range policy.Spec.Rules {
@@ -28,14 +28,15 @@ func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 }
 
 // addRuleKeys adds to keys what the Node rules of rule read for its stages, and the label key of its quarantine.
-func addRuleKeys(keys *nodecache.Keys, rule *v1alpha1.PipelineRule) {
-	if rule.Quarantine == nil && rule.Drain == nil && rule.LogCollection == nil && rule.Remediation == nil {
+func addRuleKeys(keys *nodecache.Keys, rule *incidentv1alpha1.PipelineRule) {
+	noStageSection := rule.Quarantine == nil && rule.Drain == nil && rule.LogCollection == nil && rule.Remediation == nil
+	if noStageSection {
 		return
 	}
 
 	// needed by quarantine, drainer, logcollector and remediation: the fields that their Node rules read
 	for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
-		if r.Kind == v1alpha1.RuleKindNode {
+		if r.Kind == incidentv1alpha1.RuleKindNode {
 			keys.AddNodeExpression(r.Expression)
 		}
 	}
@@ -83,7 +84,7 @@ func PodLabelKeys(policies *pipelinepolicy.Policies) []string {
 }
 
 // SelectorKeys returns the label keys that the pod selectors of policies read, in no order.
-func SelectorKeys(policies []v1alpha1.PodPolicy) []string {
+func SelectorKeys(policies []incidentv1alpha1.PodPolicy) []string {
 	var keys []string
 
 	for _, policy := range policies {

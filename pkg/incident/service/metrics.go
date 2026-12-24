@@ -46,14 +46,17 @@ const (
 
 var (
 	// lostReports counts the IncidentReports that the report path did not create, by reason: cancelled or failed.
-	lostReports = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace: metricsNamespace,
-		Subsystem: metricsSubsystem,
-		Name:      "lost_reports_total",
-		Help: "The IncidentReports that the incident service did not create, by reason: cancelled, when the client " +
-			"cancelled the call before the report, or failed.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"reason"})
+	lostReports = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace: metricsNamespace,
+			Subsystem: metricsSubsystem,
+			Name:      "lost_reports_total",
+			Help: "The IncidentReports that the incident service did not create, by reason: cancelled, when the client " +
+				"cancelled the call before the report, or failed.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{"reason"},
+	)
 
 	// incidentsReceived counts the incidents of the valid calls.
 	// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: healthEventsReceived
@@ -67,14 +70,17 @@ var (
 
 	// incidentWrites counts the writes of the Incident of the node of a call, by result.
 	// NVSentinel: platform-connectors/pkg/connectors/store/store_connector.go: batchesWritten
-	incidentWrites = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace: metricsNamespace,
-		Subsystem: metricsSubsystem,
-		Name:      "incident_writes_total",
-		Help: "The writes of the Incident of the node of a call, by result: created, updated, unchanged, no_node, " +
-			"earlier_node, deleted, invalid or error.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"result"})
+	incidentWrites = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace: metricsNamespace,
+			Subsystem: metricsSubsystem,
+			Name:      "incident_writes_total",
+			Help: "The writes of the Incident of the node of a call, by result: created, updated, unchanged, no_node, " +
+				"earlier_node, deleted, invalid or error.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{"result"},
+	)
 
 	// impactChanges counts the impacts whose state a write changed: the changes that the secondary limit counts.
 	// NVSentinel: platform-connectors/pkg/connectors/nodehealth/connector.go: writes
@@ -87,21 +93,31 @@ var (
 		StabilityLevel: metrics.ALPHA,
 	})
 
-	// registerMetrics registers the metrics once.
-	registerMetrics sync.Once
+	// registerOnce registers the metrics once.
+	registerOnce sync.Once
 )
 
 // RegisterMetrics adds the metrics to the registry of /metrics, with each label value at 0; a second call does nothing.
 func RegisterMetrics() {
-	registerMetrics.Do(func() {
+	registerOnce.Do(func() {
 		legacyregistry.MustRegister(lostReports, incidentsReceived, incidentWrites, impactChanges)
 
 		for _, reason := range []string{lostCancelled, lostFailed} {
 			lostReports.WithLabelValues(reason)
 		}
 
-		for _, result := range []string{writeCreated, writeUpdated, writeUnchanged, writeNoNode, writeEarlierNode,
-			writeDeleted, writeInvalid, writeFailed} {
+		writeResults := []string{
+			writeCreated,
+			writeUpdated,
+			writeUnchanged,
+			writeNoNode,
+			writeEarlierNode,
+			writeDeleted,
+			writeInvalid,
+			writeFailed,
+		}
+
+		for _, result := range writeResults {
 			incidentWrites.WithLabelValues(result)
 		}
 	})

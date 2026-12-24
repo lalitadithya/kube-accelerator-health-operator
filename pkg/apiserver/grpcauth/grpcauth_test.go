@@ -21,10 +21,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
-	clocktesting "k8s.io/utils/clock/testing"
+	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // audience is the audience of the validators of the specs.
@@ -32,15 +32,16 @@ const audience = "incident-service.test"
 
 // WithRetry sets the retry window and the backoff of a TokenReview.
 func WithRetry(window time.Duration, backoff wait.Backoff) ValidatorOption {
-	return func(v *Validator) {
-		v.retryWindow, v.backoff = window, backoff
+	return func(validator *Validator) {
+		validator.retryWindow = window
+		validator.backoff = backoff
 	}
 }
 
 // WithClock sets the clock of the cache.
-func WithClock(c clock.PassiveClock) ValidatorOption {
-	return func(v *Validator) {
-		v.clock = c
+func WithClock(cacheClock clock.PassiveClock) ValidatorOption {
+	return func(validator *Validator) {
+		validator.clock = cacheClock
 	}
 }
 
@@ -51,9 +52,14 @@ func podToken(ctx context.Context, audiences ...string) string {
 	name := "caller-" + utilrand.String(6)
 	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceDefault}}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceDefault},
-		Spec: corev1.PodSpec{NodeName: name, ServiceAccountName: name,
-			Containers: []corev1.Container{{Name: "health-check", Image: "health-check"}}}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceDefault},
+		Spec: corev1.PodSpec{
+			NodeName:           name,
+			ServiceAccountName: name,
+			Containers:         []corev1.Container{{Name: "health-check", Image: "health-check"}},
+		},
+	}
 
 	for _, object := range []client.Object{account, node, pod} {
 		Expect(env.Client.Create(ctx, object)).To(Succeed())
@@ -62,13 +68,24 @@ func podToken(ctx context.Context, audiences ...string) string {
 		})
 	}
 
-	request, err := env.Clientset.CoreV1().ServiceAccounts(account.Namespace).CreateToken(ctx, account.Name,
-		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: audiences,
-			BoundObjectRef: &authenticationv1.BoundObjectReference{Kind: "Pod", APIVersion: "v1", Name: pod.Name,
-				UID: pod.UID}}}, metav1.CreateOptions{})
+	tokenRequest := &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{
+			Audiences: audiences,
+			BoundObjectRef: &authenticationv1.BoundObjectReference{
+				Kind:       "Pod",
+				APIVersion: "v1",
+				Name:       pod.Name,
+				UID:        pod.UID,
+			},
+		},
+	}
+
+	issued, err := env.Clientset.CoreV1().
+		ServiceAccounts(account.Namespace).
+		CreateToken(ctx, account.Name, tokenRequest, metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred())
 
-	return request.Status.Token
+	return issued.Status.Token
 }
 
 // allowSelfAll returns a new namespace where a Role lets the user report on incidents/self-all, when envtest allows it.
@@ -76,21 +93,40 @@ func allowSelfAll(ctx context.Context, user string) string {
 	GinkgoHelper()
 
 	namespace := "release-" + utilrand.String(6)
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "reporter", Namespace: namespace},
-		Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group},
-			Resources: []string{incidentsResource + "/" + string(SubresourceSelfAll)}, Verbs: []string{reportVerb}}}}
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "reporter", Namespace: namespace},
-		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
-		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}}}
+	releaseNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "reporter", Namespace: namespace},
+		Rules: []rbacv1.PolicyRule{
+			{
+				APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+				Resources: []string{incidentsResource + "/" + string(SubresourceSelfAll)},
+				Verbs:     []string{reportVerb},
+			},
+		},
+	}
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "reporter", Namespace: namespace},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "Role",
+			Name:     role.Name,
+		},
+		Subjects: []rbacv1.Subject{
+			{
+				Kind:     rbacv1.UserKind,
+				APIGroup: rbacv1.GroupName,
+				Name:     user,
+			},
+		},
+	}
 
-	for _, object := range []client.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}, role,
-		binding} {
+	for _, object := range []client.Object{releaseNamespace, role, binding} {
 		Expect(env.Client.Create(ctx, object)).To(Succeed())
 	}
 
 	Eventually(ctx, func(g Gomega) bool {
-		allowed, err := NewAccessReviewer(env.Clientset, namespace, nil).allowed(ctx, &Identity{Username: user},
-			SubresourceSelfAll)
+		reviewer := NewAccessReviewer(env.Clientset, namespace, nil)
+		allowed, err := reviewer.allowed(ctx, &Identity{Username: user}, SubresourceSelfAll)
 		g.Expect(err).NotTo(HaveOccurred())
 
 		return allowed
@@ -114,7 +150,8 @@ func countingClientset(reviews *atomic.Int32, resource string) kubernetes.Interf
 	config := rest.CopyConfig(env.Config)
 	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-			if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/"+resource) {
+			createsResource := request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/"+resource)
+			if createsResource {
 				reviews.Add(1)
 			}
 
@@ -138,14 +175,13 @@ func beCode(code codes.Code, message string) OmegaMatcher {
 
 // The specs need a fake clock, or an API that does not answer: the whole apiserver checks the verdicts.
 var _ = Describe("The token validator and the access reviewer", func() {
-	It("keeps the verdict of a token for 2 minutes: one TokenReview for the requests of a "+
-		"caller", func(ctx SpecContext) {
+	It("keeps the verdict of a token for 2 minutes: one TokenReview for the requests of a caller", func(ctx SpecContext) {
 		token := podToken(ctx, audience)
 
 		var reviews atomic.Int32
 
-		clock := clocktesting.NewFakePassiveClock(time.Now())
-		validator := NewValidator(countingClientset(&reviews, "tokenreviews"), audience, WithClock(clock))
+		fakeClock := testingclock.NewFakePassiveClock(time.Now())
+		validator := NewValidator(countingClientset(&reviews, "tokenreviews"), audience, WithClock(fakeClock))
 
 		for range 3 {
 			_, err := validator.Authenticate(ctx, token)
@@ -161,7 +197,7 @@ var _ = Describe("The token validator and the access reviewer", func() {
 
 		Expect(reviews.Load()).To(BeEquivalentTo(3))
 
-		clock.SetTime(clock.Now().Add(cacheTTL + time.Second))
+		fakeClock.SetTime(fakeClock.Now().Add(cacheTTL + time.Second))
 
 		_, err := validator.Authenticate(ctx, token)
 		Expect(err).NotTo(HaveOccurred())
@@ -169,53 +205,66 @@ var _ = Describe("The token validator and the access reviewer", func() {
 	})
 
 	It("keeps an allowed answer of a SubjectAccessReview for 2 minutes, and a denied answer for 30 seconds: one "+
-		"review for the calls of a user and a subresource in that time", func(ctx SpecContext) {
-		namespace := allowSelfAll(ctx, "reporter")
+		"review for the calls of a user and a subresource in that time",
+		func(ctx SpecContext) {
+			namespace := allowSelfAll(ctx, "reporter")
 
-		var reviews atomic.Int32
+			var reviews atomic.Int32
 
-		clock := clocktesting.NewFakePassiveClock(time.Now())
-		start := clock.Now()
-		reviewer := NewAccessReviewer(countingClientset(&reviews, "subjectaccessreviews"), namespace, clock)
-		reporter := &Identity{Username: "reporter", Groups: []string{"system:authenticated"}}
-		stranger := &Identity{Username: "stranger", Groups: []string{"system:authenticated"}}
+			fakeClock := testingclock.NewFakePassiveClock(time.Now())
+			start := fakeClock.Now()
+			reviewer := NewAccessReviewer(countingClientset(&reviews, "subjectaccessreviews"), namespace, fakeClock)
+			agent := &Identity{Username: "reporter", Groups: []string{"system:authenticated"}}
+			stranger := &Identity{Username: "stranger", Groups: []string{"system:authenticated"}}
 
-		for range 3 {
-			Expect(reviewer.allowed(ctx, reporter, SubresourceSelfAll)).To(BeTrue())
+			for range 3 {
+				Expect(reviewer.allowed(ctx, agent, SubresourceSelfAll)).To(BeTrue())
+				Expect(reviewer.allowed(ctx, stranger, SubresourceSelfAll)).To(BeFalse())
+			}
+
+			Expect(reviews.Load()).To(BeEquivalentTo(2))
+
+			fakeClock.SetTime(start.Add(deniedAnswerTTL + time.Second))
+
+			Expect(reviewer.allowed(ctx, agent, SubresourceSelfAll)).To(BeTrue())
 			Expect(reviewer.allowed(ctx, stranger, SubresourceSelfAll)).To(BeFalse())
-		}
+			Expect(reviews.Load()).To(BeEquivalentTo(3), "only the denied answer expired")
 
-		Expect(reviews.Load()).To(BeEquivalentTo(2))
+			fakeClock.SetTime(start.Add(allowedAnswerTTL + time.Second))
 
-		clock.SetTime(start.Add(deniedAnswerTTL + time.Second))
+			Expect(reviewer.allowed(ctx, agent, SubresourceSelfAll)).To(BeTrue())
+			Expect(reviews.Load()).To(BeEquivalentTo(4), "the allowed answer expired")
+		})
 
-		Expect(reviewer.allowed(ctx, reporter, SubresourceSelfAll)).To(BeTrue())
-		Expect(reviewer.allowed(ctx, stranger, SubresourceSelfAll)).To(BeFalse())
-		Expect(reviews.Load()).To(BeEquivalentTo(3), "only the denied answer expired")
+	It("answers Unavailable, with the reason of an outage of the authentication, when the TokenReview API does not answer",
+		func(ctx SpecContext) {
+			listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+			Expect(err).NotTo(HaveOccurred())
 
-		clock.SetTime(start.Add(allowedAnswerTTL + time.Second))
+			address := listener.Addr().String()
+			Expect(listener.Close()).To(Succeed())
 
-		Expect(reviewer.allowed(ctx, reporter, SubresourceSelfAll)).To(BeTrue())
-		Expect(reviews.Load()).To(BeEquivalentTo(4), "the allowed answer expired")
-	})
+			unreachableConfig := &rest.Config{
+				Host:            "https://" + address,
+				Timeout:         time.Second,
+				TLSClientConfig: rest.TLSClientConfig{Insecure: true},
+			}
 
-	It("answers Unavailable, with the reason of an outage of the authentication, when the TokenReview API does not "+
-		"answer", func(ctx SpecContext) {
-		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
-		Expect(err).NotTo(HaveOccurred())
-		address := listener.Addr().String()
-		Expect(listener.Close()).To(Succeed())
+			unreachable, err := kubernetes.NewForConfig(unreachableConfig)
+			Expect(err).NotTo(HaveOccurred())
 
-		down, err := kubernetes.NewForConfig(&rest.Config{Host: "https://" + address, Timeout: time.Second,
-			TLSClientConfig: rest.TLSClientConfig{Insecure: true}})
-		Expect(err).NotTo(HaveOccurred())
+			backoff := wait.Backoff{
+				Duration: 100 * time.Millisecond,
+				Factor:   1,
+				Steps:    5,
+			}
+			validator := NewValidator(unreachable, audience, WithRetry(time.Second, backoff))
 
-		validator := NewValidator(down, audience, WithRetry(time.Second,
-			wait.Backoff{Duration: 100 * time.Millisecond, Factor: 1, Steps: 5}))
-
-		_, err = validator.Authenticate(ctx, "a-token")
-		Expect(err).To(beCode(codes.Unavailable, "token validation unavailable"))
-		Expect(status.Convert(err).Details()).To(ContainElement(And(
-			HaveField("Reason", AuthBackendUnavailableReason), HaveField("Domain", authErrorDomain))))
-	})
+			_, err = validator.Authenticate(ctx, "a-token")
+			Expect(err).To(beCode(codes.Unavailable, "token validation unavailable"))
+			Expect(status.Convert(err).Details()).To(ContainElement(And(
+				HaveField("Reason", AuthBackendUnavailableReason),
+				HaveField("Domain", authErrorDomain),
+			)))
+		})
 })

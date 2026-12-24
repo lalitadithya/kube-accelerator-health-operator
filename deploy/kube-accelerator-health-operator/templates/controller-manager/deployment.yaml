@@ -56,7 +56,7 @@ spec:
             {{- if $.Values.tracing.enabled }}
             - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" $ }}
             {{- end }}
-            {{- if include "kube-accelerator-health-operator.mongoDB" $ }}
+            {{- if include "kube-accelerator-health-operator.databaseMode" $ }}
             # The Incidents of the apiserver, in place of the CRD.
             - --incidents-from-apiserver
             {{- end }}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
@@ -39,7 +38,7 @@ var namePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // codecs decode a ReadinessConfiguration, and refuse a field that the API does not have.
 var codecs = func() serializer.CodecFactory {
 	scheme := runtime.NewScheme()
-	utilruntime.Must(v1alpha1.AddConfigurationToScheme(scheme))
+	utilruntime.Must(incidentv1alpha1.AddConfigurationToScheme(scheme))
 
 	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
@@ -83,7 +82,7 @@ func Load(path string) (*Criteria, error) {
 		return nil, fmt.Errorf("failed to decode the readiness configuration %s: %w", path, err)
 	}
 
-	config, ok := obj.(*v1alpha1.ReadinessConfiguration)
+	config, ok := obj.(*incidentv1alpha1.ReadinessConfiguration)
 	if !ok {
 		return nil, fmt.Errorf("the readiness configuration %s is a %T, not a ReadinessConfiguration", path, obj)
 	}
@@ -98,7 +97,7 @@ func Load(path string) (*Criteria, error) {
 
 // compile checks the criteria against the limits of the API, compiles them, and finds what they read.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: buildReadinessPrograms
-func compile(specs []v1alpha1.ReadinessCriterion) (*Criteria, error) {
+func compile(specs []incidentv1alpha1.ReadinessCriterion) (*Criteria, error) {
 	var errs []error
 
 	if len(specs) > maxCriteria {
@@ -136,12 +135,13 @@ func compile(specs []v1alpha1.ReadinessCriterion) (*Criteria, error) {
 
 // compileCriterion checks one criterion against the limits of the API and the criteria before it, and compiles it.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: buildReadinessProgram
-func compileCriterion(spec v1alpha1.ReadinessCriterion, before []Criterion) (Criterion, error) {
+func compileCriterion(spec incidentv1alpha1.ReadinessCriterion, before []Criterion) (Criterion, error) {
 	if err := checkLimits(spec, before); err != nil {
 		return Criterion{}, fmt.Errorf("failed to check the limits of the criterion: %w", err)
 	}
 
-	if err := celrule.CheckBooleanExpression(celrule.NodeVar, spec.Expression, celrule.CriteriaOptions()...); err != nil {
+	err := celrule.CheckBooleanExpression(celrule.NodeVar, spec.Expression, celrule.CriteriaOptions()...)
+	if err != nil {
 		return Criterion{}, fmt.Errorf("failed to compile the criterion %s: %w", spec.Name, err)
 	}
 
@@ -155,19 +155,35 @@ func compileCriterion(spec v1alpha1.ReadinessCriterion, before []Criterion) (Cri
 		return Criterion{}, fmt.Errorf("failed to find the fields that the criterion %s reads: %w", spec.Name, err)
 	}
 
-	return Criterion{Name: spec.Name, Expression: spec.Expression, Uncached: uncached, rule: rule}, nil
+	return Criterion{
+		Name:       spec.Name,
+		Expression: spec.Expression,
+		Uncached:   uncached,
+		rule:       rule,
+	}, nil
 }
 
 // checkLimits returns an error for a name or an expression out of the limits of the API, and for a name of before.
 // NVSentinel: lifecycle-manager/pkg/config/config.go: validateCriteriaList
-func checkLimits(spec v1alpha1.ReadinessCriterion, before []Criterion) error {
-	switch {
-	case !namePattern.MatchString(spec.Name) || len(spec.Name) > maxNameLength:
-		return fmt.Errorf("the criterion %q with the expression %q needs a name of at most %d lowercase letters, "+
-			"digits and dashes", spec.Name, spec.Expression, maxNameLength)
-	case slices.ContainsFunc(before, func(c Criterion) bool { return c.Name == spec.Name }):
-		return fmt.Errorf("two criteria have the name %s", spec.Name)
-	case spec.Expression == "" || len(spec.Expression) > maxExpressionLength:
+func checkLimits(spec incidentv1alpha1.ReadinessCriterion, before []Criterion) error {
+	isValidName := namePattern.MatchString(spec.Name) && len(spec.Name) <= maxNameLength
+	if !isValidName {
+		return fmt.Errorf(
+			"the criterion %q with the expression %q needs a name of at most %d lowercase letters, digits and dashes",
+			spec.Name,
+			spec.Expression,
+			maxNameLength,
+		)
+	}
+
+	for _, criterion := range before {
+		if criterion.Name == spec.Name {
+			return fmt.Errorf("two criteria have the name %s", spec.Name)
+		}
+	}
+
+	isValidExpression := spec.Expression != "" && len(spec.Expression) <= maxExpressionLength
+	if !isValidExpression {
 		return fmt.Errorf("the criterion %s needs an expression of 1 to %d characters", spec.Name, maxExpressionLength)
 	}
 
@@ -176,26 +192,30 @@ func checkLimits(spec v1alpha1.ReadinessCriterion, before []Criterion) error {
 
 // Uncached returns the first criterion that reads a Node field outside the cache, or nil.
 func (c *Criteria) Uncached() *Criterion {
-	i := slices.IndexFunc(c.Items, func(criterion Criterion) bool { return criterion.Uncached != "" })
-	if i < 0 {
-		return nil
+	for i := range c.Items {
+		if c.Items[i].Uncached != "" {
+			return &c.Items[i]
+		}
 	}
 
-	return &c.Items[i]
+	return nil
 }
 
 // Evaluate returns the name of the first criterion that the node and its ResourceSlices do not meet, or "".
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteriaWithSlices
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evalCriterion
-func (c *Criteria) Evaluate(ctx context.Context, node *corev1.Node,
-	resourceSlices []resourcev1.ResourceSlice) (string, error) {
+func (c *Criteria) Evaluate(
+	ctx context.Context,
+	node *corev1.Node,
+	resourceSlices []resourcev1.ResourceSlice,
+) (string, error) {
 	for _, criterion := range c.Items {
-		ok, err := criterion.rule.Evaluate(ctx, node, resourceSlices)
+		met, err := criterion.rule.Evaluate(ctx, node, resourceSlices)
 		if err != nil {
 			return criterion.Name, fmt.Errorf("failed to evaluate the criterion %s: %w", criterion.Name, err)
 		}
 
-		if !ok {
+		if !met {
 			return criterion.Name, nil
 		}
 	}

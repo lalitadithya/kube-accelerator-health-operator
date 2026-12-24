@@ -10,7 +10,7 @@
 // it to read from the cache: the server makes the feature checker of k8s.io/apiserver report it for the stores of mvcc.
 //
 // The readiness check of the Incidents fails until the first list of the cache, and then stays ready. A check that
-// follows the cache would take all the replicas out of their Service at a failover of MongoDB.
+// follows the cache would take all the replicas out of their Service at a failover of the database.
 //
 // At the shutdown, /readyz fails first, then the gRPC server stops, and last the generic server. Thus a gRPC request
 // in flight can use the loopback client until it ends.

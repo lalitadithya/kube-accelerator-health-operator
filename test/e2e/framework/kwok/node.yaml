@@ -1,8 +1,8 @@
-# A fake node of KWOK for the end-to-end tests, as the KWOK node template of
-# NVSentinel. With E2E=1, Tilt creates the nodes kwok-node-0, kwok-node-1, and
-# so on. The tests create more nodes from it. KWOK manages each node with the
-# annotation kwok.x-k8s.io/node. The taint keeps the DaemonSets of the
-# environment off the node. The pods of the tests tolerate it.
+# A fake KWOK node for the end-to-end tests. With E2E=1, the development
+# environment creates the nodes kwok-node-0, kwok-node-1, and so on. The tests
+# create more nodes from it. KWOK manages each node with the annotation
+# kwok.x-k8s.io/node. The taint keeps the DaemonSets of the environment off the
+# node. The pods of the tests tolerate it.
 apiVersion: v1
 kind: Node
 metadata:

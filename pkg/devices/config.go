@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // kindName is the format of the name of a device kind: lowercase letters only, as the component kind of an incident.
@@ -20,7 +20,7 @@ var kindName = regexp.MustCompile(`^[a-z]+$`)
 // codecs decode a DeviceConfiguration, and refuse a field that the API does not have.
 var codecs = func() serializer.CodecFactory {
 	scheme := runtime.NewScheme()
-	utilruntime.Must(v1alpha1.AddConfigurationToScheme(scheme))
+	utilruntime.Must(incidentv1alpha1.AddConfigurationToScheme(scheme))
 
 	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
@@ -29,9 +29,9 @@ var codecs = func() serializer.CodecFactory {
 // NVSentinel: lifecycle-manager/pkg/config/config.go: LoadConfig
 // NVSentinel: lifecycle-manager/pkg/config/config.go: loadRaw
 // NVSentinel: pod-device-mapper/pkg/config/config.go: LoadPartialRemediationEntityTypes
-func Load(path string) (v1alpha1.DeviceKinds, error) {
+func Load(path string) (incidentv1alpha1.DeviceKinds, error) {
 	if path == "" {
-		return v1alpha1.DeviceKinds{}, nil
+		return incidentv1alpha1.DeviceKinds{}, nil
 	}
 
 	data, err := os.ReadFile(path)
@@ -44,7 +44,7 @@ func Load(path string) (v1alpha1.DeviceKinds, error) {
 		return nil, fmt.Errorf("failed to decode the device configuration %s: %w", path, err)
 	}
 
-	config, ok := obj.(*v1alpha1.DeviceConfiguration)
+	config, ok := obj.(*incidentv1alpha1.DeviceConfiguration)
 	if !ok {
 		return nil, fmt.Errorf("the device configuration %s is a %T, not a DeviceConfiguration", path, obj)
 	}
@@ -58,13 +58,12 @@ func Load(path string) (v1alpha1.DeviceKinds, error) {
 
 // validate reports every entry that a drain cannot use.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes.Validate
-func validate(kinds v1alpha1.DeviceKinds) error {
+func validate(kinds incidentv1alpha1.DeviceKinds) error {
 	var errs []error
 
 	for _, name := range kinds.Names() {
 		if !kindName.MatchString(name) {
-			errs = append(errs, fmt.Errorf("the device kind %q must have lowercase letters only, as the component "+
-				"kind of an incident, such as gpu", name))
+			errs = append(errs, fmt.Errorf("the device kind %q must have lowercase letters only, such as gpu", name))
 
 			continue
 		}
@@ -75,9 +74,9 @@ func validate(kinds v1alpha1.DeviceKinds) error {
 			errs = append(errs, fmt.Errorf("device kind %s has no devices", name))
 		}
 
-		for i, device := range kind.Devices {
+		for _, device := range kind.Devices {
 			if err := validateDevice(device); err != nil {
-				errs = append(errs, fmt.Errorf("failed to validate device kind %s, devices[%d]: %w", name, i, err))
+				errs = append(errs, fmt.Errorf("failed to validate an entry of device kind %s: %w", name, err))
 			}
 		}
 
@@ -92,7 +91,7 @@ func validate(kinds v1alpha1.DeviceKinds) error {
 
 // validateUniqueDeviceNames reports a resource name, a driver or a DeviceClass that more than one kind lists.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes.validateUniqueDeviceNames
-func validateUniqueDeviceNames(kinds v1alpha1.DeviceKinds) []error {
+func validateUniqueDeviceNames(kinds incidentv1alpha1.DeviceKinds) []error {
 	var errs []error
 
 	nameOwner := map[string]string{}
@@ -109,7 +108,7 @@ func validateUniqueDeviceNames(kinds v1alpha1.DeviceKinds) []error {
 
 // validateReplicaSeparators reports a resource name that two entries list with two replica separators.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes.validateReplicaSeparators
-func validateReplicaSeparators(kinds v1alpha1.DeviceKinds) []error {
+func validateReplicaSeparators(kinds incidentv1alpha1.DeviceKinds) []error {
 	var errs []error
 
 	separatorByName := map[string]string{}
@@ -118,8 +117,12 @@ func validateReplicaSeparators(kinds v1alpha1.DeviceKinds) []error {
 		for _, resourceName := range device.ResourceNames {
 			separator, ok := separatorByName[resourceName]
 			if ok && separator != device.ReplicaSeparator {
-				errs = append(errs, fmt.Errorf("resource name %s is listed with replicaSeparator %q and %q; "+
-					"a resource name can have only one", resourceName, separator, device.ReplicaSeparator))
+				errs = append(errs, fmt.Errorf(
+					"resource name %s is listed with replicaSeparator %q and %q",
+					resourceName,
+					separator,
+					device.ReplicaSeparator,
+				))
 
 				continue
 			}
@@ -133,7 +136,7 @@ func validateReplicaSeparators(kinds v1alpha1.DeviceKinds) []error {
 
 // validateDriverAttributes reports a driver that two entries of the kind list with two entityValueAttribute values.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityType.validateDriverAttributes
-func validateDriverAttributes(name string, kind v1alpha1.DeviceKind) []error {
+func validateDriverAttributes(name string, kind incidentv1alpha1.DeviceKind) []error {
 	var errs []error
 
 	attributeByDriver := map[string]string{}
@@ -145,8 +148,13 @@ func validateDriverAttributes(name string, kind v1alpha1.DeviceKind) []error {
 
 		attribute, ok := attributeByDriver[device.Driver]
 		if ok && attribute != device.EntityValueAttribute {
-			errs = append(errs, fmt.Errorf("device kind %s lists driver %s with entityValueAttribute %s and %s; "+
-				"a driver can have only one", name, device.Driver, attribute, device.EntityValueAttribute))
+			errs = append(errs, fmt.Errorf(
+				"device kind %s lists driver %s with entityValueAttribute %s and %s",
+				name,
+				device.Driver,
+				attribute,
+				device.EntityValueAttribute,
+			))
 
 			continue
 		}
@@ -159,7 +167,7 @@ func validateDriverAttributes(name string, kind v1alpha1.DeviceKind) []error {
 
 // claimNames records kind as the owner of each name, and reports a name that another kind owns.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: claimNames
-func claimNames(owner map[string]string, kind string, names []string, what string) []error {
+func claimNames(owner map[string]string, kind string, names []string, nameType string) []error {
 	var errs []error
 
 	for _, name := range names {
@@ -168,8 +176,7 @@ func claimNames(owner map[string]string, kind string, names []string, what strin
 		}
 
 		if previous, ok := owner[name]; ok && previous != kind {
-			errs = append(errs, fmt.Errorf("%s %s is listed under both %s and %s; the pod device annotation does "+
-				"not record the device kind, so a %s can belong to only one kind", what, name, previous, kind, what))
+			errs = append(errs, fmt.Errorf("%s %s is listed under both %s and %s", nameType, name, previous, kind))
 
 			continue
 		}
@@ -182,33 +189,33 @@ func claimNames(owner map[string]string, kind string, names []string, what strin
 
 // validateDevice returns an error when the entry is not a complete device-plugin entry or a complete DRA entry.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationDevice.validate
-func validateDevice(d v1alpha1.DeviceSource) error {
-	isDevicePlugin := len(d.ResourceNames) > 0
-	isDRA := d.Driver != "" || len(d.DeviceClasses) > 0 || d.EntityValueAttribute != ""
+func validateDevice(device incidentv1alpha1.DeviceSource) error {
+	isDevicePlugin := len(device.ResourceNames) > 0
+	isDRA := device.Driver != "" || len(device.DeviceClasses) > 0 || device.EntityValueAttribute != ""
 
 	switch {
 	case isDevicePlugin && isDRA:
-		return errors.New("an entry sets either resourceNames, or driver, deviceClasses and " +
-			"entityValueAttribute, not both")
+		return errors.New("an entry sets both resourceNames and DRA fields")
 	case isDevicePlugin:
-		return validateNames("resourceNames", d.ResourceNames)
-	case isDRA && d.ReplicaSeparator != "":
+		return validateNames("resourceNames", device.ResourceNames)
+	case isDRA && device.ReplicaSeparator != "":
 		return errors.New("replicaSeparator applies only to an entry with resourceNames")
 	case isDRA:
-		return validateDRA(d)
+		return validateDRA(device)
 	default:
-		return errors.New("an entry needs resourceNames, or driver, deviceClasses and entityValueAttribute")
+		return errors.New("an entry sets no resourceNames and no DRA field")
 	}
 }
 
 // validateDRA returns an error when the DRA entry lacks a field, or names an empty DeviceClass.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationDevice.validateDRA
-func validateDRA(d v1alpha1.DeviceSource) error {
-	if d.Driver == "" || len(d.DeviceClasses) == 0 || d.EntityValueAttribute == "" {
+func validateDRA(device incidentv1alpha1.DeviceSource) error {
+	isComplete := device.Driver != "" && len(device.DeviceClasses) > 0 && device.EntityValueAttribute != ""
+	if !isComplete {
 		return errors.New("a DRA entry needs driver, deviceClasses and entityValueAttribute")
 	}
 
-	return validateNames("deviceClasses", d.DeviceClasses)
+	return validateNames("deviceClasses", device.DeviceClasses)
 }
 
 // validateNames returns an error when names has an empty name.

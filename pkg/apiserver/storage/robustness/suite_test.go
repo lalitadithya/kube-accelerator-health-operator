@@ -37,9 +37,8 @@ func init() {
 	utilruntime.Must(examplev1.AddToScheme(scheme))
 }
 
-// extraChecks are checks of the history of a robustness run, which the run calls after the witness. A file of the folder
-// adds one in its init function, as the porcupine check of README.md does.
-var extraChecks []func(h *history) error
+// extraChecks are more checks of the history of a run, which the run calls after the witness.
+var extraChecks []func(*history) error
 
 // The watch cache serves the consistent reads and the streamed lists, as in the apiserver.
 var _ = BeforeSuite(func() {

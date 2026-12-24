@@ -18,7 +18,7 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
@@ -61,16 +61,20 @@ var (
 	// anonymous is the client configuration of the apiserver with reports, with no credentials.
 	anonymous *rest.Config
 
-	// writer and reader are the client configurations of writerUser and viewerUser for the apiserver of the creates.
-	writer, reader *rest.Config
+	// writer is the client configuration of writerUser for the apiserver of the creates.
+	writer *rest.Config
+	// reader is the client configuration of viewerUser for the apiserver of the creates.
+	reader *rest.Config
 
 	// incidentsServer is the apiserver that serves the Incidents through the watch cache.
 	incidentsServer *apiservertesting.TestServer
 	// incidentsAdmin is the client configuration of incidentsServer for a user in the group system:masters.
 	incidentsAdmin *rest.Config
 
-	// serverKubeconfig is the kubeconfig of the user of the apiservers, and certDir holds their certificate.
-	serverKubeconfig, certDir string
+	// serverKubeconfig is the kubeconfig of the user of the apiservers.
+	serverKubeconfig string
+	// certDir holds the certificate of the apiservers.
+	certDir string
 
 	// replicaSet is the MongoDB of the apiservers that keep resources in MongoDB.
 	replicaSet *mongodbtest.Server
@@ -80,20 +84,24 @@ var (
 )
 
 // nodeReport is a report of a failure of a node, with every field of the spec.
-var nodeReport = &v1alpha1.IncidentReport{
+var nodeReport = &incidentv1alpha1.IncidentReport{
 	ObjectMeta: metav1.ObjectMeta{
 		Name:              "report-node",
 		UID:               types.UID("6b1d4e3c-0001-4c6a-9d7e-8f2a1b3c4d5e"),
 		Labels:            map[string]string{"example.com/pool": "training"},
 		CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
 	},
-	Spec: v1alpha1.IncidentReportSpec{
-		Node:           "node-1",
-		Impacts:        []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: "node-1"}},
+	Spec: incidentv1alpha1.IncidentReportSpec{
+		Node: "node-1",
+		Impacts: []incidentv1alpha1.ReportImpact{{
+			Scope:         incidentv1alpha1.ScopeNode,
+			ComponentKind: "node",
+			Name:          "node-1",
+		}},
 		Agent:          "monitors/health-check",
 		Reason:         "DeviceFellOffBus",
-		Status:         v1alpha1.ReportStatusCritical,
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
+		Status:         incidentv1alpha1.ReportStatusCritical,
+		RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
 		Measurements: map[string]runtime.RawExtension{
 			"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
 		},
@@ -102,20 +110,23 @@ var nodeReport = &v1alpha1.IncidentReport{
 }
 
 // gpuReport is a report of a failure of a GPU.
-var gpuReport = &v1alpha1.IncidentReport{
+var gpuReport = &incidentv1alpha1.IncidentReport{
 	ObjectMeta: metav1.ObjectMeta{
 		Name:              "report-gpu",
 		Labels:            map[string]string{"example.com/pool": "inference"},
 		CreationTimestamp: metav1.NewTime(now.Add(-3 * time.Hour)),
 	},
-	Spec: v1alpha1.IncidentReportSpec{
-		Node:    "node-2",
-		Impacts: []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeDevice, ComponentKind: "gpu", ID: "gpu-1a2b"}},
-		Agent:   "monitors/gpu-health-monitor",
-		Reason:  "GpuDoubleBitEccError",
-		Status:  v1alpha1.ReportStatusWarning,
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice,
-			Action: "COMPONENT_RESET"}},
+	Spec: incidentv1alpha1.IncidentReportSpec{
+		Node: "node-2",
+		Impacts: []incidentv1alpha1.ReportImpact{{
+			Scope:         incidentv1alpha1.ScopeDevice,
+			ComponentKind: "gpu",
+			ID:            "gpu-1a2b",
+		}},
+		Agent:          "monitors/gpu-health-monitor",
+		Reason:         "GpuDoubleBitEccError",
+		Status:         incidentv1alpha1.ReportStatusWarning,
+		RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
 	},
 }
 
@@ -134,16 +145,26 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	serverKubeconfig, err = apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
 
-	for _, account := range []string{reporterAccount, secondAccount} {
+	for _, account := range []string{agentAccount, secondAccount} {
 		bindRole(ctx, account, apiservertesting.AdminAllRole)
 	}
 
-	nodeFailures := &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "apiserver-specs"},
-		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{Name: "node-failures",
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
-				Expression: "incident.type == 'NodeFailed'"}}},
-			Quarantine: &v1alpha1.QuarantineSection{Enabled: false}}}}}
-	Expect(env.Client.Create(ctx, nodeFailures)).To(Succeed())
+	nodeFailedPolicy := &incidentv1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "apiserver-specs"},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{{
+				Name: "node-failures",
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: "incident.type == 'NodeFailed'",
+					}},
+				},
+				Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: false},
+			}},
+		},
+	}
+	Expect(env.Client.Create(ctx, nodeFailedPolicy)).To(Succeed())
 
 	kubeconfig := serverKubeconfig
 
@@ -158,8 +179,13 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	readDatabase := replicaSet.NewDatabase()
 	Expect(apiservertesting.SeedReports(ctx, replicaSet, readDatabase, nodeReport, gpuReport)).To(Succeed())
 
-	readServer, err := apiservertesting.StartTestServer(ctx, kubeconfig, certDir, readWriteOptions,
-		"--mongodb-database="+readDatabase)
+	readServer, err := apiservertesting.StartTestServer(
+		ctx,
+		kubeconfig,
+		certDir,
+		readWriteOptions,
+		"--mongodb-database="+readDatabase,
+	)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(readServer.Stop)
 
@@ -167,27 +193,46 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(writeServer.Stop)
 
-	anonymous = &rest.Config{Host: readServer.URL, Timeout: 10 * time.Second,
-		TLSClientConfig: rest.TLSClientConfig{CAData: readServer.CA}}
+	anonymous = &rest.Config{
+		Host:            readServer.URL,
+		Timeout:         10 * time.Second,
+		TLSClientConfig: rest.TLSClientConfig{CAData: readServer.CA},
+	}
 	admin = userConfig(readServer, adminUser, "system:masters")
 	reader = userConfig(writeServer, viewerUser)
 
-	readerBinding(ctx, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: viewerUser})
+	viewer := rbacv1.Subject{
+		Kind:     rbacv1.UserKind,
+		APIGroup: rbacv1.GroupName,
+		Name:     viewerUser,
+	}
+	readerBinding(ctx, viewer)
 
 	for _, config := range []*rest.Config{admin, reader} {
-		Eventually(ctx, func() int {
+		listCode := func() int {
 			code, _ := tryGet(ctx, config, groupVersionPath+"/incidentreports", "")
 
 			return code
-		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Equal(http.StatusOK), config.Host)
+		}
+
+		Eventually(ctx, listCode).
+			WithTimeout(eventuallyTimeout).
+			WithPolling(pollingInterval).
+			Should(Equal(http.StatusOK), config.Host)
 	}
 
 	writer, err = writeServer.WriterConfig(ctx, env, writerUser)
 	Expect(err).NotTo(HaveOccurred())
 
-	incidentsServer, err = apiservertesting.StartTestServer(ctx, kubeconfig, certDir, apiservertesting.Options{
-		Clock: readWriteOptions.Clock, MongoDB: replicaSet},
-		"--incident-controller-service-account="+metav1.NamespaceDefault+":"+incidentControllerAccount)
+	incidentsOptions := apiservertesting.Options{Clock: readWriteOptions.Clock, MongoDB: replicaSet}
+
+	incidentsServer, err = apiservertesting.StartTestServer(
+		ctx,
+		kubeconfig,
+		certDir,
+		incidentsOptions,
+		"--incident-controller-service-account="+metav1.NamespaceDefault+":"+incidentControllerAccount,
+	)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(incidentsServer.Stop)
 
@@ -211,8 +256,12 @@ func readerBinding(ctx context.Context, subject rbacv1.Subject) {
 
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: apiservertesting.ReaderRole + "-"},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: apiservertesting.ReaderRole},
-		Subjects:   []rbacv1.Subject{subject},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     apiservertesting.ReaderRole,
+		},
+		Subjects: []rbacv1.Subject{subject},
 	}
 	Expect(env.Client.Create(ctx, binding)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
@@ -266,7 +315,7 @@ func groupClient(config *rest.Config) *rest.RESTClient {
 
 	groupConfig := rest.CopyConfig(config)
 	groupConfig.APIPath = "/apis"
-	groupConfig.GroupVersion = &v1alpha1.APIGroupVersion
+	groupConfig.GroupVersion = &incidentv1alpha1.APIGroupVersion
 	groupConfig.NegotiatedSerializer = server.Codecs.WithoutConversion()
 
 	restClient, err := rest.RESTClientFor(groupConfig)

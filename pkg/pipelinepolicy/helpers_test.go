@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // nameCounter counts the names that uniqueName gives.
@@ -23,12 +23,12 @@ func uniqueName(prefix string) string {
 }
 
 // createPolicy creates a PipelinePolicy with name and rules, and deletes it after the spec. It returns the name.
-func createPolicy(ctx context.Context, name string, rules ...v1alpha1.PipelineRule) string {
+func createPolicy(ctx context.Context, name string, rules ...incidentv1alpha1.PipelineRule) string {
 	GinkgoHelper()
 
-	policy := &v1alpha1.PipelinePolicy{
+	policy := &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
+		Spec:       incidentv1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
@@ -48,52 +48,61 @@ func load(ctx context.Context) *Policies {
 	return policies
 }
 
-// rule returns a rule with name, priority and no section, which matches the failures for which expression is true.
-func rule(name string, priority int32, expression string) v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: v1alpha1.Match{All: []v1alpha1.Rule{
-		{Kind: v1alpha1.RuleKindIncident, Expression: expression},
-	}}}
+// rule returns a rule with name, priority and no section, which matches the entries for which expression is true.
+func rule(name string, priority int32, expression string) incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
+		Name:     name,
+		Priority: priority,
+		Match: incidentv1alpha1.Match{
+			All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindIncident, Expression: expression}},
+		},
+	}
 }
 
 // withQuarantine gives the rule a quarantine section that cordons the node, or that turns the quarantine off.
-func withQuarantine(r v1alpha1.PipelineRule, enabled bool) v1alpha1.PipelineRule {
-	r.Quarantine = &v1alpha1.QuarantineSection{Enabled: enabled}
+func withQuarantine(pipelineRule incidentv1alpha1.PipelineRule, enabled bool) incidentv1alpha1.PipelineRule {
+	pipelineRule.Quarantine = &incidentv1alpha1.QuarantineSection{Enabled: enabled}
 	if enabled {
-		r.Quarantine.Cordon = &v1alpha1.Cordon{}
+		pipelineRule.Quarantine.Cordon = &incidentv1alpha1.Cordon{}
 	}
 
-	return r
+	return pipelineRule
 }
 
 // withDrain gives the rule a drain section that evicts every pod, or that turns the drain off.
-func withDrain(r v1alpha1.PipelineRule, enabled bool) v1alpha1.PipelineRule {
-	r.Drain = &v1alpha1.DrainSection{Enabled: enabled}
+func withDrain(pipelineRule incidentv1alpha1.PipelineRule, enabled bool) incidentv1alpha1.PipelineRule {
+	pipelineRule.Drain = &incidentv1alpha1.DrainSection{Enabled: enabled}
 	if enabled {
-		r.Drain.Policies = []v1alpha1.PodPolicy{{Mode: v1alpha1.DrainModeEvict}}
+		pipelineRule.Drain.Policies = []incidentv1alpha1.PodPolicy{{Mode: incidentv1alpha1.DrainModeEvict}}
 	}
 
-	return r
+	return pipelineRule
 }
 
 // withRemediation gives the rule a remediation section.
-func withRemediation(r v1alpha1.PipelineRule, enabled bool) v1alpha1.PipelineRule {
-	r.Remediation = &v1alpha1.RemediationSection{Enabled: enabled}
+func withRemediation(pipelineRule incidentv1alpha1.PipelineRule, enabled bool) incidentv1alpha1.PipelineRule {
+	pipelineRule.Remediation = &incidentv1alpha1.RemediationSection{Enabled: enabled}
 
-	return r
+	return pipelineRule
 }
 
-// failure returns an open failure of type t with one impact: a device failure names a GPU, else it selects node-a.
-func failure(t v1alpha1.IncidentType) *v1alpha1.IncidentEntry {
-	impact := v1alpha1.Impact{Reason: "GpuXidError", Agent: "monitors/gpu-health-monitor"}
+// entryOf returns an open entry of entryType with one impact: a device entry names a GPU, else it selects node-a.
+func entryOf(entryType incidentv1alpha1.IncidentType) *incidentv1alpha1.IncidentEntry {
+	impact := incidentv1alpha1.Impact{Reason: "GpuXidError", Agent: "monitors/gpu-health-monitor"}
 
-	if t == v1alpha1.IncidentTypeDeviceFailed || t == v1alpha1.IncidentTypeDeviceDegraded {
+	isDeviceEntry := entryType == incidentv1alpha1.IncidentTypeDeviceFailed ||
+		entryType == incidentv1alpha1.IncidentTypeDeviceDegraded
+	if isDeviceEntry {
 		impact.Entity = "gpu/GPU-0"
 
-		return &v1alpha1.IncidentEntry{Type: t, Impact: []v1alpha1.Impact{impact}}
+		return &incidentv1alpha1.IncidentEntry{Type: entryType, Impact: []incidentv1alpha1.Impact{impact}}
 	}
 
-	return &v1alpha1.IncidentEntry{Type: t, Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode,
-		Match: "node-a"}, Impact: []v1alpha1.Impact{impact}}
+	return &incidentv1alpha1.IncidentEntry{
+		Type:     entryType,
+		Selector: &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: "node-a"},
+		Impact:   []incidentv1alpha1.Impact{impact},
+	}
 }
 
 // gpuNode returns a Node with labels, as a stage gives it to the rules.
@@ -103,10 +112,10 @@ func gpuNode(labels map[string]string) *corev1.Node {
 
 // names returns the names of rules.
 func names[S any](rules []Rule[S]) []string {
-	out := make([]string, 0, len(rules))
+	ruleNames := make([]string, 0, len(rules))
 	for _, r := range rules {
-		out = append(out, r.Name)
+		ruleNames = append(ruleNames, r.Name)
 	}
 
-	return out
+	return ruleNames
 }

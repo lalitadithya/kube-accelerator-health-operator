@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
@@ -34,8 +34,8 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	Expect(env.Client.Create(context.Background(), &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: breakerNamespace}})).To(Succeed())
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: breakerNamespace}}
+	Expect(env.Client.Create(context.Background(), namespace)).To(Succeed())
 })
 
 var _ = AfterSuite(func() {
@@ -45,7 +45,7 @@ var _ = AfterSuite(func() {
 })
 
 // withScheme returns options, the options of a cache of production, with the scheme of the suite.
-func withScheme(options cache.Options) cache.Options {
+func withScheme(options ctrlcache.Options) ctrlcache.Options {
 	options.Scheme = env.Scheme
 
 	return options

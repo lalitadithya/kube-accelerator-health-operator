@@ -23,7 +23,7 @@ const DefaultTokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
 // defaultTokenCacheSize is the default number of TokenReview results that the apiserver keeps.
 const defaultTokenCacheSize = 16384
 
-// The defaults of the rate limit of the client of the reviews of each replica: 7 times those of NVSentinel.
+// The defaults of the rate limit of the client of the reviews of each replica: 7 times the values of the trace line.
 // NVSentinel: distros/kubernetes/nvsentinel/values.yaml: platformConnector.deployment.auth.tokenReviewQps
 const (
 	// defaultAuthReviewQPS is the default QPS of the client of the TokenReviews and the SubjectAccessReviews.
@@ -40,7 +40,7 @@ const (
 	defaultKubeAPIBurst = 4200
 )
 
-// defaultSecurePort is the default port of the API, as for metrics-server.
+// defaultSecurePort is the default port of the API.
 const defaultSecurePort = 10250
 
 // init adds the logging gates to the feature gate of k8s.io/apiserver, so that --feature-gates sets both.
@@ -76,6 +76,27 @@ type ServerRunOptions struct {
 
 	// MongoDBKeyFile is the file of the key of the client certificate for MongoDB.
 	MongoDBKeyFile string
+
+	// PostgreSQLURIFile is the file with the connection string of PostgreSQL, which selects the PostgreSQL mode.
+	PostgreSQLURIFile string
+
+	// PostgreSQLSchema is the schema of the apiserver in PostgreSQL.
+	PostgreSQLSchema string
+
+	// PostgreSQLSSLMode is the sslmode of the connections to PostgreSQL.
+	PostgreSQLSSLMode string
+
+	// PostgreSQLTimeout is the longest time of one operation on PostgreSQL.
+	PostgreSQLTimeout time.Duration
+
+	// PostgreSQLCAFile is the file of the CA certificates of the server certificate of PostgreSQL.
+	PostgreSQLCAFile string
+
+	// PostgreSQLCertFile is the file of the client certificate of the apiserver for PostgreSQL.
+	PostgreSQLCertFile string
+
+	// PostgreSQLKeyFile is the file of the key of the client certificate for PostgreSQL.
+	PostgreSQLKeyFile string
 
 	// GRPC holds the options of the gRPC server of the incident service.
 	GRPC *options.SecureServingOptions
@@ -116,7 +137,7 @@ type ServerRunOptions struct {
 	// TracingConfigFile is the file of the tracing configuration, or empty for no tracing.
 	TracingConfigFile string
 
-	// Audit holds the audit policy and the audit log of the incident gRPC API, and of the API of the MongoDB mode.
+	// Audit holds the audit policy and the audit log of the incident gRPC API, and of the API of a database mode.
 	Audit *genericoptions.AuditOptions
 
 	// ValidationTestDirs are the folders of the files of the ValidationTests, with one ValidationTest in each file.
@@ -132,16 +153,35 @@ func (s *ServerRunOptions) MongoDB() bool {
 	return s.MongoDBURIFile != ""
 }
 
-// defaultMongoDBTimeout is the default of MongoDBTimeout.
-const defaultMongoDBTimeout = 10 * time.Second
+// PostgreSQL reports whether the apiserver is in the PostgreSQL mode: it has a file of the connection string.
+func (s *ServerRunOptions) PostgreSQL() bool {
+	return s.PostgreSQLURIFile != ""
+}
+
+// CRDMode reports whether the apiserver is in the CRD mode, with the Incidents and the reports as custom resources.
+func (s *ServerRunOptions) CRDMode() bool {
+	return !s.MongoDB() && !s.PostgreSQL()
+}
+
+// The defaults of the timeouts of the databases.
+const (
+	// defaultMongoDBTimeout is the default of MongoDBTimeout.
+	defaultMongoDBTimeout = 10 * time.Second
+
+	// defaultPostgreSQLTimeout is the default of PostgreSQLTimeout.
+	defaultPostgreSQLTimeout = 10 * time.Second
+)
 
 // NewServerRunOptions returns the ServerRunOptions with the default values.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: NewWardleServerOptions
 // metrics-server: cmd/metrics-server/app/options/options.go: NewOptions
 func NewServerRunOptions() *ServerRunOptions {
 	registry := basecompatibility.NewComponentGlobalsRegistry()
-	utilruntime.Must(registry.Register(basecompatibility.DefaultKubeComponent,
-		utilcompatibility.DefaultBuildEffectiveVersion(), utilfeature.DefaultMutableFeatureGate))
+	utilruntime.Must(registry.Register(
+		basecompatibility.DefaultKubeComponent,
+		utilcompatibility.DefaultBuildEffectiveVersion(),
+		utilfeature.DefaultMutableFeatureGate,
+	))
 
 	recommended := genericoptions.NewRecommendedOptions("", nil)
 	recommended.Etcd = nil
@@ -158,12 +198,15 @@ func NewServerRunOptions() *ServerRunOptions {
 	recommended.Authorization.AlwaysAllowPaths = append(recommended.Authorization.AlwaysAllowPaths, preflight.Path)
 
 	return &ServerRunOptions{
-		GenericServerRunOptions: genericoptions.NewServerRunOptionsForComponent(basecompatibility.DefaultKubeComponent,
-			registry),
+		GenericServerRunOptions: genericoptions.NewServerRunOptionsForComponent(
+			basecompatibility.DefaultKubeComponent,
+			registry,
+		),
 		RecommendedOptions: recommended,
 		Logs:               logsapi.NewLoggingConfiguration(),
 		Audit:              genericoptions.NewAuditOptions(),
 		MongoDBTimeout:     defaultMongoDBTimeout,
+		PostgreSQLTimeout:  defaultPostgreSQLTimeout,
 		GRPC:               options.NewSecureServingOptions(),
 		KubeAPIQPS:         defaultKubeAPIQPS,
 		KubeAPIBurst:       defaultKubeAPIBurst,
@@ -185,18 +228,8 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.RecommendedOptions.Authentication.AddFlags(fss.FlagSet("authentication"))
 	s.RecommendedOptions.Authorization.AddFlags(fss.FlagSet("authorization"))
 	logsapi.AddFlags(s.Logs, fss.FlagSet("logs"))
-	fss.FlagSet("mongodb").StringVar(&s.MongoDBURIFile, "mongodb-uri-file", s.MongoDBURIFile,
-		"Set the file with the connection string of MongoDB, and turn on the MongoDB mode.")
-	fss.FlagSet("mongodb").StringVar(&s.MongoDBDatabase, "mongodb-database", s.MongoDBDatabase,
-		"Set the database of the apiserver in MongoDB.")
-	fss.FlagSet("mongodb").DurationVar(&s.MongoDBTimeout, "mongodb-timeout", s.MongoDBTimeout,
-		"Set the longest time of one operation on MongoDB.")
-	fss.FlagSet("mongodb").StringVar(&s.MongoDBCAFile, "mongodb-ca-file", s.MongoDBCAFile,
-		"Set the file of the CA certificates of the server certificate of MongoDB.")
-	fss.FlagSet("mongodb").StringVar(&s.MongoDBCertFile, "mongodb-cert-file", s.MongoDBCertFile,
-		"Set the file of the client certificate of the apiserver for MongoDB.")
-	fss.FlagSet("mongodb").StringVar(&s.MongoDBKeyFile, "mongodb-key-file", s.MongoDBKeyFile,
-		"Set the file of the key of the client certificate for MongoDB.")
+	s.addMongoDBFlags(fss.FlagSet("mongodb"))
+	s.addPostgreSQLFlags(fss.FlagSet("postgresql"))
 
 	s.GRPC.AddFlags(fss.FlagSet("grpc serving"))
 	s.addAuthFlags(fss.FlagSet("grpc authentication"))
@@ -205,92 +238,306 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.addHistoryFlags(fss.FlagSet("history"))
 	s.addOverrideFlags(fss.FlagSet("overrides"))
 	s.addPreflightFlags(fss.FlagSet("preflight"))
-	fss.FlagSet("tracing").StringVar(&s.TracingConfigFile, "tracing-config-file", s.TracingConfigFile,
-		"Set the file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1.")
-	fss.FlagSet("audit").StringVar(&s.Audit.PolicyFile, "audit-policy-file", s.Audit.PolicyFile,
-		"Set the file of the audit policy: a Policy of audit.k8s.io/v1.")
-	fss.FlagSet("audit").StringVar(&s.Audit.LogOptions.Path, "audit-log-path", s.Audit.LogOptions.Path,
-		"Set the file of the audit events, as JSON lines, or - for the standard output.")
-	fss.FlagSet("audit").IntVar(&s.Audit.LogOptions.MaxSize, "audit-log-maxsize", s.Audit.LogOptions.MaxSize,
-		"Set the largest size in megabytes of the audit file before its rotation, or 0 for no rotation.")
-	fss.FlagSet("audit").IntVar(&s.Audit.LogOptions.MaxBackups, "audit-log-maxbackup", s.Audit.LogOptions.MaxBackups,
-		"Set the most rotated audit files to keep, or 0 for no limit.")
-	fss.FlagSet("audit").IntVar(&s.Audit.LogOptions.MaxAge, "audit-log-maxage", s.Audit.LogOptions.MaxAge,
-		"Set the most days to keep an old audit file, or 0 for no limit.")
-	fss.FlagSet("audit").BoolVar(&s.Audit.LogOptions.Compress, "audit-log-compress", s.Audit.LogOptions.Compress,
-		"Compress the rotated audit files with gzip.")
+	s.addTracingFlags(fss.FlagSet("tracing"))
+	s.addAuditFlags(fss.FlagSet("audit"))
 
 	return fss
 }
 
+// addMongoDBFlags adds the flags of the MongoDB mode to fs.
+func (s *ServerRunOptions) addMongoDBFlags(fs *pflag.FlagSet) {
+	fs.StringVar(
+		&s.MongoDBURIFile,
+		"mongodb-uri-file",
+		s.MongoDBURIFile,
+		"Set the file with the connection string of MongoDB, and turn on the MongoDB mode.",
+	)
+	fs.StringVar(
+		&s.MongoDBDatabase,
+		"mongodb-database",
+		s.MongoDBDatabase,
+		"Set the database of the apiserver in MongoDB.",
+	)
+	fs.DurationVar(
+		&s.MongoDBTimeout,
+		"mongodb-timeout",
+		s.MongoDBTimeout,
+		"Set the longest time of one operation on MongoDB.",
+	)
+	fs.StringVar(
+		&s.MongoDBCAFile,
+		"mongodb-ca-file",
+		s.MongoDBCAFile,
+		"Set the file of the CA certificates of the server certificate of MongoDB.",
+	)
+	fs.StringVar(
+		&s.MongoDBCertFile,
+		"mongodb-cert-file",
+		s.MongoDBCertFile,
+		"Set the file of the client certificate of the apiserver for MongoDB.",
+	)
+	fs.StringVar(
+		&s.MongoDBKeyFile,
+		"mongodb-key-file",
+		s.MongoDBKeyFile,
+		"Set the file of the key of the client certificate for MongoDB.",
+	)
+}
+
+// addPostgreSQLFlags adds the flags of the PostgreSQL mode to fs.
+func (s *ServerRunOptions) addPostgreSQLFlags(fs *pflag.FlagSet) {
+	fs.StringVar(
+		&s.PostgreSQLURIFile,
+		"postgresql-uri-file",
+		s.PostgreSQLURIFile,
+		"Set the file with the connection string of PostgreSQL, and turn on the PostgreSQL mode.",
+	)
+	fs.StringVar(
+		&s.PostgreSQLSchema,
+		"postgresql-schema",
+		s.PostgreSQLSchema,
+		"Set the schema of the apiserver in PostgreSQL.",
+	)
+	fs.StringVar(
+		&s.PostgreSQLSSLMode,
+		"postgresql-sslmode",
+		s.PostgreSQLSSLMode,
+		"Set the sslmode of the connections to PostgreSQL: disable, allow, prefer, require, verify-ca or verify-full.",
+	)
+	fs.DurationVar(
+		&s.PostgreSQLTimeout,
+		"postgresql-timeout",
+		s.PostgreSQLTimeout,
+		"Set the longest time of one operation on PostgreSQL.",
+	)
+	fs.StringVar(
+		&s.PostgreSQLCAFile,
+		"postgresql-ca-file",
+		s.PostgreSQLCAFile,
+		"Set the file of the CA certificates of the server certificate of PostgreSQL.",
+	)
+	fs.StringVar(
+		&s.PostgreSQLCertFile,
+		"postgresql-cert-file",
+		s.PostgreSQLCertFile,
+		"Set the file of the client certificate of the apiserver for PostgreSQL.",
+	)
+	fs.StringVar(
+		&s.PostgreSQLKeyFile,
+		"postgresql-key-file",
+		s.PostgreSQLKeyFile,
+		"Set the file of the key of the client certificate for PostgreSQL.",
+	)
+}
+
 // addAuthFlags adds the flags of the authentication and of the authorization of the incident gRPC API to fs.
 func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&s.TokenAudience, "grpc-token-audience", s.TokenAudience,
-		"Set the audience of the tokens of the callers of the incident gRPC API.")
-	fs.StringVar(&s.AuthorizationNamespace, "grpc-authorization-namespace", s.AuthorizationNamespace,
-		"Set the namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.")
-	fs.StringVar(&s.IncidentControllerServiceAccount, "incident-controller-service-account",
-		s.IncidentControllerServiceAccount, "Set the service account, as <namespace>:<name>, of the incident "+
-			"controller, the one other writer of the spec of an Incident.")
-	fs.IntVar(&s.TokenCacheSize, "grpc-token-cache-size", s.TokenCacheSize,
-		"Set the number of TokenReview results that the apiserver keeps.")
-	fs.Float32Var(&s.AuthReviewQPS, "grpc-auth-review-qps", s.AuthReviewQPS,
-		"Set the QPS of the client of the TokenReviews and the SubjectAccessReviews.")
-	fs.IntVar(&s.AuthReviewBurst, "grpc-auth-review-burst", s.AuthReviewBurst,
-		"Set the burst of the client of the TokenReviews and the SubjectAccessReviews.")
+	fs.StringVar(
+		&s.TokenAudience,
+		"grpc-token-audience",
+		s.TokenAudience,
+		"Set the audience of the tokens of the callers of the incident gRPC API.",
+	)
+	fs.StringVar(
+		&s.AuthorizationNamespace,
+		"grpc-authorization-namespace",
+		s.AuthorizationNamespace,
+		"Set the namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.",
+	)
+	fs.StringVar(
+		&s.IncidentControllerServiceAccount,
+		"incident-controller-service-account",
+		s.IncidentControllerServiceAccount,
+		"Set the service account, as <namespace>:<name>, of the incident controller.",
+	)
+	fs.IntVar(
+		&s.TokenCacheSize,
+		"grpc-token-cache-size",
+		s.TokenCacheSize,
+		"Set the number of TokenReview results that the apiserver keeps.",
+	)
+	fs.Float32Var(
+		&s.AuthReviewQPS,
+		"grpc-auth-review-qps",
+		s.AuthReviewQPS,
+		"Set the QPS of the client of the TokenReviews and the SubjectAccessReviews.",
+	)
+	fs.IntVar(
+		&s.AuthReviewBurst,
+		"grpc-auth-review-burst",
+		s.AuthReviewBurst,
+		"Set the burst of the client of the TokenReviews and the SubjectAccessReviews.",
+	)
 }
 
 // addLimitFlags adds the flags of the limit of calls in flight and of the rate limits of the incident gRPC API to fs.
 func (s *ServerRunOptions) addLimitFlags(fs *pflag.FlagSet) {
-	fs.IntVar(&s.MaxCallsInFlight, "grpc-max-calls-in-flight", s.MaxCallsInFlight,
-		"Set the most calls of the incident gRPC API that the apiserver runs at one time.")
-	fs.BoolVar(&s.PrimaryLimits.Enabled, "grpc-primary-rate-limit-enabled", s.PrimaryLimits.Enabled,
-		"Turn on the primary rate limit of the incident gRPC API.")
-	fs.Float64Var(&s.PrimaryLimits.PerMinute, "grpc-primary-rate-limit-per-minute", s.PrimaryLimits.PerMinute,
-		"Set the primary rate limit: the requests of each node in one minute.")
-	fs.IntVar(&s.PrimaryLimits.Burst, "grpc-primary-rate-limit-burst", s.PrimaryLimits.Burst,
-		"Set the burst of the primary rate limit: the requests of each node at one time.")
-	fs.Float64Var(&s.PrimaryLimits.InfoPerMinute, "grpc-primary-rate-limit-info-per-minute",
+	fs.IntVar(
+		&s.MaxCallsInFlight,
+		"grpc-max-calls-in-flight",
+		s.MaxCallsInFlight,
+		"Set the most calls of the incident gRPC API that the apiserver runs at one time.",
+	)
+	fs.BoolVar(
+		&s.PrimaryLimits.Enabled,
+		"grpc-primary-rate-limit-enabled",
+		s.PrimaryLimits.Enabled,
+		"Turn on the primary rate limit of the incident gRPC API.",
+	)
+	fs.Float64Var(
+		&s.PrimaryLimits.PerMinute,
+		"grpc-primary-rate-limit-per-minute",
+		s.PrimaryLimits.PerMinute,
+		"Set the primary rate limit: the requests of each node in one minute.",
+	)
+	fs.IntVar(
+		&s.PrimaryLimits.Burst,
+		"grpc-primary-rate-limit-burst",
+		s.PrimaryLimits.Burst,
+		"Set the burst of the primary rate limit: the requests of each node at one time.",
+	)
+	fs.Float64Var(
+		&s.PrimaryLimits.InfoPerMinute,
+		"grpc-primary-rate-limit-info-per-minute",
 		s.PrimaryLimits.InfoPerMinute,
-		"Set the INFO tier of the primary rate limit: the INFO requests of each node in one minute.")
-	fs.IntVar(&s.PrimaryLimits.InfoBurst, "grpc-primary-rate-limit-info-burst", s.PrimaryLimits.InfoBurst,
-		"Set the burst of the INFO tier of the primary rate limit.")
-	fs.BoolVar(&s.SecondaryLimits.Enabled, "grpc-secondary-rate-limit-enabled", s.SecondaryLimits.Enabled,
-		"Turn on the secondary rate limit of the incident gRPC API.")
-	fs.IntVar(&s.SecondaryLimits.Changes, "grpc-secondary-rate-limit-changes", s.SecondaryLimits.Changes,
-		"Set the secondary rate limit: the state changes of each impact in one window.")
-	fs.DurationVar(&s.SecondaryLimits.Window, "grpc-secondary-rate-limit-window", s.SecondaryLimits.Window,
-		"Set the window of the secondary rate limit.")
+		"Set the INFO tier of the primary rate limit: the INFO requests of each node in one minute.",
+	)
+	fs.IntVar(
+		&s.PrimaryLimits.InfoBurst,
+		"grpc-primary-rate-limit-info-burst",
+		s.PrimaryLimits.InfoBurst,
+		"Set the burst of the INFO tier of the primary rate limit.",
+	)
+	fs.BoolVar(
+		&s.SecondaryLimits.Enabled,
+		"grpc-secondary-rate-limit-enabled",
+		s.SecondaryLimits.Enabled,
+		"Turn on the secondary rate limit of the incident gRPC API.",
+	)
+	fs.IntVar(
+		&s.SecondaryLimits.Changes,
+		"grpc-secondary-rate-limit-changes",
+		s.SecondaryLimits.Changes,
+		"Set the secondary rate limit: the state changes of each impact in one window.",
+	)
+	fs.DurationVar(
+		&s.SecondaryLimits.Window,
+		"grpc-secondary-rate-limit-window",
+		s.SecondaryLimits.Window,
+		"Set the window of the secondary rate limit.",
+	)
 }
 
 // addKubeFlags adds the flags of the client of the kube-apiserver to fs.
 func (s *ServerRunOptions) addKubeFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&s.Kubeconfig, "kubeconfig", s.Kubeconfig,
-		"Set the path of the kubeconfig file; with no path, use the in-cluster configuration.")
-	fs.Float32Var(&s.KubeAPIQPS, "kube-api-qps", s.KubeAPIQPS,
-		"Set the QPS of the client of the incident service to the kube-apiserver.")
-	fs.IntVar(&s.KubeAPIBurst, "kube-api-burst", s.KubeAPIBurst,
-		"Set the burst of the client of the incident service to the kube-apiserver.")
+	fs.StringVar(
+		&s.Kubeconfig,
+		"kubeconfig",
+		s.Kubeconfig,
+		"Set the path of the kubeconfig file; with no path, use the in-cluster configuration.",
+	)
+	fs.Float32Var(
+		&s.KubeAPIQPS,
+		"kube-api-qps",
+		s.KubeAPIQPS,
+		"Set the QPS of the client of the incident service to the kube-apiserver.",
+	)
+	fs.IntVar(
+		&s.KubeAPIBurst,
+		"kube-api-burst",
+		s.KubeAPIBurst,
+		"Set the burst of the client of the incident service to the kube-apiserver.",
+	)
 }
 
 // addPreflightFlags adds the flags of the preflight webhook to fs.
 func (s *ServerRunOptions) addPreflightFlags(fs *pflag.FlagSet) {
-	fs.StringSliceVar(&s.ValidationTestDirs, "validation-test-dirs", s.ValidationTestDirs,
-		"Set the folders of the ValidationTests, with the YAML of one ValidationTest in each file.")
-	fs.StringVar(&s.PreflightWebhookTemplate, "preflight-webhook-template", s.PreflightWebhookTemplate,
-		"Set the file of the entry template of the preflight webhook: a MutatingWebhookConfiguration with one webhook.")
-	fs.StringVar(&s.IncidentRelaySocket, "incident-relay-socket", s.IncidentRelaySocket,
-		"Set the unix socket of the incident relay of the node-agent, which each preflight check gets.")
+	fs.StringSliceVar(
+		&s.ValidationTestDirs,
+		"validation-test-dirs",
+		s.ValidationTestDirs,
+		"Set the folders of the ValidationTests, with the YAML of one ValidationTest in each file.",
+	)
+	fs.StringVar(
+		&s.PreflightWebhookTemplate,
+		"preflight-webhook-template",
+		s.PreflightWebhookTemplate,
+		"Set the file of the entry template of the preflight webhook: a MutatingWebhookConfiguration with one webhook.",
+	)
+	fs.StringVar(
+		&s.IncidentRelaySocket,
+		"incident-relay-socket",
+		s.IncidentRelaySocket,
+		"Set the unix socket of the incident relay of the node-agent, which each preflight check gets.",
+	)
 }
 
 // addHistoryFlags adds the flags of the history to fs.
 func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
-	fs.BoolVar(&s.HistoryEnabled, "history-enabled", s.HistoryEnabled,
-		"Create an IncidentReport for each incident that the incident service receives.")
+	fs.BoolVar(
+		&s.HistoryEnabled,
+		"history-enabled",
+		s.HistoryEnabled,
+		"Create an IncidentReport for each incident that the incident service receives.",
+	)
 }
 
 // addOverrideFlags adds the flags of the override rules of the incident service to fs.
 func (s *ServerRunOptions) addOverrideFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&s.OverrideConfig, "override-config", s.OverrideConfig,
-		"Set the YAML file of the OverrideConfiguration of the incident service.")
+	fs.StringVar(
+		&s.OverrideConfig,
+		"override-config",
+		s.OverrideConfig,
+		"Set the YAML file of the OverrideConfiguration of the incident service.",
+	)
+}
+
+// addTracingFlags adds the flags of the traces to fs.
+func (s *ServerRunOptions) addTracingFlags(fs *pflag.FlagSet) {
+	fs.StringVar(
+		&s.TracingConfigFile,
+		"tracing-config-file",
+		s.TracingConfigFile,
+		"Set the file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1.",
+	)
+}
+
+// addAuditFlags adds the flags of the audit policy and of the audit log to fs.
+func (s *ServerRunOptions) addAuditFlags(fs *pflag.FlagSet) {
+	fs.StringVar(
+		&s.Audit.PolicyFile,
+		"audit-policy-file",
+		s.Audit.PolicyFile,
+		"Set the file of the audit policy: a Policy of audit.k8s.io/v1.",
+	)
+	fs.StringVar(
+		&s.Audit.LogOptions.Path,
+		"audit-log-path",
+		s.Audit.LogOptions.Path,
+		"Set the file of the audit events, as JSON lines, or - for the standard output.",
+	)
+	fs.IntVar(
+		&s.Audit.LogOptions.MaxSize,
+		"audit-log-maxsize",
+		s.Audit.LogOptions.MaxSize,
+		"Set the largest size in megabytes of the audit file before its rotation, or 0 for no rotation.",
+	)
+	fs.IntVar(
+		&s.Audit.LogOptions.MaxBackups,
+		"audit-log-maxbackup",
+		s.Audit.LogOptions.MaxBackups,
+		"Set the most rotated audit files to keep, or 0 for no limit.",
+	)
+	fs.IntVar(
+		&s.Audit.LogOptions.MaxAge,
+		"audit-log-maxage",
+		s.Audit.LogOptions.MaxAge,
+		"Set the most days to keep an old audit file, or 0 for no limit.",
+	)
+	fs.BoolVar(
+		&s.Audit.LogOptions.Compress,
+		"audit-log-compress",
+		s.Audit.LogOptions.Compress,
+		"Compress the rotated audit files with gzip.",
+	)
 }

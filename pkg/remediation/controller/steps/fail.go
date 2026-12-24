@@ -4,7 +4,7 @@ import (
 	"context"
 )
 
-// Fail is a step that cannot run, such as an entity with no ladder or a rung on a node group: it fails at once.
+// Fail is a step that cannot run, such as an entity with no ladder or a node-group recovery step: it fails at once.
 type Fail struct {
 	// Message names why the step cannot run.
 	Message string

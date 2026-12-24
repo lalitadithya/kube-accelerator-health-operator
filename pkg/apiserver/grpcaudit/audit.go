@@ -20,11 +20,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	auditinternal "k8s.io/apiserver/pkg/apis/audit"
 	"k8s.io/apiserver/pkg/audit"
-	"k8s.io/apiserver/pkg/authentication/user"
+	authuser "k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The annotations of an event, which the authorization logs.
@@ -104,22 +104,29 @@ type auditor struct {
 // NewInterceptor returns an interceptor that writes one event of each call to sink, at the level of policy.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/endpoints/filters/audit.go: WithAudit
 func NewInterceptor(policy audit.PolicyRuleEvaluator, sink audit.Sink) grpc.UnaryServerInterceptor {
-	a := &auditor{policy: policy, sink: sink}
+	callAuditor := &auditor{policy: policy, sink: sink}
 
-	return a.intercept
+	return callAuditor.intercept
 }
 
 // intercept runs the call with its event in the context, and writes the event at the end of the call.
-func (a *auditor) intercept(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any,
-	error) {
+func (a *auditor) intercept(
+	ctx context.Context,
+	req any,
+	info *grpc.UnaryServerInfo,
+	handler grpc.UnaryHandler,
+) (any, error) {
 	event := &auditinternal.Event{
 		AuditID:    uuid.NewUUID(),
 		RequestURI: info.FullMethod,
 		Verb:       verb,
 		SourceIPs:  sourceIPs(ctx),
 		UserAgent:  userAgent(ctx),
-		ObjectRef: &auditinternal.ObjectReference{Resource: resource, APIGroup: v1alpha1.GroupVersion.Group,
-			APIVersion: v1alpha1.GroupVersion.Version},
+		ObjectRef: &auditinternal.ObjectReference{
+			Resource:   resource,
+			APIGroup:   incidentv1alpha1.GroupVersion.Group,
+			APIVersion: incidentv1alpha1.GroupVersion.Version,
+		},
 		RequestReceivedTimestamp: metav1.NewMicroTime(time.Now()),
 	}
 
@@ -136,8 +143,10 @@ func (a *auditor) write(ctx context.Context, event *auditinternal.Event, req, re
 	config := a.policy.EvaluatePolicyRule(attributes(event))
 	audit.ObservePolicyLevel(ctx, config.Level)
 
-	if config.Level == auditinternal.LevelNone ||
-		slices.Contains(config.OmitStages, auditinternal.StageResponseComplete) {
+	levelNone := config.Level == auditinternal.LevelNone
+	stageOmitted := slices.Contains(config.OmitStages, auditinternal.StageResponseComplete)
+
+	if levelNone || stageOmitted {
 		return
 	}
 
@@ -160,12 +169,17 @@ func (a *auditor) write(ctx context.Context, event *auditinternal.Event, req, re
 
 // attributes returns the attributes of the event for the audit policy: the user, the verb and the Incident.
 func attributes(event *auditinternal.Event) authorizer.Attributes {
-	record := authorizer.AttributesRecord{Verb: event.Verb, APIGroup: event.ObjectRef.APIGroup,
-		APIVersion: event.ObjectRef.APIVersion, Resource: event.ObjectRef.Resource, Name: event.ObjectRef.Name,
-		ResourceRequest: true}
+	record := authorizer.AttributesRecord{
+		Verb:            event.Verb,
+		APIGroup:        event.ObjectRef.APIGroup,
+		APIVersion:      event.ObjectRef.APIVersion,
+		Resource:        event.ObjectRef.Resource,
+		Name:            event.ObjectRef.Name,
+		ResourceRequest: true,
+	}
 
 	if event.User.Username != "" {
-		record.User = &user.DefaultInfo{Name: event.User.Username, Groups: event.User.Groups}
+		record.User = &authuser.DefaultInfo{Name: event.User.Username, Groups: event.User.Groups}
 	}
 
 	return record
@@ -184,8 +198,12 @@ func responseStatus(err error) *metav1.Status {
 		return &metav1.Status{Code: code}
 	}
 
-	return &metav1.Status{Status: metav1.StatusFailure, Message: reply.Message(),
-		Reason: metav1.StatusReason(reply.Code().String()), Code: code}
+	return &metav1.Status{
+		Status:  metav1.StatusFailure,
+		Message: reply.Message(),
+		Reason:  metav1.StatusReason(reply.Code().String()),
+		Code:    code,
+	}
 }
 
 // jsonObject returns the message as JSON, or nil for no message or a message that does not encode.
@@ -220,7 +238,7 @@ func sourceIPs(ctx context.Context) []string {
 	return []string{host}
 }
 
-// userAgent returns the user agent of the call, truncated as Kubernetes truncates it.
+// userAgent returns the user agent of the call, truncated to maxUserAgentLength.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/audit/request.go: maybeTruncateUserAgent
 func userAgent(ctx context.Context) string {
 	agents := metadata.ValueFromIncomingContext(ctx, "user-agent")
@@ -244,9 +262,9 @@ func LogUser(ctx context.Context, username string, groups []string) {
 }
 
 // LogNode records the node of the call: the name of its Incident.
-func LogNode(ctx context.Context, node string) {
+func LogNode(ctx context.Context, nodeName string) {
 	if event, found := ctx.Value(eventKey{}).(*auditinternal.Event); found {
-		event.ObjectRef.Name = node
+		event.ObjectRef.Name = nodeName
 	}
 }
 

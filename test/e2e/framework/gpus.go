@@ -12,7 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
@@ -36,18 +36,20 @@ const (
 )
 
 // NewGPUIncident returns a builder of a critical failure of the GPU of the node, with one step: [ComponentReset].
-func NewGPUIncident(node, gpu string) *IncidentBuilder {
-	return NewIncident(node).WithDevice(GPU, gpu).WithLadder(Step(incidentv1.ScopeType_DEVICE, ComponentReset))
+func NewGPUIncident(nodeName, gpu string) *IncidentBuilder {
+	return NewIncident(nodeName).
+		WithDevice(GPU, gpu).
+		WithLadder(Step(incidentv1.ScopeType_DEVICE, ComponentReset))
 }
 
 // NodeSelector returns the selector of the node in an Incident.
-func NodeSelector(node string) v1alpha1.EntitySelector {
-	return v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node}
+func NodeSelector(nodeName string) incidentv1alpha1.EntitySelector {
+	return incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: nodeName}
 }
 
 // DeviceSelector returns the selector of a device in an Incident, such as a GPU with its UUID.
-func DeviceSelector(kind, id string) v1alpha1.EntitySelector {
-	return v1alpha1.EntitySelector{Kind: kind, Match: id}
+func DeviceSelector(kind, id string) incidentv1alpha1.EntitySelector {
+	return incidentv1alpha1.EntitySelector{Kind: kind, Match: id}
 }
 
 // CreateGPUClaimTemplate creates the ResourceClaimTemplate of a GPU in the namespace, if absent, and returns its name.
@@ -56,12 +58,16 @@ func (f *Framework) CreateGPUClaimTemplate(ctx context.Context, namespace string
 
 	template := &resourcev1.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: gpuClaim, Namespace: namespace},
-		Spec: resourcev1.ResourceClaimTemplateSpec{Spec: resourcev1.ResourceClaimSpec{
-			Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
-				Name:    gpuClaim,
-				Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: GPUDeviceClass},
-			}}},
-		}},
+		Spec: resourcev1.ResourceClaimTemplateSpec{
+			Spec: resourcev1.ResourceClaimSpec{
+				Devices: resourcev1.DeviceClaim{
+					Requests: []resourcev1.DeviceRequest{{
+						Name:    gpuClaim,
+						Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: GPUDeviceClass},
+					}},
+				},
+			},
+		},
 	}
 
 	if err := f.Client.Create(ctx, template); !apierrors.IsAlreadyExists(err) {
@@ -73,22 +79,29 @@ func (f *Framework) CreateGPUClaimTemplate(ctx context.Context, namespace string
 
 // CreateGPUPods creates count pods with a claim of one GPU on the real node, changed by mutate, and returns the names.
 // NVSentinel: tests/helpers/kube.go: NewGPUPodSpec
-func (f *Framework) CreateGPUPods(ctx context.Context, namespace, node string, count int,
-	mutate ...func(*corev1.Pod)) []string {
+func (f *Framework) CreateGPUPods(
+	ctx context.Context,
+	namespace string,
+	nodeName string,
+	count int,
+	mutate ...func(*corev1.Pod),
+) []string {
 	ginkgo.GinkgoHelper()
 
 	f.CreateGPUClaimTemplate(ctx, namespace)
 
-	return f.CreatePods(ctx, namespace, node, count, PodOptions{Mutate: func(pod *corev1.Pod) {
-		pod.Spec.NodeName = ""
-		pod.Spec.NodeSelector = map[string]string{corev1.LabelHostname: node}
-		pod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: gpuClaim, ResourceClaimTemplateName: ptr.To(gpuClaim)}}
-		pod.Spec.Containers[0].Resources.Claims = []corev1.ResourceClaim{{Name: gpuClaim}}
+	return f.CreatePods(ctx, namespace, nodeName, count, PodOptions{
+		Mutate: func(pod *corev1.Pod) {
+			pod.Spec.NodeName = ""
+			pod.Spec.NodeSelector = map[string]string{corev1.LabelHostname: nodeName}
+			pod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: gpuClaim, ResourceClaimTemplateName: ptr.To(gpuClaim)}}
+			pod.Spec.Containers[0].Resources.Claims = []corev1.ResourceClaim{{Name: gpuClaim}}
 
-		for _, change := range mutate {
-			change(pod)
-		}
-	}})
+			for _, change := range mutate {
+				change(pod)
+			}
+		},
+	})
 }
 
 // PodGPU waits until the node-agent writes the GPU of the pod in its annotation, and returns its UUID.
@@ -109,7 +122,10 @@ func (f *Framework) PodGPU(ctx context.Context, namespace, name string) string {
 		g.Expect(annotation.Devices[GPUDriver]).To(gomega.HaveLen(1), "the GPUs of the pod %s/%s", namespace, name)
 
 		gpu = annotation.Devices[GPUDriver][0]
-	}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.Succeed())
+	}).
+		WithTimeout(Timeout).
+		WithPolling(Interval).
+		Should(gomega.Succeed())
 
 	return gpu
 }

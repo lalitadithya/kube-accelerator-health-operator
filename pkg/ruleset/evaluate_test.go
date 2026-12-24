@@ -1,16 +1,16 @@
 package ruleset
 
 import (
-	g "github.com/onsi/ginkgo/v2"
+	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
-var _ = g.Describe("First", func() {
-	g.DescribeTable("gives all and any the result of && and || in CEL",
-		func(ctx g.SpecContext, ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
-			_, matched, err := first(ctx, compileRuleSets([]testRuleSet{ruleSet}), fullInput())
+var _ = ginkgo.Describe("First", func() {
+	ginkgo.DescribeTable("gives all and any the result of && and || in CEL",
+		func(ctx ginkgo.SpecContext, ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
+			_, matched, err := compileRuleSets([]testRuleSet{ruleSet}).First(ctx, fullInput(), nil)
 
 			Expect(matched).To(Equal(wantMatched))
 
@@ -28,52 +28,69 @@ var _ = g.Describe("First", func() {
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/All_ErrorThenFalse_DoesNotMatch
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/One evaluator returns false
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestNewAllRuleSetEvaluator
-		g.Entry("all: a false rule, then a rule that fails, does not match",
-			ruleSetAll("rs", 0, nodeMisses, nodeFails), false, ""),
+		ginkgo.Entry(
+			"all: a false rule, then a rule that fails, does not match",
+			ruleSetAll("rs", 0, nodeMisses, nodeFails),
+			false,
+			"",
+		),
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/All_TrueAndError_Fails
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/All_ErrorAndTrue_Fails
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/Evaluator returns error
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/All evaluators return error
-		g.Entry("all: a true rule and a rule that fails, fails",
-			ruleSetAll("rs", 0, nodeMatches, nodeFails), false, "match.all[1]"),
+		ginkgo.Entry(
+			"all: a true rule and a rule that fails, fails",
+			ruleSetAll("rs", 0, nodeMatches, nodeFails),
+			false,
+			"match.all[1]",
+		),
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/Any_TrueThenError_Matches
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/Any_ErrorThenTrue_Matches
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAnyRuleSetEvaluator_Evaluate/One evaluator returns true
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAnyRuleSetEvaluator_Evaluate/Evaluator returns true despite error in others
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestNewAnyRuleSetEvaluator
 		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestValidateRuleSets/AnyNodeRules_Accepted
-		g.Entry("any: a true rule, then a rule that fails, matches",
-			ruleSetAny("rs", 0, nodeMatches, nodeFails), true, ""),
+		ginkgo.Entry(
+			"any: a true rule, then a rule that fails, matches",
+			ruleSetAny("rs", 0, nodeMatches, nodeFails),
+			true,
+			"",
+		),
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/Any_FalseAndError_Fails
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/Any_EventErrorAndFalse_Fails
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAnyRuleSetEvaluator_Evaluate/Evaluator returns error
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAnyRuleSetEvaluator_Evaluate/All evaluators return error
-		g.Entry("any: a false rule and a rule that fails, fails",
-			ruleSetAny("rs", 0, nodeMisses, nodeFails), false, "match.any[1]"),
+		ginkgo.Entry(
+			"any: a false rule and a rule that fails, fails",
+			ruleSetAny("rs", 0, nodeMisses, nodeFails),
+			false,
+			"match.any[1]",
+		),
 	)
 })
 
 // One incident can make a rule set match only when one incident can make the rules of the rule set match together.
-var _ = g.Describe("Reading", func() {
+var _ = ginkgo.Describe("Reading", func() {
 	const (
 		reasonA = "incident.impact.exists(i, i.reason == 'A')"
 		reasonB = "incident.impact.exists(i, i.reason == 'B')"
 	)
 
-	g.DescribeTable("tells what the rules of a rule set read of a failure together",
-		func(ctx g.SpecContext, ruleSet testRuleSet, want celrule.Reading) {
+	ginkgo.DescribeTable("tells what the rules of a rule set read of an entry together",
+		func(ctx ginkgo.SpecContext, ruleSet testRuleSet, want celrule.Reading) {
 			var got celrule.Reading
 
-			_, _, err := compileRuleSets([]testRuleSet{ruleSet}).Matching(ctx, Input{},
-				func(_ testRuleSet, reading celrule.Reading) bool {
-					got = reading
+			recordReading := func(_ testRuleSet, reading celrule.Reading) bool {
+				got = reading
 
-					return false
-				})
+				return false
+			}
+
+			_, _, err := compileRuleSets([]testRuleSet{ruleSet}).Matching(ctx, Input{}, recordReading)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(Equal(want))
 		},
-		g.Entry("all: two reasons", ruleSetAll("two-reasons", 0, reasonA, reasonB), celrule.ReadsAggregate),
-		g.Entry("any: two reasons", ruleSetAny("one-of-two-reasons", 0, reasonA, reasonB), celrule.ReadsOneIncident),
+		ginkgo.Entry("all: two reasons", ruleSetAll("two-reasons", 0, reasonA, reasonB), celrule.ReadsAggregate),
+		ginkgo.Entry("any: two reasons", ruleSetAny("one-of-two-reasons", 0, reasonA, reasonB), celrule.ReadsOneIncident),
 	)
 })

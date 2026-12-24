@@ -102,8 +102,7 @@ func authenticate(ctx context.Context, authenticator Authenticator) (*Caller, er
 	}
 
 	if !present {
-		return nil, status.Error(codes.Unauthenticated, "the request has no token: send the token of a service "+
-			"account in the metadata authorization, as Bearer <token>")
+		return nil, status.Error(codes.Unauthenticated, "the request has no token")
 	}
 
 	identity, err := authenticator.Authenticate(ctx, token)

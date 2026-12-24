@@ -25,12 +25,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app"
-	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
+	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
@@ -82,25 +83,22 @@ var CallerRoles = map[string]grpcauth.Subresource{
 
 // AddServerUser adds the user of the apiserver to env with the roles of the chart, and returns its kubeconfig in dir.
 func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (string, error) {
-	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
-		error) {
+	clientCAPublished := func(ctx context.Context) (bool, error) {
 		configMap := &corev1.ConfigMap{}
-		err := env.Client.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceSystem,
-			Name: "extension-apiserver-authentication"}, configMap)
+		key := client.ObjectKey{Namespace: metav1.NamespaceSystem, Name: "extension-apiserver-authentication"}
+		err := env.Client.Get(ctx, key, configMap)
 
 		return err == nil && configMap.Data["client-ca-file"] != "", nil
-	}); err != nil {
+	}
+
+	err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, clientCAPublished)
+	if err != nil {
 		return "", fmt.Errorf("failed to wait for the client CA of the API server: %w", err)
 	}
 
-	rules := func(verbs ...string) []rbacv1.PolicyRule {
-		return []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.APIGroupName}, Resources: []string{"incidentreports"},
-			Verbs: verbs}}
-	}
-
 	for _, role := range []*rbacv1.ClusterRole{
-		{ObjectMeta: metav1.ObjectMeta{Name: ReaderRole}, Rules: rules(verbGet, verbList)},
-		{ObjectMeta: metav1.ObjectMeta{Name: WriterRole}, Rules: rules(verbCreate)},
+		{ObjectMeta: metav1.ObjectMeta{Name: ReaderRole}, Rules: reportRules(verbGet, verbList)},
+		{ObjectMeta: metav1.ObjectMeta{Name: WriterRole}, Rules: reportRules(verbCreate)},
 		{ObjectMeta: metav1.ObjectMeta{Name: incidentServiceRole}, Rules: incidentServiceRules},
 		{ObjectMeta: metav1.ObjectMeta{Name: preflightRole}, Rules: preflightRules},
 	} {
@@ -116,33 +114,65 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 	return addUser(ctx, env, dir, ServerUser, preflightRole)
 }
 
+// reportRules returns the rules of a ClusterRole that allows the verbs on the reports.
+func reportRules(verbs ...string) []rbacv1.PolicyRule {
+	return []rbacv1.PolicyRule{{
+		APIGroups: []string{incidentv1alpha1.APIGroupName},
+		Resources: []string{"incidentreports"},
+		Verbs:     verbs,
+	}}
+}
+
 // BindRole binds the Role of ReleaseNamespace to the service account, and waits until the API server of env allows it.
-func BindRole(ctx context.Context, env *testenv.Environment, namespace, account, role string) (*rbacv1.RoleBinding,
-	error) {
+func BindRole(
+	ctx context.Context,
+	env *testenv.Environment,
+	namespace string,
+	account string,
+	role string,
+) (*rbacv1.RoleBinding, error) {
 	binding := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: namespace + "-" + account + "-" + role, Namespace: ReleaseNamespace},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: account, Namespace: namespace}},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "Role",
+			Name:     role,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      account,
+			Namespace: namespace,
+		}},
 	}
 	if err := env.Client.Create(ctx, binding); err != nil {
 		return nil, fmt.Errorf("failed to create the RoleBinding %s: %w", binding.Name, err)
 	}
 
-	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-		User: serviceaccount.MakeUsername(namespace, account),
-		ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: ReleaseNamespace, Verb: "report",
-			Group: v1alpha1.GroupVersion.Group, Resource: "incidents", Subresource: string(CallerRoles[role])}}}
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: serviceaccount.MakeUsername(namespace, account),
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace:   ReleaseNamespace,
+				Verb:        "report",
+				Group:       incidentv1alpha1.GroupVersion.Group,
+				Resource:    "incidents",
+				Subresource: string(CallerRoles[role]),
+			},
+		},
+	}
 
-	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
-		error) {
-		answer, err := env.Clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx, review,
-			metav1.CreateOptions{})
+	roleAllows := func(ctx context.Context) (bool, error) {
+		answer, err := env.Clientset.AuthorizationV1().
+			SubjectAccessReviews().
+			Create(ctx, review, metav1.CreateOptions{})
 		if err != nil {
 			return false, fmt.Errorf("failed to create a SubjectAccessReview: %w", err)
 		}
 
 		return answer.Status.Allowed, nil
-	}); err != nil {
+	}
+
+	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, roleAllows); err != nil {
 		return nil, fmt.Errorf("failed to wait until the Role %s allows %s/%s: %w", role, namespace, account, err)
 	}
 
@@ -157,9 +187,14 @@ func addCallerRoles(ctx context.Context, env *testenv.Environment) error {
 	}
 
 	for name, subresource := range CallerRoles {
-		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ReleaseNamespace},
-			Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group},
-				Resources: []string{"incidents/" + string(subresource)}, Verbs: []string{"report"}}}}
+		role := &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ReleaseNamespace},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+				Resources: []string{"incidents/" + string(subresource)},
+				Verbs:     []string{"report"},
+			}},
+		}
 		if err := env.Client.Create(ctx, role); err != nil {
 			return fmt.Errorf("failed to create the Role %s: %w", name, err)
 		}
@@ -168,37 +203,64 @@ func addCallerRoles(ctx context.Context, env *testenv.Environment) error {
 	return nil
 }
 
-// addUser adds the user name to env with the roles of the apiserver and preflight, and returns its kubeconfig in dir.
-func addUser(ctx context.Context, env *testenv.Environment, dir, name, preflight string) (string, error) {
-	user, err := env.AddUser(name)
+// addUser adds userName to env with the ClusterRoles of the apiserver, and returns its kubeconfig in dir.
+func addUser(
+	ctx context.Context,
+	env *testenv.Environment,
+	dir string,
+	userName string,
+	preflightClusterRole string,
+) (string, error) {
+	user, err := env.AddUser(userName)
 	if err != nil {
-		return "", fmt.Errorf("failed to add the user %s: %w", name, err)
+		return "", fmt.Errorf("failed to add the user %s: %w", userName, err)
 	}
 
-	subjects := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}}
+	subjects := []rbacv1.Subject{{
+		Kind:     rbacv1.UserKind,
+		APIGroup: rbacv1.GroupName,
+		Name:     userName,
+	}}
 
 	for _, binding := range []client.Object{
 		&rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-auth-delegator"},
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind,
-				Name: "system:auth-delegator"},
+			ObjectMeta: metav1.ObjectMeta{Name: userName + "-auth-delegator"},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     clusterRoleKind,
+				Name:     "system:auth-delegator",
+			},
 			Subjects: subjects,
 		},
 		&rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-auth-reader", Namespace: metav1.NamespaceSystem},
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role",
-				Name: "extension-apiserver-authentication-reader"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      userName + "-auth-reader",
+				Namespace: metav1.NamespaceSystem,
+			},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "Role",
+				Name:     "extension-apiserver-authentication-reader",
+			},
 			Subjects: subjects,
 		},
 		&rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-incident-service"},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: incidentServiceRole},
-			Subjects:   subjects,
+			ObjectMeta: metav1.ObjectMeta{Name: userName + "-incident-service"},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     clusterRoleKind,
+				Name:     incidentServiceRole,
+			},
+			Subjects: subjects,
 		},
 		&rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-preflight"},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: clusterRoleKind, Name: preflight},
-			Subjects:   subjects,
+			ObjectMeta: metav1.ObjectMeta{Name: userName + "-preflight"},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     clusterRoleKind,
+				Name:     preflightClusterRole,
+			},
+			Subjects: subjects,
 		},
 	} {
 		if err := env.Client.Create(ctx, binding); err != nil {
@@ -208,12 +270,12 @@ func addUser(ctx context.Context, env *testenv.Environment, dir, name, preflight
 
 	kubeconfig, err := user.KubeConfig()
 	if err != nil {
-		return "", fmt.Errorf("failed to get the kubeconfig of the user %s: %w", name, err)
+		return "", fmt.Errorf("failed to get the kubeconfig of the user %s: %w", userName, err)
 	}
 
-	path := filepath.Join(dir, name+".kubeconfig")
+	path := filepath.Join(dir, userName+".kubeconfig")
 	if err := os.WriteFile(path, kubeconfig, 0o600); err != nil {
-		return "", fmt.Errorf("failed to write the kubeconfig of the user %s: %w", name, err)
+		return "", fmt.Errorf("failed to write the kubeconfig of the user %s: %w", userName, err)
 	}
 
 	return path, nil
@@ -221,21 +283,41 @@ func addUser(ctx context.Context, env *testenv.Environment, dir, name, preflight
 
 // incidentServiceRules are the rules of the ClusterRole of the incident service in the chart, in the CRD mode.
 var incidentServiceRules = []rbacv1.PolicyRule{
-	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
-		Verbs: []string{verbGet, verbCreate, verbPatch}},
-	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidentreports"},
-		Verbs: []string{verbCreate}},
-	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"pipelinepolicies"},
-		Verbs: []string{verbList}},
-	{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{verbGet}},
+	{
+		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+		Resources: []string{"incidents"},
+		Verbs:     []string{verbGet, verbCreate, verbPatch},
+	},
+	{
+		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+		Resources: []string{"incidentreports"},
+		Verbs:     []string{verbCreate},
+	},
+	{
+		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+		Resources: []string{"pipelinepolicies"},
+		Verbs:     []string{verbList},
+	},
+	{
+		APIGroups: []string{""},
+		Resources: []string{"nodes"},
+		Verbs:     []string{verbGet},
+	},
 }
 
 // preflightRules are the rules of the ClusterRole of the preflight webhook in the chart.
 var preflightRules = []rbacv1.PolicyRule{
-	{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"lifecyclepolicies"},
-		Verbs: []string{verbList}},
-	{APIGroups: []string{admissionregistrationv1.GroupName}, Resources: []string{"mutatingwebhookconfigurations"},
-		ResourceNames: []string{PreflightConfiguration}, Verbs: []string{verbPatch}},
+	{
+		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+		Resources: []string{"lifecyclepolicies"},
+		Verbs:     []string{verbList},
+	},
+	{
+		APIGroups:     []string{admissionregistrationv1.GroupName},
+		Resources:     []string{"mutatingwebhookconfigurations"},
+		ResourceNames: []string{PreflightConfiguration},
+		Verbs:         []string{verbPatch},
+	},
 }
 
 // IncidentRelaySocket is the socket of the incident relay of the checks of a test server, if no flag sets one.
@@ -283,8 +365,11 @@ type Options struct {
 	// Clock gives the creation time of a report and its age in the table of kubectl, or nil for the real clock.
 	Clock clock.PassiveClock
 
-	// MongoDB is the replica set of the MongoDB mode, or nil for the CRD mode.
+	// MongoDB is the replica set of the MongoDB mode, or nil.
 	MongoDB *mongodbtest.Server
+
+	// PostgreSQL is the server of the PostgreSQL mode, or nil. With no MongoDB and no PostgreSQL, the mode is CRD.
+	PostgreSQL *postgresqltest.Server
 
 	// Full runs the whole apiserver as its command does, with the gRPC server of the incident service.
 	Full bool
@@ -295,9 +380,14 @@ type Options struct {
 
 // StartTestServer starts an apiserver on free ports of 127.0.0.1, with the options of the command and customFlags.
 // Kubernetes: cmd/kube-apiserver/app/testing/testserver.go: StartTestServer
-func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOptions Options,
-	customFlags ...string) (*TestServer, error) {
-	opts := options.NewServerRunOptions()
+func StartTestServer(
+	ctx context.Context,
+	kubeconfig string,
+	certDir string,
+	testOptions Options,
+	customFlags ...string,
+) (*TestServer, error) {
+	opts := apiserveroptions.NewServerRunOptions()
 	opts.IncidentRelaySocket = IncidentRelaySocket
 	opts.AuthorizationNamespace = ReleaseNamespace
 
@@ -323,8 +413,11 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 	testServer := &TestServer{URL: "https://" + listeners[0].Addr().String(), dir: dir}
 
 	if err := useFiles(opts, dir, testServer.URL, testOptions); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to write the files of the test server: %w", err),
-			closeAll(listeners), removeDir(dir))
+		return nil, errors.Join(
+			fmt.Errorf("failed to write the files of the test server: %w", err),
+			closeAll(listeners),
+			removeDir(dir),
+		)
 	}
 
 	opts.RecommendedOptions.SecureServing.Listener = listeners[0]
@@ -339,18 +432,24 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 		testServer.GRPCAddress = listeners[1].Addr().String()
 	}
 
-	server, run, err := newServer(ctx, opts, testOptions)
+	apiServer, run, err := newServer(ctx, opts, testOptions)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to create the test server: %w", err), closeAll(listeners),
-			removeDir(dir))
+		return nil, errors.Join(
+			fmt.Errorf("failed to create the test server: %w", err),
+			closeAll(listeners),
+			removeDir(dir),
+		)
 	}
 
 	ca, err := os.ReadFile(filepath.Clean(filepath.Join(certDir, "apiserver.crt")))
 	if err != nil {
-		server.GenericAPIServer.Destroy()
+		apiServer.GenericAPIServer.Destroy()
 
-		return nil, errors.Join(fmt.Errorf("failed to read the certificate of the apiserver: %w", err),
-			closeAll(listeners), removeDir(dir))
+		return nil, errors.Join(
+			fmt.Errorf("failed to read the certificate of the apiserver: %w", err),
+			closeAll(listeners),
+			removeDir(dir),
+		)
 	}
 
 	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
@@ -365,7 +464,9 @@ func StartTestServer(ctx context.Context, kubeconfig, certDir string, testOption
 		done <- err
 	}()
 
-	testServer.CA, testServer.stop, testServer.done = ca, stop, done
+	testServer.CA = ca
+	testServer.stop = stop
+	testServer.done = done
 
 	return testServer, nil
 }
@@ -415,19 +516,31 @@ func removeDir(dir string) error {
 	return nil
 }
 
-// useFiles writes to dir the entry template of the webhook at url, and the connection string of the replica set.
-func useFiles(opts *options.ServerRunOptions, dir, url string, testOptions Options) error {
+// useFiles writes to dir the entry template of the webhook at url, and the connection string of the database.
+func useFiles(opts *apiserveroptions.ServerRunOptions, dir, url string, testOptions Options) error {
 	if testOptions.PreflightTemplate != nil {
 		if err := writeTemplate(opts, dir, testOptions.PreflightTemplate(url+preflight.Path)); err != nil {
 			return fmt.Errorf("failed to write the entry template: %w", err)
 		}
 	}
 
-	replicaSet := testOptions.MongoDB
-	if replicaSet == nil {
-		return nil
+	if testOptions.MongoDB != nil {
+		if err := useMongoDB(opts, dir, testOptions.MongoDB); err != nil {
+			return fmt.Errorf("failed to use MongoDB: %w", err)
+		}
 	}
 
+	if testOptions.PostgreSQL != nil {
+		if err := usePostgreSQL(opts, dir, testOptions.PostgreSQL); err != nil {
+			return fmt.Errorf("failed to use PostgreSQL: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// useMongoDB writes the connection string of the replica set to dir, with a new database unless the flags name one.
+func useMongoDB(opts *apiserveroptions.ServerRunOptions, dir string, replicaSet *mongodbtest.Server) error {
 	opts.MongoDBURIFile = filepath.Join(dir, "mongodb-uri")
 	if opts.MongoDBDatabase == "" {
 		opts.MongoDBDatabase = replicaSet.NewDatabase()
@@ -440,9 +553,30 @@ func useFiles(opts *options.ServerRunOptions, dir, url string, testOptions Optio
 	return nil
 }
 
+// usePostgreSQL writes the connection string to dir, with a new schema and the sslmode of the server by default.
+func usePostgreSQL(opts *apiserveroptions.ServerRunOptions, dir string, postgreSQL *postgresqltest.Server) error {
+	opts.PostgreSQLURIFile = filepath.Join(dir, "postgresql-uri")
+	if opts.PostgreSQLSchema == "" {
+		opts.PostgreSQLSchema = postgreSQL.NewSchema()
+	}
+
+	if opts.PostgreSQLSSLMode == "" {
+		opts.PostgreSQLSSLMode = postgreSQL.SSLMode
+	}
+
+	if err := os.WriteFile(opts.PostgreSQLURIFile, []byte(postgreSQL.URI), 0o600); err != nil {
+		return fmt.Errorf("failed to write the connection string of PostgreSQL: %w", err)
+	}
+
+	return nil
+}
+
 // writeTemplate writes template to a file of dir, as the chart mounts it, and gives the file to the apiserver.
-func writeTemplate(opts *options.ServerRunOptions, dir string,
-	template *admissionregistrationv1.MutatingWebhookConfiguration) error {
+func writeTemplate(
+	opts *apiserveroptions.ServerRunOptions,
+	dir string,
+	template *admissionregistrationv1.MutatingWebhookConfiguration,
+) error {
 	data, err := yaml.Marshal(template)
 	if err != nil {
 		return fmt.Errorf("failed to encode the entry template: %w", err)
@@ -458,8 +592,11 @@ func writeTemplate(opts *options.ServerRunOptions, dir string,
 }
 
 // newServer completes and checks the options, and returns the apiserver of the test server and its run function.
-func newServer(ctx context.Context, opts *options.ServerRunOptions, testOptions Options) (*server.Server,
-	func(context.Context) error, error) {
+func newServer(
+	ctx context.Context,
+	opts *apiserveroptions.ServerRunOptions,
+	testOptions Options,
+) (*server.Server, func(context.Context) error, error) {
 	completed, err := opts.Complete()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to complete the options: %w", err)
@@ -469,22 +606,30 @@ func newServer(ctx context.Context, opts *options.ServerRunOptions, testOptions 
 		return nil, nil, utilerrors.NewAggregate(errs)
 	}
 
-	create := newFullServer
-	if !testOptions.Full {
-		create = newAPIServer
+	var (
+		apiServer *server.Server
+		run       func(context.Context) error
+	)
+
+	if testOptions.Full {
+		apiServer, run, err = newFullServer(ctx, completed, testOptions)
+	} else {
+		apiServer, run, err = newAPIServer(ctx, completed, testOptions)
 	}
 
-	s, run, err := create(ctx, completed, testOptions)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the apiserver: %w", err)
 	}
 
-	return s, run, nil
+	return apiServer, run, nil
 }
 
 // newAPIServer creates only the aggregated API server of the apiserver.
-func newAPIServer(ctx context.Context, completed options.CompletedOptions, testOptions Options) (*server.Server,
-	func(context.Context) error, error) {
+func newAPIServer(
+	ctx context.Context,
+	completed apiserveroptions.CompletedOptions,
+	testOptions Options,
+) (*server.Server, func(context.Context) error, error) {
 	config, err := app.NewAPIServerConfig(ctx, completed, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the configuration of the API server: %w", err)
@@ -494,17 +639,20 @@ func newAPIServer(ctx context.Context, completed options.CompletedOptions, testO
 		config.ExtraConfig.Clock = testOptions.Clock
 	}
 
-	s, err := config.Complete().New()
+	apiServer, err := config.Complete().New()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the API server: %w", err)
 	}
 
-	return s, s.GenericAPIServer.PrepareRun().RunWithContext, nil
+	return apiServer, apiServer.GenericAPIServer.PrepareRun().RunWithContext, nil
 }
 
 // newFullServer creates the whole apiserver, as the command does: the aggregated API server and the gRPC server.
-func newFullServer(ctx context.Context, completed options.CompletedOptions, testOptions Options) (*server.Server,
-	func(context.Context) error, error) {
+func newFullServer(
+	ctx context.Context,
+	completed apiserveroptions.CompletedOptions,
+	testOptions Options,
+) (*server.Server, func(context.Context) error, error) {
 	config, err := app.NewConfig(ctx, completed)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the configuration: %w", err)
@@ -514,19 +662,19 @@ func newFullServer(ctx context.Context, completed options.CompletedOptions, test
 		config.APIServer.ExtraConfig.Clock = testOptions.Clock
 	}
 
-	s, err := app.CreateServer(ctx, config.Complete())
+	apiServer, err := app.CreateServer(ctx, config.Complete())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the server: %w", err)
 	}
 
-	prepared, err := s.PrepareRun()
+	prepared, err := apiServer.PrepareRun()
 	if err != nil {
-		s.GenericAPIServer.Destroy()
+		apiServer.GenericAPIServer.Destroy()
 
 		return nil, nil, fmt.Errorf("failed to prepare the server: %w", err)
 	}
 
-	return s, prepared.Run, nil
+	return apiServer, prepared.Run, nil
 }
 
 // Stop stops the apiserver, waits up to one minute, removes its files, and returns the result of the first Stop.
@@ -562,34 +710,55 @@ func (s *TestServer) ClientConfig(env *testenv.Environment, user string, groups 
 }
 
 // WriterConfig adds a user of env with WriterRole, and waits until a dry run of the user can create a report.
-func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment, user string) (*rest.Config,
-	error) {
+func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment, user string) (*rest.Config, error) {
 	config, err := s.ClientConfig(env, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get the client configuration of the user %s: %w", user, err)
 	}
 
-	if err := env.Client.Create(ctx, &rbacv1.ClusterRoleBinding{
+	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: WriterRole + "-" + user},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: WriterRole},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
-	}); err != nil {
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     WriterRole,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:     rbacv1.UserKind,
+			APIGroup: rbacv1.GroupName,
+			Name:     user,
+		}},
+	}
+	if err := env.Client.Create(ctx, binding); err != nil {
 		return nil, fmt.Errorf("failed to bind the role %s to the user %s: %w", WriterRole, user, err)
 	}
 
-	groupClient, err := groupClient(config)
+	restClient, err := groupClient(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client of the API group: %w", err)
 	}
 
-	report := &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{Node: "testing", Agent: "default/testing",
-		Reason: "Testing", Status: v1alpha1.ReportStatusCritical}}
+	report := &incidentv1alpha1.IncidentReport{
+		Spec: incidentv1alpha1.IncidentReportSpec{
+			Node:   "testing",
+			Agent:  "default/testing",
+			Reason: "Testing",
+			Status: incidentv1alpha1.ReportStatusCritical,
+		},
+	}
 
-	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
-		error) {
-		return groupClient.Post().Resource("incidentreports").Param("dryRun", metav1.DryRunAll).Body(report).
-			Do(ctx).Error() == nil, nil
-	}); err != nil {
+	dryRunCreates := func(ctx context.Context) (bool, error) {
+		err := restClient.Post().
+			Resource("incidentreports").
+			Param("dryRun", metav1.DryRunAll).
+			Body(report).
+			Do(ctx).
+			Error()
+
+		return err == nil, nil
+	}
+
+	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, dryRunCreates); err != nil {
 		return nil, fmt.Errorf("failed to wait until the user %s can create a report: %w", user, err)
 	}
 
@@ -597,22 +766,27 @@ func (s *TestServer) WriterConfig(ctx context.Context, env *testenv.Environment,
 }
 
 // AdminConfig adds a user of env in system:masters, and waits until the apiserver accepts the user.
-func (s *TestServer) AdminConfig(ctx context.Context, env *testenv.Environment, user string) (*rest.Config,
-	error) {
+func (s *TestServer) AdminConfig(ctx context.Context, env *testenv.Environment, user string) (*rest.Config, error) {
 	config, err := s.ClientConfig(env, user, "system:masters")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get the client configuration of the user %s: %w", user, err)
 	}
 
-	groupClient, err := groupClient(config)
+	restClient, err := groupClient(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client of the API group: %w", err)
 	}
 
-	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool,
-		error) {
-		return groupClient.Get().Resource("incidentreports").Do(ctx).Error() == nil, nil
-	}); err != nil {
+	listAccepted := func(ctx context.Context) (bool, error) {
+		err := restClient.Get().
+			Resource("incidentreports").
+			Do(ctx).
+			Error()
+
+		return err == nil, nil
+	}
+
+	if err := wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, listAccepted); err != nil {
 		return nil, fmt.Errorf("failed to wait until the apiserver accepts the user %s: %w", user, err)
 	}
 
@@ -623,7 +797,7 @@ func (s *TestServer) AdminConfig(ctx context.Context, env *testenv.Environment, 
 func groupClient(config *rest.Config) (*rest.RESTClient, error) {
 	groupConfig := rest.CopyConfig(config)
 	groupConfig.APIPath = "/apis"
-	groupConfig.GroupVersion = &v1alpha1.APIGroupVersion
+	groupConfig.GroupVersion = &incidentv1alpha1.APIGroupVersion
 	groupConfig.NegotiatedSerializer = server.Codecs.WithoutConversion()
 
 	restClient, err := rest.RESTClientFor(groupConfig)

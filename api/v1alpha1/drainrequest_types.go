@@ -19,7 +19,7 @@ const ConditionDrainComplete = "DrainComplete"
 // +kubebuilder:printcolumn:name="Complete",type=string,JSONPath=`.status.conditions[?(@.type=="DrainComplete")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// DrainRequest gives the drain of a node to a drain plugin, such as the Slinky drainer of the nodes of Slurm.
+// DrainRequest gives the drain of a node to a drain plugin.
 type DrainRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

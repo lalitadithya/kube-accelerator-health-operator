@@ -36,39 +36,46 @@ type connectOptions struct {
 
 // WithTracerProvider gives each command a span of the provider, as a child of the span of its context.
 func WithTracerProvider(provider trace.TracerProvider) ConnectOption {
-	return func(o *connectOptions) {
-		o.tracerProvider = provider
+	return func(connectOpts *connectOptions) {
+		connectOpts.tracerProvider = provider
 	}
 }
 
 // WithTLS sets the TLS of the connections, and the X.509 authentication of its client certificate when it has one.
 func WithTLS(config *tls.Config) ConnectOption {
-	return func(o *connectOptions) {
-		o.tls = config
+	return func(connectOpts *connectOptions) {
+		connectOpts.tls = config
 	}
 }
 
 // Connect returns a client of uri, which sets the hosts, the credentials and TLS, after a ping of the primary.
 // NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: constructMongoClientOptions
 func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...ConnectOption) (*mongo.Client, error) {
-	o := &connectOptions{}
+	connectOpts := &connectOptions{}
 	for _, opt := range opts {
-		opt(o)
+		opt(connectOpts)
 	}
 
-	var tracing *event.CommandMonitor
-	if o.tracerProvider != nil {
-		tracing = otelmongo.NewMonitor(otelmongo.WithTracerProvider(o.tracerProvider),
-			otelmongo.WithMeterProvider(metricnoop.NewMeterProvider()))
+	var tracingMonitor *event.CommandMonitor
+	if connectOpts.tracerProvider != nil {
+		tracingMonitor = otelmongo.NewMonitor(
+			otelmongo.WithTracerProvider(connectOpts.tracerProvider),
+			otelmongo.WithMeterProvider(metricnoop.NewMeterProvider()),
+		)
 	}
 
-	clientOptions := options.Client().ApplyURI(uri).SetAppName(appName).SetTimeout(timeout).
-		SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority()).
-		SetWriteConcern(writeconcern.Majority()).SetMonitor(commitMonitor(metricsMonitor(tracing))).
+	clientOptions := options.Client().
+		ApplyURI(uri).
+		SetAppName(appName).
+		SetTimeout(timeout).
+		SetReadPreference(readpref.Primary()).
+		SetReadConcern(readconcern.Majority()).
+		SetWriteConcern(writeconcern.Majority()).
+		SetMonitor(commitMonitor(metricsMonitor(tracingMonitor))).
 		SetPoolMonitor(poolMonitor())
 
-	if err := setTLS(clientOptions, o.tls); err != nil {
-		return nil, err
+	if err := setTLS(clientOptions, connectOpts.tls); err != nil {
+		return nil, fmt.Errorf("failed to set the TLS of the client: %w", err)
 	}
 
 	client, err := mongo.Connect(clientOptions)
@@ -83,7 +90,7 @@ func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...Con
 	return client, nil
 }
 
-// setTLS sets config as the TLS of clientOptions, and with a client certificate the X.509 authentication in $external.
+// setTLS sets config as the TLS of clientOptions, and the X.509 authentication in $external for a client certificate.
 func setTLS(clientOptions *options.ClientOptions, config *tls.Config) error {
 	if config == nil {
 		return nil
@@ -96,8 +103,7 @@ func setTLS(clientOptions *options.ClientOptions, config *tls.Config) error {
 	}
 
 	if clientOptions.Auth != nil && clientOptions.Auth.Username != "" {
-		return errors.New("the connection string has a user, and the client certificate sets the X.509 " +
-			"authentication: remove the user from the connection string")
+		return errors.New("the connection string has a user, and the client certificate sets the X.509 authentication")
 	}
 
 	clientOptions.SetAuth(options.Credential{AuthMechanism: authMechanismX509, AuthSource: authSourceX509})
@@ -124,13 +130,13 @@ func commitMonitor(next *event.CommandMonitor) *event.CommandMonitor {
 		*monitor = *next
 	}
 
-	monitor.Started = func(ctx context.Context, e *event.CommandStartedEvent) {
-		if e.CommandName == "commitTransaction" {
-			commits.add(e.Command.Lookup("lsid"))
+	monitor.Started = func(ctx context.Context, startedEvent *event.CommandStartedEvent) {
+		if startedEvent.CommandName == "commitTransaction" {
+			commits.add(startedEvent.Command.Lookup("lsid"))
 		}
 
 		if next != nil && next.Started != nil {
-			next.Started(ctx, e)
+			next.Started(ctx, startedEvent)
 		}
 	}
 
@@ -160,10 +166,10 @@ func (c *commitCounter) take(lsid bson.Raw) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	n := c.counts[key]
+	commitCount := c.counts[key]
 	delete(c.counts, key)
 
-	return n
+	return commitCount
 }
 
 // sessionKey returns the key of the session of lsid: the bytes of its ID.

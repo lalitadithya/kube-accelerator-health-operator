@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // nameCounter numbers the Incidents of the specs: the specs share the locks of the package.
@@ -22,8 +22,8 @@ func uniqueName() string {
 }
 
 // cachedAt returns the Incident name as a cache has it at version.
-func cachedAt(name, version string) *v1alpha1.Incident {
-	return &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: version}}
+func cachedAt(name, version string) *incidentv1alpha1.Incident {
+	return &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: version}}
 }
 
 // replyAt returns the reply of a write that gives the Incident name the version.
@@ -37,12 +37,12 @@ func replyAt(name, version string) *unstructured.Unstructured {
 
 // mutexOf returns the mutex of the Incident name in the map, or nil.
 func mutexOf(name string) *sync.Mutex {
-	value, found := incidents.mutexes.Load(name)
+	storedMutex, found := incidents.mutexes.Load(name)
 	if !found {
 		return nil
 	}
 
-	return value.(*sync.Mutex)
+	return storedMutex.(*sync.Mutex)
 }
 
 var _ = Describe("The lock of an Incident", func() {
@@ -59,19 +59,20 @@ var _ = Describe("The lock of an Incident", func() {
 		})
 
 	It("refuses a cached Incident older than the last recorded write and leaves the mutex free, and gives the mutex "+
-		"at that version or a newer one", func(ctx SpecContext) {
-		name := uniqueName()
-		Expect(TryLock(ctx, cachedAt(name, "10"))).To(BeTrue())
-		Record(replyAt(name, "12"))
-		Unlock(cachedAt(name, "10"))
+		"at that version or a newer one",
+		func(ctx SpecContext) {
+			name := uniqueName()
+			Expect(TryLock(ctx, cachedAt(name, "10"))).To(BeTrue())
+			Record(replyAt(name, "12"))
+			Unlock(cachedAt(name, "10"))
 
-		Expect(TryLock(ctx, cachedAt(name, "11"))).To(BeFalse())
+			Expect(TryLock(ctx, cachedAt(name, "11"))).To(BeFalse())
 
-		for _, version := range []string{"12", "13"} {
-			Expect(TryLock(ctx, cachedAt(name, version))).To(BeTrue(), "version %s", version)
-			Unlock(cachedAt(name, version))
-		}
-	})
+			for _, version := range []string{"12", "13"} {
+				Expect(TryLock(ctx, cachedAt(name, version))).To(BeTrue(), "version %s", version)
+				Unlock(cachedAt(name, version))
+			}
+		})
 
 	It("keeps the mutex while a pass holds it, and removes it after the unlock", func(ctx SpecContext) {
 		incident := cachedAt(uniqueName(), "10")
@@ -102,8 +103,8 @@ var _ = Describe("The lock of an Incident", func() {
 	It("refuses a pass that loaded the mutex before a Remove, and gives its next try a new mutex",
 		func(ctx SpecContext) {
 			incident := cachedAt(uniqueName(), "10")
-			value, _ := incidents.mutexes.LoadOrStore(incident.Name, new(sync.Mutex))
-			loaded := value.(*sync.Mutex)
+			storedMutex, _ := incidents.mutexes.LoadOrStore(incident.Name, new(sync.Mutex))
+			loaded := storedMutex.(*sync.Mutex)
 
 			Expect(Remove(incident.Name)).To(BeTrue())
 

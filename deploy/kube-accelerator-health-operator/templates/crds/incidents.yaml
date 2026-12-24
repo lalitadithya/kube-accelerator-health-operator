@@ -1,9 +1,9 @@
 {{- /*
-The CRD of the Incidents, only in the CRD mode: in the MongoDB mode, the
+The CRD of the Incidents, only in the CRD mode: in a database mode, the
 apiserver serves the Incidents. Helm always installs each CRD of the folder
 crds, so this CRD is in files/crds, and this template renders it. "make crds"
 writes the file. helm uninstall deletes the CRD and all its Incidents.
 */}}
-{{- if not (include "kube-accelerator-health-operator.mongoDB" .) }}
+{{- if not (include "kube-accelerator-health-operator.databaseMode" .) }}
 {{ .Files.Get "files/crds/accelerator-health.node.x-k8s.io_incidents.yaml" }}
 {{- end }}

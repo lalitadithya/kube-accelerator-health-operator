@@ -13,15 +13,25 @@ import (
 )
 
 // ApplyStatus applies status to obj with server-side apply as fieldOwner, and returns the object of the reply.
-func ApplyStatus(ctx context.Context, c client.Client, obj client.Object, status any, fieldOwner string,
-	lock bool) (*unstructured.Unstructured, error) {
-	apply, err := applyObject(c, obj, "status", status, lock)
+func ApplyStatus(
+	ctx context.Context,
+	kubeClient client.Client,
+	obj client.Object,
+	status any,
+	fieldOwner string,
+	lock bool,
+) (*unstructured.Unstructured, error) {
+	apply, err := applyObject(kubeClient, obj, "status", status, lock)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the status apply of %s: %w", obj.GetName(), err)
 	}
 
-	err = c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(fieldOwner),
-		client.ForceOwnership)
+	err = kubeClient.Status().Apply(
+		ctx,
+		client.ApplyConfigurationFromUnstructured(apply),
+		client.FieldOwner(fieldOwner),
+		client.ForceOwnership,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the status of %s: %w", obj.GetName(), err)
 	}
@@ -30,9 +40,15 @@ func ApplyStatus(ctx context.Context, c client.Client, obj client.Object, status
 }
 
 // ApplySpec applies spec to obj as fieldOwner, with force and the trace annotation of obj, and returns the reply.
-func ApplySpec(ctx context.Context, c client.Client, obj client.Object, spec any, fieldOwner string,
-	lock bool) (*unstructured.Unstructured, error) {
-	apply, err := applyObject(c, obj, "spec", spec, lock)
+func ApplySpec(
+	ctx context.Context,
+	kubeClient client.Client,
+	obj client.Object,
+	spec any,
+	fieldOwner string,
+	lock bool,
+) (*unstructured.Unstructured, error) {
+	apply, err := applyObject(kubeClient, obj, "spec", spec, lock)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the spec apply of %s: %w", obj.GetName(), err)
 	}
@@ -41,8 +57,12 @@ func ApplySpec(ctx context.Context, c client.Client, obj client.Object, spec any
 		apply.SetAnnotations(map[string]string{tracing.Annotation: traceparent})
 	}
 
-	err = c.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(fieldOwner),
-		client.ForceOwnership)
+	err = kubeClient.Apply(
+		ctx,
+		client.ApplyConfigurationFromUnstructured(apply),
+		client.FieldOwner(fieldOwner),
+		client.ForceOwnership,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the spec of %s: %w", obj.GetName(), err)
 	}
@@ -51,10 +71,15 @@ func ApplySpec(ctx context.Context, c client.Client, obj client.Object, spec any
 }
 
 // applyObject returns the apply of value as the field of obj: name, namespace, UID, and with lock the resourceVersion.
-func applyObject(c client.Client, obj client.Object, field string, value any,
-	lock bool) (*unstructured.Unstructured, error) {
+func applyObject(
+	kubeClient client.Client,
+	obj client.Object,
+	field string,
+	value any,
+	lock bool,
+) (*unstructured.Unstructured, error) {
 	if obj.GetUID() == "" {
-		return nil, fmt.Errorf("the object %s has no UID: an apply needs the object that a read returned", obj.GetName())
+		return nil, fmt.Errorf("the object %s has no UID", obj.GetName())
 	}
 
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(value)
@@ -62,7 +87,7 @@ func applyObject(c client.Client, obj client.Object, field string, value any,
 		return nil, fmt.Errorf("failed to convert the %s: %w", field, err)
 	}
 
-	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
+	gvk, err := apiutil.GVKForObject(obj, kubeClient.Scheme())
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the kind: %w", err)
 	}

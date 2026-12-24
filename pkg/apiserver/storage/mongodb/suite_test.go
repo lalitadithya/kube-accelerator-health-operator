@@ -30,7 +30,7 @@ const clientTimeout = 10 * time.Second
 const (
 	// eventuallyTimeout is the longest wait of an Eventually, also with a context, which has no default timeout.
 	eventuallyTimeout = 30 * time.Second
-	// pollingInterval is the time between two tries of an Eventually, as the default of Gomega.
+	// pollingInterval is the time between two tries of an Eventually: the default interval of Eventually.
 	pollingInterval = 10 * time.Millisecond
 )
 
@@ -74,29 +74,29 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 func connect(ctx context.Context) *mongo.Client {
 	GinkgoHelper()
 
-	c, err := Connect(ctx, server.URI, clientTimeout)
+	newClient, err := Connect(ctx, server.URI, clientTimeout)
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(func() { Expect(Disconnect(c)).To(Succeed()) })
+	DeferCleanup(func() { Expect(Disconnect(newClient)).To(Succeed()) })
 
-	return c
+	return newClient
 }
 
 // openDriver opens the driver of the resource pods in a new database, and closes it at the end of the test.
 func openDriver(t conformance.T) mvcc.Driver {
 	t.Helper()
 
-	d, err := Open(context.Background(), client, server.NewDatabase(), "pods")
+	driver, err := Open(context.Background(), client, server.NewDatabase(), "pods")
 	if err != nil {
 		t.Fatalf("failed to open the driver: %v", err)
 	}
 
 	t.Cleanup(func() {
-		if err := d.Close(); err != nil {
+		if err := driver.Close(); err != nil {
 			t.Fatalf("failed to close the driver: %v", err)
 		}
 	})
 
-	return d
+	return driver
 }
 
 var _ = Describe("The MongoDB driver", func() {
@@ -131,28 +131,32 @@ func init() {
 	utilruntime.Must(examplev1.AddToScheme(scheme))
 }
 
-// newStore returns a store of the example Pods over a new driver of c in database, and closes both when the spec ends.
-func newStore(ctx context.Context, c *mongo.Client, database string) (*mvcc.Store, *Driver) {
+// newStore returns a store of the example Pods on a new driver of mongoClient in database, until the end of the spec.
+func newStore(ctx context.Context, mongoClient *mongo.Client, database string) (*mvcc.Store, *Driver) {
 	GinkgoHelper()
 
-	d, err := Open(ctx, c, database, "pods")
+	driver, err := Open(ctx, mongoClient, database, "pods")
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(d.Close)
+	DeferCleanup(driver.Close)
 
-	s, err := mvcc.New(d, mvcc.Config{Codec: codec, ResourcePrefix: "/pods/",
-		GroupResource: schema.GroupResource{Resource: "pods"}})
+	store, err := mvcc.New(driver, mvcc.Config{
+		Codec:          codec,
+		ResourcePrefix: "/pods/",
+		GroupResource:  schema.GroupResource{Resource: "pods"},
+	})
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(s.Close)
+	DeferCleanup(store.Close)
 
-	return s, d
+	return store, driver
 }
 
 // createPod creates the Pod ns/name in the store, and returns its revision.
-func createPod(ctx context.Context, s *mvcc.Store, name string) int64 {
+func createPod(ctx context.Context, store *mvcc.Store, name string) int64 {
 	GinkgoHelper()
 
-	in, out := &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name}}, &example.Pod{}
-	Expect(s.Create(ctx, "/pods/ns/"+name, in, out, 0)).To(Succeed())
+	in := &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name}}
+	out := &example.Pod{}
+	Expect(store.Create(ctx, "/pods/ns/"+name, in, out, 0)).To(Succeed())
 
 	return revisionOf(out.ResourceVersion)
 }

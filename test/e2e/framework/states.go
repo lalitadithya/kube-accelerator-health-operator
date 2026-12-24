@@ -11,11 +11,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/watch"
-	"k8s.io/client-go/tools/cache"
+	toolscache "k8s.io/client-go/tools/cache"
 	watchtools "k8s.io/client-go/tools/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // StateRecorder records each value of the state label of a node, and the versions of the Incident of the node.
@@ -26,41 +26,41 @@ type StateRecorder struct {
 	// states are the values of the state label in order, also for a later Incident of the node, with "" for a removal.
 	states []string
 	// last is the last version of the Incident that the watch delivered.
-	last *v1alpha1.Incident
+	last *incidentv1alpha1.Incident
 	// deleted is the last version of each deleted Incident, in order.
-	deleted []*v1alpha1.Incident
+	deleted []*incidentv1alpha1.Incident
 	// waited is the number of the versions of deleted that WaitForDeletion returned.
 	waited int
 }
 
 // RecordStates starts a [StateRecorder] for the node and its Incident, and stops it after the spec.
 // NVSentinel: tests/helpers/kube.go: StartNodeLabelWatcher
-func (f *Framework) RecordStates(ctx context.Context, node string) *StateRecorder {
+func (f *Framework) RecordStates(ctx context.Context, nodeName string) *StateRecorder {
 	ginkgo.GinkgoHelper()
 
 	watcher, err := client.NewWithWatch(f.Config, client.Options{Scheme: f.Client.Scheme()})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	r := &StateRecorder{}
+	recorder := &StateRecorder{}
 
 	nodes := &corev1.NodeList{}
-	nodeEvents := watchNamed(ctx, watcher, nodes, node)
+	nodeEvents := watchNamed(ctx, watcher, nodes, nodeName)
 
-	for i := range nodes.Items {
-		r.addState(&nodes.Items[i])
+	for _, node := range nodes.Items {
+		recorder.addState(&node)
 	}
 
-	incidents := &v1alpha1.IncidentList{}
-	incidentEvents := watchNamed(ctx, watcher, incidents, node)
+	incidents := &incidentv1alpha1.IncidentList{}
+	incidentEvents := watchNamed(ctx, watcher, incidents, nodeName)
 
-	for i := range incidents.Items {
-		r.add(&incidents.Items[i])
+	for _, incident := range incidents.Items {
+		recorder.add(&incident)
 	}
 
-	go r.recordStates(nodeEvents)
-	go r.recordIncidents(incidentEvents)
+	go recorder.recordStates(nodeEvents)
+	go recorder.recordIncidents(incidentEvents)
 
-	return r
+	return recorder
 }
 
 // recordStates records the values of the state label from the events of the watch of the node.
@@ -68,7 +68,10 @@ func (r *StateRecorder) recordStates(events watch.Interface) {
 	defer ginkgo.GinkgoRecover()
 
 	for event := range events.ResultChan() {
-		if node, ok := event.Object.(*corev1.Node); ok && (event.Type == watch.Added || event.Type == watch.Modified) {
+		node, isNode := event.Object.(*corev1.Node)
+		isChange := event.Type == watch.Added || event.Type == watch.Modified
+
+		if isNode && isChange {
 			r.addState(node)
 		}
 	}
@@ -79,7 +82,7 @@ func (r *StateRecorder) recordIncidents(events watch.Interface) {
 	defer ginkgo.GinkgoRecover()
 
 	for event := range events.ResultChan() {
-		incident, ok := event.Object.(*v1alpha1.Incident)
+		incident, ok := event.Object.(*incidentv1alpha1.Incident)
 
 		switch {
 		case !ok:
@@ -92,27 +95,32 @@ func (r *StateRecorder) recordIncidents(events watch.Interface) {
 }
 
 // watchNamed lists into list the objects with the name, and returns a watch of their changes after the list.
-func watchNamed(ctx context.Context, watcher client.WithWatch, list client.ObjectList, name string) watch.Interface {
+func watchNamed(
+	ctx context.Context,
+	watchClient client.WithWatch,
+	list client.ObjectList,
+	name string,
+) watch.Interface {
 	ginkgo.GinkgoHelper()
 
 	selector := fields.OneTermEqualSelector("metadata.name", name)
-	gomega.Expect(watcher.List(ctx, list, client.MatchingFieldsSelector{Selector: selector})).To(gomega.Succeed())
+	gomega.Expect(watchClient.List(ctx, list, client.MatchingFieldsSelector{Selector: selector})).To(gomega.Succeed())
 
-	lw := &cache.ListWatch{
+	listWatch := &toolscache.ListWatch{
 		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			options.FieldSelector = selector.String()
 
-			return watcher.Watch(ctx, list, &client.ListOptions{Raw: &options})
+			return watchClient.Watch(ctx, list, &client.ListOptions{Raw: &options})
 		},
 	}
 
 	watchCtx, stop := context.WithCancel(context.Background())
 	ginkgo.DeferCleanup(stop)
 
-	w, err := watchtools.NewRetryWatcherWithContext(watchCtx, list.GetResourceVersion(), lw)
+	retryWatcher, err := watchtools.NewRetryWatcherWithContext(watchCtx, list.GetResourceVersion(), listWatch)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	return w
+	return retryWatcher
 }
 
 // States returns the recorded values of the state label in order, with "" for each removal of the label.
@@ -124,7 +132,7 @@ func (r *StateRecorder) States() []string {
 }
 
 // Last returns the last version of the Incident that the watch delivered, or nil before the first version.
-func (r *StateRecorder) Last() *v1alpha1.Incident {
+func (r *StateRecorder) Last() *incidentv1alpha1.Incident {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -132,10 +140,10 @@ func (r *StateRecorder) Last() *v1alpha1.Incident {
 }
 
 // WaitForDeletion waits for the next deletion of the Incident, and returns its last version with each condition.
-func (r *StateRecorder) WaitForDeletion(ctx context.Context) *v1alpha1.Incident {
+func (r *StateRecorder) WaitForDeletion(ctx context.Context) *incidentv1alpha1.Incident {
 	ginkgo.GinkgoHelper()
 
-	var deleted *v1alpha1.Incident
+	var deleted *incidentv1alpha1.Incident
 
 	gomega.Eventually(ctx, func() bool {
 		r.mu.Lock()
@@ -149,14 +157,17 @@ func (r *StateRecorder) WaitForDeletion(ctx context.Context) *v1alpha1.Incident 
 		r.waited++
 
 		return true
-	}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.BeTrue(), "the Incident is not deleted")
+	}).
+		WithTimeout(Timeout).
+		WithPolling(Interval).
+		Should(gomega.BeTrue(), "the Incident is not deleted")
 
 	return deleted.DeepCopy()
 }
 
 // addState records the value of the state label of node, or "" with no label, when it is not the last recorded value.
 func (r *StateRecorder) addState(node *corev1.Node) {
-	value := node.Labels[v1alpha1.NodeStateLabel]
+	value := node.Labels[incidentv1alpha1.NodeStateLabel]
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -172,7 +183,7 @@ func (r *StateRecorder) addState(node *corev1.Node) {
 }
 
 // add keeps the Incident as the last version.
-func (r *StateRecorder) add(incident *v1alpha1.Incident) {
+func (r *StateRecorder) add(incident *incidentv1alpha1.Incident) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -180,7 +191,7 @@ func (r *StateRecorder) add(incident *v1alpha1.Incident) {
 }
 
 // markDeleted records the last version of a deleted Incident.
-func (r *StateRecorder) markDeleted(incident *v1alpha1.Incident) {
+func (r *StateRecorder) markDeleted(incident *incidentv1alpha1.Incident) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

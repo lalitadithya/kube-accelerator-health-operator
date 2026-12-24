@@ -10,15 +10,18 @@ import (
 
 var (
 	// refusals counts the requests that the validation refused, by gRPC code.
-	refusals = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace: "accelerator_health",
-		Subsystem: "grpc",
-		Name:      "validation_refusals_total",
-		Help: "The requests of the gRPC API that the validation refused, by gRPC code: InvalidArgument, " +
-			"Unimplemented for a node group, or PermissionDenied for an incident that is not INFO from a caller " +
-			"with only self-info.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"code"})
+	refusals = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace: "accelerator_health",
+			Subsystem: "grpc",
+			Name:      "validation_refusals_total",
+			Help: "The requests of the gRPC API that the validation refused, by gRPC code: InvalidArgument, " +
+				"Unimplemented for a node group, or PermissionDenied for an incident that is not INFO from a caller " +
+				"with only self-info.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{"code"},
+	)
 
 	// registerMetrics registers the metric once.
 	registerMetrics sync.Once

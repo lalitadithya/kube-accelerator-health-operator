@@ -12,7 +12,7 @@ import (
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
@@ -46,10 +46,10 @@ type ControllerContext struct {
 	LifecyclePolicies *lifecyclepolicy.Policies
 
 	// DeviceKinds are the device kinds of the node-agent, which the manager read when the process started.
-	DeviceKinds v1alpha1.DeviceKinds
+	DeviceKinds incidentv1alpha1.DeviceKinds
 
 	// Tests are the ValidationTests by name, which the manager read from their files when the process started.
-	Tests map[string]*v1alpha1.ValidationTest
+	Tests map[string]*incidentv1alpha1.ValidationTest
 
 	// ReadinessCriteria are the readiness criteria of the new nodes, which the manager read from their file at the start.
 	ReadinessCriteria *readiness.Criteria
@@ -63,7 +63,7 @@ type Controller struct {
 
 // ControllerConstructor reads what a controller needs at its start, such as its policies, and returns the controller.
 // Kubernetes: cmd/kube-controller-manager/app/controller_descriptor.go: ControllerConstructor
-type ControllerConstructor func(ctx context.Context, cc ControllerContext) (*Controller, error)
+type ControllerConstructor func(ctx context.Context, controllerContext ControllerContext) (*Controller, error)
 
 // NewControllerDescriptors returns the constructor of each controller, by the name that --controllers takes.
 // Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: NewControllerDescriptors
@@ -80,19 +80,26 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 }
 
 // newQuarantineController returns the quarantine stage, with the PipelinePolicies that the manager read at the start.
-func newQuarantineController(_ context.Context, cc ControllerContext) (*Controller, error) {
-	policies := cc.Policies
+func newQuarantineController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
+	policies := controllerContext.Policies
 
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
-			breakers, err := quarantinecontroller.LoadCircuitBreakers(ctx, policies, mgr.GetCache(), cc.Clientset,
-				cc.Options.LeaderElection.ResourceNamespace)
+			breakers, err := quarantinecontroller.LoadCircuitBreakers(
+				ctx,
+				policies,
+				mgr.GetCache(),
+				controllerContext.Clientset,
+				controllerContext.Options.LeaderElection.ResourceNamespace,
+			)
 			if err != nil {
 				return fmt.Errorf("failed to load the circuit breakers: %w", err)
 			}
 
-			if err := quarantinecontroller.NewReconciler(mgr.GetClient(), cc.Clientset.CoreV1().Nodes(), policies,
-				breakers).SetupWithManager(mgr); err != nil {
+			nodes := controllerContext.Clientset.CoreV1().Nodes()
+
+			reconciler := quarantinecontroller.NewReconciler(mgr.GetClient(), nodes, policies, breakers)
+			if err := reconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
@@ -102,8 +109,9 @@ func newQuarantineController(_ context.Context, cc ControllerContext) (*Controll
 }
 
 // newDrainerController returns the drain stage, with the PipelinePolicies and the device kinds of the manager.
-func newDrainerController(ctx context.Context, cc ControllerContext) (*Controller, error) {
-	policies, kinds := cc.Policies, cc.DeviceKinds
+func newDrainerController(ctx context.Context, controllerContext ControllerContext) (*Controller, error) {
+	policies := controllerContext.Policies
+	kinds := controllerContext.DeviceKinds
 
 	if err := evaluator.CompileSections(ctx, policies, kinds); err != nil {
 		return nil, fmt.Errorf("failed to compile the drain sections: %w", err)
@@ -113,13 +121,22 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
 			if len(kinds) > 0 {
 				klog.FromContext(ctx).Info("Read the device kinds of the node-agent: a drain for the failures "+
-					"of devices moves only their pods", "kinds", len(kinds))
+					"of devices moves only their pods",
+					"kinds", len(kinds))
 			}
 
-			drain := evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), cc.Clientset, kinds)
+			clientset := controllerContext.Clientset
+			drainEvaluator := evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), clientset, kinds)
 
-			if err := drainercontroller.NewReconciler(mgr.GetClient(), cc.Clientset, kinds, drain, policies,
-				cc.Options.Drainer.Namespace).SetupWithManager(mgr); err != nil {
+			reconciler := drainercontroller.NewReconciler(
+				mgr.GetClient(),
+				clientset,
+				kinds,
+				drainEvaluator,
+				policies,
+				controllerContext.Options.Drainer.Namespace,
+			)
+			if err := reconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
@@ -129,18 +146,19 @@ func newDrainerController(ctx context.Context, cc ControllerContext) (*Controlle
 }
 
 // newLogCollectorController returns the log collection stage, with the policies and the pod file that it reads now.
-func newLogCollectorController(_ context.Context, cc ControllerContext) (*Controller, error) {
-	pod, err := logcollectorcontroller.LoadPod(cc.Options.LogCollector.PodFile)
+func newLogCollectorController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
+	pod, err := logcollectorcontroller.LoadPod(controllerContext.Options.LogCollector.PodFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the log collector pod: %w", err)
 	}
 
-	policies, namespace := cc.Policies, cc.Options.LogCollector.Namespace
+	policies := controllerContext.Policies
+	namespace := controllerContext.Options.LogCollector.Namespace
 
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			if err := logcollectorcontroller.NewReconciler(mgr.GetClient(), policies, pod, namespace,
-				clock.RealClock{}).SetupWithManager(mgr); err != nil {
+			reconciler := logcollectorcontroller.NewReconciler(mgr.GetClient(), policies, pod, namespace, clock.RealClock{})
+			if err := reconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
@@ -150,15 +168,26 @@ func newLogCollectorController(_ context.Context, cc ControllerContext) (*Contro
 }
 
 // newRemediationController returns the remediation stage, which also validates, with the policies of the manager.
-func newRemediationController(_ context.Context, cc ControllerContext) (*Controller, error) {
-	policies := cc.Policies
+func newRemediationController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
+	policies := controllerContext.Policies
 
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			if err := remediationcontroller.NewReconciler(mgr.GetClient(), policies,
-				remediationrequests.NewClient(mgr.GetClient()),
-				validationrequests.NewClient(mgr.GetClient()), cc.Options.Remediation.CoolDown,
-				cc.Options.Remediation.ActionPriority, clock.RealClock{}).SetupWithManager(mgr); err != nil {
+			remediationRequests := remediationrequests.NewClient(mgr.GetClient())
+			validationRequests := validationrequests.NewClient(mgr.GetClient())
+
+			remediation := controllerContext.Options.Remediation
+
+			reconciler := remediationcontroller.NewReconciler(
+				mgr.GetClient(),
+				policies,
+				remediationRequests,
+				validationRequests,
+				remediation.CoolDown,
+				remediation.ActionPriority,
+				clock.RealClock{},
+			)
+			if err := reconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
@@ -168,32 +197,51 @@ func newRemediationController(_ context.Context, cc ControllerContext) (*Control
 }
 
 // newLifecycleController returns the lifecycle stage: its three reconcilers.
-func newLifecycleController(_ context.Context, cc ControllerContext) (*Controller, error) {
+func newLifecycleController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
+	lifecycle := controllerContext.Options.Lifecycle
+
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
-			tests, err := validation.NewTests(ctx, cc.Tests, mgr.GetRESTMapper())
+			tests, err := validation.NewTests(ctx, controllerContext.Tests, mgr.GetRESTMapper())
 			if err != nil {
 				return fmt.Errorf("failed to prepare the ValidationTests: %w", err)
 			}
 
-			if err := validation.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), tests,
-				cc.Options.Lifecycle.TestNamespace, cc.Options.Lifecycle.TestCheckPeriod,
-				cc.ReadinessCriteria).SetupWithManager(ctx, mgr); err != nil {
+			validationReconciler := validation.NewReconciler(
+				mgr.GetClient(),
+				mgr.GetAPIReader(),
+				tests,
+				lifecycle.TestNamespace,
+				lifecycle.TestCheckPeriod,
+				controllerContext.ReadinessCriteria,
+			)
+			if err := validationReconciler.SetupWithManager(ctx, mgr); err != nil {
 				return fmt.Errorf("failed to register the %s reconciler: %w", validation.Name, err)
 			}
 
-			newNodes, err := newnode.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), cc.LifecyclePolicies, cc.Tests,
-				cc.Options.Lifecycle.NewNodeGateTaint, cc.Options.Lifecycle.NewNodeBatchPeriod)
+			newNodeReconciler, err := newnode.NewReconciler(
+				mgr.GetClient(),
+				mgr.GetAPIReader(),
+				controllerContext.LifecyclePolicies,
+				controllerContext.Tests,
+				lifecycle.NewNodeGateTaint,
+				lifecycle.NewNodeBatchPeriod,
+			)
 			if err != nil {
 				return fmt.Errorf("failed to create the %s reconciler: %w", newnode.Name, err)
 			}
 
-			if err := newNodes.SetupWithManager(mgr); err != nil {
+			if err := newNodeReconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the %s reconciler: %w", newnode.Name, err)
 			}
 
-			if err := newnode.NewGateReconciler(mgr.GetClient(), mgr.GetAPIReader(),
-				cc.Options.Lifecycle.NewNodeGateTaint, cc.ReadinessCriteria).SetupWithManager(mgr); err != nil {
+			gateReconciler := newnode.NewGateReconciler(
+				mgr.GetClient(),
+				mgr.GetAPIReader(),
+				lifecycle.NewNodeGateTaint,
+				controllerContext.ReadinessCriteria,
+			)
+			if err := gateReconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the %s reconciler: %w", newnode.GateName, err)
 			}
 
@@ -203,16 +251,16 @@ func newLifecycleController(_ context.Context, cc ControllerContext) (*Controlle
 }
 
 // newPreflightController returns the controller of the gang ConfigMaps, with the gang discoveries of the manager.
-func newPreflightController(_ context.Context, cc ControllerContext) (*Controller, error) {
-	discoverers, err := gang.NewDiscoverers(cc.LifecyclePolicies)
+func newPreflightController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
+	discoverers, err := gang.NewDiscoverers(controllerContext.LifecyclePolicies)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the gang discoveries of the Preflight rules: %w", err)
 	}
 
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			if err := gang.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetRESTMapper(),
-				discoverers).SetupWithManager(mgr); err != nil {
+			reconciler := gang.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetRESTMapper(), discoverers)
+			if err := reconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
@@ -222,16 +270,22 @@ func newPreflightController(_ context.Context, cc ControllerContext) (*Controlle
 }
 
 // newIncidentController returns the incident controller: the TTL rules, the resolve, the copies, the Node writes.
-func newIncidentController(ctx context.Context, cc ControllerContext) (*Controller, error) {
-	agent, err := agentOf(ctx, cc.Clientset)
+func newIncidentController(ctx context.Context, controllerContext ControllerContext) (*Controller, error) {
+	agent, err := agentOf(ctx, controllerContext.Clientset)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the agent of the copies: %w", err)
 	}
 
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			if err := incidentcontroller.NewReconciler(mgr.GetClient(), mgr.GetAPIReader(),
-				cc.Options.Incident.IncidentTTL, clock.RealClock{}, agent).SetupWithManager(mgr); err != nil {
+			reconciler := incidentcontroller.NewReconciler(
+				mgr.GetClient(),
+				mgr.GetAPIReader(),
+				controllerContext.Options.Incident.IncidentTTL,
+				clock.RealClock{},
+				agent,
+			)
+			if err := reconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
@@ -242,8 +296,9 @@ func newIncidentController(ctx context.Context, cc ControllerContext) (*Controll
 
 // agentOf returns the service account of clientset as namespace/name, from a SelfSubjectReview, or empty for a user.
 func agentOf(ctx context.Context, clientset kubernetes.Interface) (string, error) {
-	review, err := clientset.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{},
-		metav1.CreateOptions{})
+	review, err := clientset.AuthenticationV1().
+		SelfSubjectReviews().
+		Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to create the SelfSubjectReview: %w", err)
 	}
@@ -255,8 +310,8 @@ func agentOf(ctx context.Context, clientset kubernetes.Interface) (string, error
 		return namespace + "/" + name, nil
 	}
 
-	klog.FromContext(ctx).Info("The controller is not a service account, so it cannot copy the impacts of the "+
-		"escalations", "user", username)
+	klog.FromContext(ctx).Info("The controller is not a service account, so it cannot copy the impacts of the escalations",
+		"user", username)
 
 	return "", nil
 }

@@ -3,11 +3,11 @@ package evaluator
 import (
 	"time"
 
-	v1 "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
@@ -19,7 +19,7 @@ type NodeDrainEvaluator struct {
 	// clientset force-deletes the pods of the mode Evict that stay too long.
 	clientset kubernetes.Interface
 	// kinds are the device kinds of the node-agent, which a partial drain reads.
-	kinds v1alpha1.DeviceKinds
+	kinds incidentv1alpha1.DeviceKinds
 	// policies are the PipelinePolicies that decide a drain.
 	policies *pipelinepolicy.Policies
 }
@@ -53,7 +53,7 @@ type DrainActionResult struct {
 	// NextDeadline is the first time when a pod of the drain crosses a time limit, or zero for none.
 	NextDeadline time.Time
 	// Pods are the selected pods of the step: the step reads no pod again.
-	Pods []*v1.Pod
+	Pods []*corev1.Pod
 	// PodsToDrain are the names of the pods of the mode External by namespace, which go to a drain plugin.
 	PodsToDrain map[string][]string
 }

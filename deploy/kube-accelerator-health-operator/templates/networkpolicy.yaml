@@ -1,5 +1,5 @@
 # The ingress of each pod of the namespace of the release. Each pod of this namespace can call each port. Each source
-# can call the secure port of the apiserver. There, the kube-apiserver calls the preflight webhook, and in the MongoDB
+# can call the secure port of the apiserver. There, the kube-apiserver calls the preflight webhook, and in a database
 # mode the API of the Incidents. Kubernetes always lets the kubelet probe the pods of its node. The operator adds a
 # NetworkPolicy for each caller of another namespace.
 apiVersion: networking.k8s.io/v1

@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // RequeueDelay is the wait of a refused pass: most passes and cache delays are shorter, so the next try goes on.
@@ -27,29 +27,32 @@ type locks struct {
 var incidents locks
 
 // TryLock locks the mutex of the cached incident, unless another pass holds it or the cache is older than a write.
-func TryLock(ctx context.Context, incident *v1alpha1.Incident) bool {
-	value, _ := incidents.mutexes.LoadOrStore(incident.Name, new(sync.Mutex))
+func TryLock(ctx context.Context, incident *incidentv1alpha1.Incident) bool {
+	logger := klog.FromContext(ctx)
 
-	mutex := value.(*sync.Mutex)
+	storedMutex, _ := incidents.mutexes.LoadOrStore(incident.Name, new(sync.Mutex))
+
+	mutex := storedMutex.(*sync.Mutex)
 	if !mutex.TryLock() {
-		klog.FromContext(ctx).V(2).Info("Requeued the pass: another pass holds the lock of the Incident", "node",
-			v1alpha1.NodeName(&incident.Spec))
+		logger.V(2).Info("Requeued the pass: another pass holds the lock of the Incident",
+			"node", incidentv1alpha1.NodeName(&incident.Spec))
 
 		return false
 	}
 
-	value, recorded := incidents.versions.Load(incident.Name)
+	storedVersion, recorded := incidents.versions.Load(incident.Name)
 	if !recorded {
 		return true
 	}
 
-	written := value.(string)
+	written := storedVersion.(string)
 
 	order, err := resourceversion.CompareResourceVersion(incident.ResourceVersion, written)
 	if err != nil {
 		mutex.Unlock()
-		klog.FromContext(ctx).Error(err, "Failed to compare the cached Incident with the last write under its lock, "+
-			"so the pass requeues", "node", v1alpha1.NodeName(&incident.Spec), "cached", incident.ResourceVersion,
+		logger.Error(err, "Failed to compare the cached Incident with the last write under its lock, so the pass requeues",
+			"node", incidentv1alpha1.NodeName(&incident.Spec),
+			"cached", incident.ResourceVersion,
 			"written", written)
 
 		return false
@@ -57,8 +60,10 @@ func TryLock(ctx context.Context, incident *v1alpha1.Incident) bool {
 
 	if order < 0 {
 		mutex.Unlock()
-		klog.FromContext(ctx).V(2).Info("Requeued the pass: the cache does not have the last write of the Incident "+
-			"yet", "node", v1alpha1.NodeName(&incident.Spec), "cached", incident.ResourceVersion, "written", written)
+		logger.V(2).Info("Requeued the pass: the cache does not have the last write of the Incident yet",
+			"node", incidentv1alpha1.NodeName(&incident.Spec),
+			"cached", incident.ResourceVersion,
+			"written", written)
 
 		return false
 	}
@@ -67,9 +72,9 @@ func TryLock(ctx context.Context, incident *v1alpha1.Incident) bool {
 }
 
 // Unlock unlocks the mutex of incident, which the pass locked with TryLock.
-func Unlock(incident *v1alpha1.Incident) {
-	value, _ := incidents.mutexes.Load(incident.Name)
-	value.(*sync.Mutex).Unlock()
+func Unlock(incident *incidentv1alpha1.Incident) {
+	storedMutex, _ := incidents.mutexes.Load(incident.Name)
+	storedMutex.(*sync.Mutex).Unlock()
 }
 
 // Record keeps the resourceVersion of reply, a write of an Incident in the pass that holds its mutex; nil is no write.
@@ -83,14 +88,14 @@ func Record(reply *unstructured.Unstructured) {
 
 // Remove deletes the mutex, left locked, and the version of the Incident name; false: a pass holds the mutex.
 func Remove(name string) bool {
-	value, found := incidents.mutexes.Load(name)
+	storedMutex, found := incidents.mutexes.Load(name)
 	if !found {
 		incidents.versions.Delete(name)
 
 		return true
 	}
 
-	mutex := value.(*sync.Mutex)
+	mutex := storedMutex.(*sync.Mutex)
 	if !mutex.TryLock() {
 		return false
 	}

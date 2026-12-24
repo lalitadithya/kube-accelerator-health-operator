@@ -63,15 +63,25 @@ func (c *Config) Complete() CompletedConfig {
 func (c completedConfig) New() *Server {
 	RegisterMetrics()
 
-	interceptors := append([]grpc.UnaryServerInterceptor{serverMetrics.UnaryServerInterceptor(), logCalls},
-		c.UnaryInterceptors...)
-	options := append(slices.Clone(c.SecureServing.ServerOptions), grpc.ChainUnaryInterceptor(interceptors...),
-		grpc.StatsHandler(connectionStats{}))
+	interceptors := []grpc.UnaryServerInterceptor{
+		serverMetrics.UnaryServerInterceptor(),
+		logCalls,
+	}
+	interceptors = append(interceptors, c.UnaryInterceptors...)
+
+	options := append(
+		slices.Clone(c.SecureServing.ServerOptions),
+		grpc.ChainUnaryInterceptor(interceptors...),
+		grpc.StatsHandler(connectionStats{}),
+	)
 
 	if c.TracerProvider != nil {
-		options = append(options, grpc.StatsHandler(otelgrpc.NewServerHandler(
-			otelgrpc.WithTracerProvider(c.TracerProvider), otelgrpc.WithPropagators(tracing.Propagator()),
-			otelgrpc.WithPublicEndpoint())))
+		tracingHandler := otelgrpc.NewServerHandler(
+			otelgrpc.WithTracerProvider(c.TracerProvider),
+			otelgrpc.WithPropagators(tracing.Propagator()),
+			otelgrpc.WithPublicEndpoint(),
+		)
+		options = append(options, grpc.StatsHandler(tracingHandler))
 	}
 
 	return &Server{

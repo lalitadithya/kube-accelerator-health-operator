@@ -30,40 +30,49 @@ const (
 const incidentReportSchema = "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReport"
 
 var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", func() {
-	It("resolves incidents and incidentreports to the group of the mode, as kubectl does: the apiserver in the "+
-		"MongoDB mode, else the CRD; and serves the schema of IncidentReport that kubectl explain reads", func() {
-		groupResources, err := restmapper.GetAPIGroupResources(f.Clientset.Discovery())
-		if err != nil {
-			Expect(groupResources).NotTo(BeEmpty(), "%v", err)
-		}
+	It("resolves incidents and incidentreports to the group of the mode, as kubectl does: the apiserver in a "+
+		"database mode, else the CRD; and serves the schema of IncidentReport that kubectl explain reads",
+		func() {
+			groupResources, err := restmapper.GetAPIGroupResources(f.Clientset.Discovery())
+			if err != nil {
+				Expect(groupResources).NotTo(BeEmpty(), "%v", err)
+			}
 
-		mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
+			mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
 
-		for _, name := range []string{"incidents", "incidentreports"} {
-			resource, err := mapper.ResourceFor(schema.GroupVersionResource{Resource: name})
+			for _, name := range []string{"incidents", "incidentreports"} {
+				resource, err := mapper.ResourceFor(schema.GroupVersionResource{Resource: name})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(resource.Group).To(Equal(reportsGroupVersion().Group), name)
+			}
+
+			paths, err := f.Clientset.Discovery().
+				OpenAPIV3().
+				Paths()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(resource.Group).To(Equal(reportsGroupVersion().Group), name)
-		}
 
-		paths, err := f.Clientset.Discovery().OpenAPIV3().Paths()
-		Expect(err).NotTo(HaveOccurred())
+			groupPath := "apis/" + reportsGroupVersion().String()
+			Expect(paths).To(HaveKey(groupPath))
 
-		groupPath := "apis/" + reportsGroupVersion().String()
-		Expect(paths).To(HaveKey(groupPath))
+			body, err := paths[groupPath].Schema("application/json")
+			Expect(err).NotTo(HaveOccurred())
 
-		body, err := paths[groupPath].Schema("application/json")
-		Expect(err).NotTo(HaveOccurred())
+			var document struct {
+				Components struct {
+					Schemas map[string]map[string]any `json:"schemas"`
+				} `json:"components"`
+			}
+			Expect(json.Unmarshal(body, &document)).To(Succeed())
+			Expect(document.Components.Schemas).To(HaveKey(incidentReportSchema))
 
-		var document struct {
-			Components struct {
-				Schemas map[string]map[string]any `json:"schemas"`
-			} `json:"components"`
-		}
-		Expect(json.Unmarshal(body, &document)).To(Succeed())
-		Expect(document.Components.Schemas).To(HaveKey(incidentReportSchema))
-		Expect(document.Components.Schemas[incidentReportSchema]["x-kubernetes-group-version-kind"]).To(ConsistOf(
-			map[string]any{"group": reportsGroupVersion().Group, "version": "v1alpha1", "kind": "IncidentReport"}))
-	})
+			reportSchema := document.Components.Schemas[incidentReportSchema]
+			groupVersionKind := map[string]any{
+				"group":   reportsGroupVersion().Group,
+				"version": "v1alpha1",
+				"kind":    "IncidentReport",
+			}
+			Expect(reportSchema["x-kubernetes-group-version-kind"]).To(ConsistOf(groupVersionKind))
+		})
 
 	It("lets a user that only the ClusterRole view binds list the reports but not create one, lets a user that the "+
 		"writer ClusterRole of the chart binds create a report, and forbids a user with no binding",
@@ -72,11 +81,15 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 			bind(ctx, writerUser, framework.Namespace+"-apiserver-writer")
 
 			viewer := newReportsClient(impersonated(viewerUser))
+
 			Eventually(ctx, func() error {
 				_, err := viewer.list(ctx)
 
 				return err
-			}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+			}).
+				WithTimeout(framework.Timeout).
+				WithPolling(framework.Interval).
+				Should(Succeed())
 
 			code, _, err := viewer.create(ctx, newReport(string(uuid.NewUUID())))
 			Expect(code).To(Equal(http.StatusForbidden))
@@ -89,7 +102,10 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 				code, _, err := writer.create(ctx, report)
 
 				return code, err
-			}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Equal(http.StatusCreated))
+			}).
+				WithTimeout(framework.Timeout).
+				WithPolling(framework.Interval).
+				Should(Equal(http.StatusCreated))
 
 			_, err = newReportsClient(impersonated(nobodyUser)).list(ctx)
 			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)

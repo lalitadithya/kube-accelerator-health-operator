@@ -54,10 +54,12 @@ docker_build(
     },
 )
 
-# INCIDENTS_STORAGE selects the store of the Incidents and the IncidentReports: crd (the default) or mongodb.
+# INCIDENTS_STORAGE selects the store of the Incidents and the IncidentReports: crd (the default), mongodb or
+# postgresql. In the database modes mongodb and postgresql, the apiserver serves them.
 incidents_storage = os.getenv('INCIDENTS_STORAGE', 'crd')
-if incidents_storage not in ['crd', 'mongodb']:
-    fail('INCIDENTS_STORAGE must be crd or mongodb, not %s' % incidents_storage)
+if incidents_storage not in ['crd', 'mongodb', 'postgresql']:
+    fail('INCIDENTS_STORAGE must be crd, mongodb or postgresql, not %s' % incidents_storage)
+database_mode = incidents_storage != 'crd'
 
 # The history is off in the chart, and on in the development environment, for the demo.
 chart_values = ['apiserver.history.enabled=true']
@@ -83,9 +85,9 @@ chart_values_files = ['test/tls/.secrets/values.yaml']
 e2e = os.getenv('E2E', '') == '1'
 e2e_reporter = 'e2e-incident-reporter'
 if e2e:
-    # The tests turn off the rate limits, and stop the apiserver when its watch cache does not agree with MongoDB.
-    # A short cool-down of the remediation keeps a test short when a failure stays open after its repair. A short check
-    # period of the validation tests keeps a test short when its validation test ends.
+    # The tests turn off the rate limits, and stop the apiserver when its watch cache does not agree with the
+    # database. A short cool-down of the remediation keeps a test short when an impact stays open after its repair. A
+    # short check period of the validation tests keeps a test short when its validation test ends.
     # The new nodes of the tests have a gate taint that no KWOK node of Tilt has, and a batch lasts 5 seconds. A test of a
     # new node starts only when the node has the label of the readiness criterion.
     chart_values += [
@@ -156,8 +158,8 @@ spec:
         resource_deps=['namespace'],
     )
 
-# In the mode mongodb, the controller-manager starts after the apiserver, which serves the Incidents.
-incidents_deps = ['apiserver'] if incidents_storage == 'mongodb' else []
+# In a database mode, the controller-manager starts after the apiserver, which serves the Incidents.
+incidents_deps = ['apiserver'] if database_mode else []
 
 # In the mode mongodb, Tilt deploys the MongoDB of test/mongodb: a replica set of one member, with TLS. The
 # apiserver connects with a client certificate and the X.509 authentication.
@@ -176,6 +178,26 @@ if incidents_storage == 'mongodb':
         resource_deps=['namespace'],
     )
     k8s_resource('mongodb-init', resource_deps=['mongodb'])
+
+# In the mode postgresql, Tilt deploys the PostgreSQL of test/postgresql: one server, with TLS only. The apiserver
+# connects with a client certificate, the sslmode verify-full and the schema accelerator_health: the chart defaults.
+if incidents_storage == 'postgresql':
+    chart_values += [
+        'apiserver.postgresql.enabled=true',
+        'apiserver.postgresql.uriSecret.name=postgresql-uri',
+        'apiserver.postgresql.tlsSecret.name=postgresql-apiserver-tls',
+    ]
+    k8s_yaml(local('test/postgresql/secrets.sh', quiet=True, echo_off=True))
+    k8s_yaml('test/postgresql/postgresql.yaml')
+    k8s_resource(
+        'postgresql',
+        objects=['postgresql-auth:secret', 'postgresql-tls:secret', 'postgresql-apiserver-tls:secret',
+                 'postgresql-uri:secret', 'postgresql-config:configmap'],
+        resource_deps=['namespace'],
+    )
+
+# The apiserver of a database mode starts after its database is ready.
+database_deps = {'crd': [], 'mongodb': ['mongodb-init'], 'postgresql': ['postgresql']}[incidents_storage]
 
 # The chart, with its default values, which are the values of the development environment.
 k8s_yaml(helm(
@@ -276,10 +298,9 @@ k8s_resource(
         'apiserver-ca:configmap',
         'apiserver:horizontalpodautoscaler',
         'apiserver:poddisruptionbudget',
-    ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if incidents_storage == 'mongodb' else []) +
+    ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if database_mode else []) +
     (['tracing:configmap'] if e2e else []),
-    resource_deps=['namespace', 'crds', 'validation-tests'] +
-    (['mongodb-init'] if incidents_storage == 'mongodb' else []),
+    resource_deps=['namespace', 'crds', 'validation-tests'] + database_deps,
 )
 
 # The node-agent, with its RBAC and the device kinds. It is in the image of the apiserver and the controller-manager.

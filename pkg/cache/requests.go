@@ -5,32 +5,34 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // remediationRequestTransform keeps of a RemediationRequest the fields that any controller reads, with shared strings.
 func remediationRequestTransform(obj any) (any, error) {
-	request, ok := obj.(*v1alpha1.RemediationRequest)
+	remediationRequest, ok := obj.(*incidentv1alpha1.RemediationRequest)
 	if !ok {
 		return nil, fmt.Errorf("expected a RemediationRequest, got %T", obj)
 	}
 
-	kept := &v1alpha1.RemediationRequest{
-		TypeMeta: request.TypeMeta,
+	kept := &incidentv1alpha1.RemediationRequest{
+		TypeMeta: remediationRequest.TypeMeta,
 		// needed by remediation: the identity, the owner, which tells its own request from another one, and the deletion
 		ObjectMeta: metav1.ObjectMeta{
-			Name:              request.Name,
-			Namespace:         request.Namespace,
-			UID:               request.UID,
-			ResourceVersion:   request.ResourceVersion,
-			OwnerReferences:   request.OwnerReferences,
-			DeletionTimestamp: request.DeletionTimestamp,
+			Name:              remediationRequest.Name,
+			Namespace:         remediationRequest.Namespace,
+			UID:               remediationRequest.UID,
+			ResourceVersion:   remediationRequest.ResourceVersion,
+			OwnerReferences:   remediationRequest.OwnerReferences,
+			DeletionTimestamp: remediationRequest.DeletionTimestamp,
 		},
 		// needed by remediation: the entity and the action of the request, and its state
-		Spec: v1alpha1.RemediationRequestSpec{ImpactSelector: request.Spec.ImpactSelector,
-			RecoveryAction: request.Spec.RecoveryAction},
-		Status: v1alpha1.RemediationRequestStatus{Conditions: request.Status.Conditions},
+		Spec: incidentv1alpha1.RemediationRequestSpec{
+			ImpactSelector: remediationRequest.Spec.ImpactSelector,
+			RecoveryAction: remediationRequest.Spec.RecoveryAction,
+		},
+		Status: incidentv1alpha1.RemediationRequestStatus{Conditions: remediationRequest.Status.Conditions},
 	}
 
 	shareRemediationRequest(kept)
@@ -40,37 +42,37 @@ func remediationRequestTransform(obj any) (any, error) {
 
 // drainRequestTransform keeps of a DrainRequest the fields that any controller reads.
 func drainRequestTransform(obj any) (any, error) {
-	request, ok := obj.(*v1alpha1.DrainRequest)
+	drainRequest, ok := obj.(*incidentv1alpha1.DrainRequest)
 	if !ok {
 		return nil, fmt.Errorf("expected a DrainRequest, got %T", obj)
 	}
 
-	return &v1alpha1.DrainRequest{
-		TypeMeta: request.TypeMeta,
+	return &incidentv1alpha1.DrainRequest{
+		TypeMeta: drainRequest.TypeMeta,
 		// needed by drainer: the identity, and the owner, which tells the DrainRequests of an Incident
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            request.Name,
-			Namespace:       request.Namespace,
-			UID:             request.UID,
-			ResourceVersion: request.ResourceVersion,
-			OwnerReferences: request.OwnerReferences,
+			Name:            drainRequest.Name,
+			Namespace:       drainRequest.Namespace,
+			UID:             drainRequest.UID,
+			ResourceVersion: drainRequest.ResourceVersion,
+			OwnerReferences: drainRequest.OwnerReferences,
 		},
 		// needed by drainer: the condition DrainComplete
-		Status: v1alpha1.DrainRequestStatus{Conditions: request.Status.Conditions},
+		Status: incidentv1alpha1.DrainRequestStatus{Conditions: drainRequest.Status.Conditions},
 	}, nil
 }
 
 // validationRequestTransform keeps of a ValidationRequest each field but its labels, other annotations, managed fields.
 func validationRequestTransform(obj any) (any, error) {
-	request, ok := obj.(*v1alpha1.ValidationRequest)
+	validationRequest, ok := obj.(*incidentv1alpha1.ValidationRequest)
 	if !ok {
 		return nil, fmt.Errorf("expected a ValidationRequest, got %T", obj)
 	}
 
 	// needed by lifecycle (the spec, the status, the trace) and remediation (the owner, the status, the trace)
-	kept := *request
+	kept := *validationRequest
 	kept.Labels = nil
-	kept.Annotations = tracing.OnlyAnnotation(request.Annotations)
+	kept.Annotations = tracing.OnlyAnnotation(validationRequest.Annotations)
 	kept.ManagedFields = nil
 
 	shareValidationRequest(&kept)

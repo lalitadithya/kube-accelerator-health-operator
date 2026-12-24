@@ -1,7 +1,6 @@
-// Package ruleset compiles the rule sets of the policies, and finds the rule set that matches. It ports the ruleset
-// package of NVSentinel.
+// Package ruleset compiles the rule sets of the policies, and finds the rule set that matches.
 //
-// A rule set has a name, a priority, a match and an outcome. Each caller gives Compile its rule type through Entry. The
+// A rule set has a name, a priority, a match and an outcome. Each caller gives Compile its rule type through Item. The
 // CRD checks the shape of the rules, and Compile checks their CEL: one bad rule stops the start of the process.
 //
 // Compile orders the rule sets by priority, and keeps the order of the configuration for equal priorities. The match

@@ -10,25 +10,33 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // memoryTaint is the taint of memoryRule.
-var memoryTaint = corev1.Taint{Key: "nvidia.com/gpu-memory-error", Value: "true", Effect: corev1.TaintEffectNoSchedule}
+var memoryTaint = corev1.Taint{
+	Key:    "nvidia.com/gpu-memory-error",
+	Value:  "true",
+	Effect: corev1.TaintEffectNoSchedule,
+}
 
-// memoryRule cordons and taints the node of a GpuMemoryError failure, with a priority over the GpuXidError rule.
-func memoryRule() v1alpha1.PipelineRule {
-	return withPriority(sectionRule("gpu-memory-critical", checkMatch("GpuMemoryError"),
-		v1alpha1.QuarantineSection{Cordon: &v1alpha1.Cordon{}, Taint: memoryTaint.DeepCopy()}), 10)
+// memoryRule cordons and taints the node of a GpuMemoryError entry, with a priority over the GpuXidError rule.
+func memoryRule() incidentv1alpha1.PipelineRule {
+	section := incidentv1alpha1.QuarantineSection{
+		Cordon: &incidentv1alpha1.Cordon{},
+		Taint:  memoryTaint.DeepCopy(),
+	}
+
+	return withPriority(sectionRule("gpu-memory-critical", checkMatch("GpuMemoryError"), section), 10)
 }
 
 // expectHeld checks that the quarantine holds the node: Quarantined True with message, the cordon and the taints.
 func expectHeld(ctx context.Context, name, message string, taints ...corev1.Taint) {
 	GinkgoHelper()
 
-	incident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+	incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
 	Expect(quarantinedMessage(incident)).To(Equal(message))
 
 	node := getNode(ctx, name)
@@ -51,107 +59,124 @@ var _ = Describe("The release of a node", func() {
 	It("waits with the generation of its stored plan while the remediation runs, and releases the node after it",
 		func(ctx context.Context) {
 			name := uniqueName("repaired")
-			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
-				xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+			testStage := newStage(ctx, pipelinePolicy(
+				uniqueName("gpu"),
+				xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")),
+			))
 			createNode(ctx, name)
-			failure := checkFailure("GpuXidError", "gpu-0", true)
-			createIncident(ctx, name, failure)
-			s.settle(ctx, name)
-			s.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
-			held := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
 
-			setFailures(ctx, name, resolvedFailure(failure))
-			s.settle(ctx, name)
+			entry := checkEntry("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, entry)
+			testStage.settle(ctx, name)
+			testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonInProgress)
+			held := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+
+			setEntries(ctx, name, resolvedEntry(entry))
+			testStage.settle(ctx, name)
 
 			expectHeld(ctx, name, waitsForRemediation, xidTaint)
 			waiting := getIncident(ctx, name)
-			Expect(meta.FindStatusCondition(waiting.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
-				HaveField("ObservedGeneration", held.Generation))
+			Expect(meta.FindStatusCondition(waiting.Status.Conditions, incidentv1alpha1.ConditionQuarantined)).To(
+				HaveField("ObservedGeneration", held.Generation),
+			)
 			Expect(waiting.Status.Quarantine).To(Equal(held.Status.Quarantine), "the stored plan stays")
 			Expect(waiting.Generation).To(BeNumerically(">", held.Generation))
 
-			s.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
-			s.settle(ctx, name)
+			testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonSucceeded)
+			testStage.settle(ctx, name)
 
 			expectReleased(ctx, name)
 			released := getIncident(ctx, name)
 			Expect(quarantinedMessage(released)).To(Equal(unquarantined))
-			Expect(meta.FindStatusCondition(released.Status.Conditions, v1alpha1.ConditionQuarantined)).To(
-				HaveField("ObservedGeneration", released.Generation))
+			Expect(meta.FindStatusCondition(released.Status.Conditions, incidentv1alpha1.ConditionQuarantined)).To(
+				HaveField("ObservedGeneration", released.Generation),
+			)
 		})
 
 	It("does not release the node while another controller holds the lock of the Incident, and holds the node for "+
-		"the remediation that the holder records", func(ctx context.Context) {
-		name := uniqueName("locked")
-		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
-			xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
-		createNode(ctx, name)
-		failure := checkFailure("GpuXidError", "gpu-0", true)
-		createIncident(ctx, name, failure)
-		s.settle(ctx, name)
-		before := getIncident(ctx, name)
-		Expect(incidentlock.TryLock(ctx, before)).To(BeTrue())
+		"the remediation that the holder records",
+		func(ctx context.Context) {
+			name := uniqueName("locked")
+			testStage := newStage(ctx, pipelinePolicy(
+				uniqueName("gpu"),
+				xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")),
+			))
+			createNode(ctx, name)
 
-		setFailures(ctx, name, resolvedFailure(failure))
-		resolved := getIncident(ctx, name)
+			entry := checkEntry("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, entry)
+			testStage.settle(ctx, name)
+			before := getIncident(ctx, name)
+			Expect(incidentlock.TryLock(ctx, before)).To(BeTrue())
 
-		Expect(s.pass(ctx, name)).To(Equal(reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}))
-		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(resolved.ResourceVersion), "the pass writes nothing")
-		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue(), "the pass does not release the node")
+			setEntries(ctx, name, resolvedEntry(entry))
+			resolved := getIncident(ctx, name)
 
-		reply, err := stage.Record(ctx, env.Client, before, remediationStage, &v1alpha1.IncidentStatus{},
-			v1alpha1.StageCondition(before, v1alpha1.ConditionRemediated, metav1.ConditionFalse,
-				v1alpha1.ReasonInProgress, "Recorded by the spec"))
-		Expect(err).NotTo(HaveOccurred())
-		incidentlock.Record(reply)
-		incidentlock.Unlock(before)
-		s.settle(ctx, name)
+			Expect(testStage.pass(ctx, name)).To(Equal(reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}))
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(resolved.ResourceVersion), "the pass writes nothing")
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue(), "the pass does not release the node")
 
-		expectHeld(ctx, name, waitsForRemediation, xidTaint)
-	})
+			condition := incidentv1alpha1.StageCondition(
+				before,
+				incidentv1alpha1.ConditionRemediated,
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Recorded by the spec",
+			)
+
+			reply, err := stage.Record(ctx, env.Client, before, remediationStage, &incidentv1alpha1.IncidentStatus{}, condition)
+			Expect(err).NotTo(HaveOccurred())
+			incidentlock.Record(reply)
+			incidentlock.Unlock(before)
+			testStage.settle(ctx, name)
+
+			expectHeld(ctx, name, waitsForRemediation, xidTaint)
+		})
 
 	Context("with a remediation of the node", func() {
 		var (
-			name   string
-			xid    v1alpha1.IncidentEntry
-			memory v1alpha1.IncidentEntry
-			s      *quarantineStage
+			name      string
+			xid       incidentv1alpha1.IncidentEntry
+			memory    incidentv1alpha1.IncidentEntry
+			testStage *quarantineStage
 		)
 
 		BeforeEach(func(ctx context.Context) {
 			name = uniqueName("remediated")
-			s = newStage(ctx,
-				pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")),
-					memoryRule()))
+			testStage = newStage(
+				ctx,
+				pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")), memoryRule()),
+			)
 			createNode(ctx, name)
-			xid, memory = checkFailure("GpuXidError", "gpu-0", true), checkFailure("GpuMemoryError", "gpu-1", false)
+
+			xid, memory = checkEntry("GpuXidError", "gpu-0", true), checkEntry("GpuMemoryError", "gpu-1", false)
 			createIncident(ctx, name, xid)
-			s.settle(ctx, name)
-			setFailures(ctx, name, xid, memory)
-			s.settle(ctx, name)
+			testStage.settle(ctx, name)
+			setEntries(ctx, name, xid, memory)
+			testStage.settle(ctx, name)
 		})
 
 		resolve := func(ctx context.Context, taints ...corev1.Taint) {
 			GinkgoHelper()
 
-			setFailures(ctx, name, resolvedFailure(xid), resolvedFailure(memory))
-			s.recordRemediated(ctx, name, v1alpha1.ReasonInProgress)
-			s.settle(ctx, name)
+			setEntries(ctx, name, resolvedEntry(xid), resolvedEntry(memory))
+			testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonInProgress)
+			testStage.settle(ctx, name)
 			expectHeld(ctx, name, waitsForRemediation, taints...)
 		}
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release quarantine during the test fails the attempt
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate when the last request is deleted while the node fails readiness
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check keeps an already released node released when a later node fails its check
-		It("holds the node again when a failure opens again during its remediation", func(ctx context.Context) {
+		It("holds the node again when an entry opens again during its remediation", func(ctx context.Context) {
 			resolve(ctx, xidTaint)
 
-			setFailures(ctx, name, xid, resolvedFailure(memory))
-			s.settle(ctx, name)
+			setEntries(ctx, name, xid, resolvedEntry(memory))
+			testStage.settle(ctx, name)
 			expectHeld(ctx, name, quarantinedAgain, xidTaint)
 
-			s.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
-			s.settle(ctx, name)
+			testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonSucceeded)
+			testStage.settle(ctx, name)
 			expectHeld(ctx, name, quarantinedAgain, xidTaint)
 		})
 
@@ -161,8 +186,8 @@ var _ = Describe("The release of a node", func() {
 			func(ctx context.Context) {
 				resolve(ctx, xidTaint)
 
-				s.recordRemediated(ctx, name, v1alpha1.ReasonFailed)
-				s.settle(ctx, name)
+				testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonFailed)
+				testStage.settle(ctx, name)
 				expectHeld(ctx, name, holdsFailed, xidTaint)
 				failed := getIncident(ctx, name)
 
@@ -170,10 +195,11 @@ var _ = Describe("The release of a node", func() {
 					uncordon(node)
 					removeTaint(xidTaintKey)(node)
 				})
-				s.settle(ctx, name)
+				testStage.settle(ctx, name)
 
 				expectNoRecord(ctx, failed)
 				Expect(quarantinedMessage(failed)).To(Equal(holdsFailed))
+
 				node := getNode(ctx, name)
 				Expect(node.Spec.Unschedulable).To(BeFalse(), "the wait applies nothing again")
 				Expect(taintsOf(node)).To(BeEmpty())
@@ -187,36 +213,41 @@ var _ = Describe("The release of a node", func() {
 					uncordon(node)
 					removeTaint(xidTaintKey)(node)
 				})
-				s.settle(ctx, name)
+				testStage.settle(ctx, name)
 				uncordoned := getNode(ctx, name)
 
-				s.recordRemediated(ctx, name, v1alpha1.ReasonSucceeded)
-				s.settle(ctx, name)
+				testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonSucceeded)
+				testStage.settle(ctx, name)
 
 				expectReleased(ctx, name)
-				Expect(getNode(ctx, name).ResourceVersion).To(Equal(uncordoned.ResourceVersion),
-					"the check of the cache changes nothing on the Node")
+				Expect(getNode(ctx, name).ResourceVersion).To(
+					Equal(uncordoned.ResourceVersion),
+					"the check of the cache changes nothing on the Node",
+				)
 			})
 	})
 
 	It("lifts on each pass a cordon that comes back after the release, until the delete of the Incident",
 		func(ctx context.Context) {
 			name := uniqueName("forced-release")
-			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"),
-				xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
+			testStage := newStage(ctx, pipelinePolicy(
+				uniqueName("gpu"),
+				xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError")),
+			))
 			createNode(ctx, name)
-			failure := checkFailure("GpuXidError", "gpu-0", true)
-			createIncident(ctx, name, failure)
-			s.settle(ctx, name)
-			setFailures(ctx, name, resolvedFailure(failure))
-			s.recordNoValidation(ctx, name)
-			s.settle(ctx, name)
+
+			entry := checkEntry("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, entry)
+			testStage.settle(ctx, name)
+			setEntries(ctx, name, resolvedEntry(entry))
+			testStage.recordNoValidation(ctx, name)
+			testStage.settle(ctx, name)
 			expectReleased(ctx, name)
 			released := getIncident(ctx, name)
 
 			for range 2 {
 				updateNode(ctx, name, cordoned)
-				s.settle(ctx, name)
+				testStage.settle(ctx, name)
 
 				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
 				expectNoRecord(ctx, released)
@@ -225,7 +256,7 @@ var _ = Describe("The release of a node", func() {
 			addNodeConditionsFinalizer(ctx, name)
 			deleteIncident(ctx, name)
 			updateNode(ctx, name, cordoned)
-			s.settle(ctx, name)
+			testStage.settle(ctx, name)
 
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue(), "a deleted Incident lifts nothing")
 		})
@@ -236,7 +267,7 @@ func addNodeConditionsFinalizer(ctx context.Context, name string) {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, name)
-	incident.Finalizers = append(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
+	incident.Finalizers = append(incident.Finalizers, incidentv1alpha1.NodeConditionsFinalizer)
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 

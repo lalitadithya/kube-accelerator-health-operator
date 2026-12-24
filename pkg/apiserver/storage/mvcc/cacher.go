@@ -10,24 +10,38 @@ import (
 	cacherstorage "k8s.io/apiserver/pkg/storage/cacher"
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
-	"k8s.io/client-go/tools/cache"
+	toolscache "k8s.io/client-go/tools/cache"
 )
 
 // WithWatchCache returns a generic.StorageDecorator that serves the Store of decorator through the watch cache.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/generic/registry/storage_factory.go: StorageWithCacher
 func WithWatchCache(decorator generic.StorageDecorator) generic.StorageDecorator {
-	return func(config *storagebackend.ConfigForResource, resourcePrefix string,
-		keyFunc func(runtime.Object) (string, error), newFunc, newListFunc func() runtime.Object,
-		getAttrsFunc storage.AttrFunc, triggerFuncs storage.IndexerFuncs, indexers *cache.Indexers) (
-		storage.Interface, factory.DestroyFunc, error) {
-		s, destroy, err := decorator(config, resourcePrefix, keyFunc, newFunc, newListFunc, getAttrsFunc, triggerFuncs,
-			indexers)
+	return func(
+		config *storagebackend.ConfigForResource,
+		resourcePrefix string,
+		keyFunc func(runtime.Object) (string, error),
+		newFunc func() runtime.Object,
+		newListFunc func() runtime.Object,
+		getAttrsFunc storage.AttrFunc,
+		triggerFuncs storage.IndexerFuncs,
+		indexers *toolscache.Indexers,
+	) (storage.Interface, factory.DestroyFunc, error) {
+		store, destroy, err := decorator(
+			config,
+			resourcePrefix,
+			keyFunc,
+			newFunc,
+			newListFunc,
+			getAttrsFunc,
+			triggerFuncs,
+			indexers,
+		)
 		if err != nil {
-			return s, destroy, fmt.Errorf("failed to create the storage under the watch cache: %w", err)
+			return store, destroy, fmt.Errorf("failed to create the storage under the watch cache: %w", err)
 		}
 
 		cacher, err := cacherstorage.NewCacherFromConfig(cacherstorage.Config{
-			Storage:             s,
+			Storage:             store,
 			Versioner:           storage.APIObjectVersioner{},
 			GroupResource:       config.GroupResource,
 			EventsHistoryWindow: config.EventsHistoryWindow,
@@ -46,7 +60,7 @@ func WithWatchCache(decorator generic.StorageDecorator) generic.StorageDecorator
 			return nil, func() {}, fmt.Errorf("failed to create the watch cache of %s: %w", config.GroupResource, err)
 		}
 
-		delegator := cacherstorage.NewCacheDelegator(cacher, s)
+		delegator := cacherstorage.NewCacheDelegator(cacher, store)
 
 		var once sync.Once
 

@@ -62,9 +62,12 @@ var _ = Describe("The soft memory limit", func() {
 
 	It("stays as GOMEMLIMIT sets it", func(ctx SpecContext) {
 		GinkgoT().Setenv("GOMEMLIMIT", "123MiB")
+
 		before := softLimit()
 
 		Start(ctx, cgroupRoot("", "memory.max", "1000000000"), 10*time.Millisecond)
-		Consistently(softLimit).WithTimeout(100 * time.Millisecond).Should(Equal(before))
+		Consistently(softLimit).
+			WithTimeout(100 * time.Millisecond).
+			Should(Equal(before))
 	})
 })

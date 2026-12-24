@@ -3,9 +3,8 @@ package breaker
 import (
 	"context"
 	"fmt"
-	"slices"
 
-	v1 "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,7 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // fieldManager is the field manager of the applies of the ConfigMaps: the name of the quarantine controller.
@@ -39,7 +38,7 @@ func NewClient(cache client.Reader, clientset kubernetes.Interface) *Client {
 // GetTotalNodes returns the number of nodes of the cluster, from the node cache.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetTotalNodes
 func (c *Client) GetTotalNodes(ctx context.Context) (int, error) {
-	nodes := &v1.NodeList{}
+	nodes := &corev1.NodeList{}
 	if err := c.cache.List(ctx, nodes, client.UnsafeDisableDeepCopy); err != nil {
 		return 0, fmt.Errorf("failed to list the nodes from the cache: %w", err)
 	}
@@ -50,7 +49,7 @@ func (c *Client) GetTotalNodes(ctx context.Context) (int, error) {
 // GetCordonedNodes returns the number of nodes in quarantine: the Incidents of the cache whose Quarantined is True.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetCordonedNodes
 func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
-	incidents := &v1alpha1.IncidentList{}
+	incidents := &incidentv1alpha1.IncidentList{}
 	if err := c.cache.List(ctx, incidents, client.UnsafeDisableDeepCopy); err != nil {
 		return 0, fmt.Errorf("failed to list the Incidents from the cache: %w", err)
 	}
@@ -58,7 +57,8 @@ func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
 	quarantined := 0
 
 	for i := range incidents.Items {
-		if meta.IsStatusConditionTrue(incidents.Items[i].Status.Conditions, v1alpha1.ConditionQuarantined) {
+		conditions := incidents.Items[i].Status.Conditions
+		if meta.IsStatusConditionTrue(conditions, incidentv1alpha1.ConditionQuarantined) {
 			quarantined++
 		}
 	}
@@ -68,15 +68,21 @@ func (c *Client) GetCordonedNodes(ctx context.Context) (int, error) {
 
 // EnsureCircuitBreakerConfigMap creates the ConfigMap of a breaker, CLOSED and with owner, when it does not exist.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.EnsureCircuitBreakerConfigMap
-func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
-	name, namespace string, owner *metav1.OwnerReference) error {
-	klog.FromContext(ctx).Info("Ensuring circuit breaker config map", "name", name, "namespace", namespace)
+func (c *Client) EnsureCircuitBreakerConfigMap(
+	ctx context.Context,
+	name string,
+	namespace string,
+	owner *metav1.OwnerReference,
+) error {
+	logger := klog.FromContext(ctx)
+	logger.Info("Ensuring circuit breaker config map", "name", name, "namespace", namespace)
 
-	cmClient := c.clientset.CoreV1().ConfigMaps(namespace)
+	configMaps := c.clientset.CoreV1().ConfigMaps(namespace)
 
-	_, err := cmClient.Get(ctx, name, metav1.GetOptions{})
+	_, err := configMaps.Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
-		klog.FromContext(ctx).Info("Circuit breaker config map already exists", "name", name, "namespace", namespace)
+		logger.Info("Circuit breaker config map already exists", "name", name, "namespace", namespace)
+
 		return nil
 	}
 
@@ -84,9 +90,10 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 		return fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
 	}
 
-	cm := stateConfigMap(name, namespace, StateClosed, owner)
+	configMap := stateConfigMap(name, namespace, StateClosed, owner)
 
-	if _, err := cmClient.Apply(ctx, cm, metav1.ApplyOptions{FieldManager: fieldManager}); err != nil {
+	_, err = configMaps.Apply(ctx, configMap, metav1.ApplyOptions{FieldManager: fieldManager})
+	if err != nil {
 		return fmt.Errorf("failed to create config map %s in namespace %s: %w", name, namespace, err)
 	}
 
@@ -94,15 +101,19 @@ func (c *Client) EnsureCircuitBreakerConfigMap(ctx context.Context,
 }
 
 // stateConfigMap returns the apply of the state, the cursor RESUME and the owner of the ConfigMap of a breaker.
-func stateConfigMap(name, namespace string, state State,
-	owner *metav1.OwnerReference) *corev1ac.ConfigMapApplyConfiguration {
-	cm := corev1ac.ConfigMap(name, namespace).WithData(map[string]string{
+func stateConfigMap(
+	name string,
+	namespace string,
+	state State,
+	owner *metav1.OwnerReference,
+) *corev1ac.ConfigMapApplyConfiguration {
+	configMap := corev1ac.ConfigMap(name, namespace).WithData(map[string]string{
 		StatusKey: string(state),
 		"cursor":  string(CursorModeResume),
 	})
 
 	if owner != nil {
-		cm.WithOwnerReferences(metav1ac.OwnerReference().
+		configMap.WithOwnerReferences(metav1ac.OwnerReference().
 			WithAPIVersion(owner.APIVersion).
 			WithKind(owner.Kind).
 			WithName(owner.Name).
@@ -111,45 +122,57 @@ func stateConfigMap(name, namespace string, state State,
 			WithBlockOwnerDeletion(ptr.Deref(owner.BlockOwnerDeletion, false)))
 	}
 
-	return cm
+	return configMap
 }
 
 // ReadCircuitBreakerState returns the state in the ConfigMap of a breaker, or "" for a ConfigMap with no state.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.ReadCircuitBreakerState
-func (c *Client) ReadCircuitBreakerState(
-	ctx context.Context, name, namespace string,
-) (State, error) {
-	klog.FromContext(ctx).Info("Reading circuit breaker state from config map",
-		"name", name, "namespace", namespace)
+func (c *Client) ReadCircuitBreakerState(ctx context.Context, name, namespace string) (State, error) {
+	klog.FromContext(ctx).Info("Reading circuit breaker state from config map", "name", name, "namespace", namespace)
 
-	cm, err := c.clientset.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
+	configMaps := c.clientset.CoreV1().ConfigMaps(namespace)
+
+	configMap, err := configMaps.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
 	}
 
-	return State(cm.Data[StatusKey]), nil
+	return State(configMap.Data[StatusKey]), nil
 }
 
 // WriteCircuitBreakerState writes state to the ConfigMap of a breaker with one forced apply that carries its UID.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.WriteCircuitBreakerState
 func (c *Client) WriteCircuitBreakerState(
-	ctx context.Context, name, namespace string, state State, owner *metav1.OwnerReference,
+	ctx context.Context,
+	name string,
+	namespace string,
+	state State,
+	owner *metav1.OwnerReference,
 ) error {
-	cmClient := c.clientset.CoreV1().ConfigMaps(namespace)
+	configMaps := c.clientset.CoreV1().ConfigMaps(namespace)
 
-	current, err := cmClient.Get(ctx, name, metav1.GetOptions{})
+	current, err := configMaps.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
 	}
 
-	if owner != nil && !slices.ContainsFunc(current.OwnerReferences, func(ref metav1.OwnerReference) bool {
-		return ref.UID == owner.UID
-	}) {
+	configMapHasOwner := false
+
+	for _, reference := range current.OwnerReferences {
+		if owner != nil && reference.UID == owner.UID {
+			configMapHasOwner = true
+
+			break
+		}
+	}
+
+	if !configMapHasOwner {
 		owner = nil
 	}
 
-	_, err = cmClient.Apply(ctx, stateConfigMap(name, namespace, state, owner).WithUID(current.UID),
-		metav1.ApplyOptions{FieldManager: fieldManager, Force: true})
+	configMap := stateConfigMap(name, namespace, state, owner).WithUID(current.UID)
+
+	_, err = configMaps.Apply(ctx, configMap, metav1.ApplyOptions{FieldManager: fieldManager, Force: true})
 	if err != nil {
 		return fmt.Errorf("failed to apply the state to config map %s in namespace %s: %w", name, namespace, err)
 	}
@@ -159,15 +182,15 @@ func (c *Client) WriteCircuitBreakerState(
 
 // ReadCursorMode returns the cursor in the ConfigMap of a breaker. A ConfigMap with no cursor gives CursorModeResume.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.ReadCursorMode
-func (c *Client) ReadCursorMode(
-	ctx context.Context, name, namespace string,
-) (CursorMode, error) {
-	cm, err := c.clientset.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
+func (c *Client) ReadCursorMode(ctx context.Context, name, namespace string) (CursorMode, error) {
+	configMaps := c.clientset.CoreV1().ConfigMaps(namespace)
+
+	configMap, err := configMaps.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return CursorModeResume, fmt.Errorf("failed to get config map %s in namespace %s: %w", name, namespace, err)
 	}
 
-	cursor := cm.Data["cursor"]
+	cursor := configMap.Data["cursor"]
 	if cursor == "" {
 		return CursorModeResume, nil
 	}

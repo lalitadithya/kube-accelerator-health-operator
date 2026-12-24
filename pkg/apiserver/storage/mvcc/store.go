@@ -33,6 +33,9 @@ type Config struct {
 
 	// GroupResource names the resource in the logs and in the errors.
 	GroupResource schema.GroupResource
+
+	// Storage names the database of the driver in the list metrics, such as mongodb or postgresql.
+	Storage string
 }
 
 // Store is a storage.Interface over a Driver for one resource, with one goroutine for each watch.
@@ -54,6 +57,9 @@ type Store struct {
 
 	// groupResource names the resource in the logs, the errors and the metrics.
 	groupResource schema.GroupResource
+
+	// storage names the database of the driver in the list metrics.
+	storage string
 
 	// versions gives the create revisions of the suggestions of the watch cache to the writes of the driver.
 	versions versions
@@ -80,23 +86,27 @@ var _ storage.Interface = &Store{}
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: New
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go: newETCD3Storage
 func New(driver Driver, config Config) (*Store, error) {
-	if config.ResourcePrefix == "" || config.ResourcePrefix == "/" || config.ResourcePrefix[0] != '/' {
-		return nil, fmt.Errorf("the resource prefix %q must start with / and name a resource", config.ResourcePrefix)
+	prefix := config.ResourcePrefix
+	namesResource := prefix != "" && prefix != "/" && prefix[0] == '/'
+
+	if !namesResource {
+		return nil, fmt.Errorf("the resource prefix %q must start with / and name a resource", prefix)
 	}
 
 	versioner := storage.APIObjectVersioner{}
 
-	s := &Store{
+	store := &Store{
 		driver:         driver,
 		codec:          config.Codec,
 		versioner:      versioner,
 		decoder:        etcd3.NewDefaultDecoder(config.Codec, versioner),
 		resourcePrefix: config.ResourcePrefix,
 		groupResource:  config.GroupResource,
+		storage:        config.Storage,
 	}
-	s.ctx, s.cancel = context.WithCancel(context.Background())
+	store.ctx, store.cancel = context.WithCancel(context.Background())
 
-	return s, nil
+	return store, nil
 }
 
 // Close stops the goroutines of the store, and ends its watches. It does not close the driver.
@@ -144,7 +154,10 @@ type objState struct {
 
 // previous returns what the state tells the driver of the entry that a write replaces.
 func (st *objState) previous() Previous {
-	return Previous{CreateRevision: st.created, Value: st.data}
+	return Previous{
+		CreateRevision: st.created,
+		Value:          st.data,
+	}
 }
 
 // Versioner implements storage.Interface.
@@ -197,34 +210,42 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 
 // Delete implements storage.Interface. A delete with ExpectTransformOrDecodeError never deletes.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.Delete
-func (s *Store) Delete(ctx context.Context, key string, out runtime.Object, preconditions *storage.Preconditions,
-	validateDeletion storage.ValidateObjectFunc, cachedExistingObject runtime.Object, opts storage.DeleteOptions) error {
+func (s *Store) Delete(
+	ctx context.Context,
+	key string,
+	out runtime.Object,
+	preconditions *storage.Preconditions,
+	validateDeletion storage.ValidateObjectFunc,
+	cachedExistingObject runtime.Object,
+	opts storage.DeleteOptions,
+) error {
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, false)
 	if err != nil {
 		return fmt.Errorf("failed to prepare the key: %w", err)
 	}
 
-	v, err := conversion.EnforcePtr(out)
+	outValue, err := conversion.EnforcePtr(out)
 	if err != nil {
 		return fmt.Errorf("failed to get the pointer of the output object: %w", err)
 	}
 
 	if opts.ExpectTransformOrDecodeError {
-		return s.refuseUnsafeDelete(ctx, preparedKey, v)
+		return s.refuseUnsafeDelete(ctx, preparedKey, outValue)
 	}
 
-	a, err := s.newAttempt(ctx, preparedKey, v, false, cachedExistingObject)
+	attempt, err := s.newAttempt(ctx, preparedKey, outValue, false, cachedExistingObject)
 	if err != nil {
 		return err
 	}
 
-	return s.conditionalDelete(ctx, preparedKey, out, a, preconditions, validateDeletion)
+	return s.conditionalDelete(ctx, preparedKey, out, attempt, preconditions, validateDeletion)
 }
 
 // refuseUnsafeDelete answers an unsafe delete from the current object: NotFound, InvalidObj, or noUnsafeDelete.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.getState
-func (s *Store) refuseUnsafeDelete(ctx context.Context, key string, v reflect.Value) error {
-	_, err := s.currentState(ctx, key, v, false)()
+func (s *Store) refuseUnsafeDelete(ctx context.Context, key string, outValue reflect.Value) error {
+	readState := s.currentState(ctx, key, outValue, false)
+	_, err := readState()
 
 	switch {
 	case storage.IsCorruptObject(err):
@@ -233,37 +254,50 @@ func (s *Store) refuseUnsafeDelete(ctx context.Context, key string, v reflect.Va
 		return err
 	}
 
-	return storage.NewInvalidObjError(key,
-		"unsafe deletion is not allowed because the object is decodable from storage")
+	return storage.NewInvalidObjError(
+		key,
+		"unsafe deletion is not allowed because the object is decodable from storage",
+	)
 }
 
-// noUnsafeDelete returns 405 for an unsafe delete of the corrupt object of key, with the fix and the place of key.
+// noUnsafeDelete returns 405 for an unsafe delete of the corrupt object of key, with the place of key.
 func (s *Store) noUnsafeDelete(key string, err error) error {
-	return &apierrors.StatusError{ErrStatus: metav1.Status{
-		Status: metav1.StatusFailure,
-		Code:   http.StatusMethodNotAllowed,
-		Reason: metav1.StatusReasonMethodNotAllowed,
-		Message: fmt.Sprintf("this storage of %s has no unsafe delete of a corrupt object: repair or remove the "+
-			"document of the key %q (%s), then delete again (%v)", s.groupResource.String(), key,
-			s.driver.Locate(key), errors.Unwrap(err)),
-		Details: &metav1.StatusDetails{Group: s.groupResource.Group, Kind: s.groupResource.Resource},
-	}}
+	message := fmt.Sprintf(
+		"this storage of %s has no unsafe delete of the corrupt object in the document of the key %q (%s): %v",
+		s.groupResource.String(),
+		key,
+		s.driver.Locate(key),
+		errors.Unwrap(err),
+	)
+
+	return &apierrors.StatusError{
+		ErrStatus: metav1.Status{
+			Status:  metav1.StatusFailure,
+			Code:    http.StatusMethodNotAllowed,
+			Reason:  metav1.StatusReasonMethodNotAllowed,
+			Message: message,
+			Details: &metav1.StatusDetails{Group: s.groupResource.Group, Kind: s.groupResource.Resource},
+		},
+	}
 }
 
 // conditionalDelete checks the object of the attempt, and deletes it when no other write changed it since the read.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.conditionalDelete
-func (s *Store) conditionalDelete(ctx context.Context, key string, out runtime.Object, a *attempt,
-	preconditions *storage.Preconditions, validateDeletion storage.ValidateObjectFunc) error {
+func (s *Store) conditionalDelete(
+	ctx context.Context,
+	key string,
+	out runtime.Object,
+	attempt *writeAttempt,
+	preconditions *storage.Preconditions,
+	validateDeletion storage.ValidateObjectFunc,
+) error {
 	for {
-		if err := a.check(func(obj runtime.Object) error {
-			if preconditions != nil {
-				if err := preconditions.Check(key, obj); err != nil {
-					return err
-				}
-			}
+		checkErr := preconditions.Check(key, attempt.state.obj)
+		if checkErr == nil {
+			checkErr = validateDeletion(ctx, attempt.state.obj)
+		}
 
-			return validateDeletion(ctx, obj)
-		}); err != nil {
+		if err := attempt.confirm(checkErr); err != nil {
 			if errors.Is(err, errRetry) {
 				continue
 			}
@@ -271,11 +305,11 @@ func (s *Store) conditionalDelete(ctx context.Context, key string, out runtime.O
 			return err
 		}
 
-		revision, err := s.driver.Write(ctx, key, nil, a.state.rev, a.state.previous())
+		revision, err := s.driver.Write(ctx, key, nil, attempt.state.rev, attempt.state.previous())
 		if errors.Is(err, ErrConflict) {
 			klog.V(4).Infof("deletion of %s failed because of a conflict, going to retry", key)
 
-			if err := a.reread(); err != nil {
+			if err := attempt.reread(); err != nil {
 				return err
 			}
 
@@ -288,7 +322,7 @@ func (s *Store) conditionalDelete(ctx context.Context, key string, out runtime.O
 
 		s.versions.forget(key, revision)
 
-		if err := s.decoder.Decode(a.state.data, out, revision); err != nil {
+		if err := s.decoder.Decode(attempt.state.data, out, revision); err != nil {
 			return fmt.Errorf("failed to decode the deleted object: %w", err)
 		}
 
@@ -298,25 +332,32 @@ func (s *Store) conditionalDelete(ctx context.Context, key string, out runtime.O
 
 // GuaranteedUpdate implements storage.Interface. It calls tryUpdate again after each conflict of its write.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.GuaranteedUpdate
-func (s *Store) GuaranteedUpdate(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool,
-	preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc, cachedExistingObject runtime.Object) error {
+func (s *Store) GuaranteedUpdate(
+	ctx context.Context,
+	key string,
+	destination runtime.Object,
+	ignoreNotFound bool,
+	preconditions *storage.Preconditions,
+	tryUpdate storage.UpdateFunc,
+	cachedExistingObject runtime.Object,
+) error {
 	preparedKey, err := storage.PrepareKey(s.resourcePrefix, key, false)
 	if err != nil {
 		return fmt.Errorf("failed to prepare the key: %w", err)
 	}
 
-	v, err := conversion.EnforcePtr(destination)
+	outValue, err := conversion.EnforcePtr(destination)
 	if err != nil {
 		return fmt.Errorf("failed to get the pointer of the output object: %w", err)
 	}
 
-	a, err := s.newAttempt(ctx, preparedKey, v, ignoreNotFound, cachedExistingObject)
+	attempt, err := s.newAttempt(ctx, preparedKey, outValue, ignoreNotFound, cachedExistingObject)
 	if err != nil {
 		return err
 	}
 
 	for {
-		revision, data, err := s.updateOnce(ctx, preparedKey, a, preconditions, tryUpdate)
+		revision, data, err := s.updateOnce(ctx, preparedKey, attempt, preconditions, tryUpdate)
 
 		switch {
 		case errors.Is(err, errRetry):
@@ -324,7 +365,8 @@ func (s *Store) GuaranteedUpdate(ctx context.Context, key string, destination ru
 		case err != nil:
 			return err
 		case data == nil:
-			revision, data = a.state.rev, a.state.data
+			revision = attempt.state.rev
+			data = attempt.state.data
 		}
 
 		if err := s.decoder.Decode(data, destination, revision); err != nil {
@@ -337,18 +379,23 @@ func (s *Store) GuaranteedUpdate(ctx context.Context, key string, destination ru
 
 // updateOnce does one try of GuaranteedUpdate, and returns the revision and the value of its write, or no value.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.GuaranteedUpdate
-func (s *Store) updateOnce(ctx context.Context, key string, a *attempt, preconditions *storage.Preconditions,
-	tryUpdate storage.UpdateFunc) (int64, []byte, error) {
-	data, err := s.update(key, a, preconditions, tryUpdate)
+func (s *Store) updateOnce(
+	ctx context.Context,
+	key string,
+	attempt *writeAttempt,
+	preconditions *storage.Preconditions,
+	tryUpdate storage.UpdateFunc,
+) (int64, []byte, error) {
+	data, err := s.update(key, attempt, preconditions, tryUpdate)
 	if err != nil || data == nil {
 		return 0, nil, err
 	}
 
-	revision, err := s.driver.Write(ctx, key, data, a.state.rev, a.state.previous())
+	revision, err := s.driver.Write(ctx, key, data, attempt.state.rev, attempt.state.previous())
 	if errors.Is(err, ErrConflict) {
 		klog.V(4).Infof("GuaranteedUpdate of %s failed because of a conflict, going to retry", key)
 
-		if err := a.reread(); err != nil {
+		if err := attempt.reread(); err != nil {
 			return 0, nil, err
 		}
 
@@ -359,8 +406,8 @@ func (s *Store) updateOnce(ctx context.Context, key string, a *attempt, precondi
 		return 0, nil, err
 	}
 
-	created := a.state.created
-	if a.state.rev == 0 {
+	created := attempt.state.created
+	if attempt.state.rev == 0 {
 		created = revision
 	}
 
@@ -371,21 +418,19 @@ func (s *Store) updateOnce(ctx context.Context, key string, a *attempt, precondi
 
 // update returns the encoded result of tryUpdate, or nil when the current object in the driver has the same bytes.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.GuaranteedUpdate
-func (s *Store) update(key string, a *attempt, preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc) (
-	[]byte, error) {
-	if err := a.check(func(obj runtime.Object) error { return preconditions.Check(key, obj) }); err != nil {
+func (s *Store) update(
+	key string,
+	attempt *writeAttempt,
+	preconditions *storage.Preconditions,
+	tryUpdate storage.UpdateFunc,
+) ([]byte, error) {
+	preconditionsErr := preconditions.Check(key, attempt.state.obj)
+	if err := attempt.confirm(preconditionsErr); err != nil {
 		return nil, err
 	}
 
-	var updated runtime.Object
-
-	if err := a.check(func(runtime.Object) error {
-		var err error
-
-		updated, err = s.updateState(a.state, tryUpdate)
-
-		return err
-	}); err != nil {
+	updated, updateErr := s.updateState(attempt.state, tryUpdate)
+	if err := attempt.confirm(updateErr); err != nil {
 		return nil, err
 	}
 
@@ -394,16 +439,16 @@ func (s *Store) update(key string, a *attempt, preconditions *storage.Preconditi
 		return nil, fmt.Errorf("failed to encode the updated object: %w", err)
 	}
 
-	if !bytes.Equal(data, a.state.data) {
+	if !bytes.Equal(data, attempt.state.data) {
 		return data, nil
 	}
 
-	if !a.current {
-		if err := a.reread(); err != nil {
+	if !attempt.current {
+		if err := attempt.reread(); err != nil {
 			return nil, err
 		}
 
-		if !bytes.Equal(data, a.state.data) {
+		if !bytes.Equal(data, attempt.state.data) {
 			return nil, errRetry
 		}
 	}
@@ -415,27 +460,32 @@ func (s *Store) update(key string, a *attempt, preconditions *storage.Preconditi
 var errRetry = errors.New("retry with the current object")
 
 // newAttempt returns the attempt of an update or a delete, from the suggestion of the caller or from the driver.
-func (s *Store) newAttempt(ctx context.Context, key string, v reflect.Value, ignoreNotFound bool,
-	cachedExistingObject runtime.Object) (*attempt, error) {
-	a := &attempt{read: s.currentState(ctx, key, v, ignoreNotFound)}
+func (s *Store) newAttempt(
+	ctx context.Context,
+	key string,
+	outValue reflect.Value,
+	ignoreNotFound bool,
+	cachedExistingObject runtime.Object,
+) (*writeAttempt, error) {
+	attempt := &writeAttempt{read: s.currentState(ctx, key, outValue, ignoreNotFound)}
 
 	if cachedExistingObject == nil {
-		return a, a.reread()
+		return attempt, attempt.reread()
 	}
 
 	var err error
 
-	if a.state, err = s.stateFromObject(cachedExistingObject); err != nil {
-		return a, fmt.Errorf("failed to read the state of the cached object: %w", err)
+	if attempt.state, err = s.stateFromObject(cachedExistingObject); err != nil {
+		return attempt, fmt.Errorf("failed to read the state of the cached object: %w", err)
 	}
 
-	a.state.created = s.versions.createRevision(key, a.state.rev)
+	attempt.state.created = s.versions.createRevision(key, attempt.state.rev)
 
-	return a, nil
+	return attempt, nil
 }
 
-// attempt is the object of an update or a delete: a suggestion of the caller, or the current object in the driver.
-type attempt struct {
+// writeAttempt is the object of an update or a delete: a suggestion of the caller, or the current object in the driver.
+type writeAttempt struct {
 	// state is the state of the object.
 	state *objState
 
@@ -447,21 +497,21 @@ type attempt struct {
 }
 
 // reread reads the current object in the driver.
-func (a *attempt) reread() error {
+func (a *writeAttempt) reread() error {
 	state, err := a.read()
 	if err != nil {
 		return err
 	}
 
-	a.state, a.current = state, true
+	a.state = state
+	a.current = true
 
 	return nil
 }
 
-// check calls fn with the object, and returns errRetry when fn fails on a suggestion that the driver changed since.
+// confirm returns err of a check of the object, or errRetry when the check failed on a suggestion that changed since.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.conditionalDelete
-func (a *attempt) check(fn func(runtime.Object) error) error {
-	err := fn(a.state.obj)
+func (a *writeAttempt) confirm(err error) error {
 	if err == nil || a.current {
 		return err
 	}
@@ -480,8 +530,12 @@ func (a *attempt) check(fn func(runtime.Object) error) error {
 
 // currentState returns a function that reads the current state of key from the driver.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.getCurrentState
-func (s *Store) currentState(ctx context.Context, key string, v reflect.Value, ignoreNotFound bool) func() (*objState,
-	error) {
+func (s *Store) currentState(
+	ctx context.Context,
+	key string,
+	outValue reflect.Value,
+	ignoreNotFound bool,
+) func() (*objState, error) {
 	return func() (*objState, error) {
 		entry, revision, err := s.driver.Get(ctx, key)
 		if err != nil {
@@ -490,7 +544,7 @@ func (s *Store) currentState(ctx context.Context, key string, v reflect.Value, i
 
 		s.remember(key, entry, revision)
 
-		return s.getState(entry, key, v, ignoreNotFound)
+		return s.getState(entry, key, outValue, ignoreNotFound)
 	}
 }
 
@@ -507,8 +561,8 @@ func (s *Store) remember(key string, entry *Entry, revision int64) {
 
 // getState returns the state of an entry, or the zero object for no entry with ignoreNotFound.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.getState
-func (s *Store) getState(entry *Entry, key string, v reflect.Value, ignoreNotFound bool) (*objState, error) {
-	obj, _ := reflect.New(v.Type()).Interface().(runtime.Object)
+func (s *Store) getState(entry *Entry, key string, outValue reflect.Value, ignoreNotFound bool) (*objState, error) {
+	obj, _ := reflect.New(outValue.Type()).Interface().(runtime.Object)
 	state := &objState{obj: obj, meta: &storage.ResponseMeta{}}
 
 	if entry == nil {
@@ -523,7 +577,9 @@ func (s *Store) getState(entry *Entry, key string, v reflect.Value, ignoreNotFou
 		return state, nil
 	}
 
-	state.rev, state.created, state.data = entry.ModRevision, entry.CreateRevision, entry.Value
+	state.rev = entry.ModRevision
+	state.created = entry.CreateRevision
+	state.data = entry.Value
 	state.meta.ResourceVersion = resourceVersion(state.rev)
 
 	if err := s.decodeStored(entry, state.obj); err != nil {
@@ -553,7 +609,11 @@ func (s *Store) stateFromObject(obj runtime.Object) (*objState, error) {
 		return nil, fmt.Errorf("failed to read the resourceVersion of the object: %w", err)
 	}
 
-	state := &objState{obj: obj, meta: &storage.ResponseMeta{ResourceVersion: rv}, rev: revisionOf(rv)}
+	state := &objState{
+		obj:  obj,
+		meta: &storage.ResponseMeta{ResourceVersion: rv},
+		rev:  revisionOf(rv),
+	}
 
 	if state.data, err = s.encode(obj); err != nil {
 		return nil, err
@@ -582,8 +642,8 @@ func (s *Store) encode(obj runtime.Object) ([]byte, error) {
 
 // updateState calls the update function of the caller with the state. A TTL is an internal error.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.updateState
-func (s *Store) updateState(st *objState, userUpdate storage.UpdateFunc) (runtime.Object, error) {
-	ret, ttl, err := userUpdate(st.obj, *st.meta)
+func (s *Store) updateState(state *objState, userUpdate storage.UpdateFunc) (runtime.Object, error) {
+	updated, ttl, err := userUpdate(state.obj, *state.meta)
 	if err != nil {
 		return nil, err
 	}
@@ -592,11 +652,11 @@ func (s *Store) updateState(st *objState, userUpdate storage.UpdateFunc) (runtim
 		return nil, storage.NewInternalError(errTTL)
 	}
 
-	if err := s.versioner.PrepareObjectForStorage(ret); err != nil {
+	if err := s.versioner.PrepareObjectForStorage(updated); err != nil {
 		return nil, fmt.Errorf("failed to prepare the object for the storage: %w", err)
 	}
 
-	return ret, nil
+	return updated, nil
 }
 
 // Get implements storage.Interface. It reads the current object, which is at least as new as each resourceVersion.
@@ -641,7 +701,12 @@ func (s *Store) Stats(ctx context.Context) (storage.Stats, error) {
 		return storage.Stats{}, fmt.Errorf("failed to prepare the prefix: %w", err)
 	}
 
-	response, err := s.driver.Range(ctx, RangeRequest{Start: prefix, End: prefixEnd(prefix), Limit: 1, Count: true})
+	response, err := s.driver.Range(ctx, RangeRequest{
+		Start: prefix,
+		End:   prefixEnd(prefix),
+		Limit: 1,
+		Count: true,
+	})
 	if err != nil {
 		return storage.Stats{}, fmt.Errorf("failed to count the objects: %w", err)
 	}

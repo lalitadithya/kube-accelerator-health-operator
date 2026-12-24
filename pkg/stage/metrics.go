@@ -8,7 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The labels of the metrics.
@@ -27,10 +27,13 @@ var (
 	// stageTransitions counts the changes of the condition of a stage, by stage, condition, status and reason.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: TotalNodesQuarantined
 	// NVSentinel: node-drainer/pkg/metrics/metrics.go: EventsProcessed
-	stageTransitions = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "accelerator_health_stage_transitions_total",
-		Help: "The changes of the condition of a stage in the Incidents, by stage, condition, status and reason.",
-	}, []string{labelStage, labelCondition, labelStatus, labelReason})
+	stageTransitions = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "accelerator_health_stage_transitions_total",
+			Help: "The changes of the condition of a stage in the Incidents, by stage, condition, status and reason.",
+		},
+		[]string{labelStage, labelCondition, labelStatus, labelReason},
+	)
 
 	// recoveryDuration is the time from the creation of an Incident to the release of its node.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: NodeRemediationDurationSeconds
@@ -50,7 +53,7 @@ func init() {
 func RegisterTransitions(stage, conditionType string, reasons ...string) {
 	for _, reason := range reasons {
 		status := metav1.ConditionFalse
-		if reason == v1alpha1.ReasonSucceeded {
+		if reason == incidentv1alpha1.ReasonSucceeded {
 			status = metav1.ConditionTrue
 		}
 
@@ -59,20 +62,23 @@ func RegisterTransitions(stage, conditionType string, reasons ...string) {
 }
 
 // observeRecord records the metrics of a write of Record, with before the Incident before the write, and now its time.
-func observeRecord(stage string, before *v1alpha1.Incident, condition metav1.Condition, now time.Time) {
+func observeRecord(stage string, before *incidentv1alpha1.Incident, condition metav1.Condition, now time.Time) {
 	if condition.Type == "" {
 		return
 	}
 
 	current := meta.FindStatusCondition(before.Status.Conditions, condition.Type)
-	if current != nil && current.Status == condition.Status && current.Reason == condition.Reason {
+
+	sameState := current != nil && current.Status == condition.Status && current.Reason == condition.Reason
+	if sameState {
 		return
 	}
 
 	stageTransitions.WithLabelValues(stage, condition.Type, string(condition.Status), condition.Reason).Inc()
 
-	if condition.Type == v1alpha1.ConditionQuarantined && condition.Reason == v1alpha1.ReasonUnquarantined &&
-		!before.CreationTimestamp.IsZero() {
+	released := condition.Type == incidentv1alpha1.ConditionQuarantined &&
+		condition.Reason == incidentv1alpha1.ReasonUnquarantined
+	if released && !before.CreationTimestamp.IsZero() {
 		recoveryDuration.Observe(now.Sub(before.CreationTimestamp.Time).Seconds())
 	}
 }

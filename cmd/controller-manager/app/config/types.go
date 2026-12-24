@@ -50,7 +50,7 @@ type RemediationControllerConfiguration struct {
 	Client ClientConfiguration
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
-	// CoolDown is the longest wait for a failure to resolve after the success of its RemediationRequest.
+	// CoolDown is the longest wait for the impacts of an entity to resolve after the success of its RemediationRequest.
 	CoolDown time.Duration
 	// ActionPriority is the order of the recovery actions in a merged ladder, the first action first.
 	ActionPriority []string
@@ -60,7 +60,7 @@ type RemediationControllerConfiguration struct {
 type LifecycleControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// TestNamespace is the namespace of the resources of the validation tests.
+	// TestNamespace is the namespace of the test objects of the validation tests.
 	TestNamespace string
 	// TestCheckPeriod is the time between two checks of a running validation test.
 	TestCheckPeriod time.Duration

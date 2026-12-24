@@ -34,11 +34,11 @@ const (
 )
 
 const (
-	// replicaSet is the name of the replica set of the container.
-	replicaSet = "rs0"
+	// containerReplicaSet is the name of the replica set of the container.
+	containerReplicaSet = "rs0"
 
-	// member is the member of the replica set, as the container sees it.
-	member = "127.0.0.1:27017"
+	// containerMember is the member of the replica set of the container, as the container sees it.
+	containerMember = "127.0.0.1:27017"
 
 	// startTimeout is the longest wait for a writable primary.
 	startTimeout = time.Minute
@@ -104,50 +104,76 @@ type Server struct {
 
 // Start returns the replica set of the options, or of a new container of Image when the options have no URI.
 func Start(ctx context.Context, opts Options) (*Server, error) {
-	s := &Server{prefix: "test-" + string(uuid.NewUUID())[:8] + "-"}
+	server := &Server{prefix: "test-" + string(uuid.NewUUID())[:8] + "-"}
 
 	if opts.URI != "" && opts.TLSDir != "" {
 		return nil, fmt.Errorf("the TLS folder %s needs a container, and %s names a replica set", opts.TLSDir, URIEnv)
 	}
 
 	if opts.URI != "" {
-		if err := s.connect(ctx, opts.URI); err != nil {
+		if err := server.connect(ctx, opts.URI); err != nil {
 			return nil, fmt.Errorf("failed to connect to the replica set of %s: %w", URIEnv, err)
 		}
 
-		return s, nil
+		return server, nil
 	}
 
-	s.tlsDir = opts.TLSDir
+	server.tlsDir = opts.TLSDir
 
 	if _, err := exec.LookPath(dockerCLI); err != nil {
-		return nil, fmt.Errorf("failed to find docker to run the image %s (or set %s to the connection string of a "+
-			"replica set): %w", Image, URIEnv, err)
+		return nil, fmt.Errorf("failed to find docker to run the image %s: %w", Image, err)
 	}
 
-	s.container = "kube-accelerator-health-operator-mongodb-" + string(uuid.NewUUID())[:8]
+	server.container = "kube-accelerator-health-operator-mongodb-" + string(uuid.NewUUID())[:8]
 
-	if err := s.run(ctx); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to start the container %s: %w", s.container, err), s.Stop())
+	if err := server.run(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to start the container %s: %w", server.container, err), server.Stop())
 	}
 
-	return s, nil
+	return server, nil
 }
 
 // run starts the container of Image, initiates its replica set, and waits until its member is a writable primary.
 func (s *Server) run(ctx context.Context) error {
-	args := []string{"run", "-d", "--rm", "--name", s.container, "--label", Label, "--tmpfs", "/data/db",
-		"--ulimit", "nofile=" + openFiles + ":" + openFiles, "-p", "127.0.0.1::27017"}
-	mongod := []string{"--replSet", replicaSet, "--bind_ip_all", "--setParameter", "enableTestCommands=1",
-		"--setParameter", "periodicNoopIntervalSecs=1"}
+	args := []string{
+		"run",
+		"-d",
+		"--rm",
+		"--name",
+		s.container,
+		"--label",
+		Label,
+		"--tmpfs",
+		"/data/db",
+		"--ulimit",
+		"nofile=" + openFiles + ":" + openFiles,
+		"-p",
+		"127.0.0.1::27017",
+	}
+	mongod := []string{
+		"--replSet",
+		containerReplicaSet,
+		"--bind_ip_all",
+		"--setParameter",
+		"enableTestCommands=1",
+		"--setParameter",
+		"periodicNoopIntervalSecs=1",
+	}
 	query := "directConnection=true"
 
 	if s.tlsDir != "" {
 		args = append(args, "-v", s.tlsDir+":"+tlsMount+":ro")
-		mongod = append(mongod, "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", tlsMount+"/"+TLSServerFile,
-			"--tlsCAFile", tlsMount+"/"+TLSCAFile)
-		query += "&tls=true&tlsCAFile=" + url.QueryEscape(filepath.Join(s.tlsDir, TLSCAFile)) +
-			"&tlsCertificateKeyFile=" + url.QueryEscape(filepath.Join(s.tlsDir, TLSClientFile))
+		mongod = append(
+			mongod,
+			"--tlsMode",
+			"requireTLS",
+			"--tlsCertificateKeyFile",
+			tlsMount+"/"+TLSServerFile,
+			"--tlsCAFile",
+			tlsMount+"/"+TLSCAFile,
+		)
+		query += "&tls=true&tlsCAFile=" + url.QueryEscape(filepath.Join(s.tlsDir, TLSCAFile))
+		query += "&tlsCertificateKeyFile=" + url.QueryEscape(filepath.Join(s.tlsDir, TLSClientFile))
 	}
 
 	if _, err := docker(ctx, append(append(args, Image), mongod...)...); err != nil {
@@ -180,11 +206,13 @@ func docker(ctx context.Context, args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 
 	cmd := exec.CommandContext(ctx, dockerCLI, args...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("failed to run docker %s (stderr %q): %w", args[0], strings.TrimSpace(stderr.String()),
-			err)
+		errorOutput := strings.TrimSpace(stderr.String())
+
+		return "", fmt.Errorf("failed to run docker %s (stderr %q): %w", args[0], errorOutput, err)
 	}
 
 	return stdout.String(), nil
@@ -203,7 +231,11 @@ func (s *Server) connect(ctx context.Context, uri string) error {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
 
-	if err := poll(ctx, func() bool { return s.admin.Ping(ctx, readpref.Nearest()) == nil }); err != nil {
+	answers := func() bool {
+		return s.admin.Ping(ctx, readpref.Nearest()) == nil
+	}
+
+	if err := poll(ctx, answers); err != nil {
 		return fmt.Errorf("failed to wait for an answer of MongoDB: %w", err)
 	}
 
@@ -216,16 +248,19 @@ func (s *Server) initiate(ctx context.Context) error {
 	defer cancel()
 
 	admin := s.admin.Database("admin")
+	members := bson.A{bson.D{{Key: fieldID, Value: 0}, {Key: "host", Value: containerMember}}}
+	config := bson.D{{Key: fieldID, Value: containerReplicaSet}, {Key: "members", Value: members}}
 
-	err := admin.RunCommand(ctx, bson.D{{Key: "replSetInitiate", Value: bson.D{{Key: fieldID, Value: replicaSet},
-		{Key: "members", Value: bson.A{bson.D{{Key: fieldID, Value: 0}, {Key: "host", Value: member}}}}}}}).Err()
+	err := admin.RunCommand(ctx, bson.D{{Key: "replSetInitiate", Value: config}}).Err()
 
 	var commandErr mongo.CommandError
-	if err != nil && (!errors.As(err, &commandErr) || commandErr.Code != codeAlreadyInitialized) {
+
+	alreadyInitialized := errors.As(err, &commandErr) && commandErr.Code == codeAlreadyInitialized
+	if err != nil && !alreadyInitialized {
 		return fmt.Errorf("failed to initiate the replica set: %w", err)
 	}
 
-	if err := poll(ctx, func() bool {
+	writablePrimary := func() bool {
 		var hello struct {
 			IsWritablePrimary bool `bson:"isWritablePrimary"`
 		}
@@ -233,7 +268,9 @@ func (s *Server) initiate(ctx context.Context) error {
 		err := admin.RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello)
 
 		return err == nil && hello.IsWritablePrimary
-	}); err != nil {
+	}
+
+	if err := poll(ctx, writablePrimary); err != nil {
 		return fmt.Errorf("failed to wait for a writable primary: %w", err)
 	}
 
@@ -290,8 +327,9 @@ func (s *Server) Stop() error {
 
 // dropDatabases drops the databases of NewDatabase.
 func (s *Server) dropDatabases(ctx context.Context) error {
-	names, err := s.admin.ListDatabaseNames(ctx, bson.D{{Key: "name", Value: bson.D{
-		{Key: "$regex", Value: "^" + regexp.QuoteMeta(s.prefix)}}}})
+	prefixFilter := bson.D{{Key: "name", Value: bson.D{{Key: "$regex", Value: "^" + regexp.QuoteMeta(s.prefix)}}}}
+
+	names, err := s.admin.ListDatabaseNames(ctx, prefixFilter)
 	if err != nil {
 		return fmt.Errorf("failed to list the databases: %w", err)
 	}
@@ -329,9 +367,15 @@ func (s *Server) FailCommand(ctx context.Context, count int, commands []string, 
 		mode = bson.D{{Key: "times", Value: count}}
 	}
 
-	err := s.admin.Database("admin").RunCommand(ctx, bson.D{{Key: "configureFailPoint", Value: "failCommand"},
+	failPoint := bson.D{
+		{Key: "configureFailPoint", Value: "failCommand"},
 		{Key: "mode", Value: mode},
-		{Key: "data", Value: append(bson.D{{Key: "failCommands", Value: commands}}, data...)}}).Err()
+		{Key: "data", Value: append(bson.D{{Key: "failCommands", Value: commands}}, data...)},
+	}
+
+	err := s.admin.Database("admin").
+		RunCommand(ctx, failPoint).
+		Err()
 	if err != nil {
 		return fmt.Errorf("failed to turn on the fail point failCommand: %w", err)
 	}
@@ -341,8 +385,11 @@ func (s *Server) FailCommand(ctx context.Context, count int, commands []string, 
 
 // FailCommandOff turns off the fail point failCommand.
 func (s *Server) FailCommandOff(ctx context.Context) error {
-	err := s.admin.Database("admin").RunCommand(ctx, bson.D{{Key: "configureFailPoint", Value: "failCommand"},
-		{Key: "mode", Value: "off"}}).Err()
+	failPointOff := bson.D{{Key: "configureFailPoint", Value: "failCommand"}, {Key: "mode", Value: "off"}}
+
+	err := s.admin.Database("admin").
+		RunCommand(ctx, failPointOff).
+		Err()
 	if err != nil {
 		return fmt.Errorf("failed to turn off the fail point failCommand: %w", err)
 	}

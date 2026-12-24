@@ -7,14 +7,14 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 var _ = Describe("A pass whose write fails", func() {
-	expectFailedPass := func(ctx context.Context, s *quarantineStage, name string) {
+	expectFailedPass := func(ctx context.Context, testStage *quarantineStage, name string) {
 		GinkgoHelper()
 
-		_, err := s.pass(ctx, name)
+		_, err := testStage.pass(ctx, name)
 		Expect(err).To(MatchError(ContainSubstring("denied by the spec")))
 	}
 
@@ -23,21 +23,24 @@ var _ = Describe("A pass whose write fails", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_crash_test.go: TestNodeStoreLoop_CrashAfterReleaseNodeUpdate_RecordsReleased
 	It("records once a quarantine whose Node update a stage made before it stopped", func(ctx context.Context) {
 		name := uniqueName("crash-start")
-		s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
+		testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 		createNode(ctx, name)
-		incident := createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
+		incident := createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
 
 		allow := denyUpdates(ctx, incident, "status")
-		expectFailedPass(ctx, s, name)
+		expectFailedPass(ctx, testStage, name)
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 		Expect(getIncident(ctx, name).Status.Quarantine).To(BeNil())
 
 		allow()
 		startStage(ctx).settle(ctx, name)
 
-		quarantinedIncident := expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
-		Expect(quarantinedIncident.Status.Quarantine.Plan).To(And(HaveField("Cordon", Not(BeNil())),
-			HaveField("Taints", HaveLen(1))))
+		quarantinedIncident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+		Expect(quarantinedIncident.Status.Quarantine.Plan).To(And(
+			HaveField("Cordon", Not(BeNil())),
+			HaveField("Taints", HaveLen(1)),
+		))
+
 		node := getNode(ctx, name)
 		Expect(node.Spec.Unschedulable).To(BeTrue())
 		Expect(taintsOf(node)).To(ConsistOf(xidTaint))
@@ -50,13 +53,13 @@ var _ = Describe("A pass whose write fails", func() {
 	It("neither records nor cordons while the Node updates fail, and quarantines the node once they work",
 		func(ctx context.Context) {
 			name := uniqueName("failed-start")
-			s := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
+			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
 			node := createNode(ctx, name)
-			createIncident(ctx, name, checkFailure("GpuXidError", "gpu-0", true))
+			createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
 			allow := denyUpdates(ctx, node, "")
 
-			expectFailedPass(ctx, s, name)
-			expectFailedPass(ctx, s, name)
+			expectFailedPass(ctx, testStage, name)
+			expectFailedPass(ctx, testStage, name)
 
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
 			incident := getIncident(ctx, name)
@@ -64,9 +67,9 @@ var _ = Describe("A pass whose write fails", func() {
 			Expect(incident.Status.Quarantine).To(BeNil())
 
 			allow()
-			s.settle(ctx, name)
+			testStage.settle(ctx, name)
 
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
-			expectQuarantined(ctx, name, metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+			expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
 		})
 })

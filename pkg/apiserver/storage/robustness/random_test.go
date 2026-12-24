@@ -42,25 +42,31 @@ func (g *generator) token() string {
 	return fmt.Sprintf("t%d", g.tokens)
 }
 
-// duration returns a random time of at most n milliseconds.
-func (g *generator) duration(n int) time.Duration {
-	return time.Duration(g.rng.IntN(n*1000)) * time.Microsecond
+// duration returns a random time of at most maxMilliseconds milliseconds.
+func (g *generator) duration(maxMilliseconds int) time.Duration {
+	return time.Duration(g.rng.IntN(maxMilliseconds*1000)) * time.Microsecond
 }
 
 // history returns a random history with a linearization: a write with an unknown outcome can end before its effect.
 func (g *generator) history() *history {
-	h := &history{start: 10, initial: map[string]itemState{}, watches: map[string][]session{}}
+	runHistory := &history{
+		start:   10,
+		initial: map[string]itemState{},
+		watches: map[string][]session{},
+	}
 	state := map[string]itemState{}
 
 	for i, key := range randomKeys {
 		if g.rng.IntN(2) == 0 {
-			h.initial[key] = itemState{revision: int64(9 + i), token: g.token()}
-			state[key] = h.initial[key]
+			runHistory.initial[key] = itemState{revision: int64(9 + i), token: g.token()}
+			state[key] = runHistory.initial[key]
 		}
 	}
 
-	revision, at := h.start, time.Duration(0)
+	revision := runHistory.start
 	free := make([]time.Duration, randomClients)
+
+	var at time.Duration
 
 	for range randomOperations {
 		at += g.duration(10) + time.Microsecond
@@ -70,97 +76,120 @@ func (g *generator) history() *history {
 			continue
 		}
 
-		o := op{client: fmt.Sprintf("c%d", client), key: randomKeys[g.rng.IntN(len(randomKeys))],
-			kind: opKind(g.rng.IntN(int(opList))), start: max(free[client]+time.Microsecond, at-g.duration(10))}
-		o.end = at + g.duration(10)
+		operation := op{
+			client: fmt.Sprintf("c%d", client),
+			key:    randomKeys[g.rng.IntN(len(randomKeys))],
+			kind:   opKind(g.rng.IntN(int(opList))),
+			start:  max(free[client]+time.Microsecond, at-g.duration(10)),
+		}
+		operation.end = at + g.duration(10)
 
-		current, present := state[o.key]
+		current, present := state[operation.key]
 
 		switch {
-		case o.kind == opGet:
-			o.found, o.item = present, current
-		case o.kind == opCreate && present, o.kind != opCreate && !present:
-			o.outcome = outcomeRefused
+		case operation.kind == opGet:
+			operation.found = present
+			operation.item = current
+		case operation.kind == opCreate && present, operation.kind != opCreate && !present:
+			operation.outcome = outcomeRefused
 		default:
-			if o.kind != opDelete {
-				o.token = g.token()
+			if operation.kind != opDelete {
+				operation.token = g.token()
 			}
 
 			if g.rng.IntN(5) == 0 {
-				o.outcome = outcomeUnknown
-				o.start = max(free[client]+time.Microsecond, at-g.duration(50))
-				o.end = o.start + g.duration(20)
+				operation.outcome = outcomeUnknown
+				operation.start = max(free[client]+time.Microsecond, at-g.duration(50))
+				operation.end = operation.start + g.duration(20)
 			}
 
-			if o.outcome == outcomeDone || g.rng.IntN(2) == 0 {
+			if operation.outcome == outcomeDone || g.rng.IntN(2) == 0 {
 				revision++
-				h.commits = append(h.commits, g.commit(o, revision, current, state))
+				runHistory.commits = append(runHistory.commits, g.commit(operation, revision, current, state))
 
-				if o.outcome == outcomeDone {
-					o.revision = revision
-					if o.kind != opCreate {
-						o.prev = current.token
+				if operation.outcome == outcomeDone {
+					operation.revision = revision
+					if operation.kind != opCreate {
+						operation.prev = current.token
 					}
 				}
 			}
 		}
 
-		free[client] = o.end
-		h.ops = append(h.ops, o)
+		free[client] = operation.end
+		runHistory.ops = append(runHistory.ops, operation)
 	}
 
-	return h
+	return runHistory
 }
 
 // commit returns the commit of a write at revision, and writes it into the state. current is the version before it.
-func (g *generator) commit(o op, revision int64, current itemState, state map[string]itemState) commit {
-	c := commit{revision: revision, kind: kindOf(o.kind), key: o.key, token: o.token}
-
-	switch o.kind {
-	case opDelete:
-		c.token = current.token
-
-		delete(state, o.key)
-	case opUpdate:
-		c.prev = current.token
-
-		state[o.key] = itemState{revision: revision, token: o.token}
-	default:
-		state[o.key] = itemState{revision: revision, token: o.token}
+func (g *generator) commit(write op, revision int64, current itemState, state map[string]itemState) commit {
+	committed := commit{
+		revision: revision,
+		kind:     kindOf(write.kind),
+		key:      write.key,
+		token:    write.token,
 	}
 
-	return c
+	switch write.kind {
+	case opDelete:
+		committed.token = current.token
+
+		delete(state, write.key)
+	case opUpdate:
+		committed.prev = current.token
+
+		state[write.key] = itemState{revision: revision, token: write.token}
+	default:
+		state[write.key] = itemState{revision: revision, token: write.token}
+	}
+
+	return committed
 }
 
 // describeHistory describes a history of the generator, to repeat a failure.
-func describeHistory(h *history) string {
-	var b strings.Builder
+func describeHistory(runHistory *history) string {
+	var description strings.Builder
 
-	fmt.Fprintf(&b, "start %d\n", h.start)
+	fmt.Fprintf(&description, "start %d\n", runHistory.start)
 
-	for _, key := range slices.Sorted(maps.Keys(h.initial)) {
-		fmt.Fprintf(&b, "  initial %s: %v\n", key, h.initial[key])
+	for _, key := range slices.Sorted(maps.Keys(runHistory.initial)) {
+		fmt.Fprintf(&description, "  initial %s: %v\n", key, runHistory.initial[key])
 	}
 
-	for _, c := range h.commits {
-		fmt.Fprintf(&b, "  commit %d: %s %s %q (prev %q)\n", c.revision, c.kind, c.key, c.token, c.prev)
+	for _, c := range runHistory.commits {
+		fmt.Fprintf(&description, "  commit %d: %s %s %q (prev %q)\n", c.revision, c.kind, c.key, c.token, c.prev)
 	}
 
-	for i, o := range h.ops {
-		fmt.Fprintf(&b, "  op %d: %s %s %s from %v to %v, outcome %d, token %q, revision %d, prev %q, found %t %v\n", i,
-			o.client, o.kind, o.key, o.start, o.end, o.outcome, o.token, o.revision, o.prev, o.found, o.item)
+	for _, o := range runHistory.ops {
+		fmt.Fprintf(
+			&description,
+			"  op: %s %s %s from %v to %v, outcome %d, token %q, revision %d, prev %q, found %t %v\n",
+			o.client,
+			o.kind,
+			o.key,
+			o.start,
+			o.end,
+			o.outcome,
+			o.token,
+			o.revision,
+			o.prev,
+			o.found,
+			o.item,
+		)
 	}
 
-	return b.String()
+	return description.String()
 }
 
 var _ = Describe("The checks of a history, on random histories of a model store", func() {
 	It("find no error in each history", func() {
-		g := &generator{rng: rand.New(rand.NewPCG(uint64(GinkgoRandomSeed()), 33))}
+		historyGenerator := &generator{rng: rand.New(rand.NewPCG(uint64(GinkgoRandomSeed()), 33))}
 
 		for range randomHistories {
-			h := g.history()
-			Expect(h.check()).To(BeEmpty(), describeHistory(h))
+			runHistory := historyGenerator.history()
+			Expect(runHistory.check()).To(BeEmpty(), describeHistory(runHistory))
 		}
 	})
 })

@@ -6,11 +6,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// IncidentType is the kind of a failure of an Incident: a failure or a degradation, and the scope of its remediation.
+// IncidentType is the type of an entry of an Incident: a failure or a degradation, and the scope of its remediation.
 // +kubebuilder:validation:Enum=DeviceFailed;DeviceDegraded;NodeFailed;NodeDegraded;NodeGroupFailed;NodeGroupDegraded
 type IncidentType string
 
-// The kinds of the failures of an Incident.
+// The types of the entries of an Incident.
 const (
 	// IncidentTypeDeviceFailed is a failure of a device.
 	IncidentTypeDeviceFailed IncidentType = "DeviceFailed"
@@ -138,7 +138,7 @@ type Incident struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	// Spec is the failures of the entity.
+	// Spec is the entries of the entity.
 	// +optional
 	Spec IncidentSpec `json:"spec,omitempty"`
 
@@ -147,13 +147,13 @@ type Incident struct {
 	Status IncidentStatus `json:"status,omitempty"`
 }
 
-// IncidentSpec is the failures of the entity of an Incident.
+// IncidentSpec is the entries of the entity of an Incident.
 type IncidentSpec struct {
-	// ResponsePaused is true while the pipeline stops its response to the failures of the Incident.
+	// ResponsePaused is true while the pipeline stops its response to the entries of the Incident.
 	// +optional
 	ResponsePaused bool `json:"responsePaused,omitempty"`
 
-	// Incidents are the failures of the entity, one for each type.
+	// Incidents are the entries of the entity, one for each type.
 	// +kubebuilder:validation:MaxItems=6
 	// +listType=map
 	// +listMapKey=type
@@ -177,17 +177,17 @@ type NodeMeta struct {
 	UID types.UID `json:"uid"`
 }
 
-// IncidentEntry is one failure of the entity of an Incident: the failures of one type.
+// IncidentEntry is one entry of an Incident: the impacts of one type on the entity.
 type IncidentEntry struct {
-	// Type is the kind of the failure.
+	// Type is the type of the entry.
 	// +required
 	Type IncidentType `json:"type"`
 
-	// Selector selects the node or the node group of a node or a node-group failure, and is empty for a device failure.
+	// Selector selects the node or the node group of a node or a node-group entry, and is empty for a device entry.
 	// +optional
 	Selector *EntitySelector `json:"selector,omitempty"`
 
-	// Impact are the faults of the failure, one for each entity, reason and agent; the list only grows.
+	// Impact are the impacts of the entry, one for each entity, reason and agent; the list only grows.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=map
 	// +listMapKey=entity
@@ -197,21 +197,21 @@ type IncidentEntry struct {
 	Impact []Impact `json:"impact,omitempty"`
 }
 
-// Impact is one fault of a failure: one entity, one reason of one agent, the recovery that the agent suggests, its end.
+// Impact is one entity, reason and agent of an entry, with the recovery that the agent suggests and its end.
 type Impact struct {
-	// Entity is the faulty device as kind/match, such as gpu/GPU-0, in a device failure or a copy, or else empty.
+	// Entity is the impacted device as kind/match, such as gpu/GPU-0, in a device entry or a copy, or else empty.
 	// +kubebuilder:validation:MaxLength=446
 	// +kubebuilder:validation:Pattern=`^([a-z]+/.+)?$`
 	// +required
 	Entity string `json:"entity"`
 
-	// Reason is the reason of the fault in PascalCase, such as GpuXidError.
+	// Reason is the reason of the impact in PascalCase, such as GpuXidError.
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z0-9]*$`
 	// +required
 	Reason string `json:"reason"`
 
-	// Agent is the service account of the agent of the fault as namespace/name, or of the incident controller in a copy.
+	// Agent is the service account of the agent of the impact as namespace/name, or of the incident controller in a copy.
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`
 	// +required
@@ -223,11 +223,11 @@ type Impact struct {
 	// +optional
 	RecoveryLadder []RecoveryStep `json:"recoveryLadder,omitempty"`
 
-	// Resolved is true after the end of the fault, and false again when the fault opens again; an apply always sets it.
+	// Resolved is true after the end of the impact, and false again when the impact opens again; an apply always sets it.
 	// +required
 	Resolved bool `json:"resolved"`
 
-	// ValidationTests are the names of the ValidationTests that the agent asks for; their pass resolves the fault.
+	// ValidationTests are the names of the ValidationTests that the agent asks for; their pass resolves the impact.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=253
@@ -255,7 +255,7 @@ type RecoveryStep struct {
 	// +optional
 	Scope ScopeType `json:"scope,omitempty"`
 
-	// Action is the recovery action that the reporters suggest, such as RESET or REBOOT.
+	// Action is the recovery action that the agents suggest, such as RESET or REBOOT.
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Action string `json:"action,omitempty"`
@@ -335,13 +335,13 @@ type StageRequest struct {
 	Reason string `json:"reason"`
 }
 
-// RemediationPlan is the remediation and the validation that the rule of the failure gives each impacted entity.
+// RemediationPlan is the remediation and the validation that the rule of the entry gives each impacted entity.
 type RemediationPlan struct {
-	// Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.
+	// Type is the type of the entry of the plan, which a stage compares in the precedence order of the types.
 	// +optional
 	Type IncidentType `json:"type,omitempty"`
 
-	// Targets are the entities of the failure of the plan, resolved or not, each with its merged recovery ladder.
+	// Targets are the entities of the entry of the plan, resolved or not, each with its merged recovery ladder.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
 	// +optional
@@ -361,15 +361,15 @@ type RemediationPlan struct {
 
 // RemediationTarget is one entity of a remediation plan, with the recovery ladders of its impacts merged in one.
 type RemediationTarget struct {
-	// Entity selects the entity: the node or the node group of the failure, or a device of a device failure.
+	// Entity selects the entity: the node or the node group of the entry, or a device of a device entry.
 	// +required
 	Entity EntitySelector `json:"entity"`
 
-	// Ladder is the steps of the impacts of the entity, each action once, in the order of the priority list of actions.
+	// RecoveryLadder is the steps of the impacts of the entity, each action once, in the order of the action priority.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
-	Ladder []RecoveryStep `json:"ladder,omitempty"`
+	RecoveryLadder []RecoveryStep `json:"recoveryLadder,omitempty"`
 
 	// Tests are the validation tests of the impacts of the entity, each once, which run with the tests of the rule.
 	// +kubebuilder:validation:MaxItems=128
@@ -383,7 +383,7 @@ type RemediationTarget struct {
 
 // DrainStatus is the drain of the node of a quarantined Incident: its plan, and the generation of its apply.
 type DrainStatus struct {
-	// Plan is the drain plan of the generation, or empty when no failure is open after an older plan.
+	// Plan is the drain plan of the generation, or empty when no entry is open after an older plan.
 	// +optional
 	Plan *DrainPlan `json:"plan,omitempty"`
 
@@ -398,9 +398,9 @@ type DrainStatus struct {
 	Requests []StageRequest `json:"requests,omitempty"`
 }
 
-// DrainPlan is the drain that the stage planned from one failure and the drain section of its rule.
+// DrainPlan is the drain that the stage planned from one entry and the drain section of its rule.
 type DrainPlan struct {
-	// Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.
+	// Type is the type of the entry of the plan, which a stage compares in the precedence order of the types.
 	// +optional
 	Type IncidentType `json:"type,omitempty"`
 
@@ -428,9 +428,9 @@ type LogCollectionStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
-// LogCollectionPlan is the log collection that the stage planned from one failure and the log collection section.
+// LogCollectionPlan is the log collection that the stage planned from one entry and the log collection section.
 type LogCollectionPlan struct {
-	// Type is the type of the failure of the plan.
+	// Type is the type of the entry of the plan.
 	// +required
 	Type IncidentType `json:"type"`
 }
@@ -464,13 +464,13 @@ const (
 	QuarantineOperationUnquarantine QuarantineOperation = "Unquarantine"
 )
 
-// QuarantinePlan is the quarantine that the stage planned from the failures and the quarantine sections of their rules.
+// QuarantinePlan is the quarantine that the stage planned from the entries and the quarantine sections of their rules.
 type QuarantinePlan struct {
-	// Operation is Quarantine for an open failure, or Unquarantine for the release of a resolved Incident.
+	// Operation is Quarantine for an open entry, or Unquarantine for the release of a resolved Incident.
 	// +required
 	Operation QuarantineOperation `json:"operation"`
 
-	// Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.
+	// Type is the type of the entry of the plan, which a stage compares in the precedence order of the types.
 	// +optional
 	Type IncidentType `json:"type,omitempty"`
 

@@ -48,7 +48,10 @@ func stringFields(value reflect.Value, path string) []stringField {
 			fields = append(fields, stringFields(element, path)...)
 		}
 	case reflect.Map:
-		keys := slices.SortedFunc(value.Seq(), func(a, b reflect.Value) int { return cmp.Compare(a.String(), b.String()) })
+		keys := slices.SortedFunc(value.Seq(), func(key, otherKey reflect.Value) int {
+			return cmp.Compare(key.String(), otherKey.String())
+		})
+
 		for _, key := range keys {
 			fields = append(fields, stringFields(key, path+"{key}")...)
 			fields = append(fields, stringFields(value.MapIndex(key), path+"{value}")...)
@@ -89,8 +92,10 @@ func expectShared(first, second any, own ...string) {
 	for k, field := range firstFields {
 		other := secondFields[k]
 		Expect(other.path).To(Equal(field.path))
-		Expect(unsafe.StringData(other.value) == unsafe.StringData(field.value)).To(Equal(!slices.Contains(own,
-			field.path)), "the string %q of %s", field.value, field.path)
+
+		shared := unsafe.StringData(other.value) == unsafe.StringData(field.value)
+		ownString := slices.Contains(own, field.path)
+		Expect(shared).To(Equal(!ownString), "the string %q of %s", field.value, field.path)
 
 		paths = append(paths, field.path)
 	}

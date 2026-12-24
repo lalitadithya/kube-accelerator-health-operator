@@ -7,23 +7,31 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
-// The skips of a whole apiserver, with a policy of the device failures.
+// The skips of a whole apiserver, with a policy of the device entries.
 var _ = Describe("The skips of the incident gRPC API of the apiserver", Ordered, func() {
 	var full *fullServer
 
 	BeforeAll(func(ctx SpecContext) {
-		policy := &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "gpus-" + utilrand.String(6)},
-			Spec: v1alpha1.PipelinePolicySpec{
-				Rules: []v1alpha1.PipelineRule{{Name: "device-failures",
-					Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
-						Expression: "incident.type == 'DeviceFailed'"}}},
-					Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}}}},
-			}}
+		policy := &incidentv1alpha1.PipelinePolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "gpus-" + utilrand.String(6)},
+			Spec: incidentv1alpha1.PipelinePolicySpec{
+				Rules: []incidentv1alpha1.PipelineRule{{
+					Name: "device-failures",
+					Match: incidentv1alpha1.Match{
+						All: []incidentv1alpha1.Rule{{
+							Kind:       incidentv1alpha1.RuleKindIncident,
+							Expression: "incident.type == 'DeviceFailed'",
+						}},
+					},
+					Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: true, Cordon: &incidentv1alpha1.Cordon{}},
+				}},
+			},
+		}
 		Expect(env.Client.Create(ctx, policy)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, policy))).To(Succeed())

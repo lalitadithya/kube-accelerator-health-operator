@@ -1,7 +1,6 @@
 //go:build e2e
 
-// Package quarantine holds the end-to-end tests of the quarantine stage. They port the end-to-end tests of
-// fault-quarantine of NVSentinel, and its scale test.
+// Package quarantine holds the end-to-end tests of the quarantine stage, with a scale test of its circuit breaker.
 //
 // The policies of the suite have only quarantine sections, so the stage lifts the quarantine when the failures end,
 // and the Incident goes. A user stops the response to the failures of a node with spec.responsePaused of its Incident.

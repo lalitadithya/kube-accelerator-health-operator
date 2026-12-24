@@ -9,39 +9,68 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// resolveAsController applies resolved: true to the impact of the reporter as the incident controller does.
-func resolveAsController(ctx context.Context, name string, entryType v1alpha1.IncidentType, entity, reason string) {
+// resolveAsController applies resolved: true to the impact of the agent as the incident controller does.
+func resolveAsController(
+	ctx context.Context,
+	name string,
+	entryType incidentv1alpha1.IncidentType,
+	entity string,
+	reason string,
+) {
 	GinkgoHelper()
 
-	_, err := kubeclient.ApplySpec(ctx, env.Client, getIncident(ctx, name), &v1alpha1.IncidentSpec{
-		Incidents: []v1alpha1.IncidentEntry{{Type: entryType,
-			Impact: []v1alpha1.Impact{{Entity: entity, Reason: reason, Agent: reporter, Resolved: true}}}},
-	}, incidentcontroller.Name, true)
+	resolvedImpact := incidentv1alpha1.Impact{
+		Entity:   entity,
+		Reason:   reason,
+		Agent:    agent,
+		Resolved: true,
+	}
+	spec := &incidentv1alpha1.IncidentSpec{
+		Incidents: []incidentv1alpha1.IncidentEntry{
+			{
+				Type:   entryType,
+				Impact: []incidentv1alpha1.Impact{resolvedImpact},
+			},
+		},
+	}
+
+	_, err := kubeclient.ApplySpec(ctx, env.Client, getIncident(ctx, name), spec, incidentcontroller.Name, true)
 	Expect(err).NotTo(HaveOccurred())
 }
 
 // controllerAgent is the agent of the copies of the incident controller: namespace/name of its service account.
 const controllerAgent = "kube-accelerator-health-operator/incident-controller"
 
-// copyAsController applies a copy of the impact of the reporter on each GPU to NodeFailed, as the controller does.
+// copyAsController applies a copy of the impact of the agent on each GPU to NodeFailed, as the controller does.
 func copyAsController(ctx context.Context, name, reason string, gpus ...string) {
 	GinkgoHelper()
 
-	copies := make([]v1alpha1.Impact, 0, len(gpus))
+	copies := make([]incidentv1alpha1.Impact, 0, len(gpus))
 	for _, gpu := range gpus {
-		copies = append(copies, v1alpha1.Impact{Entity: "gpu/" + gpu, Reason: reason, Agent: controllerAgent,
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}}})
+		copies = append(copies, incidentv1alpha1.Impact{
+			Entity:         "gpu/" + gpu,
+			Reason:         reason,
+			Agent:          controllerAgent,
+			RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
+		})
 	}
 
-	_, err := kubeclient.ApplySpec(ctx, env.Client, getIncident(ctx, name), &v1alpha1.IncidentSpec{
-		Incidents: []v1alpha1.IncidentEntry{{Type: v1alpha1.IncidentTypeNodeFailed, Impact: copies}},
-	}, "escalation", true)
+	spec := &incidentv1alpha1.IncidentSpec{
+		Incidents: []incidentv1alpha1.IncidentEntry{
+			{
+				Type:   incidentv1alpha1.IncidentTypeNodeFailed,
+				Impact: copies,
+			},
+		},
+	}
+
+	_, err := kubeclient.ApplySpec(ctx, env.Client, getIncident(ctx, name), spec, "escalation", true)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -51,10 +80,10 @@ var _ = Describe("The forward merge of a call", func() {
 			name := uniqueName("copies")
 			createNode(ctx, name)
 			cleanupIncident(name)
+
 			gpus := []string{"gpu-0", "gpu-1", "gpu-2", "gpu-3", "gpu-4", "gpu-5", "gpu-6", "gpu-7"}
 
-			service, err := NewIncidentService(ctx, env.Client, env.Client, false, nil,
-				WithIncidentController(controllerAgent))
+			service, err := NewIncidentService(ctx, env.Client, env.Client, false, nil, WithIncidentController(controllerAgent))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(report(ctx, service, name, deviceFailure("GpuXidError", gpus...))).To(Succeed())
 			copyAsController(ctx, name, "GpuXidError", gpus...)
@@ -62,13 +91,17 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(report(ctx, service, name, resolved(deviceFailure("GpuXidError", "gpu-0")))).To(Succeed())
 
 			stored := getIncident(ctx, name)
-			Expect(failureOfType(stored, v1alpha1.IncidentTypeDeviceFailed).Impact).To(ContainElement(
-				beImpact("gpu/gpu-0", "GpuXidError", true, "COMPONENT_RESET")))
-			Expect(failureOfType(stored, v1alpha1.IncidentTypeNodeFailed).Impact).To(And(HaveLen(len(gpus)),
-				HaveEach(And(HaveField("Agent", controllerAgent), HaveField("Resolved", BeFalse())))))
+			deviceFailed := entryOfType(stored, incidentv1alpha1.IncidentTypeDeviceFailed)
+			Expect(deviceFailed.Impact).To(ContainElement(beImpact("gpu/gpu-0", "GpuXidError", true, "COMPONENT_RESET")))
+
+			openCopies := And(
+				HaveLen(len(gpus)),
+				HaveEach(And(HaveField("Agent", controllerAgent), HaveField("Resolved", BeFalse()))),
+			)
+			Expect(entryOfType(stored, incidentv1alpha1.IncidentTypeNodeFailed).Impact).To(openCopies)
 		})
 
-	It("opens a resolved impact again for a report of its fault: resolved is false again, and no impact is added",
+	It("opens a resolved impact again for a new report of it: resolved is false again, and no impact is added",
 		func(ctx SpecContext) {
 			name := uniqueName("reopen")
 			createNode(ctx, name)
@@ -77,12 +110,16 @@ var _ = Describe("The forward merge of a call", func() {
 			service := newService(false)
 			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
 			Expect(report(ctx, service, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
-			Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				HaveExactElements(beImpact("", "DeviceFellOffBus", true, "REBOOT"))))
+
+			resolvedImpact := HaveExactElements(beImpact("", "DeviceFellOffBus", true, "REBOOT"))
+			nodeFailed := entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
+			Expect(nodeFailed).To(HaveField("Impact", resolvedImpact))
 
 			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
-			Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				HaveExactElements(beImpact("", "DeviceFellOffBus", false, "REBOOT"))))
+
+			openImpact := HaveExactElements(beImpact("", "DeviceFellOffBus", false, "REBOOT"))
+			nodeFailed = entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
+			Expect(nodeFailed).To(HaveField("Impact", openImpact))
 		})
 
 	DescribeTable("refuses with InvalidArgument the whole call that gives a stored impact another ladder, and writes "+
@@ -101,14 +138,16 @@ var _ = Describe("The forward merge of a call", func() {
 
 			version := getIncident(ctx, name).ResourceVersion
 
-			replace := failure(name, "DeviceFellOffBus")
-			replace.RemediationLadder = []*incidentv1.RemediationStep{{Scope: incidentv1.ScopeType_NODE,
-				SuggestedAction: "REPLACE_VM"}}
+			otherLadder := failure(name, "DeviceFellOffBus")
+			otherLadder.RemediationLadder = []*incidentv1.RemediationStep{
+				{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REPLACE_VM"},
+			}
 
-			err := report(ctx, service, name, failure(name, "NvLinkDown"), replace)
+			err := report(ctx, service, name, failure(name, "NvLinkDown"), otherLadder)
 			Expect(err).To(beStatus(codes.InvalidArgument, ErrLadderChanged.Error()))
-			Expect(status.Convert(err).Message()).To(ContainSubstring(fmt.Sprintf("the impact %q of Node %s",
-				"DeviceFellOffBus", name)))
+
+			ladderMessage := fmt.Sprintf("the impact %q of Node %s", "DeviceFellOffBus", name)
+			Expect(status.Convert(err).Message()).To(ContainSubstring(ladderMessage))
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(version))
 		},
 		Entry("an open impact", false),
@@ -125,14 +164,24 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(report(ctx, service, name, deviceFailure("GpuXidError", "GPU-0", "GPU-1"))).To(Succeed())
 			Expect(report(ctx, service, name, call...)).To(Succeed())
 
-			Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact",
-				ConsistOf(beImpact("gpu/GPU-0", "GpuXidError", true, "COMPONENT_RESET"),
-					beImpact("gpu/GPU-1", "GpuXidError", false, "COMPONENT_RESET"))))
+			onlyFirstResolved := ConsistOf(
+				beImpact("gpu/GPU-0", "GpuXidError", true, "COMPONENT_RESET"),
+				beImpact("gpu/GPU-1", "GpuXidError", false, "COMPONENT_RESET"),
+			)
+			deviceFailed := entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeDeviceFailed)
+			Expect(deviceFailed).To(HaveField("Impact", onlyFirstResolved))
 		},
-		Entry("a call with only the RESOLVED incident",
-			[]*incidentv1.Incident{resolved(deviceFailure("GpuXidError", "GPU-0"))}),
-		Entry("a call that has the reason open on another device", []*incidentv1.Incident{
-			deviceFailure("GpuXidError", "GPU-1"), resolved(deviceFailure("GpuXidError", "GPU-0"))}),
+		Entry(
+			"a call with only the RESOLVED incident",
+			[]*incidentv1.Incident{resolved(deviceFailure("GpuXidError", "GPU-0"))},
+		),
+		Entry(
+			"a call that has the reason open on another device",
+			[]*incidentv1.Incident{
+				deviceFailure("GpuXidError", "GPU-1"),
+				resolved(deviceFailure("GpuXidError", "GPU-0")),
+			},
+		),
 	)
 
 	DescribeTable("keeps a node-entry impact open while a CRITICAL or WARNING incident of the call has its reason",
@@ -146,33 +195,39 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(report(ctx, service, name, call...)).To(Succeed())
 
 			incident := getIncident(ctx, name)
-			Expect(failureOfType(incident, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				HaveExactElements(beImpact("", "GpuFellOffBus", false, "REBOOT"))))
-			Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
+			openImpact := HaveExactElements(beImpact("", "GpuFellOffBus", false, "REBOOT"))
+			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", openImpact))
+			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
 		},
-		Entry("the RESOLVED incident first, then a CRITICAL one",
-			[]*incidentv1.Incident{resolved(gpuRebootFailure("GPU-0")), gpuRebootFailure("GPU-1")}),
-		Entry("a CRITICAL incident first, then the RESOLVED one",
-			[]*incidentv1.Incident{gpuRebootFailure("GPU-1"), resolved(gpuRebootFailure("GPU-0"))}),
+		Entry(
+			"the RESOLVED incident first, then a CRITICAL one",
+			[]*incidentv1.Incident{resolved(gpuRebootFailure("GPU-0")), gpuRebootFailure("GPU-1")},
+		),
+		Entry(
+			"a CRITICAL incident first, then the RESOLVED one",
+			[]*incidentv1.Incident{gpuRebootFailure("GPU-1"), resolved(gpuRebootFailure("GPU-0"))},
+		),
 	)
 
 	It("resolves the impact of a node entry when no CRITICAL or WARNING incident of the call has its reason: a "+
-		"RESOLVED incident, and a CRITICAL incident of another reason", func(ctx SpecContext) {
-		name := uniqueName("all-resolved")
-		createNode(ctx, name)
-		cleanupIncident(name)
+		"RESOLVED incident, and a CRITICAL incident of another reason",
+		func(ctx SpecContext) {
+			name := uniqueName("all-resolved")
+			createNode(ctx, name)
+			cleanupIncident(name)
 
-		service := newService(false)
-		Expect(report(ctx, service, name, gpuRebootFailure("GPU-0", "GPU-1"))).To(Succeed())
-		Expect(report(ctx, service, name, resolved(gpuRebootFailure("GPU-0")),
-			deviceFailure("GpuXidError", "GPU-1"))).To(Succeed())
+			service := newService(false)
+			Expect(report(ctx, service, name, gpuRebootFailure("GPU-0", "GPU-1"))).To(Succeed())
+			Expect(report(ctx, service, name, resolved(gpuRebootFailure("GPU-0")), deviceFailure("GpuXidError", "GPU-1"))).
+				To(Succeed())
 
-		Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-			ContainElement(beImpact("", "GpuFellOffBus", true, "REBOOT"))))
-	})
+			resolvedImpact := ContainElement(beImpact("", "GpuFellOffBus", true, "REBOOT"))
+			nodeFailed := entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
+			Expect(nodeFailed).To(HaveField("Impact", resolvedImpact))
+		})
 
-	DescribeTable("resolves only the fault of the RESOLVED when the node and a device have open faults of one reason",
-		func(ctx SpecContext, end func(node string) *incidentv1.Incident, nodeResolved, deviceResolved bool) {
+	DescribeTable("resolves only the impact of the RESOLVED when the node and a device have open impacts of one reason",
+		func(ctx SpecContext, end func(nodeName string) *incidentv1.Incident, nodeResolved, deviceResolved bool) {
 			name := uniqueName("one-reason")
 			createNode(ctx, name)
 			cleanupIncident(name)
@@ -183,20 +238,31 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(report(ctx, service, name, end(name))).To(Succeed())
 
 			incident := getIncident(ctx, name)
-			Expect(failureOfType(incident, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				HaveExactElements(beImpact("", "GpuXidError", nodeResolved, "REBOOT"))))
-			Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact",
-				HaveExactElements(beImpact("gpu/GPU-0", "GpuXidError", deviceResolved, "COMPONENT_RESET"))))
+			nodeImpacts := HaveExactElements(beImpact("", "GpuXidError", nodeResolved, "REBOOT"))
+			deviceImpacts := HaveExactElements(beImpact("gpu/GPU-0", "GpuXidError", deviceResolved, "COMPONENT_RESET"))
+
+			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", nodeImpacts))
+			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", deviceImpacts))
 		},
-		Entry("a RESOLVED of the device: the fault of the node stays open", func(string) *incidentv1.Incident {
-			return resolved(deviceFailure("GpuXidError", "GPU-0"))
-		}, false, true),
-		Entry("a RESOLVED of the node: the fault of the device stays open", func(node string) *incidentv1.Incident {
-			return recovery(node, "GpuXidError")
-		}, true, false),
+		Entry(
+			"a RESOLVED of the device: the impact of the node stays open",
+			func(string) *incidentv1.Incident {
+				return resolved(deviceFailure("GpuXidError", "GPU-0"))
+			},
+			false,
+			true,
+		),
+		Entry(
+			"a RESOLVED of the node: the impact of the device stays open",
+			func(nodeName string) *incidentv1.Incident {
+				return recovery(nodeName, "GpuXidError")
+			},
+			true,
+			false,
+		),
 	)
 
-	It("resolves the node-entry impact of a device fault whose first step is on the node for a RESOLVED of the device",
+	It("resolves the node-entry impact of a device incident whose first step is on the node for a RESOLVED of the device",
 		func(ctx SpecContext) {
 			name := uniqueName("node-step")
 			createNode(ctx, name)
@@ -207,9 +273,9 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(report(ctx, service, name, resolved(gpuRebootFailure("GPU-0")))).To(Succeed())
 
 			incident := getIncident(ctx, name)
-			Expect(failureOfType(incident, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				HaveExactElements(beImpact("", "GpuFellOffBus", true, "REBOOT"))))
-			Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
+			resolvedImpact := HaveExactElements(beImpact("", "GpuFellOffBus", true, "REBOOT"))
+			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", resolvedImpact))
+			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
 		})
 
 	It("keeps the impacts of the agent that a call does not name, open or resolved, as they are",
@@ -219,19 +285,26 @@ var _ = Describe("The forward merge of a call", func() {
 			cleanupIncident(name)
 
 			service := newService(false)
-			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"),
-				withTests(deviceFailure("GpuXidError", "GPU-0")))).To(Succeed())
+			Expect(report(
+				ctx,
+				service,
+				name,
+				failure(name, "DeviceFellOffBus"),
+				withTests(deviceFailure("GpuXidError", "GPU-0")),
+			)).To(Succeed())
 			Expect(report(ctx, service, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
 			before := getIncident(ctx, name)
 
 			Expect(report(ctx, service, name, failure(name, "NvLinkDown"))).To(Succeed())
 
 			after := getIncident(ctx, name)
-			Expect(failureOfType(after, v1alpha1.IncidentTypeDeviceFailed).Impact).
-				To(Equal(failureOfType(before, v1alpha1.IncidentTypeDeviceFailed).Impact))
-			Expect(failureOfType(after, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", HaveExactElements(
-				Equal(failureOfType(before, v1alpha1.IncidentTypeNodeFailed).Impact[0]),
-				beImpact("", "NvLinkDown", false, "REBOOT"))))
+			Expect(entryOfType(after, incidentv1alpha1.IncidentTypeDeviceFailed).Impact).
+				To(Equal(entryOfType(before, incidentv1alpha1.IncidentTypeDeviceFailed).Impact))
+			oldAndNew := HaveExactElements(
+				Equal(entryOfType(before, incidentv1alpha1.IncidentTypeNodeFailed).Impact[0]),
+				beImpact("", "NvLinkDown", false, "REBOOT"),
+			)
+			Expect(entryOfType(after, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", oldAndNew))
 		})
 
 	It("keeps the impacts of another agent, and makes each agent the manager of its own impacts",
@@ -241,19 +314,20 @@ var _ = Describe("The forward merge of a call", func() {
 			cleanupIncident(name)
 
 			service := newService(false)
-			Expect(reportAs(ctx, service, reporter, name, failure(name, "GpuXidError"))).To(Succeed())
+			Expect(reportAs(ctx, service, agent, name, failure(name, "GpuXidError"))).To(Succeed())
 			Expect(reportAs(ctx, service, otherAgent, name, failure(name, "GpuXidError"))).To(Succeed())
 
 			incident := getIncident(ctx, name)
-			Expect(failureOfType(incident, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", ConsistOf(
-				And(HaveField("Reason", "GpuXidError"), HaveField("Agent", reporter), HaveField("Resolved", false)),
-				And(HaveField("Reason", "GpuXidError"), HaveField("Agent", otherAgent),
-					HaveField("Resolved", false)))))
+			impactsOfBoth := ConsistOf(
+				And(HaveField("Reason", "GpuXidError"), HaveField("Agent", agent), HaveField("Resolved", false)),
+				And(HaveField("Reason", "GpuXidError"), HaveField("Agent", otherAgent), HaveField("Resolved", false)),
+			)
+			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", impactsOfBoth))
 
-			mine := service.fieldManager(reporter, v1alpha1.IncidentTypeNodeFailed, "")
-			other := service.fieldManager(otherAgent, v1alpha1.IncidentTypeNodeFailed, "")
-			Expect(appliedFields(incident, mine)).To(And(ContainSubstring(reporter), Not(ContainSubstring(otherAgent))))
-			Expect(appliedFields(incident, other)).To(And(ContainSubstring(otherAgent), Not(ContainSubstring(reporter))))
+			mine := service.fieldManager(agent, incidentv1alpha1.IncidentTypeNodeFailed, "")
+			other := service.fieldManager(otherAgent, incidentv1alpha1.IncidentTypeNodeFailed, "")
+			Expect(appliedFields(incident, mine)).To(And(ContainSubstring(agent), Not(ContainSubstring(otherAgent))))
+			Expect(appliedFields(incident, other)).To(And(ContainSubstring(otherAgent), Not(ContainSubstring(agent))))
 		})
 
 	It("refuses with Unavailable a RESOLVED for an open impact with validation tests, and writes nothing",
@@ -267,8 +341,9 @@ var _ = Describe("The forward merge of a call", func() {
 			version := getIncident(ctx, name).ResourceVersion
 
 			end := resolved(deviceFailure("GpuXidError", "GPU-0"))
-			Expect(report(ctx, service, name, end, failure(name, "NvLinkDown"))).To(beStatus(
-				codes.Unavailable, "has validation tests, so their pass resolves it, not a RESOLVED report"))
+			Expect(report(ctx, service, name, end, failure(name, "NvLinkDown"))).To(
+				beStatus(codes.Unavailable, "which has validation tests"),
+			)
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(version))
 			expectReport(ctx, name, end)
 		})
@@ -281,7 +356,7 @@ var _ = Describe("The forward merge of a call", func() {
 
 			service := newService(false)
 			Expect(report(ctx, service, name, withTests(deviceFailure("GpuXidError", "GPU-0")))).To(Succeed())
-			resolveAsController(ctx, name, v1alpha1.IncidentTypeDeviceFailed, "gpu/GPU-0", "GpuXidError")
+			resolveAsController(ctx, name, incidentv1alpha1.IncidentTypeDeviceFailed, "gpu/GPU-0", "GpuXidError")
 			version := getIncident(ctx, name).ResourceVersion
 
 			Expect(report(ctx, service, name, resolved(deviceFailure("GpuXidError", "GPU-0")))).To(Succeed())
@@ -298,10 +373,9 @@ var _ = Describe("The forward merge of a call", func() {
 		Expect(report(ctx, service, name, warning(deviceFailure("GpuEccError", "GPU-0")))).To(Succeed())
 
 		incident := getIncident(ctx, name)
-		Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact",
-			HaveExactElements(beImpact("gpu/GPU-0", "GpuEccError", false, "COMPONENT_RESET"))))
-		Expect(failureOfType(incident, v1alpha1.IncidentTypeDeviceDegraded)).To(HaveField("Impact",
-			HaveExactElements(beImpact("gpu/GPU-0", "GpuEccError", false, "COMPONENT_RESET"))))
+		openImpact := HaveExactElements(beImpact("gpu/GPU-0", "GpuEccError", false, "COMPONENT_RESET"))
+		Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", openImpact))
+		Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceDegraded)).To(HaveField("Impact", openImpact))
 	})
 
 	It("opens an impact again after another field manager applied resolved: true to it with force",
@@ -314,18 +388,22 @@ var _ = Describe("The forward merge of a call", func() {
 			service := newService(false)
 			Expect(report(ctx, service, name, validated)).To(Succeed())
 
-			resolveAsController(ctx, name, v1alpha1.IncidentTypeNodeFailed, "", "GpuXidError")
-			Expect(failureOfType(getIncident(ctx, name), v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				HaveExactElements(beImpact("", "GpuXidError", true, "REBOOT"))))
+			resolveAsController(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed, "", "GpuXidError")
+
+			resolvedImpact := HaveExactElements(beImpact("", "GpuXidError", true, "REBOOT"))
+			nodeFailed := entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
+			Expect(nodeFailed).To(HaveField("Impact", resolvedImpact))
 
 			Expect(report(ctx, service, name, validated)).To(Succeed())
 
 			incident := getIncident(ctx, name)
-			Expect(failureOfType(incident, v1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact",
-				HaveExactElements(And(beImpact("", "GpuXidError", false, "REBOOT"),
-					HaveField("ValidationTests", Not(BeEmpty()))))))
-			Expect(appliedFields(incident, service.fieldManager(reporter, v1alpha1.IncidentTypeNodeFailed, ""))).To(
-				ContainSubstring(`"f:resolved"`))
+			openWithTests := HaveExactElements(And(
+				beImpact("", "GpuXidError", false, "REBOOT"),
+				HaveField("ValidationTests", Not(BeEmpty())),
+			))
+			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", openWithTests))
+			agentManager := service.fieldManager(agent, incidentv1alpha1.IncidentTypeNodeFailed, "")
+			Expect(appliedFields(incident, agentManager)).To(ContainSubstring(`"f:resolved"`))
 			Expect(appliedFields(incident, incidentcontroller.Name)).NotTo(ContainSubstring(`"f:resolved"`))
 		})
 })

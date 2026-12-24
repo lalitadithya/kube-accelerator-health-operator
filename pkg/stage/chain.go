@@ -7,21 +7,24 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// incidentEntryOrder is the precedence order of the failure types: node group, node, device; Failed first.
-var incidentEntryOrder = [...]v1alpha1.IncidentType{
-	v1alpha1.IncidentTypeNodeGroupFailed, v1alpha1.IncidentTypeNodeGroupDegraded,
-	v1alpha1.IncidentTypeNodeFailed, v1alpha1.IncidentTypeNodeDegraded,
-	v1alpha1.IncidentTypeDeviceFailed, v1alpha1.IncidentTypeDeviceDegraded,
+// incidentEntryOrder is the precedence order of the entry types: node group, node, device; Failed first.
+var incidentEntryOrder = [...]incidentv1alpha1.IncidentType{
+	incidentv1alpha1.IncidentTypeNodeGroupFailed,
+	incidentv1alpha1.IncidentTypeNodeGroupDegraded,
+	incidentv1alpha1.IncidentTypeNodeFailed,
+	incidentv1alpha1.IncidentTypeNodeDegraded,
+	incidentv1alpha1.IncidentTypeDeviceFailed,
+	incidentv1alpha1.IncidentTypeDeviceDegraded,
 }
 
 // SelectedEntry returns the first entry of spec with an open impact in the precedence order, or nil for a release.
-func SelectedEntry(spec *v1alpha1.IncidentSpec) *v1alpha1.IncidentEntry {
-	for _, incidentType := range incidentEntryOrder {
+func SelectedEntry(spec *incidentv1alpha1.IncidentSpec) *incidentv1alpha1.IncidentEntry {
+	for _, entryType := range incidentEntryOrder {
 		for i := range spec.Incidents {
-			if entry := &spec.Incidents[i]; entry.Type == incidentType && v1alpha1.EntryOpen(entry) {
+			if entry := &spec.Incidents[i]; entry.Type == entryType && incidentv1alpha1.EntryOpen(entry) {
 				return entry
 			}
 		}
@@ -31,8 +34,8 @@ func SelectedEntry(spec *v1alpha1.IncidentSpec) *v1alpha1.IncidentEntry {
 }
 
 // TypeRank returns the place of a type in the precedence order, highest for NodeGroupFailed, and 0 for no type.
-func TypeRank(incidentType v1alpha1.IncidentType) int {
-	index := slices.Index(incidentEntryOrder[:], incidentType)
+func TypeRank(entryType incidentv1alpha1.IncidentType) int {
+	index := slices.Index(incidentEntryOrder[:], entryType)
 	if index < 0 {
 		return 0
 	}
@@ -41,7 +44,7 @@ func TypeRank(incidentType v1alpha1.IncidentType) int {
 }
 
 // Reports tells whether the condition conditionType of incident has one of reasons, at the generation of incident.
-func Reports(incident *v1alpha1.Incident, conditionType string, reasons ...string) bool {
+func Reports(incident *incidentv1alpha1.Incident, conditionType string, reasons ...string) bool {
 	condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
 
 	return condition != nil && condition.ObservedGeneration == incident.Generation &&
@@ -49,7 +52,7 @@ func Reports(incident *v1alpha1.Incident, conditionType string, reasons ...strin
 }
 
 // ConditionChanged reports whether a stage records condition: a new status, reason, message or generation.
-func ConditionChanged(incident *v1alpha1.Incident, condition metav1.Condition) bool {
+func ConditionChanged(incident *incidentv1alpha1.Incident, condition metav1.Condition) bool {
 	if condition.Type == "" {
 		return false
 	}
@@ -61,7 +64,7 @@ func ConditionChanged(incident *v1alpha1.Incident, condition metav1.Condition) b
 }
 
 // generationOf returns the generation that Record writes for condition: its own, or with none that of incident.
-func generationOf(incident *v1alpha1.Incident, condition metav1.Condition) int64 {
+func generationOf(incident *incidentv1alpha1.Incident, condition metav1.Condition) int64 {
 	if condition.ObservedGeneration != 0 {
 		return condition.ObservedGeneration
 	}
@@ -70,7 +73,7 @@ func generationOf(incident *v1alpha1.Incident, condition metav1.Condition) int64
 }
 
 // CurrentCondition returns the condition conditionType of incident, or a condition with no type when it has none.
-func CurrentCondition(incident *v1alpha1.Incident, conditionType string) metav1.Condition {
+func CurrentCondition(incident *incidentv1alpha1.Incident, conditionType string) metav1.Condition {
 	if condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType); condition != nil {
 		return *condition
 	}
@@ -78,23 +81,25 @@ func CurrentCondition(incident *v1alpha1.Incident, conditionType string) metav1.
 	return metav1.Condition{}
 }
 
-// DrainScope returns the devices that a drain of failure moves the pods of, or nil for the pods of the whole node.
+// DrainScope returns the devices that a drain of entry moves the pods of, or nil for the pods of the whole node.
 // NVSentinel: commons/pkg/drain/drain.go: PartialDrainEntity
-func DrainScope(failure *v1alpha1.IncidentEntry) []v1alpha1.EntitySelector {
-	if failure.Type != v1alpha1.IncidentTypeDeviceFailed && failure.Type != v1alpha1.IncidentTypeDeviceDegraded {
+func DrainScope(entry *incidentv1alpha1.IncidentEntry) []incidentv1alpha1.EntitySelector {
+	deviceEntry := entry.Type == incidentv1alpha1.IncidentTypeDeviceFailed ||
+		entry.Type == incidentv1alpha1.IncidentTypeDeviceDegraded
+	if !deviceEntry {
 		return nil
 	}
 
-	var devices []v1alpha1.EntitySelector
+	var devices []incidentv1alpha1.EntitySelector
 
-	for _, impact := range failure.Impact {
-		if device, _ := v1alpha1.SelectorOf(impact.Entity); !slices.Contains(devices, device) {
+	for _, impact := range entry.Impact {
+		if device, _ := incidentv1alpha1.SelectorOf(impact.Entity); !slices.Contains(devices, device) {
 			devices = append(devices, device)
 		}
 	}
 
-	slices.SortFunc(devices, func(a, b v1alpha1.EntitySelector) int {
-		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Match, b.Match))
+	slices.SortFunc(devices, func(device, otherDevice incidentv1alpha1.EntitySelector) int {
+		return cmp.Or(cmp.Compare(device.Kind, otherDevice.Kind), cmp.Compare(device.Match, otherDevice.Match))
 	})
 
 	return devices

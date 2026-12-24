@@ -6,26 +6,30 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // gpuAgent is the agent of the impacts of the specs: namespace/name of the service account of its token.
 const gpuAgent = "monitors/gpu-health-monitor"
 
-// gpuFailure returns an open failure of a GPU of a node, with the reason that its agent gave.
-func gpuFailure(reason string) *v1alpha1.IncidentEntry {
-	return &v1alpha1.IncidentEntry{
-		Type:   v1alpha1.IncidentTypeDeviceFailed,
-		Impact: []v1alpha1.Impact{{Entity: "gpu/0000:3b:00.0", Reason: reason, Agent: gpuAgent}},
+// gpuEntry returns an open entry of a GPU of a node, with the reason that its agent gave.
+func gpuEntry(reason string) *incidentv1alpha1.IncidentEntry {
+	return &incidentv1alpha1.IncidentEntry{
+		Type: incidentv1alpha1.IncidentTypeDeviceFailed,
+		Impact: []incidentv1alpha1.Impact{{
+			Entity: "gpu/0000:3b:00.0",
+			Reason: reason,
+			Agent:  gpuAgent,
+		}},
 	}
 }
 
-// nodeFailure returns an open failure whose selector selects node, with one impact of an agent.
-func nodeFailure(node string) *v1alpha1.IncidentEntry {
-	return &v1alpha1.IncidentEntry{
-		Type:     v1alpha1.IncidentTypeNodeFailed,
-		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
-		Impact:   []v1alpha1.Impact{{Reason: "GpuXidError", Agent: gpuAgent}},
+// nodeEntry returns an open entry whose selector selects node, with one impact of an agent.
+func nodeEntry(nodeName string) *incidentv1alpha1.IncidentEntry {
+	return &incidentv1alpha1.IncidentEntry{
+		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
+		Selector: &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: nodeName},
+		Impact:   []incidentv1alpha1.Impact{{Reason: "GpuXidError", Agent: gpuAgent}},
 	}
 }
 
@@ -39,13 +43,17 @@ var _ = Describe("NodeRule", func() {
 		)
 		Expect(err).NotTo(HaveOccurred())
 
-		matched, err := rule.Evaluate(ctx, &corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "pruned-node",
-				Labels:      map[string]string{},
-				Annotations: map[string]string{},
+		matched, err := rule.Evaluate(
+			ctx,
+			&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "pruned-node",
+					Labels:      map[string]string{},
+					Annotations: map[string]string{},
+				},
 			},
-		}, nil)
+			nil,
+		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(matched).To(BeTrue())
 	})
@@ -57,28 +65,29 @@ var _ = Describe("IncidentRule", func() {
 		rule, err := NewIncidentRule(`incident.impact[0].agent`)
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = rule.Evaluate(ctx, gpuFailure("Xid79"))
+		_, err = rule.Evaluate(ctx, gpuEntry("Xid79"))
 		Expect(err).To(MatchError(ContainSubstring("expression did not return a boolean")))
 	})
 })
 
-var _ = Describe("The rule view of a failure", func() {
+var _ = Describe("The rule view of an entry", func() {
 	DescribeTable("gives each impact its entity as kind and match, its reason and its agent",
-		func(ctx SpecContext, expression string, failure *v1alpha1.IncidentEntry, want bool) {
-			matched, err := mustIncidentRule(expression).Evaluate(ctx, failure)
+		func(ctx SpecContext, expression string, entry *incidentv1alpha1.IncidentEntry, want bool) {
+			matched, err := mustIncidentRule(expression).Evaluate(ctx, entry)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(matched).To(Equal(want))
 		},
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestRoundTrip
-		Entry("the reason", "incident.impact.exists(i, i.reason == 'GpuXidError')", gpuFailure("GpuXidError"),
-			true),
-		Entry("the agent", "incident.impact.exists(i, i.agent == '"+gpuAgent+"')",
-			gpuFailure("GpuXidError"), true),
+		Entry("the reason", "incident.impact.exists(i, i.reason == 'GpuXidError')", gpuEntry("GpuXidError"), true),
+		Entry("the agent", "incident.impact.exists(i, i.agent == '"+gpuAgent+"')", gpuEntry("GpuXidError"), true),
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestEvaluate
-		Entry("the kind and the match of a device",
+		Entry(
+			"the kind and the match of a device",
 			"incident.impact.exists(i, i.entity.kind == 'gpu' && i.entity.match == '0000:3b:00.0')",
-			gpuFailure("GpuXidError"), true),
+			gpuEntry("GpuXidError"),
+			true,
+		),
 	)
 })
 

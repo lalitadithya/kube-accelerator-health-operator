@@ -39,7 +39,7 @@ const (
 // pods is the resource of the example Pods of the tests.
 var pods = schema.GroupResource{Resource: "pods"}
 
-// The scheme of the tests: the example types of k8s.io/apiserver, as the tests of etcd3 have them.
+// The scheme of the tests: the example types of k8s.io/apiserver.
 var (
 	// scheme holds the example types.
 	scheme = runtime.NewScheme()
@@ -98,8 +98,8 @@ type T interface {
 	Fatalf(format string, args ...any)
 }
 
-// env is the storage of one test: a Store over a new driver, with the counters and the hook of the tests.
-type env struct {
+// testEnv is the storage of one test: a Store over a new driver, with the counters and the hook of the tests.
+type testEnv struct {
 	// store is the store of the test.
 	store *mvcc.Store
 
@@ -112,18 +112,22 @@ type env struct {
 
 // newEnv returns the env of a test, and closes it at the end of the test.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: testSetup
-func newEnv(t T, options Options) *env {
-	e := &env{driver: &countingDriver{Driver: options.NewDriver(t)}, codec: &countingCodec{Codec: codec}}
+func newEnv(t T, options Options) *testEnv {
+	env := &testEnv{driver: &countingDriver{Driver: options.NewDriver(t)}, codec: &countingCodec{Codec: codec}}
 
-	store, err := mvcc.New(e.driver, mvcc.Config{Codec: e.codec, ResourcePrefix: resourcePrefix, GroupResource: pods})
+	store, err := mvcc.New(env.driver, mvcc.Config{
+		Codec:          env.codec,
+		ResourcePrefix: resourcePrefix,
+		GroupResource:  pods,
+	})
 	if err != nil {
 		t.Fatalf("failed to create the store: %v", err)
 	}
 
 	t.Cleanup(store.Close)
-	e.store = store
+	env.store = store
 
-	return e
+	return env
 }
 
 // rangeHook runs after a range of the driver, with the entries of the range. Its error is the error of the range.
@@ -198,8 +202,11 @@ type countingCodec struct {
 }
 
 // Decode implements runtime.Decoder, and counts the decodes of a list.
-func (c *countingCodec) Decode(data []byte, defaults *schema.GroupVersionKind, into runtime.Object) (runtime.Object,
-	*schema.GroupVersionKind, error) {
+func (c *countingCodec) Decode(
+	data []byte,
+	defaults *schema.GroupVersionKind,
+	into runtime.Object,
+) (runtime.Object, *schema.GroupVersionKind, error) {
 	if c.listing.Load() {
 		c.decodes.Add(1)
 	}
@@ -224,8 +231,8 @@ func (s listStore) GetList(ctx context.Context, key string, opts storage.ListOpt
 }
 
 // listing returns the store of the env for the tests of the pages of a list.
-func (e *env) listing() listStore {
-	return listStore{Interface: e.store, codec: e.codec}
+func (env *testEnv) listing() listStore {
+	return listStore{Interface: env.store, codec: env.codec}
 }
 
 // transformerStore is the store of an env, for the tests that change its transformer.
@@ -242,9 +249,9 @@ func (s transformerStore) UpdatePrefixTransformer(modifier storagetesting.Prefix
 	transformer := modifier(storagetesting.NewPrefixTransformer(nil, false))
 
 	return s.driver.setHook(func(ctx context.Context, entries []mvcc.Entry) error {
-		for i := range entries {
-			if _, _, err := transformer.TransformFromStorage(ctx, entries[i].Value,
-				value.DefaultContext(entries[i].Key)); err != nil {
+		for _, entry := range entries {
+			_, _, err := transformer.TransformFromStorage(ctx, entry.Value, value.DefaultContext(entry.Key))
+			if err != nil {
 				return err
 			}
 		}
@@ -254,15 +261,15 @@ func (s transformerStore) UpdatePrefixTransformer(modifier storagetesting.Prefix
 }
 
 // withTransformer returns the store of the env with the method that changes its transformer.
-func (e *env) withTransformer() transformerStore {
-	return transformerStore{Interface: e.store, driver: e.driver}
+func (env *testEnv) withTransformer() transformerStore {
+	return transformerStore{Interface: env.store, driver: env.driver}
 }
 
 // keyValidation returns a KeyValidation: the stored value of a key decodes, with no resourceVersion and no selfLink.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: checkStorageInvariants
-func (e *env) keyValidation() storagetesting.KeyValidation {
+func (env *testEnv) keyValidation() storagetesting.KeyValidation {
 	return func(ctx context.Context, t *testing.T, key string) {
-		entry, _, err := e.driver.Get(ctx, key)
+		entry, _, err := env.driver.Get(ctx, key)
 		if err != nil {
 			t.Fatalf("driver.Get failed: %v", err)
 		}
@@ -293,15 +300,15 @@ func (e *env) keyValidation() storagetesting.KeyValidation {
 	}
 }
 
-// increaseRV returns an IncreaseRVFunc that creates a new key outside the prefix of the Pods, as the tests of etcd3 do.
+// increaseRV returns an IncreaseRVFunc that creates a new key outside the prefix of the Pods.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: increaseRVFunc
-func (e *env) increaseRV(name string) storagetesting.IncreaseRVFunc {
+func (env *testEnv) increaseRV(name string) storagetesting.IncreaseRVFunc {
 	var calls atomic.Int64
 
 	return func(ctx context.Context, t *testing.T) int64 {
 		key := fmt.Sprintf("/increaseRV/%s/%d", name, calls.Add(1))
 
-		revision, err := e.driver.Write(ctx, key, []byte("ok"), 0, mvcc.Previous{})
+		revision, err := env.driver.Write(ctx, key, []byte("ok"), 0, mvcc.Previous{})
 		if err != nil {
 			t.Fatalf("Could not update increaseRV: %v", err)
 		}
@@ -312,8 +319,8 @@ func (e *env) increaseRV(name string) storagetesting.IncreaseRVFunc {
 
 // compaction returns the Compaction of RunTestList: one more revision, and a floor that refuses the older ranges.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: compactStorage
-func (e *env) compaction() storagetesting.Compaction {
-	increase := e.increaseRV("compact")
+func (env *testEnv) compaction() storagetesting.Compaction {
+	increase := env.increaseRV("compact")
 
 	return func(ctx context.Context, t *testing.T, resourceVersion string) {
 		revision, err := strconv.ParseInt(resourceVersion, 10, 64)
@@ -322,15 +329,15 @@ func (e *env) compaction() storagetesting.Compaction {
 		}
 
 		increase(ctx, t)
-		e.driver.floor.Store(revision)
+		env.driver.floor.Store(revision)
 	}
 }
 
 // callsValidation returns a CallsValidation that checks the decodes and the ranges of the lists of listStore.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: checkStorageCallsInvariants
-func (e *env) callsValidation() storagetesting.CallsValidation {
+func (env *testEnv) callsValidation() storagetesting.CallsValidation {
 	return func(t *testing.T, pageSize, estimatedProcessedObjects uint64) {
-		if decodes := e.codec.decodes.Swap(0); decodes != estimatedProcessedObjects {
+		if decodes := env.codec.decodes.Swap(0); decodes != estimatedProcessedObjects {
 			t.Errorf("unexpected decodes: %d, expected: %d", decodes, estimatedProcessedObjects)
 		}
 
@@ -344,28 +351,28 @@ func (e *env) callsValidation() storagetesting.CallsValidation {
 			}
 		}
 
-		if reads := e.driver.ranges.Swap(0); reads != estimatedGetCalls {
+		if reads := env.driver.ranges.Swap(0); reads != estimatedGetCalls {
 			t.Fatalf("unexpected reads: %d, want: %d", reads, estimatedGetCalls)
 		}
 	}
 }
 
-// entry is a conformance test of k8s.io/apiserver.
-type entry struct {
+// conformanceTest is a conformance test of k8s.io/apiserver.
+type conformanceTest struct {
 	// name is the name of the function of the test.
 	name string
 
 	// run runs the test against the env.
-	run func(ctx context.Context, t *testing.T, e *env)
+	run func(ctx context.Context, t *testing.T, env *testEnv)
 }
 
-// checkSkip fails the spec of a conformance test that skipped, unless its entry gives the reason, which it reports.
+// checkSkip fails the spec of a conformance test that skipped, unless the table gives the reason, which it reports.
 func checkSkip(name string, skipped bool, reason string) {
 	ginkgo.GinkgoHelper()
 
 	switch {
 	case skipped && reason == "":
-		ginkgo.Fail(fmt.Sprintf("the conformance test %q skipped, and its entry gives no reason to skip", name))
+		ginkgo.Fail(fmt.Sprintf("the conformance test %q skipped, and the table gives no reason to skip", name))
 	case skipped:
 		ginkgo.AddReportEntry("skipped", name+": "+reason)
 	}
@@ -375,30 +382,34 @@ func checkSkip(name string, skipped bool, reason string) {
 func describeConformance(options Options) {
 	var tableEntries []ginkgo.TableEntry
 
-	for _, e := range entries {
-		tableEntries = append(tableEntries, ginkgo.Entry(e.name, e))
+	for _, test := range conformanceTests {
+		tableEntries = append(tableEntries, ginkgo.Entry(test.name, test))
 	}
 
 	ginkgo.DescribeTable("passes the conformance tests of the storage of k8s.io/apiserver",
-		func(e entry) {
+		func(test conformanceTest) {
 			skipped := false
 
-			test := func(t *testing.T) {
+			subtest := func(t *testing.T) {
 				t.Cleanup(func() { skipped = t.Skipped() })
-				e.run(t.Context(), t, newEnv(t, options))
+				test.run(t.Context(), t, newEnv(t, options))
 			}
 
 			var passed bool
 
 			if options.Name == "" {
-				passed = options.Suite().Run(e.name, test)
+				passed = options.Suite().Run(test.name, subtest)
 			} else {
-				passed = options.Suite().Run(options.Name, func(t *testing.T) { t.Run(e.name, test) })
+				passed = options.Suite().Run(options.Name, func(t *testing.T) { t.Run(test.name, subtest) })
 			}
 
-			gomega.Expect(passed).To(gomega.BeTrue(), "the conformance test %q failed: see the log of the subtest",
-				e.name)
-			checkSkip(e.name, skipped, "")
+			gomega.Expect(passed).To(
+				gomega.BeTrue(),
+				"the conformance test %q failed: see the log of the subtest",
+				test.name,
+			)
+			checkSkip(test.name, skipped, "")
 		},
-		tableEntries)
+		tableEntries,
+	)
 }

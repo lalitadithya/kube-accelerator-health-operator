@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 var _ = Describe("The newnode reconciler", func() {
@@ -41,24 +41,28 @@ var _ = Describe("The newnode reconciler", func() {
 				Expect(env.Client.Create(ctx, old)).To(Succeed())
 
 				validated := newNode(spec, "validated", nil)
-				validated.Status.Conditions = []corev1.NodeCondition{{Type: v1alpha1.NodeConditionNewNodeValidated,
-					Status: corev1.ConditionTrue, Reason: "PreExisting"}}
+				validated.Status.Conditions = []corev1.NodeCondition{{
+					Type:   incidentv1alpha1.NodeConditionNewNodeValidated,
+					Status: corev1.ConditionTrue,
+					Reason: "PreExisting",
+				}}
 				Expect(env.Client.Create(ctx, validated)).To(Succeed())
 
-				request := expectRequest(ctx, first, second)
-				Expect(request.Name).To(HavePrefix(requestPrefix))
-				Expect(request.Annotations).To(HaveKeyWithValue(v1alpha1.NewNodeRuleAnnotation, spec+"/new-nodes"))
-				Expect(request.Spec.Trigger).To(Equal(v1alpha1.ValidationTriggerNewNode))
-				Expect(request.Spec.Tests).To(Equal([]string{dcgmTest}))
-				Expect(request.OwnerReferences).To(ConsistOf(ownerOf(first), ownerOf(second)))
+				ruleName := spec + "/new-nodes"
+				validationRequest := expectValidationRequest(ctx, first, second)
+				Expect(validationRequest.Name).To(HavePrefix(validationRequestPrefix))
+				Expect(validationRequest.Annotations).To(HaveKeyWithValue(incidentv1alpha1.NewNodeRuleAnnotation, ruleName))
+				Expect(validationRequest.Spec.Trigger).To(Equal(incidentv1alpha1.ValidationTriggerNewNode))
+				Expect(validationRequest.Spec.Tests).To(Equal([]string{dcgmTest}))
+				Expect(validationRequest.OwnerReferences).To(ConsistOf(ownerOf(first), ownerOf(second)))
 
-				expectCondition(ctx, first, request)
-				expectCondition(ctx, second, request)
+				expectCondition(ctx, first, validationRequest)
+				expectCondition(ctx, second, validationRequest)
 
 				third := createNode(ctx, spec, "third", nil)
-				Expect(expectRequest(ctx, third).Name).NotTo(Equal(request.Name))
+				Expect(expectValidationRequest(ctx, third).Name).NotTo(Equal(validationRequest.Name))
 
-				expectNoRequest(ctx, old, validated)
+				expectNoValidationRequest(ctx, old, validated)
 				Expect(conditionOf(ctx, Default, old.Name)).To(BeNil())
 				Expect(conditionOf(ctx, Default, validated.Name)).To(HaveField("Reason", "PreExisting"))
 			})
@@ -73,27 +77,29 @@ var _ = Describe("The newnode reconciler", func() {
 				nodes = append(nodes, createNode(ctx, spec, utilrand.String(8), nil))
 			}
 
-			var request *v1alpha1.ValidationRequest
+			var validationRequest *incidentv1alpha1.ValidationRequest
 
 			Eventually(ctx, func(g Gomega) {
-				list := &v1alpha1.ValidationRequestList{}
+				list := &incidentv1alpha1.ValidationRequestList{}
 				g.Expect(env.Client.List(ctx, list)).To(Succeed())
 				g.Expect(list.Items).To(HaveLen(1))
 				g.Expect(list.Items[0].Spec.Targets).To(HaveLen(maxBatchNodes))
 
-				request = &list.Items[0]
-			}).WithTimeout(timeout).Should(Succeed())
+				validationRequest = &list.Items[0]
+			}).
+				WithTimeout(timeout).
+				Should(Succeed())
 
 			var waiting []*corev1.Node
 
 			for _, node := range nodes {
-				if !slices.Contains(request.TargetNodeNames(), node.Name) {
+				if !slices.Contains(validationRequest.TargetNodeNames(), node.Name) {
 					waiting = append(waiting, node)
 				}
 			}
 
 			Expect(waiting).To(HaveLen(1))
-			expectNoRequest(ctx, waiting...)
+			expectNoValidationRequest(ctx, waiting...)
 		})
 	})
 
@@ -105,8 +111,8 @@ var _ = Describe("The newnode reconciler", func() {
 		first := createNode(ctx, spec, "first", nil)
 		second := createNode(ctx, spec, "second", nil)
 
-		expectCondition(ctx, first, expectRequest(ctx, first))
-		expectCondition(ctx, second, expectRequest(ctx, second))
+		expectCondition(ctx, first, expectValidationRequest(ctx, first))
+		expectCondition(ctx, second, expectValidationRequest(ctx, second))
 	})
 
 	Context("with groupBy", func() {
@@ -130,11 +136,11 @@ var _ = Describe("The newnode reconciler", func() {
 				missing := createNode(ctx, spec, "missing", nil)
 				g1 := createNode(ctx, spec, "g1", map[string]string{rackLabel: "rack-a", "example.com/tier": "gold"})
 
-				Expect(expectRequest(ctx, a1, a2).Spec.Tests).To(Equal([]string{dcgmTest}))
-				expectRequest(ctx, b1)
-				expectRequest(ctx, empty)
-				expectRequest(ctx, missing)
-				Expect(expectRequest(ctx, g1).Spec.Tests).To(Equal([]string{ncclTest}))
+				Expect(expectValidationRequest(ctx, a1, a2).Spec.Tests).To(Equal([]string{dcgmTest}))
+				expectValidationRequest(ctx, b1)
+				expectValidationRequest(ctx, empty)
+				expectValidationRequest(ctx, missing)
+				Expect(expectValidationRequest(ctx, g1).Spec.Tests).To(Equal([]string{ncclTest}))
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller_test.go: NodeValidationReconciler grouping by label keeps a node in the group it had when it became eligible
@@ -148,11 +154,13 @@ var _ = Describe("The newnode reconciler", func() {
 			a1 := createNode(ctx, spec, "a1", map[string]string{rackLabel: "rack-a"})
 			a2 := createNode(ctx, spec, "a2", map[string]string{rackLabel: "rack-a"})
 			Consistently(ctx, func(g Gomega) {
-				g.Expect(requestsOf(ctx, g, a2.Name)).To(BeEmpty())
-			}).WithTimeout(period / 2).Should(Succeed())
+				g.Expect(validationRequestsOf(ctx, g, a2.Name)).To(BeEmpty())
+			}).
+				WithTimeout(period / 2).
+				Should(Succeed())
 			updateNode(ctx, a2.Name, func(node *corev1.Node) { node.Labels[rackLabel] = "rack-b" })
 
-			expectRequest(ctx, a1, a2)
+			expectValidationRequest(ctx, a1, a2)
 		})
 	})
 
@@ -173,16 +181,20 @@ var _ = Describe("The newnode reconciler", func() {
 			updateNode(ctx, ungated.Name, func(node *corev1.Node) { node.Spec.Taints = nil })
 			updateNode(ctx, unmatched.Name, func(node *corev1.Node) { node.Labels[specLabel] = "other" })
 
-			expectCondition(ctx, kept, expectRequest(ctx, kept))
-			expectNoRequest(ctx, deleted, ungated, unmatched)
+			expectCondition(ctx, kept, expectValidationRequest(ctx, kept))
+			expectNoValidationRequest(ctx, deleted, ungated, unmatched)
 			Expect(conditionOf(ctx, Default, ungated.Name)).To(BeNil())
 			Expect(conditionOf(ctx, Default, unmatched.Name)).To(BeNil())
 		})
 
 		It("leaves out a node whose rule fails, and tries the node again until the rule passes", func(ctx SpecContext) {
 			spec := specName()
-			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest,
-				"node.metadata.labels['example.com/size'] == 'large'"))
+			createPolicy(ctx, spec, newNodeRule(
+				spec,
+				"new-nodes",
+				dcgmTest,
+				"node.metadata.labels['example.com/size'] == 'large'",
+			))
 			startReconciler(ctx, period, interceptor.Funcs{})
 
 			large := map[string]string{"example.com/size": "large"}
@@ -190,25 +202,34 @@ var _ = Describe("The newnode reconciler", func() {
 			failing := createNode(ctx, spec, "failing", large)
 			updateNode(ctx, failing.Name, func(node *corev1.Node) { delete(node.Labels, "example.com/size") })
 
-			expectRequest(ctx, kept)
-			expectNoRequest(ctx, failing)
+			expectValidationRequest(ctx, kept)
+			expectNoValidationRequest(ctx, failing)
 
 			updateNode(ctx, failing.Name, func(node *corev1.Node) { node.Labels["example.com/size"] = "large" })
-			expectRequest(ctx, failing)
+			expectValidationRequest(ctx, failing)
 		})
 
 		It("keeps the batch and its nodes while the rule of a node fails at the end, until the rule evaluates",
 			func(ctx SpecContext) {
 				spec := specName()
-				createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest,
-					"node.metadata.labels['example.com/size'] == 'large'"))
+				createPolicy(ctx, spec, newNodeRule(
+					spec,
+					"new-nodes",
+					dcgmTest,
+					"node.metadata.labels['example.com/size'] == 'large'",
+				))
 
 				large := map[string]string{"example.com/size": "large"}
 				kept, failing := newNode(spec, "kept", large), newNode(spec, "failing", large)
 
-				startReconciler(ctx, period, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch,
-					key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if err := c.Get(ctx, key, obj, opts...); err != nil {
+				staleCacheGet := func(
+					ctx context.Context,
+					wrapped client.WithWatch,
+					key client.ObjectKey,
+					obj client.Object,
+					opts ...client.GetOption,
+				) error {
+					if err := wrapped.Get(ctx, key, obj, opts...); err != nil {
 						return err
 					}
 
@@ -217,16 +238,18 @@ var _ = Describe("The newnode reconciler", func() {
 					}
 
 					return nil
-				}})
+				}
+
+				startReconciler(ctx, period, interceptor.Funcs{Get: staleCacheGet})
 
 				Expect(env.Client.Create(ctx, kept)).To(Succeed())
 				Expect(env.Client.Create(ctx, failing)).To(Succeed())
 				updateNode(ctx, failing.Name, func(node *corev1.Node) { delete(node.Labels, "example.com/size") })
 
-				expectNoRequest(ctx, kept, failing)
+				expectNoValidationRequest(ctx, kept, failing)
 
 				updateNode(ctx, failing.Name, func(node *corev1.Node) { node.Labels["example.com/size"] = "large" })
-				expectRequest(ctx, kept, failing)
+				expectValidationRequest(ctx, kept, failing)
 			})
 	})
 
@@ -246,8 +269,8 @@ var _ = Describe("The newnode reconciler", func() {
 			moved.Labels[rackLabel] = "rack-b"
 			moved = recreateNode(ctx, moved)
 
-			expectRequest(ctx, a2)
-			Expect(expectRequest(ctx, moved).OwnerReferences).To(ConsistOf(ownerOf(moved)))
+			expectValidationRequest(ctx, a2)
+			Expect(expectValidationRequest(ctx, moved).OwnerReferences).To(ConsistOf(ownerOf(moved)))
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller_test.go: NodeValidationReconciler grouping by label does not mark a Node recreated after its request was committed
@@ -261,26 +284,31 @@ var _ = Describe("The newnode reconciler", func() {
 			allow := denyStatusUpdates(ctx, node.Name)
 			Expect(env.Client.Create(ctx, node)).To(Succeed())
 
-			first := expectRequest(ctx, node)
+			first := expectValidationRequest(ctx, node)
 			Consistently(ctx, func(g Gomega) {
 				g.Expect(conditionOf(ctx, g, node.Name)).To(BeNil())
-			}).WithTimeout(time.Second).Should(Succeed())
+			}).
+				WithTimeout(time.Second).
+				Should(Succeed())
 
 			again := recreateNode(ctx, node)
+
 			allow()
 
-			var second *v1alpha1.ValidationRequest
+			var second *incidentv1alpha1.ValidationRequest
 
 			Eventually(ctx, func(g Gomega) {
-				requests := requestsOf(ctx, g, node.Name)
-				g.Expect(requests).To(HaveLen(2))
+				validationRequests := validationRequestsOf(ctx, g, node.Name)
+				g.Expect(validationRequests).To(HaveLen(2))
 
-				for _, request := range requests {
-					if request.Name != first.Name {
-						second = &request
+				for _, validationRequest := range validationRequests {
+					if validationRequest.Name != first.Name {
+						second = &validationRequest
 					}
 				}
-			}).WithTimeout(timeout).Should(Succeed())
+			}).
+				WithTimeout(timeout).
+				Should(Succeed())
 
 			Expect(second.OwnerReferences).To(ConsistOf(ownerOf(again)))
 			expectCondition(ctx, again, second)
@@ -297,22 +325,23 @@ var _ = Describe("The newnode reconciler", func() {
 		startReconciler(ctx, period, interceptor.Funcs{})
 
 		b1 := newNode(spec, "b1", map[string]string{rackLabel: "rack-b"})
-		allow := denyRequests(ctx, b1.Name)
+		allow := denyValidationRequests(ctx, b1.Name)
 
 		a1 := createNode(ctx, spec, "a1", map[string]string{rackLabel: "rack-a"})
 		Expect(env.Client.Create(ctx, b1)).To(Succeed())
 		b2 := createNode(ctx, spec, "b2", map[string]string{rackLabel: "rack-b"})
 
-		expectRequest(ctx, a1)
-		expectNoRequest(ctx, b1, b2)
+		expectValidationRequest(ctx, a1)
+		expectNoValidationRequest(ctx, b1, b2)
 
 		updateNode(ctx, b2.Name, func(node *corev1.Node) { node.Spec.Taints = nil })
 		b3 := createNode(ctx, spec, "b3", map[string]string{rackLabel: "rack-b"})
+
 		allow()
 
-		expectRequest(ctx, b1)
-		expectRequest(ctx, b3)
-		expectNoRequest(ctx, b2)
+		expectValidationRequest(ctx, b1)
+		expectValidationRequest(ctx, b3)
+		expectNoValidationRequest(ctx, b2)
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller_test.go: NodeValidationReconciler retrying on failures retries updating the newNodeValidation.condition for all nodes in the batch after a failure
@@ -328,18 +357,20 @@ var _ = Describe("The newnode reconciler", func() {
 			Expect(env.Client.Create(ctx, first)).To(Succeed())
 			second := createNode(ctx, spec, "b-second", nil)
 
-			request := expectRequest(ctx, first, second)
+			validationRequest := expectValidationRequest(ctx, first, second)
 			Consistently(ctx, func(g Gomega) {
 				g.Expect(conditionOf(ctx, g, first.Name)).To(BeNil())
 				g.Expect(conditionOf(ctx, g, second.Name)).To(BeNil())
-			}).WithTimeout(time.Second).Should(Succeed())
+			}).
+				WithTimeout(time.Second).
+				Should(Succeed())
 
 			updateNode(ctx, first.Name, func(node *corev1.Node) { node.Spec.Taints = nil })
 			allow()
 
-			expectCondition(ctx, first, request)
-			expectCondition(ctx, second, request)
-			Expect(expectRequest(ctx, first, second).Name).To(Equal(request.Name))
+			expectCondition(ctx, first, validationRequest)
+			expectCondition(ctx, second, validationRequest)
+			Expect(expectValidationRequest(ctx, first, second).Name).To(Equal(validationRequest.Name))
 		})
 
 	It("builds the batches again after a restart, and creates no second ValidationRequest", func(ctx SpecContext) {
@@ -348,16 +379,17 @@ var _ = Describe("The newnode reconciler", func() {
 		stop := startReconciler(ctx, period, interceptor.Funcs{})
 
 		validated := createNode(ctx, spec, "validated", nil)
-		request := expectRequest(ctx, validated)
-		expectCondition(ctx, validated, request)
+		validationRequest := expectValidationRequest(ctx, validated)
+		expectCondition(ctx, validated, validationRequest)
 
 		pending := createNode(ctx, spec, "pending", nil)
+
 		stop()
-		expectNoRequest(ctx, pending)
+		expectNoValidationRequest(ctx, pending)
 
 		startReconciler(ctx, period, interceptor.Funcs{})
-		expectCondition(ctx, pending, expectRequest(ctx, pending))
-		Expect(expectRequest(ctx, validated).Name).To(Equal(request.Name))
+		expectCondition(ctx, pending, expectValidationRequest(ctx, pending))
+		Expect(expectValidationRequest(ctx, validated).Name).To(Equal(validationRequest.Name))
 	})
 
 	DescribeTable("creates no second ValidationRequest for the event of its condition write",
@@ -368,31 +400,43 @@ var _ = Describe("The newnode reconciler", func() {
 			var staleNode atomic.Value
 			staleNode.Store("")
 
-			startReconciler(ctx, batchPeriod, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch,
-				key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if err := c.Get(ctx, key, obj, opts...); err != nil {
+			staleCacheGet := func(
+				ctx context.Context,
+				wrapped client.WithWatch,
+				key client.ObjectKey,
+				obj client.Object,
+				opts ...client.GetOption,
+			) error {
+				if err := wrapped.Get(ctx, key, obj, opts...); err != nil {
 					return err
 				}
 
-				if node, ok := obj.(*corev1.Node); ok && stale && node.Name == staleNode.Load() {
+				node, isNode := obj.(*corev1.Node)
+
+				hideCondition := isNode && stale && node.Name == staleNode.Load()
+				if hideCondition {
 					node.Status.Conditions = nil
 				}
 
 				return nil
-			}})
+			}
+
+			startReconciler(ctx, batchPeriod, interceptor.Funcs{Get: staleCacheGet})
 
 			node := newNode(spec, "node", nil)
 			staleNode.Store(node.Name)
 			Expect(env.Client.Create(ctx, node)).To(Succeed())
 
-			request := expectRequest(ctx, node)
-			expectCondition(ctx, node, request)
+			validationRequest := expectValidationRequest(ctx, node)
+			expectCondition(ctx, node, validationRequest)
 
 			Consistently(ctx, func(g Gomega) {
-				requests := requestsOf(ctx, g, node.Name)
-				g.Expect(requests).To(HaveLen(1))
-				g.Expect(requests[0].Name).To(Equal(request.Name))
-			}).WithTimeout(quiet).Should(Succeed())
+				validationRequests := validationRequestsOf(ctx, g, node.Name)
+				g.Expect(validationRequests).To(HaveLen(1))
+				g.Expect(validationRequests[0].Name).To(Equal(validationRequest.Name))
+			}).
+				WithTimeout(quiet).
+				Should(Succeed())
 		},
 		Entry("from a cache that shows the condition, with a batch period", period, false),
 		Entry("from a cache that shows the condition, with no batch period", time.Duration(0), false),
@@ -404,86 +448,113 @@ var _ = Describe("The newnode reconciler", func() {
 
 	It("reads the status fields of a rule, with quantity() and now() in the rule", func(ctx SpecContext) {
 		spec := specName()
-		createPolicy(ctx, spec, newNodeRule(spec, "gpu-nodes", dcgmTest,
+		createPolicy(ctx, spec, newNodeRule(
+			spec,
+			"gpu-nodes",
+			dcgmTest,
 			"has(node.status.allocatable) && 'nvidia.com/gpu' in node.status.allocatable && "+
 				"quantity(node.status.allocatable['nvidia.com/gpu']) > 0",
-			"now() - timestamp(node.metadata.creationTimestamp) < duration('1h')"))
+			"now() - timestamp(node.metadata.creationTimestamp) < duration('1h')",
+		))
 		startReconciler(ctx, 0, interceptor.Funcs{})
 
 		node := createNode(ctx, spec, "node", nil)
-		expectNoRequest(ctx, node)
+		expectNoValidationRequest(ctx, node)
 
 		Eventually(ctx, func(g Gomega) {
 			current := &corev1.Node{}
 			g.Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(node), current)).To(Succeed())
 			current.Status.Allocatable = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")}
 			g.Expect(env.Client.Status().Update(ctx, current)).To(Succeed())
-		}).WithTimeout(timeout).Should(Succeed())
+		}).
+			WithTimeout(timeout).
+			Should(Succeed())
 
-		expectRequest(ctx, node)
+		expectValidationRequest(ctx, node)
 	})
 
 	It("reads the ResourceSlices of a node in a rule, and checks the node again when its ResourceSlice appears",
 		func(ctx SpecContext) {
 			spec := specName()
-			createPolicy(ctx, spec, newNodeRule(spec, "gpu-nodes", dcgmTest,
-				"resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com' && size(s.spec.devices) > 0)"))
+			createPolicy(ctx, spec, newNodeRule(
+				spec,
+				"gpu-nodes",
+				dcgmTest,
+				"resourceSlices.exists(s, s.spec.driver == 'gpu.nvidia.com' && size(s.spec.devices) > 0)",
+			))
 			startReconciler(ctx, 0, interceptor.Funcs{})
 
 			node := createNode(ctx, spec, "node", nil)
 			old := newNode(spec, "old", nil)
 			old.Spec.Taints = nil
 			Expect(env.Client.Create(ctx, old)).To(Succeed())
-			expectNoRequest(ctx, node)
+			expectNoValidationRequest(ctx, node)
 
 			createGPUResourceSlice(ctx, old.Name)
 			createGPUResourceSlice(ctx, node.Name)
 
-			expectRequest(ctx, node)
-			expectNoRequest(ctx, old)
+			expectValidationRequest(ctx, node)
+			expectNoValidationRequest(ctx, old)
 		})
 })
 
-// denyRequests makes the API server deny the create of each ValidationRequest of the node, until the spec calls allow.
-func denyRequests(ctx context.Context, node string) (allow func()) {
+// denyValidationRequests makes the API server deny each create of a ValidationRequest of the node, until allow.
+func denyValidationRequests(ctx context.Context, nodeName string) (allow func()) {
 	GinkgoHelper()
 
-	return deny(ctx, admissionregistrationv1.NamedRuleWithOperations{RuleWithOperations: ruleOf(
-		admissionregistrationv1.Create, v1alpha1.GroupVersion.Group, "validationrequests")},
-		fmt.Sprintf("!object.spec.targets.exists(t, has(t.name) && t.name == '%s')", node),
-		func(ctx context.Context) error {
-			return env.Client.Create(ctx, &v1alpha1.ValidationRequest{
-				ObjectMeta: metav1.ObjectMeta{Name: "probe-" + node},
-				Spec: v1alpha1.ValidationRequestSpec{Targets: []v1alpha1.ValidationTarget{{Name: node}},
-					Tests: []string{dcgmTest}}}, client.DryRunAll)
-		})
+	rule := admissionregistrationv1.NamedRuleWithOperations{
+		RuleWithOperations: ruleOf(admissionregistrationv1.Create, incidentv1alpha1.GroupVersion.Group, "validationrequests"),
+	}
+	expression := fmt.Sprintf("!object.spec.targets.exists(t, has(t.name) && t.name == '%s')", nodeName)
+
+	return deny(ctx, rule, expression, func(ctx context.Context) error {
+		probe := &incidentv1alpha1.ValidationRequest{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe-" + nodeName},
+			Spec: incidentv1alpha1.ValidationRequestSpec{
+				Targets: []incidentv1alpha1.ValidationTarget{{Name: nodeName}},
+				Tests:   []string{dcgmTest},
+			},
+		}
+
+		return env.Client.Create(ctx, probe, client.DryRunAll)
+	})
 }
 
 // denyStatusUpdates makes the API server deny each update of the status of the Node, until the spec calls allow.
-func denyStatusUpdates(ctx context.Context, node string) (allow func()) {
+func denyStatusUpdates(ctx context.Context, nodeName string) (allow func()) {
 	GinkgoHelper()
 
-	probe := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "probe-" + node}}
+	probe := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "probe-" + nodeName}}
 	Expect(env.Client.Create(ctx, probe)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) { Expect(env.Client.Delete(ctx, probe)).To(Succeed()) })
 
-	return deny(ctx, admissionregistrationv1.NamedRuleWithOperations{
-		ResourceNames:      []string{node, probe.Name},
-		RuleWithOperations: ruleOf(admissionregistrationv1.Update, "", "nodes/status")}, "false",
-		func(ctx context.Context) error {
-			current := &corev1.Node{}
-			if err := env.Client.Get(ctx, client.ObjectKeyFromObject(probe), current); err != nil {
-				return err
-			}
+	rule := admissionregistrationv1.NamedRuleWithOperations{
+		ResourceNames:      []string{nodeName, probe.Name},
+		RuleWithOperations: ruleOf(admissionregistrationv1.Update, "", "nodes/status"),
+	}
 
-			return env.Client.Status().Update(ctx, current, client.DryRunAll)
-		})
+	return deny(ctx, rule, "false", func(ctx context.Context) error {
+		current := &corev1.Node{}
+		if err := env.Client.Get(ctx, client.ObjectKeyFromObject(probe), current); err != nil {
+			return err
+		}
+
+		return env.Client.Status().Update(ctx, current, client.DryRunAll)
+	})
 }
 
 // ruleOf returns the admission rule of the operation on the resource of the API group, in each version.
-func ruleOf(operation admissionregistrationv1.OperationType, group,
-	resource string) admissionregistrationv1.RuleWithOperations {
-	return admissionregistrationv1.RuleWithOperations{Operations: []admissionregistrationv1.OperationType{operation},
-		Rule: admissionregistrationv1.Rule{APIGroups: []string{group}, APIVersions: []string{"*"},
-			Resources: []string{resource}}}
+func ruleOf(
+	operation admissionregistrationv1.OperationType,
+	group string,
+	resource string,
+) admissionregistrationv1.RuleWithOperations {
+	return admissionregistrationv1.RuleWithOperations{
+		Operations: []admissionregistrationv1.OperationType{operation},
+		Rule: admissionregistrationv1.Rule{
+			APIGroups:   []string{group},
+			APIVersions: []string{"*"},
+			Resources:   []string{resource},
+		},
+	}
 }

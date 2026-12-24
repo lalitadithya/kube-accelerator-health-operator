@@ -13,11 +13,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celfields"
 )
 
-// The limits of the evaluation of each program, with the values that Kubernetes gives to the CEL of its admission.
+// The cost limit and the interrupt checks of the evaluation of each program.
 const (
 	// PerCallLimit is the highest cost of one evaluation: an evaluation that costs more stops with an error.
 	// Kubernetes: staging/src/k8s.io/apiserver/pkg/apis/cel/config.go: PerCallLimit
@@ -80,10 +80,10 @@ func NewIncidentRule(expression string) (*IncidentRule, error) {
 	}, nil
 }
 
-// Evaluate evaluates the rule against entry, one failure of an Incident, as the rule view of the failure.
+// Evaluate evaluates the rule against entry, one entry of an Incident, as the rule view of the entry.
 // NVSentinel: commons/pkg/celrule/celrule.go: HealthEventRule.Evaluate
-func (ir *IncidentRule) Evaluate(ctx context.Context, entry *v1alpha1.IncidentEntry) (bool, error) {
-	matched, err := evaluate(ctx, ir.program, map[string]any{IncidentVar: failureView(entry)})
+func (ir *IncidentRule) Evaluate(ctx context.Context, entry *incidentv1alpha1.IncidentEntry) (bool, error) {
+	matched, err := evaluate(ctx, ir.program, map[string]any{IncidentVar: entryView(entry)})
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the Incident rule: %w", err)
 	}
@@ -107,8 +107,11 @@ func NewNodeRule(expression string, options ...cel.EnvOption) (*NodeRule, error)
 // Evaluate evaluates the rule against node, and against its ResourceSlices for a rule with CriteriaOptions.
 // NVSentinel: commons/pkg/celrule/celrule.go: NodeRule.Evaluate
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteriaWithSlices
-func (nm *NodeRule) Evaluate(ctx context.Context, node *corev1.Node,
-	resourceSlices []resourcev1.ResourceSlice) (bool, error) {
+func (nm *NodeRule) Evaluate(
+	ctx context.Context,
+	node *corev1.Node,
+	resourceSlices []resourcev1.ResourceSlice,
+) (bool, error) {
 	klog.V(5).InfoS("Evaluate a Node rule", "node", node.Name)
 
 	nodeInfo, err := nodeToUnstructured(node)
@@ -119,12 +122,12 @@ func (nm *NodeRule) Evaluate(ctx context.Context, node *corev1.Node,
 	resourceSliceMaps := make([]map[string]any, 0, len(resourceSlices))
 
 	for _, resourceSlice := range resourceSlices {
-		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&resourceSlice)
+		resourceSliceMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&resourceSlice)
 		if err != nil {
 			return false, fmt.Errorf("failed to convert ResourceSlice %s to unstructured: %w", resourceSlice.Name, err)
 		}
 
-		resourceSliceMaps = append(resourceSliceMaps, m)
+		resourceSliceMaps = append(resourceSliceMaps, resourceSliceMap)
 	}
 
 	nodeInfo[ResourceSlicesVar] = resourceSliceMaps
@@ -221,8 +224,7 @@ func NewReportRule(expression string) (*ReportRule, error) {
 	}
 
 	if outputType := checkedAst.OutputType(); !outputType.IsExactType(cel.BoolType) {
-		return nil, fmt.Errorf("failed to compile the when expression: it returns %s, not a bool: compare a "+
-			"field, such as report.dryRun == true", outputType)
+		return nil, fmt.Errorf("failed to compile the when expression: it returns %s, not a bool", outputType)
 	}
 
 	program, err := env.Program(checkedAst, ProgramOptions()...)
@@ -308,10 +310,13 @@ func compile(variable, expression string, options ...cel.EnvOption) (cel.Program
 // NVSentinel: commons/pkg/celrule/celrule.go: typeCheck
 // NVSentinel: commons/pkg/celrule/celrule.go: newEnv
 func typeCheck(variable, expression string, options ...cel.EnvOption) (*cel.Env, *cel.Ast, error) {
-	env, err := cel.NewEnv(append([]cel.EnvOption{
-		cel.Variable(variable, cel.AnyType),
-		ext.Strings(),
-	}, options...)...)
+	env, err := cel.NewEnv(append(
+		[]cel.EnvOption{
+			cel.Variable(variable, cel.AnyType),
+			ext.Strings(),
+		},
+		options...,
+	)...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create CEL environment: %w", err)
 	}

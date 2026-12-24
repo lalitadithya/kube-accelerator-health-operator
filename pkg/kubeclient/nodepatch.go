@@ -7,14 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 
-	v1 "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 )
 
 // VersionedNodeMergePatch returns a merge patch of the labels, taints and cordon with the resourceVersion, or nil.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodeMergePatch
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: NodePatcher.mergePatch
-func VersionedNodeMergePatch(original, modified *v1.Node) ([]byte, error) {
+func VersionedNodeMergePatch(original, modified *corev1.Node) ([]byte, error) {
 	keepLabels := original.Labels != nil || modified.Labels != nil
 
 	originalJSON, err := patchProjectionJSON(projectNodePatchableFields(original), keepLabels)
@@ -27,7 +27,7 @@ func VersionedNodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 		return nil, fmt.Errorf("failed to encode the new fields of node %q: %w", original.Name, err)
 	}
 
-	patch, err := strategicpatch.CreateTwoWayMergePatch(originalJSON, modifiedJSON, v1.Node{})
+	patch, err := strategicpatch.CreateTwoWayMergePatch(originalJSON, modifiedJSON, corev1.Node{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the merge patch of node %q: %w", original.Name, err)
 	}
@@ -62,7 +62,7 @@ func VersionedNodeMergePatch(original, modified *v1.Node) ([]byte, error) {
 
 // patchProjectionJSON marshals a projection, and keeps its labels map when keepLabels is true, also when it is empty.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: patchProjectionJSON
-func patchProjectionJSON(projection *v1.Node, keepLabels bool) ([]byte, error) {
+func patchProjectionJSON(projection *corev1.Node, keepLabels bool) ([]byte, error) {
 	raw, err := json.Marshal(projection)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode the projection: %w", err)
@@ -96,10 +96,10 @@ func patchProjectionJSON(projection *v1.Node, keepLabels bool) ([]byte, error) {
 
 // projectNodePatchableFields returns a Node with only the fields that a patch can change.
 // NVSentinel: commons/pkg/kubeclient/nodepatch.go: projectNodePatchableFields
-func projectNodePatchableFields(node *v1.Node) *v1.Node {
-	return &v1.Node{
+func projectNodePatchableFields(node *corev1.Node) *corev1.Node {
+	return &corev1.Node{
 		Labels: node.Labels,
-		Spec: v1.NodeSpec{
+		Spec: corev1.NodeSpec{
 			Taints:        node.Spec.Taints,
 			Unschedulable: node.Spec.Unschedulable,
 		},

@@ -12,38 +12,51 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // fieldManager is the field manager of the creates of the specs.
 const fieldManager = "apiserver-specs"
 
 // newReport returns a report of a failure of the node, as a writer sends it: a spec, and no metadata.
-func newReport(node string) *v1alpha1.IncidentReport {
-	return &v1alpha1.IncidentReport{Spec: v1alpha1.IncidentReportSpec{
-		Node:           node,
-		Impacts:        []v1alpha1.ReportImpact{{Scope: v1alpha1.ScopeNode, ComponentKind: "node", Name: node}},
-		Agent:          "monitors/health-check",
-		Reason:         "DeviceFellOffBus",
-		Status:         v1alpha1.ReportStatusCritical,
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
-		Measurements: map[string]runtime.RawExtension{
-			"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
+func newReport(nodeName string) *incidentv1alpha1.IncidentReport {
+	return &incidentv1alpha1.IncidentReport{
+		Spec: incidentv1alpha1.IncidentReportSpec{
+			Node: nodeName,
+			Impacts: []incidentv1alpha1.ReportImpact{{
+				Scope:         incidentv1alpha1.ScopeNode,
+				ComponentKind: "node",
+				Name:          nodeName,
+			}},
+			Agent:          "monitors/health-check",
+			Reason:         "DeviceFellOffBus",
+			Status:         incidentv1alpha1.ReportStatusCritical,
+			RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
+			Measurements: map[string]runtime.RawExtension{
+				"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
+			},
+			ValidationTests: []string{"dcgm-diag-test"},
 		},
-		ValidationTests: []string{"dcgm-diag-test"},
-	}}
+	}
 }
 
 // createReport creates report as the user of config, and returns the status code and the result.
-func createReport(ctx context.Context, config *rest.Config, report *v1alpha1.IncidentReport) (int,
-	*v1alpha1.IncidentReport, error) {
-	result := groupClient(config).Post().Resource("incidentreports").Param("fieldManager", fieldManager).
-		Body(report).Do(ctx)
+func createReport(
+	ctx context.Context,
+	config *rest.Config,
+	report *incidentv1alpha1.IncidentReport,
+) (int, *incidentv1alpha1.IncidentReport, error) {
+	result := groupClient(config).
+		Post().
+		Resource("incidentreports").
+		Param("fieldManager", fieldManager).
+		Body(report).
+		Do(ctx)
 
 	var code int
 	result.StatusCode(&code)
 
-	created := &v1alpha1.IncidentReport{}
+	created := &incidentv1alpha1.IncidentReport{}
 
 	return code, created, result.Into(created)
 }
@@ -52,10 +65,16 @@ func createReport(ctx context.Context, config *rest.Config, report *v1alpha1.Inc
 const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 
 // getReport gets the report with the name as the user of config.
-func getReport(ctx context.Context, config *rest.Config, name string) (*v1alpha1.IncidentReport, error) {
-	report := &v1alpha1.IncidentReport{}
+func getReport(ctx context.Context, config *rest.Config, name string) (*incidentv1alpha1.IncidentReport, error) {
+	report := &incidentv1alpha1.IncidentReport{}
+	err := groupClient(config).
+		Get().
+		Resource("incidentreports").
+		Name(name).
+		Do(ctx).
+		Into(report)
 
-	return report, groupClient(config).Get().Resource("incidentreports").Name(name).Do(ctx).Into(report)
+	return report, err
 }
 
 var _ = Describe("The apiserver, as the API that accepts the IncidentReports", func() {
@@ -74,9 +93,12 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 			Expect(created.ResourceVersion).NotTo(BeEmpty())
 			Expect(created.Spec).To(BeComparableTo(report.Spec))
 
-			Expect(created.ManagedFields).To(ConsistOf(And(HaveField("Manager", fieldManager),
-				HaveField("Operation", metav1.ManagedFieldsOperationUpdate))))
-		})
+			Expect(created.ManagedFields).To(ConsistOf(And(
+				HaveField("Manager", fieldManager),
+				HaveField("Operation", metav1.ManagedFieldsOperationUpdate),
+			)))
+		},
+	)
 
 	It("refuses a report with the name of a stored report: the reply is AlreadyExists, and it writes nothing",
 		func(ctx SpecContext) {
@@ -100,7 +122,8 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 			got, err := getReport(ctx, reader, created.Name)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got.Spec).To(BeComparableTo(created.Spec))
-		})
+		},
+	)
 
 	It("refuses a report with a name that is not a UUID: the reply is Invalid", func(ctx SpecContext) {
 		report := newReport("node-named")
@@ -125,8 +148,12 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 
 		var status apierrors.APIStatus
 		Expect(errors.As(err, &status)).To(BeTrue(), "%v", err)
-		Expect(status.Status().Details.Causes).To(ConsistOf(HaveField("Field", "spec.node"),
-			HaveField("Field", "spec.agent"), HaveField("Field", "spec.reason"), HaveField("Field", "spec.status"),
-			HaveField("Field", "spec.impacts[0].componentKind")))
+		Expect(status.Status().Details.Causes).To(ConsistOf(
+			HaveField("Field", "spec.node"),
+			HaveField("Field", "spec.agent"),
+			HaveField("Field", "spec.reason"),
+			HaveField("Field", "spec.status"),
+			HaveField("Field", "spec.impacts[0].componentKind"),
+		))
 	})
 })

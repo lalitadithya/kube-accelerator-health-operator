@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -27,8 +26,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -63,48 +62,67 @@ const checkScript = `echo -n "${NODE_NAME}/${E2E_FABRIC_MODE}/$(test -d /e2e-fab
 	`> /dev/termination-log`
 
 // checkTest returns a ValidationTest whose Pod template runs the stand-in check name, with the glob lists.
-func checkTest(name string, envPatterns, volumeMountPatterns []string) *v1alpha1.ValidationTest {
+func checkTest(name string, envPatterns, volumeMountPatterns []string) *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"spec": map[string]any{"containers": []any{map[string]any{
-			"name": name, "image": checkImage, "command": []any{"sh", "-c", checkScript},
-		}}},
+		"spec": map[string]any{
+			"containers": []any{map[string]any{
+				"name":    name,
+				"image":   checkImage,
+				"command": []any{"sh", "-c", checkScript},
+			}},
+		},
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	return &v1alpha1.ValidationTest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.ValidationTestSpec{
-		Template: &runtime.RawExtension{Raw: raw}, EnvPatterns: envPatterns, VolumeMountPatterns: volumeMountPatterns}}
+	return &incidentv1alpha1.ValidationTest{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: incidentv1alpha1.ValidationTestSpec{
+			Template:            &runtime.RawExtension{Raw: raw},
+			EnvPatterns:         envPatterns,
+			VolumeMountPatterns: volumeMountPatterns,
+		},
+	}
 }
 
 // preflightPolicy returns the LifecyclePolicy of the specs: the stand-in checks of the tests, for a pod with a claim.
-func preflightPolicy(tests ...string) *v1alpha1.LifecyclePolicy {
-	rule := v1alpha1.LifecycleRule{
+func preflightPolicy(tests ...string) *incidentv1alpha1.LifecyclePolicy {
+	rule := incidentv1alpha1.LifecycleRule{
 		Name:    "gpu-pods",
-		Trigger: v1alpha1.LifecycleTriggerPreflight,
-		Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindPod, Namespace: preflightPrefix + "-*",
-			Expression: "has(pod.spec.resourceClaims)"}}},
+		Trigger: incidentv1alpha1.LifecycleTriggerPreflight,
+		Match: incidentv1alpha1.Match{
+			All: []incidentv1alpha1.Rule{{
+				Kind:       incidentv1alpha1.RuleKindPod,
+				Namespace:  preflightPrefix + "-*",
+				Expression: "has(pod.spec.resourceClaims)",
+			}},
+		},
 	}
 
 	for _, test := range tests {
-		rule.Tests = append(rule.Tests, v1alpha1.ValidationTestReference{Name: test})
+		rule.Tests = append(rule.Tests, incidentv1alpha1.ValidationTestReference{Name: test})
 	}
 
-	return &v1alpha1.LifecyclePolicy{
+	return &incidentv1alpha1.LifecyclePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-preflight"},
-		Spec:       v1alpha1.LifecyclePolicySpec{Rules: []v1alpha1.LifecycleRule{rule}},
+		Spec:       incidentv1alpha1.LifecyclePolicySpec{Rules: []incidentv1alpha1.LifecycleRule{rule}},
 	}
 }
 
 // withFabric gives the first container of the pod the workload variable and the volume mount of the fabric.
 func withFabric(pod *corev1.Pod) {
-	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: fabricVolume,
-		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+		Name:         fabricVolume,
+		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+	})
 	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: fabricVariable, Value: "e2e"})
-	pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
-		corev1.VolumeMount{Name: fabricVolume, MountPath: fabricPath})
+	pod.Spec.Containers[0].VolumeMounts = append(
+		pod.Spec.Containers[0].VolumeMounts,
+		corev1.VolumeMount{Name: fabricVolume, MountPath: fabricPath},
+	)
 }
 
 // dryRunChecks returns the init containers of a dry run of a pod with a GPU claim in the namespace, changed by mutate.
@@ -112,8 +130,13 @@ func dryRunChecks(ctx context.Context, namespace string, mutate ...func(*corev1.
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: "e2e-dry-run-", Namespace: namespace},
 		Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{Name: "pause", Image: framework.PauseImage,
-				Resources: corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: gpuClaim}}}}},
+			Containers: []corev1.Container{{
+				Name:  "pause",
+				Image: framework.PauseImage,
+				Resources: corev1.ResourceRequirements{
+					Claims: []corev1.ResourceClaim{{Name: gpuClaim}},
+				},
+			}},
 			ResourceClaims: []corev1.PodResourceClaim{{Name: gpuClaim, ResourceClaimTemplateName: ptr.To(gpuClaim)}},
 		},
 	}
@@ -123,7 +146,7 @@ func dryRunChecks(ctx context.Context, namespace string, mutate ...func(*corev1.
 	}
 
 	if err := f.Client.Create(ctx, pod, client.DryRunAll); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create a dry run of a pod: %w", err)
 	}
 
 	return initContainerNames(pod), nil
@@ -143,10 +166,13 @@ func initContainerNames(pod *corev1.Pod) []string {
 func breakWebhook(ctx context.Context) {
 	GinkgoHelper()
 
-	patch := client.RawPatch(types.JSONPatchType,
-		[]byte(`[{"op":"replace","path":"/webhooks/0/clientConfig/service/name","value":"e2e-absent"}]`))
+	patch := client.RawPatch(
+		types.JSONPatchType,
+		[]byte(`[{"op":"replace","path":"/webhooks/0/clientConfig/service/name","value":"e2e-absent"}]`),
+	)
 	configuration := &admissionregistrationv1.MutatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{Name: webhookConfiguration}}
+		ObjectMeta: metav1.ObjectMeta{Name: webhookConfiguration},
+	}
 	Expect(f.Client.Patch(ctx, configuration, patch, client.FieldOwner(framework.FieldOwner))).To(Succeed())
 }
 
@@ -160,7 +186,10 @@ func restoreWebhook(ctx context.Context) {
 		configuration := &admissionregistrationv1.MutatingWebhookConfiguration{}
 		g.Expect(f.Client.Get(ctx, client.ObjectKey{Name: webhookConfiguration}, configuration)).To(Succeed())
 		g.Expect(configuration.Webhooks).To(ConsistOf(HaveField("ClientConfig.Service.Name", framework.APIServer)))
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+	}).
+		WithTimeout(framework.Timeout).
+		WithPolling(framework.Interval).
+		Should(Succeed())
 }
 
 // createPrivilegedNamespace creates a namespace of the prefix with the Pod Security level privileged of preflight.
@@ -169,10 +198,12 @@ func createPrivilegedNamespace(ctx context.Context, prefix string) string {
 
 	name := f.CreateNamespace(ctx, prefix)
 
-	patch := client.RawPatch(types.MergePatchType,
-		[]byte(fmt.Sprintf(`{"metadata":{"labels":{%q:"privileged"}}}`, podSecurityLabel)))
-	Expect(f.Client.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, patch,
-		client.FieldOwner(framework.FieldOwner))).To(Succeed())
+	patch := client.RawPatch(
+		types.MergePatchType,
+		[]byte(fmt.Sprintf(`{"metadata":{"labels":{%q:"privileged"}}}`, podSecurityLabel)),
+	)
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	Expect(f.Client.Patch(ctx, namespace, patch, client.FieldOwner(framework.FieldOwner))).To(Succeed())
 
 	return name
 }
@@ -204,51 +235,76 @@ const (
 )
 
 // faultIncident is the incident of faultAnnotation: a critical fault of the node, with a reboot.
-var faultIncident = fmt.Sprintf(`{"reason":%q,"status":"CRITICAL","remediationLadder":[{"scope":"NODE",`+
-	`"suggestedAction":%q}]}`, faultReason, framework.DefaultAction)
+var faultIncident = fmt.Sprintf(
+	`{"reason":%q,"status":"CRITICAL","remediationLadder":[{"scope":"NODE",`+
+		`"suggestedAction":%q}]}`,
+	faultReason,
+	framework.DefaultAction,
+)
 
-// healthCheckImage returns the image of the health check client, which Tilt builds and runs as a DaemonSet.
+// healthCheckImage returns the image of the DaemonSet of the health check client.
 func healthCheckImage(ctx context.Context) string {
 	GinkgoHelper()
 
-	daemonSet, err := f.Clientset.AppsV1().DaemonSets(framework.Namespace).Get(ctx, healthCheckClient,
-		metav1.GetOptions{})
-	Expect(err).NotTo(HaveOccurred(), "start the environment with Tilt, which deploys the health check client")
+	daemonSet, err := f.Clientset.AppsV1().
+		DaemonSets(framework.Namespace).
+		Get(ctx, healthCheckClient, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred(), "no DaemonSet of the health check client")
 
 	return daemonSet.Spec.Template.Spec.Containers[0].Image
 }
 
 // reportTest returns the ValidationTest of reportCheck: the health check client of the image, with --once.
-func reportTest(image string) *v1alpha1.ValidationTest {
+func reportTest(image string) *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"spec": map[string]any{"containers": []any{map[string]any{
-			"name": reportCheck, "image": image, "command": []any{"/health-check-client"},
-			"args": []any{"--once", "--annotation=" + faultAnnotation,
-				"--address=$(" + v1alpha1.PreflightAddressVariable + ")"},
-		}}},
+		"spec": map[string]any{
+			"containers": []any{map[string]any{
+				"name":    reportCheck,
+				"image":   image,
+				"command": []any{"/health-check-client"},
+				"args": []any{
+					"--once",
+					"--annotation=" + faultAnnotation,
+					"--address=$(" + incidentv1alpha1.PreflightAddressVariable + ")",
+				},
+			}},
+		},
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	return &v1alpha1.ValidationTest{ObjectMeta: metav1.ObjectMeta{Name: reportCheck},
-		Spec: v1alpha1.ValidationTestSpec{Template: &runtime.RawExtension{Raw: raw}}}
+	return &incidentv1alpha1.ValidationTest{
+		ObjectMeta: metav1.ObjectMeta{Name: reportCheck},
+		Spec:       incidentv1alpha1.ValidationTestSpec{Template: &runtime.RawExtension{Raw: raw}},
+	}
 }
 
 // faultPolicy returns the PipelinePolicy of the reports: a fault of faultReason cordons the node and drains namespace.
-func faultPolicy(namespace string) *v1alpha1.PipelinePolicy {
-	return &v1alpha1.PipelinePolicy{
+func faultPolicy(namespace string) *incidentv1alpha1.PipelinePolicy {
+	return &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-preflight"},
-		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
-			Name: "preflight-faults",
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
-				Expression: fmt.Sprintf("incident.impact.exists(i, i.reason == '%s')", faultReason)}}},
-			Quarantine: &v1alpha1.QuarantineSection{Enabled: true, Cordon: &v1alpha1.Cordon{}},
-			Drain: &v1alpha1.DrainSection{Enabled: true, Policies: []v1alpha1.PodPolicy{{
-				Namespaces: []string{namespace}, Mode: v1alpha1.DrainModeEvict}}},
-		}}},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{{
+				Name: "preflight-faults",
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: fmt.Sprintf("incident.impact.exists(i, i.reason == '%s')", faultReason),
+					}},
+				},
+				Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: true, Cordon: &incidentv1alpha1.Cordon{}},
+				Drain: &incidentv1alpha1.DrainSection{
+					Enabled: true,
+					Policies: []incidentv1alpha1.PodPolicy{{
+						Namespaces: []string{namespace},
+						Mode:       incidentv1alpha1.DrainModeEvict,
+					}},
+				},
+			}},
+		},
 	}
 }
 
@@ -261,8 +317,16 @@ func createCheckAccount(ctx context.Context, namespace string) {
 
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: namespace + "-" + checkAccount},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: nodeReader},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: checkAccount, Namespace: namespace}},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     nodeReader,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      checkAccount,
+			Namespace: namespace,
+		}},
 	}
 	Expect(f.Client.Create(ctx, binding)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
@@ -276,8 +340,16 @@ func trustChecks(ctx context.Context) {
 
 	binding := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + nodeAgent + "-" + trustedRole, Namespace: framework.Namespace},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: trustedRole},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: nodeAgent, Namespace: framework.Namespace}},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "Role",
+			Name:     trustedRole,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      nodeAgent,
+			Namespace: framework.Namespace,
+		}},
 	}
 	Expect(f.DeleteAndWait(ctx, binding.DeepCopy())).To(Succeed())
 	Expect(f.Client.Create(ctx, binding, client.FieldOwner(framework.FieldOwner))).To(Succeed())
@@ -286,7 +358,7 @@ func trustChecks(ctx context.Context) {
 	})
 
 	setInfoOnly(ctx, false)
-	DeferCleanup(func(ctx context.Context) { setInfoOnly(ctx, true) })
+	DeferCleanup(setInfoOnly, true)
 }
 
 // setInfoOnly sets infoOnlyFlag of the node-agent, and waits until each node-agent pod runs with it.
@@ -299,16 +371,32 @@ func setInfoOnly(ctx context.Context, infoOnly bool) {
 	Expect(err).NotTo(HaveOccurred())
 
 	args := daemonSet.Spec.Template.Spec.Containers[0].Args
-	flag := slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, infoOnlyFlag+"=") })
-	Expect(flag).NotTo(BeNumerically("<", 0), "the DaemonSet %s has no flag %s", nodeAgent, infoOnlyFlag)
+	flagIndex := -1
 
-	path := fmt.Sprintf("/spec/template/spec/containers/0/args/%d", flag)
-	patch, err := json.Marshal([]map[string]any{{"op": "test", "path": path, "value": args[flag]},
-		{"op": "replace", "path": path, "value": fmt.Sprintf("%s=%t", infoOnlyFlag, infoOnly)}})
+	for index, arg := range args {
+		if strings.HasPrefix(arg, infoOnlyFlag+"=") {
+			flagIndex = index
+
+			break
+		}
+	}
+
+	Expect(flagIndex).NotTo(BeNumerically("<", 0), "the DaemonSet %s has no flag %s", nodeAgent, infoOnlyFlag)
+
+	path := fmt.Sprintf("/spec/template/spec/containers/0/args/%d", flagIndex)
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": path, "value": args[flagIndex]},
+		{"op": "replace", "path": path, "value": fmt.Sprintf("%s=%t", infoOnlyFlag, infoOnly)},
+	})
 	Expect(err).NotTo(HaveOccurred())
 
-	_, err = daemonSets.Patch(ctx, nodeAgent, types.JSONPatchType, patch,
-		metav1.PatchOptions{FieldManager: framework.FieldOwner})
+	_, err = daemonSets.Patch(
+		ctx,
+		nodeAgent,
+		types.JSONPatchType,
+		patch,
+		metav1.PatchOptions{FieldManager: framework.FieldOwner},
+	)
 	Expect(err).NotTo(HaveOccurred())
 
 	Eventually(ctx, func(g Gomega) {
@@ -320,52 +408,69 @@ func setInfoOnly(ctx context.Context, infoOnly bool) {
 		g.Expect(status.UpdatedNumberScheduled).To(Equal(status.DesiredNumberScheduled))
 		g.Expect(status.NumberAvailable).To(Equal(status.DesiredNumberScheduled))
 		g.Expect(status.NumberUnavailable).To(BeZero())
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed(),
-		"the rollout of the DaemonSet %s with %s=%t", nodeAgent, infoOnlyFlag, infoOnly)
+	}).
+		WithTimeout(framework.Timeout).
+		WithPolling(framework.Interval).
+		Should(Succeed(), "the rollout of the DaemonSet %s with %s=%t", nodeAgent, infoOnlyFlag, infoOnly)
 }
 
 // relayedReports returns the IncidentReports of faultReason that the node-agent relayed for the node since the time.
-func relayedReports(ctx context.Context, node string, since time.Time) ([]v1alpha1.IncidentReport, error) {
-	list := &v1alpha1.IncidentReportList{}
+func relayedReports(ctx context.Context, nodeName string, since time.Time) ([]incidentv1alpha1.IncidentReport, error) {
+	list := &incidentv1alpha1.IncidentReportList{}
 	if err := f.Client.List(ctx, list); err != nil {
 		return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
 	}
 
-	return slices.DeleteFunc(list.Items, func(report v1alpha1.IncidentReport) bool {
-		return report.Spec.Node != node || report.Spec.Agent != relayAgent || report.Spec.Reason != faultReason ||
-			report.CreationTimestamp.Time.Before(since.Truncate(time.Second))
-	}), nil
+	var reports []incidentv1alpha1.IncidentReport
+
+	for _, report := range list.Items {
+		isRelayedFault := report.Spec.Node == nodeName && report.Spec.Agent == relayAgent && report.Spec.Reason == faultReason
+		isSince := !report.CreationTimestamp.Time.Before(since.Truncate(time.Second))
+
+		if isRelayedFault && isSince {
+			reports = append(reports, report)
+		}
+	}
+
+	return reports, nil
 }
 
 // setFault sets the annotation faultAnnotation of the node to value, or removes it for an empty value.
-func setFault(ctx context.Context, node, value string) {
+func setFault(ctx context.Context, nodeName, value string) {
 	GinkgoHelper()
 
-	Expect(f.UpdateNode(ctx, node, func(n *corev1.Node) {
+	Expect(f.UpdateNode(ctx, nodeName, func(node *corev1.Node) {
 		if value == "" {
-			delete(n.Annotations, faultAnnotation)
+			delete(node.Annotations, faultAnnotation)
 
 			return
 		}
 
-		if n.Annotations == nil {
-			n.Annotations = map[string]string{}
+		if node.Annotations == nil {
+			node.Annotations = map[string]string{}
 		}
 
-		n.Annotations[faultAnnotation] = value
+		node.Annotations[faultAnnotation] = value
 	})).To(Succeed())
 }
 
+// hostnameTerm returns the node selector term of the nodes with the names.
+func hostnameTerm(nodeNames ...string) corev1.NodeSelectorTerm {
+	return corev1.NodeSelectorTerm{
+		MatchExpressions: []corev1.NodeSelectorRequirement{{
+			Key:      corev1.LabelHostname,
+			Operator: corev1.NodeSelectorOpIn,
+			Values:   nodeNames,
+		}},
+	}
+}
+
 // createWorkload creates the Deployment workload: one pod with a GPU on one of the two nodes, which prefers preferred.
-func createWorkload(ctx context.Context, namespace, preferred, other string) {
+func createWorkload(ctx context.Context, namespace, preferredNodeName, otherNodeName string) {
 	GinkgoHelper()
 
-	claim := f.CreateGPUClaimTemplate(ctx, namespace)
+	claimName := f.CreateGPUClaimTemplate(ctx, namespace)
 	labels := map[string]string{"app": workload}
-	nodes := func(names ...string) corev1.NodeSelectorTerm {
-		return corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
-			Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: names}}}
-	}
 
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: workload, Namespace: namespace},
@@ -377,15 +482,25 @@ func createWorkload(ctx context.Context, namespace, preferred, other string) {
 				Spec: corev1.PodSpec{
 					ServiceAccountName:            checkAccount,
 					TerminationGracePeriodSeconds: ptr.To[int64](1),
-					Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-						RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-							NodeSelectorTerms: []corev1.NodeSelectorTerm{nodes(preferred, other)}},
-						PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
-							Weight: 100, Preference: nodes(preferred)}},
+					Affinity: &corev1.Affinity{
+						NodeAffinity: &corev1.NodeAffinity{
+							RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+								NodeSelectorTerms: []corev1.NodeSelectorTerm{hostnameTerm(preferredNodeName, otherNodeName)},
+							},
+							PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+								Weight:     100,
+								Preference: hostnameTerm(preferredNodeName),
+							}},
+						},
+					},
+					ResourceClaims: []corev1.PodResourceClaim{{Name: claimName, ResourceClaimTemplateName: ptr.To(claimName)}},
+					Containers: []corev1.Container{{
+						Name:  "pause",
+						Image: framework.PauseImage,
+						Resources: corev1.ResourceRequirements{
+							Claims: []corev1.ResourceClaim{{Name: claimName}},
+						},
 					}},
-					ResourceClaims: []corev1.PodResourceClaim{{Name: claim, ResourceClaimTemplateName: ptr.To(claim)}},
-					Containers: []corev1.Container{{Name: "pause", Image: framework.PauseImage,
-						Resources: corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: claim}}}}},
 				},
 			},
 		},
@@ -396,8 +511,9 @@ func createWorkload(ctx context.Context, namespace, preferred, other string) {
 // workloadPods returns the pods of the Deployment workload in the namespace.
 func workloadPods(ctx context.Context, namespace string) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
-	if err := f.Client.List(ctx, pods, client.InNamespace(namespace),
-		client.MatchingLabels{"app": workload}); err != nil {
+
+	err := f.Client.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels{"app": workload})
+	if err != nil {
 		return nil, fmt.Errorf("failed to list the pods of the Deployment %s: %w", workload, err)
 	}
 
@@ -405,8 +521,8 @@ func workloadPods(ctx context.Context, namespace string) ([]corev1.Pod, error) {
 }
 
 // reportedImpact returns the impact of faultReason of the agent in the Incident of the node, or nil.
-func reportedImpact(ctx context.Context, node, agent string) (*v1alpha1.Impact, error) {
-	incident, err := f.GetIncident(ctx, node)
+func reportedImpact(ctx context.Context, nodeName, agent string) (*incidentv1alpha1.Impact, error) {
+	incident, err := f.GetIncident(ctx, nodeName)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
@@ -417,8 +533,9 @@ func reportedImpact(ctx context.Context, node, agent string) (*v1alpha1.Impact, 
 
 	for _, entry := range incident.Spec.Incidents {
 		for i := range entry.Impact {
-			if entry.Impact[i].Agent == agent && entry.Impact[i].Reason == faultReason {
-				return &entry.Impact[i], nil
+			impact := &entry.Impact[i]
+			if impact.Agent == agent && impact.Reason == faultReason {
+				return impact, nil
 			}
 		}
 	}
@@ -434,17 +551,20 @@ const (
 	gangCheck = "e2e-check-gang"
 	// gangScheduler is the name of the stand-in scheduler of the gang rule: the start of the IDs of its gangs.
 	gangScheduler = "e2e"
-	// podGroupAnnotation names the PodGroup of a pod, as the annotation scheduling.run.ai/pod-group of KAI.
+	// podGroupAnnotation names the PodGroup of a pod.
 	podGroupAnnotation = framework.TestLabelPrefix + "pod-group"
 	// aggregateToPreflight is the label of the ClusterRoles that the chart aggregates for the reads of the PodGroups.
 	aggregateToPreflight = "accelerator-health.node.x-k8s.io/aggregate-to-preflight"
 )
 
-// podGroupGVK is the kind of the stand-in PodGroup, with spec.minMember as the PodGroup of KAI.
-var podGroupGVK = schema.GroupVersionKind{Group: "e2e.accelerator-health.node.x-k8s.io", Version: "v1alpha1",
-	Kind: "PodGroup"}
+// podGroupGVK is the kind of the stand-in PodGroup, which has the size of its gang in spec.minMember.
+var podGroupGVK = schema.GroupVersionKind{
+	Group:   "e2e.accelerator-health.node.x-k8s.io",
+	Version: "v1alpha1",
+	Kind:    "PodGroup",
+}
 
-// gangScript waits for the size and the peers of the gang ConfigMap, as NVSentinel does, and writes the size and rank.
+// gangScript waits for the size and the peers of the gang ConfigMap, and writes the size and the rank.
 const gangScript = `dir="${GANG_CONFIG_DIR}"
 end=$(( $(date +%s) + GANG_TIMEOUT_SECONDS ))
 while :; do
@@ -461,44 +581,60 @@ rank=$(grep "^${POD_NAME};" "${dir}/peers" | cut -d';' -f3)
 echo -n "${count}/${rank}" > /dev/termination-log`
 
 // gangTest returns the ValidationTest of gangCheck.
-func gangTest() *v1alpha1.ValidationTest {
+func gangTest() *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"spec": map[string]any{"containers": []any{map[string]any{
-			"name": gangCheck, "image": checkImage, "command": []any{"sh", "-c", gangScript},
-		}}},
+		"spec": map[string]any{
+			"containers": []any{map[string]any{
+				"name":    gangCheck,
+				"image":   checkImage,
+				"command": []any{"sh", "-c", gangScript},
+			}},
+		},
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	return &v1alpha1.ValidationTest{ObjectMeta: metav1.ObjectMeta{Name: gangCheck},
-		Spec: v1alpha1.ValidationTestSpec{Template: &runtime.RawExtension{Raw: raw}}}
+	return &incidentv1alpha1.ValidationTest{
+		ObjectMeta: metav1.ObjectMeta{Name: gangCheck},
+		Spec:       incidentv1alpha1.ValidationTestSpec{Template: &runtime.RawExtension{Raw: raw}},
+	}
 }
 
 // gangPolicy returns the LifecyclePolicy of the gangs of the stand-in PodGroups in the namespaces of gangPrefix.
-func gangPolicy() *v1alpha1.LifecyclePolicy {
+func gangPolicy() *incidentv1alpha1.LifecyclePolicy {
 	resource, _ := meta.UnsafeGuessKindToResource(podGroupGVK)
 
-	return &v1alpha1.LifecyclePolicy{
+	return &incidentv1alpha1.LifecyclePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-preflight-gangs"},
-		Spec: v1alpha1.LifecyclePolicySpec{Rules: []v1alpha1.LifecycleRule{{
-			Name:    "gangs",
-			Trigger: v1alpha1.LifecycleTriggerPreflight,
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindPod, Namespace: gangPrefix + "-*",
-				Expression: "has(pod.spec.resourceClaims)"}}},
-			Tests: []v1alpha1.ValidationTestReference{{Name: gangCheck}},
-			GangDiscovery: &v1alpha1.GangDiscovery{
-				Type:           v1alpha1.GangDiscoveryPodGroup,
-				Timeout:        metav1.Duration{Duration: 10 * time.Minute},
-				Name:           gangScheduler,
-				AnnotationKeys: []string{podGroupAnnotation},
-				PodGroupGVR: &v1alpha1.GroupVersionResource{Group: podGroupGVK.Group, Version: podGroupGVK.Version,
-					Resource: resource.Resource},
-				MinCountExpr: "podGroup.spec.minMember",
-			},
-		}}},
+		Spec: incidentv1alpha1.LifecyclePolicySpec{
+			Rules: []incidentv1alpha1.LifecycleRule{{
+				Name:    "gangs",
+				Trigger: incidentv1alpha1.LifecycleTriggerPreflight,
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindPod,
+						Namespace:  gangPrefix + "-*",
+						Expression: "has(pod.spec.resourceClaims)",
+					}},
+				},
+				Tests: []incidentv1alpha1.ValidationTestReference{{Name: gangCheck}},
+				GangDiscovery: &incidentv1alpha1.GangDiscovery{
+					Type:           incidentv1alpha1.GangDiscoveryPodGroup,
+					Timeout:        metav1.Duration{Duration: 10 * time.Minute},
+					Name:           gangScheduler,
+					AnnotationKeys: []string{podGroupAnnotation},
+					PodGroupGVR: &incidentv1alpha1.GroupVersionResource{
+						Group:    podGroupGVK.Group,
+						Version:  podGroupGVK.Version,
+						Resource: resource.Resource,
+					},
+					MinCountExpr: "podGroup.spec.minMember",
+				},
+			}},
+		},
 	}
 }
 
@@ -508,10 +644,15 @@ func allowPodGroups(ctx context.Context) {
 
 	resource, _ := meta.UnsafeGuessKindToResource(podGroupGVK)
 	role := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{Name: "e2e-preflight-" + resource.Resource,
-			Labels: map[string]string{aggregateToPreflight: "true"}},
-		Rules: []rbacv1.PolicyRule{{APIGroups: []string{podGroupGVK.Group}, Resources: []string{resource.Resource},
-			Verbs: []string{"get"}}},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "e2e-preflight-" + resource.Resource,
+			Labels: map[string]string{aggregateToPreflight: "true"},
+		},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{podGroupGVK.Group},
+			Resources: []string{resource.Resource},
+			Verbs:     []string{"get"},
+		}},
 	}
 
 	Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(Succeed())
@@ -521,19 +662,29 @@ func allowPodGroups(ctx context.Context) {
 		Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(Succeed())
 	})
 
-	user := fmt.Sprintf("system:serviceaccount:%s:%s", framework.Namespace,
-		framework.ServiceAccountOf(framework.Preflight))
+	user := fmt.Sprintf(
+		"system:serviceaccount:%s:%s",
+		framework.Namespace,
+		framework.ServiceAccountOf(framework.Preflight),
+	)
 
 	Eventually(ctx, func(g Gomega) {
-		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User: user,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Group: podGroupGVK.Group,
-				Resource: resource.Resource},
-		}}
+		review := &authorizationv1.SubjectAccessReview{
+			Spec: authorizationv1.SubjectAccessReviewSpec{
+				User: user,
+				ResourceAttributes: &authorizationv1.ResourceAttributes{
+					Verb:     "get",
+					Group:    podGroupGVK.Group,
+					Resource: resource.Resource,
+				},
+			},
+		}
 		g.Expect(f.Client.Create(ctx, review)).To(Succeed())
-		g.Expect(review.Status.Allowed).To(BeTrue(), "%s cannot get %s: %s", user, resource.Resource,
-			review.Status.Reason)
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+		g.Expect(review.Status.Allowed).To(BeTrue(), "%s cannot get %s: %s", user, resource.Resource, review.Status.Reason)
+	}).
+		WithTimeout(framework.Timeout).
+		WithPolling(framework.Interval).
+		Should(Succeed())
 }
 
 // createPodGroup creates the stand-in PodGroup name of the namespace, a gang of minMember pods.
@@ -566,8 +717,8 @@ func gangConfigMapOf(ctx context.Context, namespace, name string) *corev1.Config
 	pod, err := f.GetPod(ctx, namespace, name)
 	Expect(err).NotTo(HaveOccurred())
 
-	configMap := cache.GangConfigMap(pod)
-	Expect(configMap).NotTo(BeEmpty(), "the pod %s/%s has no gang volume with a ConfigMap", namespace, name)
+	configMapName := healthcache.GangConfigMap(pod)
+	Expect(configMapName).NotTo(BeEmpty(), "the pod %s/%s has no gang volume with a ConfigMap", namespace, name)
 
-	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: configMap}}
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: configMapName}}
 }

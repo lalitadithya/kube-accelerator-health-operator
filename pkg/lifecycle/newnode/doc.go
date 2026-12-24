@@ -1,5 +1,4 @@
-// Package newnode implements the two reconcilers of the new nodes. They port the new node controller of NVSentinel and
-// its gate removal.
+// Package newnode implements the two reconcilers of the new nodes: the newnode reconciler and the gate reconciler.
 //
 // The newnode reconciler puts the new Nodes into batches. A Node with the gate taint and no condition NewNodeValidated
 // is new. Its top NewNode rule and its groupBy label value give its batch. A batch ends after the batch period, at 100

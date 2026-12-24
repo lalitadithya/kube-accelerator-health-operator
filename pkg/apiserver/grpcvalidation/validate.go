@@ -13,7 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
@@ -33,19 +33,16 @@ var deviceIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
 // The errors of an incident that the validation refuses.
 var (
 	// errNodeGroup is the error of a node group, as the scope of an impact or of a step: the reply is Unimplemented.
-	errNodeGroup = errors.New("node groups are not implemented yet: report the nodes of the group in their own calls")
+	errNodeGroup = errors.New("node groups are not implemented")
 
 	// errNoImpact is the error of an incident with no impact.
-	errNoImpact = errors.New("the incident has no impact: name each entity of the incident in an impact")
+	errNoImpact = errors.New("the incident has no impact")
 
 	// errNoAction is the error of a CRITICAL or WARNING incident with no step that has an action.
-	errNoAction = errors.New("a CRITICAL or WARNING incident needs a remediation step with an action: report an " +
-		"incident that needs no remediation as INFO, or turn the remediation off in the policy")
+	errNoAction = errors.New("a CRITICAL or WARNING incident needs a recovery step with an action")
 
 	// errInfoOnly is the error of an incident that is not INFO, from a caller whose Role allows only INFO incidents.
-	errInfoOnly = fmt.Errorf("the Role of the caller allows only INFO incidents, with the verb report on "+
-		"incidents/%s: an incident of another status needs incidents/%s or incidents/%s",
-		grpcauth.SubresourceSelfInfo, grpcauth.SubresourceSelfAll, grpcauth.SubresourceAnyAll)
+	errInfoOnly = errors.New("the Role of the caller allows only INFO incidents")
 )
 
 // NewInterceptor returns the interceptor that checks each incident of a call.
@@ -59,7 +56,9 @@ func NewInterceptor() grpc.UnaryServerInterceptor {
 		caller := grpcauth.CallerFromContext(ctx)
 		if err := checkCall(caller, call.GetIncidents()); err != nil {
 			refusals.WithLabelValues(status.Code(err).String()).Inc()
-			klog.FromContext(ctx).V(2).Info("Refused an invalid call", "node", caller.Node, "err", err)
+
+			logger := klog.FromContext(ctx)
+			logger.V(2).Info("Refused an invalid call", "node", caller.Node, "err", err)
 
 			return nil, err
 		}
@@ -69,8 +68,8 @@ func NewInterceptor() grpc.UnaryServerInterceptor {
 }
 
 // CheckOverridden checks a call after the override rules of the incident service with each check but the Role check.
-func CheckOverridden(node, agent string, incidents []*incidentv1.Incident) error {
-	return checkCall(&grpcauth.Caller{Node: node, Agent: agent}, incidents)
+func CheckOverridden(nodeName, agent string, incidents []*incidentv1.Incident) error {
+	return checkCall(&grpcauth.Caller{Node: nodeName, Agent: agent}, incidents)
 }
 
 // checkCall checks the size of a call, then each incident, also INFO and dry runs, and returns the first refusal.
@@ -113,14 +112,23 @@ func checkCall(caller *grpcauth.Caller, incidents []*incidentv1.Incident) error 
 // checkSize refuses with InvalidArgument a call with more than MaxIncidents incidents, or more than MaxImpacts impacts.
 func checkSize(incidents []*incidentv1.Incident) error {
 	if len(incidents) > MaxIncidents {
-		return status.Errorf(codes.InvalidArgument, "the call has %d incidents, and a call can have at most %d: "+
-			"send the other incidents in more calls", len(incidents), MaxIncidents)
+		return status.Errorf(
+			codes.InvalidArgument,
+			"the call has %d incidents, and a call can have at most %d",
+			len(incidents),
+			MaxIncidents,
+		)
 	}
 
 	for _, incident := range incidents {
 		if impacts := len(incident.GetImpact()); impacts > MaxImpacts {
-			return status.Errorf(codes.InvalidArgument, "incident %q: the incident has %d impacts, and an incident "+
-				"can have at most %d: report the other entities in more calls", incident.GetReason(), impacts, MaxImpacts)
+			return status.Errorf(
+				codes.InvalidArgument,
+				"incident %q: the incident has %d impacts, and an incident can have at most %d",
+				incident.GetReason(),
+				impacts,
+				MaxImpacts,
+			)
 		}
 	}
 
@@ -129,7 +137,10 @@ func checkSize(incidents []*incidentv1.Incident) error {
 
 // checkStatus returns errInfoOnly for an incident that is not INFO, when the subresource of the call is self-info.
 func checkStatus(subresource grpcauth.Subresource, incident *incidentv1.Incident) error {
-	if subresource == grpcauth.SubresourceSelfInfo && incident.GetStatus() != incidentv1.IncidentStatus_INFO {
+	infoOnlyCaller := subresource == grpcauth.SubresourceSelfInfo
+	infoIncident := incident.GetStatus() == incidentv1.IncidentStatus_INFO
+
+	if infoOnlyCaller && !infoIncident {
 		return errInfoOnly
 	}
 
@@ -137,21 +148,25 @@ func checkStatus(subresource grpcauth.Subresource, incident *incidentv1.Incident
 }
 
 // checkIncident checks one incident: no node group, its report, a step with an action, and each of its impacts.
-func checkIncident(node, agent string, incident *incidentv1.Incident) error {
-	if slices.ContainsFunc(incident.GetImpact(), func(impact *incidentv1.Impact) bool {
-		return impact.GetScope() == incidentv1.ScopeType_NODE_GROUP
-	}) || slices.ContainsFunc(incident.GetRemediationLadder(), func(step *incidentv1.RemediationStep) bool {
-		return step.GetScope() == incidentv1.ScopeType_NODE_GROUP
-	}) {
-		return errNodeGroup
+func checkIncident(nodeName, agent string, incident *incidentv1.Incident) error {
+	for _, impact := range incident.GetImpact() {
+		if impact.GetScope() == incidentv1.ScopeType_NODE_GROUP {
+			return errNodeGroup
+		}
 	}
 
-	if _, err := convert.IncidentReport(node, agent, incident); err != nil {
+	for _, step := range incident.GetRemediationLadder() {
+		if step.GetScope() == incidentv1.ScopeType_NODE_GROUP {
+			return errNodeGroup
+		}
+	}
+
+	if _, err := convert.IncidentReport(nodeName, agent, incident); err != nil {
 		return fmt.Errorf("failed to check the IncidentReport of the incident: %w", err)
 	}
 
 	if err := checkLadder(incident); err != nil {
-		return fmt.Errorf("failed to check the remediation ladder: %w", err)
+		return fmt.Errorf("failed to check the recovery ladder: %w", err)
 	}
 
 	if len(incident.GetImpact()) == 0 {
@@ -159,9 +174,13 @@ func checkIncident(node, agent string, incident *incidentv1.Incident) error {
 	}
 
 	for _, impact := range incident.GetImpact() {
-		if err := checkImpact(node, impact); err != nil {
-			return fmt.Errorf("failed to check the impact %s %s: %w", impact.GetComponentKind(), convert.Identifier(impact),
-				err)
+		if err := checkImpact(nodeName, impact); err != nil {
+			return fmt.Errorf(
+				"failed to check the impact %s %s: %w",
+				impact.GetComponentKind(),
+				convert.Identifier(impact),
+				err,
+			)
 		}
 	}
 
@@ -177,30 +196,33 @@ func checkLadder(incident *incidentv1.Incident) error {
 		return nil
 	}
 
-	if slices.ContainsFunc(incident.GetRemediationLadder(), func(step *incidentv1.RemediationStep) bool {
-		return step.GetSuggestedAction() != ""
-	}) {
-		return nil
+	for _, step := range incident.GetRemediationLadder() {
+		if step.GetSuggestedAction() != "" {
+			return nil
+		}
 	}
 
 	return errNoAction
 }
 
 // checkImpact checks an impact that the report check accepted: a device by its ID or name, or the node of the call.
-func checkImpact(node string, impact *incidentv1.Impact) error {
-	kind, id := impact.GetComponentKind(), convert.Identifier(impact)
+func checkImpact(nodeName string, impact *incidentv1.Impact) error {
+	kind := impact.GetComponentKind()
+	id := convert.Identifier(impact)
 
 	switch {
 	case impact.GetLabel() != "":
-		return errors.New("a label names a group of nodes: name a device by its ID or its name, and the node by " +
-			"its name")
+		return errors.New("a label names a group of nodes")
 	case impact.GetScope() != incidentv1.ScopeType_NODE:
 		return checkDevice(kind, id)
 	case kind != incidentv1.ComponentKindNode:
-		return fmt.Errorf("an impact with the scope NODE has the component kind %s, not %q",
-			incidentv1.ComponentKindNode, kind)
-	case id != node:
-		return fmt.Errorf("an impact with the scope NODE names the node %q of the call, not %q", node, id)
+		return fmt.Errorf(
+			"an impact with the scope NODE has the component kind %s, not %q",
+			incidentv1.ComponentKindNode,
+			kind,
+		)
+	case id != nodeName:
+		return fmt.Errorf("an impact with the scope NODE names the node %q of the call, not %q", nodeName, id)
 	default:
 		return nil
 	}
@@ -210,13 +232,14 @@ func checkImpact(node string, impact *incidentv1.Impact) error {
 func checkDevice(kind, id string) error {
 	switch {
 	case kind == incidentv1.ComponentKindNode:
-		return fmt.Errorf("an impact with the scope DEVICE has a device kind, not %s: give the node the scope NODE",
-			incidentv1.ComponentKindNode)
+		return fmt.Errorf("an impact with the scope DEVICE has a device kind, not %s", incidentv1.ComponentKindNode)
 	case id == "":
-		return fmt.Errorf("the impact of the %s names no device: set its ID or its name", kind)
+		return fmt.Errorf("the impact of the %s names no device", kind)
 	case !deviceIdentifier.MatchString(id):
-		return fmt.Errorf("the ID or the name of the %s has a character that is not a letter, a digit, or one of "+
-			". _ : - /", kind)
+		return fmt.Errorf(
+			"the ID or the name of the %s has a character that is not a letter, a digit, or one of . _ : - /",
+			kind,
+		)
 	case strings.Contains(id, ".."):
 		return fmt.Errorf("the ID or the name of the %s has \"..\", which a path reads as the parent folder", kind)
 	default:
@@ -225,15 +248,21 @@ func checkDevice(kind, id string) error {
 }
 
 // checkRepeats refuses an incident after the earlier ones of its call: a status of a reason twice, or an entity twice.
-func checkRepeats(node string, earlier []*incidentv1.Incident, incident *incidentv1.Incident) error {
-	reason, state, entities := incident.GetReason(), incident.GetStatus(), entitiesOf(node, incident)
+func checkRepeats(nodeName string, earlier []*incidentv1.Incident, incident *incidentv1.Incident) error {
+	reason := incident.GetReason()
+	incidentStatus := incident.GetStatus()
+	entities := entitiesOf(nodeName, incident)
 
-	var seen []v1alpha1.EntitySelector
+	var seen []incidentv1alpha1.EntitySelector
 
 	for _, entity := range entities {
 		if slices.Contains(seen, entity) {
-			return fmt.Errorf("the reason %s names %s %s twice: name each entity once for a reason", reason,
-				entity.Kind, entity.Match)
+			return fmt.Errorf(
+				"the reason %s names %s %s twice",
+				reason,
+				entity.Kind,
+				entity.Match,
+			)
 		}
 
 		seen = append(seen, entity)
@@ -244,15 +273,13 @@ func checkRepeats(node string, earlier []*incidentv1.Incident, incident *inciden
 			continue
 		}
 
-		if other.GetStatus() == state {
-			return fmt.Errorf("the reason %s has a second incident with the status %s: send one incident for each "+
-				"status of a reason", reason, state)
+		if other.GetStatus() == incidentStatus {
+			return fmt.Errorf("the reason %s has a second incident with the status %s", reason, incidentStatus)
 		}
 
 		for _, entity := range entities {
-			if slices.Contains(entitiesOf(node, other), entity) {
-				return fmt.Errorf("the reason %s names %s %s twice: an entity has one status for a reason", reason,
-					entity.Kind, entity.Match)
+			if slices.Contains(entitiesOf(nodeName, other), entity) {
+				return fmt.Errorf("the reason %s names %s %s in two incidents", reason, entity.Kind, entity.Match)
 			}
 		}
 	}
@@ -261,11 +288,11 @@ func checkRepeats(node string, earlier []*incidentv1.Incident, incident *inciden
 }
 
 // entitiesOf returns the entity of each impact of an incident, in order.
-func entitiesOf(node string, incident *incidentv1.Incident) []v1alpha1.EntitySelector {
-	entities := make([]v1alpha1.EntitySelector, 0, len(incident.GetImpact()))
+func entitiesOf(nodeName string, incident *incidentv1.Incident) []incidentv1alpha1.EntitySelector {
+	entities := make([]incidentv1alpha1.EntitySelector, 0, len(incident.GetImpact()))
 
 	for _, impact := range incident.GetImpact() {
-		entities = append(entities, convert.Entity(node, impact))
+		entities = append(entities, convert.Entity(nodeName, impact))
 	}
 
 	return entities

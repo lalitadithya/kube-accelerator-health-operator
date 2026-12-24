@@ -64,7 +64,7 @@ func authorize(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (*
 
 	grpcaudit.AddAnnotation(ctx, grpcaudit.AgentAnnotation, agent)
 
-	node, err := metadataNode(ctx)
+	nodeName, err := metadataNode(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -72,10 +72,10 @@ func authorize(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (*
 	authorized := *caller
 	authorized.Agent = agent
 
-	if node != "" && node != caller.NodeName {
-		grpcaudit.LogNode(ctx, node)
-		trace.SpanFromContext(ctx).SetAttributes(tracing.NodeKey.String(node))
-		authorized.Node, authorized.Subresource, err = otherNode(ctx, reviewer, caller, node)
+	if nodeName != "" && nodeName != caller.NodeName {
+		grpcaudit.LogNode(ctx, nodeName)
+		trace.SpanFromContext(ctx).SetAttributes(tracing.NodeKey.String(nodeName))
+		authorized.Node, authorized.Subresource, err = otherNode(ctx, reviewer, caller, nodeName)
 	} else {
 		grpcaudit.LogNode(ctx, caller.NodeName)
 		trace.SpanFromContext(ctx).SetAttributes(tracing.NodeKey.String(caller.NodeName))
@@ -98,8 +98,13 @@ func agentOf(username string) (string, error) {
 
 	agent := namespace + "/" + name
 	if len(agent) > incidentvalidation.MaxAgentLength {
-		return "", status.Errorf(codes.PermissionDenied, "the agent %q has %d characters: an agent has at most %d "+
-			"characters", agent, len(agent), incidentvalidation.MaxAgentLength)
+		return "", status.Errorf(
+			codes.PermissionDenied,
+			"the agent %q has %d characters: an agent has at most %d characters",
+			agent,
+			len(agent),
+			incidentvalidation.MaxAgentLength,
+		)
 	}
 
 	return agent, nil
@@ -118,43 +123,44 @@ func ownNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (str
 		}
 	}
 
-	return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may not report: it needs the verb %s on "+
-		"%s/%s, %s/%s or %s/%s in the namespace %s", caller.Username, reportVerb, incidentsResource, SubresourceSelfInfo,
-		incidentsResource, SubresourceSelfAll, incidentsResource, SubresourceAnyAll, reviewer.namespace)
+	return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may not report", caller.Username)
 }
 
 // otherNode returns the node of the metadata for a caller with any-all, or the refusal for another node.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.validateBatch
-func otherNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller, node string) (string, Subresource,
-	error) {
+func otherNode(
+	ctx context.Context,
+	reviewer *AccessReviewer,
+	caller *Caller,
+	nodeName string,
+) (string, Subresource, error) {
 	allowed, err := reviewer.allowed(ctx, &caller.Identity, SubresourceAnyAll)
 	if err != nil {
 		return "", "", err
 	}
 
 	if !allowed {
-		return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may report only for the node %q of its "+
-			"token, not for %q: a call for another node needs the verb %s on %s/%s in the namespace %s",
-			caller.Username, caller.NodeName, node, reportVerb, incidentsResource, SubresourceAnyAll,
-			reviewer.namespace)
+		return "", "", status.Errorf(
+			codes.PermissionDenied,
+			"the caller %q may report only for the node %q of its token, not for %q",
+			caller.Username,
+			caller.NodeName,
+			nodeName,
+		)
 	}
 
-	return node, SubresourceAnyAll, nil
+	return nodeName, SubresourceAnyAll, nil
 }
 
 // requireAttestedOrigin refuses a caller whose token the kube-apiserver did not bind to a scheduled pod.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.requireAttestedOrigin
 func requireAttestedOrigin(caller *Caller) error {
 	if caller.PodUID == "" {
-		return status.Errorf(codes.PermissionDenied,
-			"service account %q must present a pod-bound token; this credential has no pod binding "+
-				"(a token minted outside a pod cannot be traced to one)", caller.Username)
+		return status.Errorf(codes.PermissionDenied, "the token of the service account %q has no pod", caller.Username)
 	}
 
 	if caller.NodeName == "" {
-		return status.Errorf(codes.PermissionDenied,
-			"service account %q must present a token bound to a scheduled pod; this credential carries no "+
-				"node claim, so there is no node its events could be pinned to", caller.Username)
+		return status.Errorf(codes.PermissionDenied, "the token of the service account %q has no node", caller.Username)
 	}
 
 	return nil
@@ -169,13 +175,22 @@ func metadataNode(ctx context.Context) (string, error) {
 	case len(values) == 0:
 		return "", nil
 	case len(values) > 1:
-		return "", status.Errorf(codes.InvalidArgument, "the metadata key %s has %d values: send one node name",
-			incidentv1.NodeMetadataKey, len(values))
+		return "", status.Errorf(
+			codes.InvalidArgument,
+			"the metadata key %s has %d values",
+			incidentv1.NodeMetadataKey,
+			len(values),
+		)
 	}
 
 	if errs := validation.IsDNS1123Subdomain(values[0]); len(errs) > 0 {
-		return "", status.Errorf(codes.InvalidArgument, "the metadata key %s holds %q, which is not a node name: %s",
-			incidentv1.NodeMetadataKey, values[0], strings.Join(errs, ", "))
+		return "", status.Errorf(
+			codes.InvalidArgument,
+			"the metadata key %s holds %q, which is not a node name: %s",
+			incidentv1.NodeMetadataKey,
+			values[0],
+			strings.Join(errs, ", "),
+		)
 	}
 
 	return values[0], nil

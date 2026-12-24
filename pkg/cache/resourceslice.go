@@ -65,27 +65,31 @@ func resourceSliceTransform(drivers []string) toolscache.TransformFunc {
 		}
 
 		// needed by lifecycle: the driver and the node of each other slice
-		return &resourcev1.ResourceSlice{TypeMeta: slice.TypeMeta, ObjectMeta: metav1.ObjectMeta{Name: slice.Name,
-			UID: slice.UID, ResourceVersion: slice.ResourceVersion},
-			Spec: resourcev1.ResourceSliceSpec{Driver: slice.Spec.Driver, NodeName: slice.Spec.NodeName}}, nil
+		return &resourcev1.ResourceSlice{
+			TypeMeta: slice.TypeMeta,
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            slice.Name,
+				UID:             slice.UID,
+				ResourceVersion: slice.ResourceVersion,
+			},
+			Spec: resourcev1.ResourceSliceSpec{Driver: slice.Spec.Driver, NodeName: slice.Spec.NodeName},
+		}, nil
 	}
 }
 
-// SetupResourceSliceIndex indexes the ResourceSlices of c by node, when the rules or the criteria read them.
+// SetupResourceSliceIndex indexes the ResourceSlices of cache by node, when the rules or the criteria read them.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: SetupResourceSliceIndex
-func SetupResourceSliceIndex(ctx context.Context, c ctrlcache.Cache, newNodeRules []lifecyclepolicy.Rule,
-	criteria *readiness.Criteria) error {
+func SetupResourceSliceIndex(
+	ctx context.Context,
+	cache ctrlcache.Cache,
+	newNodeRules []lifecyclepolicy.Rule,
+	criteria *readiness.Criteria,
+) error {
 	if !ResourceSliceWatch(newNodeRules, criteria).Enabled {
 		return nil
 	}
 
-	err := c.IndexField(ctx, &resourcev1.ResourceSlice{}, ResourceSliceNodeIndex, func(obj client.Object) []string {
-		if nodeName := ResourceSliceNodeName(obj); len(nodeName) != 0 {
-			return []string{nodeName}
-		}
-
-		return nil
-	})
+	err := cache.IndexField(ctx, &resourcev1.ResourceSlice{}, ResourceSliceNodeIndex, resourceSliceNode)
 	if err != nil {
 		return fmt.Errorf("failed to index the ResourceSlices by node: %w", err)
 	}
@@ -93,15 +97,26 @@ func SetupResourceSliceIndex(ctx context.Context, c ctrlcache.Cache, newNodeRule
 	return nil
 }
 
-// ResourceSlicesOf returns the ResourceSlices of the node, from the index of the cache of c.
+// resourceSliceNode returns the node of a ResourceSlice of one node, the value of ResourceSliceNodeIndex, or none.
+func resourceSliceNode(obj client.Object) []string {
+	if nodeName := ResourceSliceNodeName(obj); len(nodeName) != 0 {
+		return []string{nodeName}
+	}
+
+	return nil
+}
+
+// ResourceSlicesOf returns the ResourceSlices of the node, from the index of the cache of reader.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: listResourceSlicesForNode
-func ResourceSlicesOf(ctx context.Context, c client.Reader, nodeName string) ([]resourcev1.ResourceSlice, error) {
-	var list resourcev1.ResourceSliceList
-	if err := c.List(ctx, &list, client.MatchingFields{ResourceSliceNodeIndex: nodeName}); err != nil {
+func ResourceSlicesOf(ctx context.Context, reader client.Reader, nodeName string) ([]resourcev1.ResourceSlice, error) {
+	var resourceSlices resourcev1.ResourceSliceList
+
+	err := reader.List(ctx, &resourceSlices, client.MatchingFields{ResourceSliceNodeIndex: nodeName})
+	if err != nil {
 		return nil, fmt.Errorf("failed to list the ResourceSlices of node %s: %w", nodeName, err)
 	}
 
-	return list.Items, nil
+	return resourceSlices.Items, nil
 }
 
 // ResourceSliceNodeName returns the node of a ResourceSlice of one node, or "".

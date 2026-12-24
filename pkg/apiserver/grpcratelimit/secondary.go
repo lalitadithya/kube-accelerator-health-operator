@@ -23,7 +23,11 @@ type SecondaryLimits struct {
 }
 
 // DefaultSecondaryLimits are the secondary limits of the design: 2 state changes of each impact of a node in 5 minutes.
-var DefaultSecondaryLimits = SecondaryLimits{Enabled: true, Changes: 2, Window: 5 * time.Minute}
+var DefaultSecondaryLimits = SecondaryLimits{
+	Enabled: true,
+	Changes: 2,
+	Window:  5 * time.Minute,
+}
 
 // limit returns the tokens that the bucket of an impact gets in a second.
 func (l SecondaryLimits) limit() rate.Limit {
@@ -33,29 +37,36 @@ func (l SecondaryLimits) limit() rate.Limit {
 // ImpactsOf returns the keys of the impacts of a request, in order and with no repeat.
 type ImpactsOf func(ctx context.Context, req any) []string
 
-// NewSecondaryInterceptor returns an interceptor that applies the secondary limits with the clock c.
-func NewSecondaryInterceptor(impactsOf ImpactsOf, limits SecondaryLimits,
-	c clock.PassiveClock) grpc.UnaryServerInterceptor {
-	if c == nil {
-		c = clock.RealClock{}
+// NewSecondaryInterceptor returns an interceptor that applies the secondary limits, with bucketClock for its buckets.
+func NewSecondaryInterceptor(
+	impactsOf ImpactsOf,
+	limits SecondaryLimits,
+	bucketClock clock.PassiveClock,
+) grpc.UnaryServerInterceptor {
+	if bucketClock == nil {
+		bucketClock = clock.RealClock{}
 	}
 
 	RegisterMetrics()
 	limitEnabled.WithLabelValues(limitSecondary).Set(1)
 
-	impacts := newBuckets(limits.limit(), limits.Changes, bucketCount.WithLabelValues(limitSecondary, ""))
+	impactBuckets := newBuckets(limits.limit(), limits.Changes, bucketCount.WithLabelValues(limitSecondary, ""))
 
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		keys := impactsOf(ctx, req)
-		now := c.Now()
+		now := bucketClock.Now()
 
-		taken, key, wait, ok := impacts.reserve(now, keys)
+		taken, emptyKey, ok := impactBuckets.reserve(now, keys)
 		if !ok {
 			refusals.WithLabelValues(limitSecondary, "").Inc()
 
-			return nil, status.Errorf(codes.ResourceExhausted, "the impact %s has no state change left: the "+
-				"secondary limit is %d state changes in %s; try again in %s", key, limits.Changes, limits.Window,
-				wait.Round(time.Second))
+			return nil, status.Errorf(
+				codes.ResourceExhausted,
+				"the impact %s has no state change left: the secondary limit is %d state changes in %s",
+				emptyKey,
+				limits.Changes,
+				limits.Window,
+			)
 		}
 
 		reservations := &Reservations{at: now, byKey: make(map[string]*rate.Reservation, len(keys))}

@@ -7,21 +7,26 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
 // startHistory starts the history of a call before the write, and returns the channel that its end closes.
-func (s *IncidentService) startHistory(ctx context.Context, node, agent string, incidents []*incidentv1.Incident,
-	rules map[*incidentv1.Incident]string) <-chan struct{} {
+func (s *IncidentService) startHistory(
+	ctx context.Context,
+	nodeName string,
+	agent string,
+	incidents []*incidentv1.Incident,
+	rules map[*incidentv1.Incident]string,
+) <-chan struct{} {
 	done := make(chan struct{})
 
 	go func() {
 		defer close(done)
 
 		if s.history {
-			s.createReports(ctx, node, agent, incidents, rules)
+			s.createReports(ctx, nodeName, agent, incidents, rules)
 		}
 	}()
 
@@ -29,8 +34,13 @@ func (s *IncidentService) startHistory(ctx context.Context, node, agent string, 
 }
 
 // createReports creates the IncidentReport of each incident in order, with its override rule, until the call ends.
-func (s *IncidentService) createReports(ctx context.Context, node, agent string, incidents []*incidentv1.Incident,
-	rules map[*incidentv1.Incident]string) {
+func (s *IncidentService) createReports(
+	ctx context.Context,
+	nodeName string,
+	agent string,
+	incidents []*incidentv1.Incident,
+	rules map[*incidentv1.Incident]string,
+) {
 	logger := klog.FromContext(ctx)
 	left := len(incidents)
 
@@ -39,18 +49,19 @@ func (s *IncidentService) createReports(ctx context.Context, node, agent string,
 			break
 		}
 
-		report, err := convert.IncidentReport(node, agent, incident)
+		report, err := convert.IncidentReport(nodeName, agent, incident)
 		if err != nil {
 			left--
 
-			logger.V(2).Info("Failed to convert an incident to an IncidentReport", "incident", incident.GetReason(),
+			logger.V(2).Info("Failed to convert an incident to an IncidentReport",
+				"incident", incident.GetReason(),
 				"err", err)
 
 			continue
 		}
 
 		if rule, ok := rules[incident]; ok {
-			metav1.SetMetaDataAnnotation(&report.ObjectMeta, v1alpha1.OverrideRuleAnnotation, rule)
+			metav1.SetMetaDataAnnotation(&report.ObjectMeta, incidentv1alpha1.OverrideRuleAnnotation, rule)
 		}
 
 		err = s.client.Create(ctx, report)

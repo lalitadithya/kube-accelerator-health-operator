@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
+	goruntime "runtime"
 
-	apiruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -15,11 +15,11 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // DefaultKubernetesVersion is the version of the envtest API server that Start uses when KUBEBUILDER_ASSETS is empty.
@@ -38,7 +38,7 @@ type Environment struct {
 	// Config is the configuration of a client of the API server.
 	Config *rest.Config
 	// Scheme has the built-in types and the types of the API of the pipeline.
-	Scheme *apiruntime.Scheme
+	Scheme *runtime.Scheme
 	// Client reads and writes the API server directly, with no cache.
 	Client client.WithWatch
 	// Clientset is the typed clientset of the built-in types.
@@ -50,16 +50,16 @@ type Environment struct {
 
 // Start starts an API server and etcd, and installs the CRDs of the chart of the repository: two directories above.
 func Start() (*Environment, error) {
-	_, file, _, ok := runtime.Caller(0)
+	_, file, _, ok := goruntime.Caller(0)
 	if !ok {
 		return nil, errors.New("failed to find the source file of package testenv")
 	}
 
 	root := filepath.Join(filepath.Dir(file), "..", "..")
 
-	scheme := apiruntime.NewScheme()
+	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	utilruntime.Must(incidentv1alpha1.AddToScheme(scheme))
 
 	chart := filepath.Join(root, "deploy", "kube-accelerator-health-operator")
 	env := &envtest.Environment{
@@ -72,26 +72,31 @@ func Start() (*Environment, error) {
 		env.BinaryAssetsDirectory = defaultAssetsDirectory()
 	}
 
-	env.ControlPlane.GetAPIServer().Configure().
+	env.ControlPlane.GetAPIServer().
+		Configure().
 		Append("feature-gates", nativePodGroupGate+"=true").
 		Append("runtime-config", nativePodGroupVersion+"=true")
 
-	cfg, err := env.Start()
+	config, err := env.Start()
 	if err != nil {
-		return nil, fmt.Errorf("failed to start the API server of envtest (run the tests with \"make test\"): %w", err)
+		return nil, fmt.Errorf("failed to start the API server of envtest: %w", err)
 	}
 
-	e := &Environment{Config: cfg, Scheme: scheme, env: env}
-
-	if e.Client, err = client.NewWithWatch(cfg, client.Options{Scheme: scheme}); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to create the client: %w", err), e.Stop())
+	environment := &Environment{
+		Config: config,
+		Scheme: scheme,
+		env:    env,
 	}
 
-	if e.Clientset, err = kubernetes.NewForConfig(cfg); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to create the clientset: %w", err), e.Stop())
+	if environment.Client, err = client.NewWithWatch(config, client.Options{Scheme: scheme}); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to create the client: %w", err), environment.Stop())
 	}
 
-	return e, nil
+	if environment.Clientset, err = kubernetes.NewForConfig(config); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to create the clientset: %w", err), environment.Stop())
+	}
+
+	return environment, nil
 }
 
 // Stop stops the API server and etcd.
@@ -119,7 +124,7 @@ func (e *Environment) ManagerOptions() ctrl.Options {
 		Scheme:                 e.Scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
-		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
+		Controller:             ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
 	}
 }
 
@@ -135,6 +140,10 @@ func defaultAssetsDirectory() string {
 		dataHome = filepath.Join(home, ".local", "share")
 	}
 
-	return filepath.Join(dataHome, "kubebuilder-envtest", "k8s",
-		DefaultKubernetesVersion+"-"+runtime.GOOS+"-"+runtime.GOARCH)
+	return filepath.Join(
+		dataHome,
+		"kubebuilder-envtest",
+		"k8s",
+		DefaultKubernetesVersion+"-"+goruntime.GOOS+"-"+goruntime.GOARCH,
+	)
 }

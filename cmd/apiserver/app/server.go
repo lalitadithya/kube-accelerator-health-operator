@@ -15,13 +15,13 @@ import (
 	"k8s.io/component-base/logs"
 	logsapi "k8s.io/component-base/logs/api/v1"
 	"k8s.io/component-base/term"
-	"k8s.io/component-base/version"
+	componentversion "k8s.io/component-base/version"
 	"k8s.io/component-base/version/verflag"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
+	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
@@ -43,16 +43,17 @@ const Module = "apiserver"
 // NewAPIServerCommand returns the command of the apiserver, with the default options.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: NewCommandStartWardleServer
 func NewAPIServerCommand() *cobra.Command {
-	s := options.NewServerRunOptions()
+	runOptions := apiserveroptions.NewServerRunOptions()
 	ctx := signals.SetupSignalContext()
 
 	cmd := &cobra.Command{
 		Use: "apiserver",
 		Long: `The apiserver is the front door of the accelerator health pipeline. It
-serves the incident gRPC API for the reports of the knowledge plugins, and the
-preflight webhook of the lifecycle stage. It writes the incidents of each node
-to the Incident of that node. With --mongodb-uri-file, it also serves the
-Incidents and the IncidentReports from MongoDB as an aggregated API server.`,
+serves the incident gRPC API for the reports of the agents, and the preflight
+webhook of the lifecycle stage. It writes the incidents of each node to the
+Incident of that node. With --mongodb-uri-file or --postgresql-uri-file, it
+also serves the Incidents and the IncidentReports from MongoDB or PostgreSQL as
+an aggregated API server.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -60,19 +61,19 @@ Incidents and the IncidentReports from MongoDB as an aggregated API server.`,
 
 			fs := cmd.Flags()
 
-			if err := s.GenericServerRunOptions.ComponentGlobalsRegistry.Set(); err != nil {
+			if err := runOptions.GenericServerRunOptions.ComponentGlobalsRegistry.Set(); err != nil {
 				return fmt.Errorf("failed to set the versions and the feature gates: %w", err)
 			}
 
 			logfields.Set("module", Module, "version", productversion.Get())
 
-			if err := logsapi.ValidateAndApply(s.Logs, utilfeature.DefaultFeatureGate); err != nil {
+			if err := logsapi.ValidateAndApply(runOptions.Logs, utilfeature.DefaultFeatureGate); err != nil {
 				return fmt.Errorf("failed to apply the log options: %w", err)
 			}
 
 			cliflag.PrintFlags(fs)
 
-			completedOptions, err := s.Complete()
+			completedOptions, err := runOptions.Complete()
 			if err != nil {
 				return fmt.Errorf("failed to complete the options: %w", err)
 			}
@@ -100,7 +101,7 @@ Incidents and the IncidentReports from MongoDB as an aggregated API server.`,
 	cmd.SetContext(ctx)
 
 	fs := cmd.Flags()
-	namedFlagSets := s.Flags()
+	namedFlagSets := runOptions.Flags()
 	verflag.AddFlags(namedFlagSets.FlagSet("global"))
 	globalflag.AddGlobalFlags(namedFlagSets.FlagSet("global"), cmd.Name(), logs.SkipLoggingConfigurationFlags())
 
@@ -119,12 +120,19 @@ Incidents and the IncidentReports from MongoDB as an aggregated API server.`,
 // Run runs the apiserver until ctx ends or a part of it fails, and returns nil after a clean shutdown.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: WardleServerOptions.RunWardleServer
 // NVSentinel: fault-quarantine/main.go: main
-func Run(ctx context.Context, opts options.CompletedOptions) error {
-	build := version.Get()
-	klog.InfoS("Starting "+Module, append(logfields.Unlogged(), "commit", build.GitCommit, "date", build.BuildDate,
-		"goVersion", build.GoVersion)...)
+func Run(ctx context.Context, opts apiserveroptions.CompletedOptions) error {
+	build := componentversion.Get()
+	startValues := append(
+		logfields.Unlogged(),
+		"commit", build.GitCommit,
+		"date", build.BuildDate,
+		"goVersion", build.GoVersion,
+	)
+	klog.InfoS("Starting "+Module, startValues...)
 
-	klog.InfoS("Golang settings", "GOGC", os.Getenv("GOGC"), "GOMAXPROCS", os.Getenv("GOMAXPROCS"),
+	klog.InfoS("Golang settings",
+		"GOGC", os.Getenv("GOGC"),
+		"GOMAXPROCS", os.Getenv("GOMAXPROCS"),
 		"GOTRACEBACK", os.Getenv("GOTRACEBACK"))
 
 	ctrllog.SetLogger(klog.NewKlogr())
@@ -135,14 +143,14 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		return fmt.Errorf("failed to create the configuration: %w", err)
 	}
 
-	s, err := CreateServer(ctx, config.Complete())
+	apiServer, err := CreateServer(ctx, config.Complete())
 	if err != nil {
 		return fmt.Errorf("failed to create the server: %w", err)
 	}
 
-	prepared, err := s.PrepareRun()
+	prepared, err := apiServer.PrepareRun()
 	if err != nil {
-		s.GenericAPIServer.Destroy()
+		apiServer.GenericAPIServer.Destroy()
 
 		return fmt.Errorf("failed to prepare the server: %w", err)
 	}
@@ -156,100 +164,117 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 // CreateServer creates the generic API server with the preflight webhook, and then the gRPC server.
 func CreateServer(ctx context.Context, config CompletedConfig) (*server.Server, error) {
-	s, err := config.APIServer.New()
+	apiServer, err := config.APIServer.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the aggregated API server: %w", err)
 	}
 
-	s.GenericAPIServer.RegisterDestroyFunc(func() {
+	apiServer.GenericAPIServer.RegisterDestroyFunc(func() {
 		if err := config.Tracer.Shutdown(context.Background()); err != nil {
 			klog.ErrorS(err, "Failed to shut down the tracer provider of the incident service")
 		}
 	})
 
-	if err := addPreflightWebhook(config, s); err != nil {
-		s.GenericAPIServer.Destroy()
+	if err := addPreflightWebhook(config, apiServer); err != nil {
+		apiServer.GenericAPIServer.Destroy()
 
 		return nil, fmt.Errorf("failed to add the preflight webhook: %w", err)
 	}
 
-	if err := addIncidentService(ctx, config, s); err != nil {
-		s.GenericAPIServer.Destroy()
+	if err := addIncidentService(ctx, config, apiServer); err != nil {
+		apiServer.GenericAPIServer.Destroy()
 
 		return nil, fmt.Errorf("failed to add the incident service: %w", err)
 	}
 
-	return s, nil
+	return apiServer, nil
 }
 
 // preflightHook is the name of the post-start hook that starts the writes of the entry of the preflight webhook.
 const preflightHook = "start-preflight-webhook-entry"
 
 // addPreflightWebhook serves the preflight webhook, and starts the writes of its entry.
-func addPreflightWebhook(config CompletedConfig, s *server.Server) error {
-	s.GenericAPIServer.Handler.NonGoRestfulMux.Handle(preflight.Path, config.Preflight.Handler())
+func addPreflightWebhook(config CompletedConfig, apiServer *server.Server) error {
+	apiServer.GenericAPIServer.Handler.NonGoRestfulMux.Handle(preflight.Path, config.Preflight.Handler())
 
 	configuration := config.Preflight.Configuration()
 	if configuration == nil {
 		return nil
 	}
 
-	if err := s.GenericAPIServer.AddPostStartHook(preflightHook, func(hook genericapiserver.PostStartHookContext) error {
+	startEntryWrites := func(hook genericapiserver.PostStartHookContext) error {
 		go preflight.ApplyConfiguration(hook, config.Client, configuration)
 
 		return nil
-	}); err != nil {
+	}
+
+	if err := apiServer.GenericAPIServer.AddPostStartHook(preflightHook, startEntryWrites); err != nil {
 		return fmt.Errorf("failed to add the hook %s: %w", preflightHook, err)
 	}
 
 	return nil
 }
 
-// addIncidentService creates the gRPC server of s, with the incident service and the chain of its interceptors.
-func addIncidentService(ctx context.Context, config CompletedConfig, s *server.Server) error {
+// addIncidentService creates the gRPC server of apiServer, with the incident service and the chain of its interceptors.
+func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *server.Server) error {
 	resources := config.Client
 
-	if config.Options.MongoDB() {
+	if !config.Options.CRDMode() {
 		var err error
 
-		resources, err = client.New(s.GenericAPIServer.LoopbackClientConfig,
-			client.Options{Scheme: kubeclient.NewScheme(true)})
+		loopbackOptions := client.Options{Scheme: kubeclient.NewScheme(true)}
+
+		resources, err = client.New(apiServer.GenericAPIServer.LoopbackClientConfig, loopbackOptions)
 		if err != nil {
 			return fmt.Errorf("failed to create the loopback client of the apiserver: %w", err)
 		}
 	}
 
-	validator := grpcauth.NewValidator(config.Reviews, config.Options.TokenAudience,
-		grpcauth.WithCacheSize(config.Options.TokenCacheSize))
+	validator := grpcauth.NewValidator(
+		config.Reviews,
+		config.Options.TokenAudience,
+		grpcauth.WithCacheSize(config.Options.TokenCacheSize),
+	)
 	reviewer := grpcauth.NewAccessReviewer(config.Reviews, config.Options.AuthorizationNamespace, nil)
 
-	service, err := incidentservice.NewIncidentService(ctx, resources, config.Client, config.Options.HistoryEnabled,
-		config.Policies, incidentservice.WithTracerProvider(config.Tracer),
+	service, err := incidentservice.NewIncidentService(
+		ctx,
+		resources,
+		config.Client,
+		config.Options.HistoryEnabled,
+		config.Policies,
+		incidentservice.WithTracerProvider(config.Tracer),
 		incidentservice.WithIncidentController(config.APIServer.ExtraConfig.IncidentController),
-		incidentservice.WithOverrides(config.Overrides))
+		incidentservice.WithOverrides(config.Overrides),
+	)
 	if err != nil {
 		return fmt.Errorf("failed to create the incident service: %w", err)
 	}
 
 	if policy := config.APIServer.ExtraConfig.AuditPolicy; policy != nil {
-		config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
-			grpcaudit.NewInterceptor(policy, config.APIServer.GenericConfig.AuditBackend))
+		auditInterceptor := grpcaudit.NewInterceptor(policy, config.APIServer.GenericConfig.AuditBackend)
+		config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, auditInterceptor)
 	}
 
-	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors,
+	config.GRPC.UnaryInterceptors = append(
+		config.GRPC.UnaryInterceptors,
 		grpcratelimit.NewInFlightInterceptor(config.Options.MaxCallsInFlight),
-		grpcauth.NewUnaryServerInterceptor(validator), grpcauth.NewAuthorizationInterceptor(reviewer))
-	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, interceptors(config.Options, service)...)
+		grpcauth.NewUnaryServerInterceptor(validator),
+		grpcauth.NewAuthorizationInterceptor(reviewer),
+	)
+	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, reportInterceptors(config.Options, service)...)
 
-	s.GRPC = config.GRPC.New()
-	incidentv1.RegisterIncidentServiceV1Server(s.GRPC, service)
+	apiServer.GRPC = config.GRPC.New()
+	incidentv1.RegisterIncidentServiceV1Server(apiServer.GRPC, service)
 
 	return nil
 }
 
-// interceptors returns the interceptors of the reports after the authorization: the validation and the rate limits.
-func interceptors(opts options.CompletedOptions,
-	service *incidentservice.IncidentService) []grpc.UnaryServerInterceptor {
+// reportInterceptors returns the interceptors after the authorization: the validation and the rate limits.
+func reportInterceptors(
+	opts apiserveroptions.CompletedOptions,
+	service *incidentservice.IncidentService,
+) []grpc.UnaryServerInterceptor {
 	chain := []grpc.UnaryServerInterceptor{grpcvalidation.NewInterceptor()}
 
 	if opts.PrimaryLimits.Enabled {
@@ -260,7 +285,8 @@ func interceptors(opts options.CompletedOptions,
 		chain = append(chain, grpcratelimit.NewSecondaryInterceptor(service.RequestImpacts, opts.SecondaryLimits, nil))
 	}
 
-	klog.InfoS("The rate limits of the incident gRPC API", "primary", opts.PrimaryLimits.Enabled,
+	klog.InfoS("The rate limits of the incident gRPC API",
+		"primary", opts.PrimaryLimits.Enabled,
 		"secondary", opts.SecondaryLimits.Enabled)
 
 	return chain

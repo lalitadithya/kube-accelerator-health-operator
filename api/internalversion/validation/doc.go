@@ -10,8 +10,8 @@
 // The limits, in bytes, keep the spec of a report below about 75 KiB. The agent is namespace/name of the service
 // account of the call.
 //
-// Three writers change the spec of an Incident. The API server creates it and adds the faults: the lists only grow.
-// The key of an impact is its entity, reason and agent, and its ladder cannot change. A user changes only
+// Three writers change the spec of an Incident. The API server creates it and adds the impacts: the lists only grow.
+// The key of an impact is its entity, reason and agent, and its recovery ladder cannot change. A user changes only
 // responsePaused. The incident controller resolves the impacts with validation tests, and adds copies: impacts with its
 // agent in a node entry, with a device entity, out of the cap. It sets resolved of a copy both ways.
 package validation

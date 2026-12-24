@@ -13,7 +13,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
 )
@@ -31,8 +31,13 @@ type CircuitBreakers []namedBreaker
 
 // LoadCircuitBreakers creates the circuit breakers of policies, with their ConfigMaps in namespace.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: setupCircuitBreaker
-func LoadCircuitBreakers(ctx context.Context, policies *pipelinepolicy.Policies, cache client.Reader,
-	clientset kubernetes.Interface, namespace string) (CircuitBreakers, error) {
+func LoadCircuitBreakers(
+	ctx context.Context,
+	policies *pipelinepolicy.Policies,
+	cache client.Reader,
+	clientset kubernetes.Interface,
+	namespace string,
+) (CircuitBreakers, error) {
 	var (
 		breakers  CircuitBreakers
 		errs      []error
@@ -43,16 +48,20 @@ func LoadCircuitBreakers(ctx context.Context, policies *pipelinepolicy.Policies,
 	for i := range items {
 		policy := &items[i]
 
-		for _, cb := range policy.Spec.CircuitBreakers {
-			nb, err := initializeCircuitBreaker(ctx, policy, cb, k8sClient, namespace)
+		for _, circuitBreaker := range policy.Spec.CircuitBreakers {
+			breaker, err := initializeCircuitBreaker(ctx, policy, circuitBreaker, k8sClient, namespace)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("failed to create the circuit breaker %s of PipelinePolicy %s: %w",
-					cb.Name, policy.Name, err))
+				errs = append(errs, fmt.Errorf(
+					"failed to create the circuit breaker %s of PipelinePolicy %s: %w",
+					circuitBreaker.Name,
+					policy.Name,
+					err,
+				))
 
 				continue
 			}
 
-			breakers = append(breakers, nb)
+			breakers = append(breakers, breaker)
 		}
 	}
 
@@ -61,42 +70,48 @@ func LoadCircuitBreakers(ctx context.Context, policies *pipelinepolicy.Policies,
 	}
 
 	if len(breakers) > 0 {
-		klog.FromContext(ctx).Info("Read the circuit breakers of the PipelinePolicies", "circuitBreakers",
-			len(breakers))
+		klog.FromContext(ctx).Info("Read the circuit breakers of the PipelinePolicies", "circuitBreakers", len(breakers))
 	}
 
 	return breakers, nil
 }
 
-// initializeCircuitBreaker creates the breaker cb of policy, with the window and the bounds of the CRD.
+// initializeCircuitBreaker creates the running breaker of circuitBreaker of policy, with its window and its bounds.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: initializeCircuitBreaker
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.GetCursorMode
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.resetForCreate
-func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePolicy, cb v1alpha1.CircuitBreaker,
-	k8sClient *breaker.Client, namespace string) (namedBreaker, error) {
-	if cb.Match != nil {
-		return namedBreaker{}, errors.New("match is not supported yet: a circuit breaker guards every node of the " +
-			"cluster")
+func initializeCircuitBreaker(
+	ctx context.Context,
+	policy *incidentv1alpha1.PipelinePolicy,
+	circuitBreaker incidentv1alpha1.CircuitBreaker,
+	k8sClient *breaker.Client,
+	namespace string,
+) (namedBreaker, error) {
+	if circuitBreaker.Match != nil {
+		return namedBreaker{}, errors.New("match is not supported yet")
 	}
 
-	owner := metav1.NewControllerRef(policy, v1alpha1.GroupVersion.WithKind("PipelinePolicy"))
+	owner := metav1.NewControllerRef(policy, incidentv1alpha1.GroupVersion.WithKind("PipelinePolicy"))
 	owner.BlockOwnerDeletion = ptr.To(false)
 
 	cfg := breaker.Config{
-		Window:                 cb.Window.Duration,
-		MaxQuarantinedInWindow: cb.MaxQuarantinedInWindow,
-		MaxQuarantined:         cb.MaxQuarantined,
+		Window:                 circuitBreaker.Window.Duration,
+		MaxQuarantinedInWindow: circuitBreaker.MaxQuarantinedInWindow,
+		MaxQuarantined:         circuitBreaker.MaxQuarantined,
 		K8sClient:              k8sClient,
-		ConfigMapName:          breaker.ConfigMapName(policy.Name, cb.Name),
+		ConfigMapName:          breaker.ConfigMapName(policy.Name, circuitBreaker.Name),
 		ConfigMapNamespace:     namespace,
 		Owner:                  owner,
 		Policy:                 policy.Name,
-		Breaker:                cb.Name,
+		Breaker:                circuitBreaker.Name,
 	}
 
 	if errs := validation.IsDNS1123Subdomain(cfg.ConfigMapName); len(errs) > 0 {
-		return namedBreaker{}, fmt.Errorf("the name of its ConfigMap, %s, is not valid: %s", cfg.ConfigMapName,
-			strings.Join(errs, ", "))
+		return namedBreaker{}, fmt.Errorf(
+			"the name of its ConfigMap, %s, is not valid: %s",
+			cfg.ConfigMapName,
+			strings.Join(errs, ", "),
+		)
 	}
 
 	klog.FromContext(ctx).Info("Initializing circuit breaker",
@@ -106,7 +121,7 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePoli
 		"maxQuarantined", cfg.MaxQuarantined,
 		"window", cfg.Window)
 
-	b, err := breaker.NewSlidingWindowBreaker(ctx, cfg)
+	slidingWindowBreaker, err := breaker.NewSlidingWindowBreaker(ctx, cfg)
 	if err != nil {
 		return namedBreaker{}, fmt.Errorf("failed to start the breaker: %w", err)
 	}
@@ -117,11 +132,10 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePoli
 	}
 
 	if mode != breaker.CursorModeResume {
-		return namedBreaker{}, fmt.Errorf("the cursor %s of the ConfigMap %s is not supported: set it to %s",
-			mode, cfg.ConfigMapName, breaker.CursorModeResume)
+		return namedBreaker{}, fmt.Errorf("the cursor %s of the ConfigMap %s is not supported", mode, cfg.ConfigMapName)
 	}
 
-	return namedBreaker{SlidingWindowBreaker: b, configMap: cfg.ConfigMapName}, nil
+	return namedBreaker{SlidingWindowBreaker: slidingWindowBreaker, configMap: cfg.ConfigMapName}, nil
 }
 
 // breakerStops reports whether a circuit breaker is TRIPPED or fails its check; it checks each breaker.
@@ -129,16 +143,15 @@ func initializeCircuitBreaker(ctx context.Context, policy *v1alpha1.PipelinePoli
 func (r *Reconciler) breakerStops(ctx context.Context) (bool, error) {
 	stop := false
 
-	for _, cb := range r.breakers {
-		tripped, err := cb.IsTripped(ctx)
+	for _, breaker := range r.breakers {
+		tripped, err := breaker.IsTripped(ctx)
 		if err != nil {
-			return true, fmt.Errorf("failed to check the circuit breaker %s: %w", cb.configMap, err)
+			return true, fmt.Errorf("failed to check the circuit breaker %s: %w", breaker.configMap, err)
 		}
 
 		if tripped {
-			klog.FromContext(ctx).Error(nil, "Circuit breaker TRIPPED. The new quarantines wait until the breaker is "+
-				"reset: set the status of its ConfigMap to CLOSED, and restart the quarantine controller",
-				"configMap", cb.configMap)
+			klog.FromContext(ctx).Error(nil, "Circuit breaker TRIPPED: the new quarantines wait until a reset",
+				"configMap", breaker.configMap)
 
 			stop = true
 		}

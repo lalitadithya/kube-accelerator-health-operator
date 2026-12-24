@@ -1,12 +1,11 @@
 package server
 
 import (
-	"time"
-
 	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -22,7 +21,7 @@ import (
 	"k8s.io/utils/clock"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/install"
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incident"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
@@ -49,8 +48,8 @@ func init() {
 // NewDefinitionNamer returns the namer of the OpenAPI definitions: the group, version and kind of the served version.
 func NewDefinitionNamer() *openapi.DefinitionNamer {
 	served := runtime.NewScheme()
-	v1alpha1.AddServedTypes(served, v1alpha1.APIGroupVersion)
-	metav1.AddToGroupVersion(served, v1alpha1.APIGroupVersion)
+	incidentv1alpha1.AddServedTypes(served, incidentv1alpha1.APIGroupVersion)
+	metav1.AddToGroupVersion(served, incidentv1alpha1.APIGroupVersion)
 	metav1.AddToGroupVersion(served, schema.GroupVersion{Version: "v1"})
 
 	return openapi.NewDefinitionNamer(served)
@@ -59,7 +58,7 @@ func NewDefinitionNamer() *openapi.DefinitionNamer {
 // ExtraConfig is the configuration of the apiserver that the generic server does not have.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apiserver/apiserver.go: ExtraConfig
 type ExtraConfig struct {
-	// Storage gives the storage of each resource, such as a collection of MongoDB, or nil for no API group.
+	// Storage gives the storage of each resource, such as tables of PostgreSQL, or nil for no API group.
 	Storage generic.StorageDecorator
 
 	// Clock gives the creation time of a report, and its age in the table of kubectl.
@@ -75,7 +74,7 @@ type ExtraConfig struct {
 	AuditPolicy audit.PolicyRuleEvaluator
 }
 
-// countMetricPollPeriod is the period of the count of the objects of each resource, as in the kube-apiserver.
+// countMetricPollPeriod is the period of the count of the objects of each resource.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/etcd.go: NewEtcdOptions
 const countMetricPollPeriod = time.Minute
 
@@ -83,8 +82,8 @@ const countMetricPollPeriod = time.Minute
 func RESTOptions(resource schema.GroupResource, decorator generic.StorageDecorator) generic.RESTOptions {
 	return generic.RESTOptions{
 		StorageConfig: &storagebackend.ConfigForResource{
-			Codec:               Codecs.LegacyCodec(v1alpha1.APIGroupVersion),
-			EncodeVersioner:     v1alpha1.APIGroupVersion,
+			Codec:               Codecs.LegacyCodec(incidentv1alpha1.APIGroupVersion),
+			EncodeVersioner:     incidentv1alpha1.APIGroupVersion,
 			EventsHistoryWindow: storagebackend.DefaultEventsHistoryWindow,
 			GroupResource:       resource,
 		},
@@ -159,12 +158,16 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 	}
 
 	if len(storage) > 0 {
-		apiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(v1alpha1.APIGroupName, Scheme, metav1.ParameterCodec,
-			Codecs)
-		apiGroupInfo.VersionedResourcesStorageMap[v1alpha1.APIGroupVersion.Version] = storage
+		apiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(
+			incidentv1alpha1.APIGroupName,
+			Scheme,
+			metav1.ParameterCodec,
+			Codecs,
+		)
+		apiGroupInfo.VersionedResourcesStorageMap[incidentv1alpha1.APIGroupVersion.Version] = storage
 
 		if err := server.InstallAPIGroup(&apiGroupInfo); err != nil {
-			return nil, fmt.Errorf("failed to install the API group %s: %w", v1alpha1.APIGroupName, err)
+			return nil, fmt.Errorf("failed to install the API group %s: %w", incidentv1alpha1.APIGroupName, err)
 		}
 	}
 
@@ -207,8 +210,13 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 		return nil, fmt.Errorf("failed to create the storage of the Incidents: %w", err)
 	}
 
-	return map[string]rest.Storage{"incidentreports": reports, "incidents": incidents, "incidents/status": status},
-		nil
+	storage := map[string]rest.Storage{
+		"incidentreports":  reports,
+		"incidents":        incidents,
+		"incidents/status": status,
+	}
+
+	return storage, nil
 }
 
 // readinessChecks returns the check of /readyz of the Incidents, which fails until the first list of their cache.
@@ -222,7 +230,7 @@ func readinessChecks(storage map[string]rest.Storage) []healthz.HealthChecker {
 
 	var listed atomic.Bool
 
-	return []healthz.HealthChecker{healthz.NamedCheck("storage-incidents", func(*http.Request) error {
+	incidentsCheck := healthz.NamedCheck("storage-incidents", func(*http.Request) error {
 		if listed.Load() {
 			return nil
 		}
@@ -234,5 +242,7 @@ func readinessChecks(storage map[string]rest.Storage) []healthz.HealthChecker {
 		listed.Store(true)
 
 		return nil
-	})}
+	})
+
+	return []healthz.HealthChecker{incidentsCheck}
 }

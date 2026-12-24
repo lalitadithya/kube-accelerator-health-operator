@@ -9,17 +9,17 @@ import (
 	"strings"
 	"time"
 
-	v1 "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // podMode is the mode of the pods of a pod policy, with the timeout of DeleteAfterTimeout.
 type podMode struct {
 	// mode is the drain mode.
-	mode v1alpha1.DrainMode
+	mode incidentv1alpha1.DrainMode
 	// timeout is the timeout of DeleteAfterTimeout.
 	timeout time.Duration
 }
@@ -49,7 +49,10 @@ type PodPolicyMatcher struct {
 
 // CompilePodDrainPolicies validates the pod policies with kinds and parses their selectors: at startup, and in a pass.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: CompilePodDrainPolicies
-func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy, kinds v1alpha1.DeviceKinds) (*PodPolicyMatcher, error) {
+func CompilePodDrainPolicies(
+	policies []incidentv1alpha1.PodPolicy,
+	kinds incidentv1alpha1.DeviceKinds,
+) (*PodPolicyMatcher, error) {
 	matcher := &PodPolicyMatcher{}
 
 	for index, policy := range policies {
@@ -66,7 +69,10 @@ func CompilePodDrainPolicies(policies []v1alpha1.PodPolicy, kinds v1alpha1.Devic
 
 // compilePodDrainPolicy validates the pod policy, also onlyPodRequestingDevices with kinds, and parses its selector.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: compilePodDrainPolicy
-func compilePodDrainPolicy(policy v1alpha1.PodPolicy, kinds v1alpha1.DeviceKinds) (compiledPodDrainPolicy, error) {
+func compilePodDrainPolicy(
+	policy incidentv1alpha1.PodPolicy,
+	kinds incidentv1alpha1.DeviceKinds,
+) (compiledPodDrainPolicy, error) {
 	if policy.OnlyPodRequestingDevices && len(kinds) == 0 {
 		return compiledPodDrainPolicy{}, errors.New("onlyPodRequestingDevices needs at least one device kind, and " +
 			"--device-config has none")
@@ -87,8 +93,13 @@ func compilePodDrainPolicy(policy v1alpha1.PodPolicy, kinds v1alpha1.DeviceKinds
 		return compiledPodDrainPolicy{}, fmt.Errorf("failed to compile the owner kinds: %w", err)
 	}
 
-	compiled := compiledPodDrainPolicy{namespaces: namespaces, selector: labels.Everything(), ownerKinds: ownerKinds,
-		mode: mode, onlyDevicePods: policy.OnlyPodRequestingDevices}
+	compiled := compiledPodDrainPolicy{
+		namespaces:     namespaces,
+		selector:       labels.Everything(),
+		ownerKinds:     ownerKinds,
+		mode:           mode,
+		onlyDevicePods: policy.OnlyPodRequestingDevices,
+	}
 
 	if policy.PodSelector == nil {
 		return compiled, nil
@@ -103,11 +114,14 @@ func compilePodDrainPolicy(policy v1alpha1.PodPolicy, kinds v1alpha1.DeviceKinds
 
 // compileMode refuses a mode that the drainer does not support yet, and returns the mode with its timeout.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: compilePodDrainPolicy
-func compileMode(policy v1alpha1.PodPolicy) (podMode, error) {
+func compileMode(policy incidentv1alpha1.PodPolicy) (podMode, error) {
 	switch policy.Mode {
-	case v1alpha1.DrainModeEvict, v1alpha1.DrainModeWaitForCompletion, v1alpha1.DrainModeDeleteAfterTimeout,
-		v1alpha1.DrainModeExternal, v1alpha1.DrainModeSkip:
-	case v1alpha1.DrainModeEvictionRequest:
+	case incidentv1alpha1.DrainModeEvict,
+		incidentv1alpha1.DrainModeWaitForCompletion,
+		incidentv1alpha1.DrainModeDeleteAfterTimeout,
+		incidentv1alpha1.DrainModeExternal,
+		incidentv1alpha1.DrainModeSkip:
+	case incidentv1alpha1.DrainModeEvictionRequest:
 		return podMode{}, fmt.Errorf("mode %q is not supported yet", policy.Mode)
 	}
 
@@ -157,10 +171,14 @@ func compileOwnerKinds(kinds []string) (map[string]bool, error) {
 
 // Match returns the first pod policy that selects the pod, and false for no policy or the mode Skip.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: PodPolicyMatcher.Match
-func (m *PodPolicyMatcher) Match(pod *v1.Pod) (compiledPodDrainPolicy, bool) {
+func (m *PodPolicyMatcher) Match(pod *corev1.Pod) (compiledPodDrainPolicy, bool) {
 	for _, policy := range m.policies {
-		if policy.matchesNamespace(pod) && policy.selector.Matches(labels.Set(pod.Labels)) && policy.matchesOwner(pod) {
-			return policy, policy.mode.mode != v1alpha1.DrainModeSkip
+		inNamespace := policy.matchesNamespace(pod)
+		hasLabels := policy.selector.Matches(labels.Set(pod.Labels))
+		hasOwnerKind := policy.matchesOwner(pod)
+
+		if inNamespace && hasLabels && hasOwnerKind {
+			return policy, policy.mode.mode != incidentv1alpha1.DrainModeSkip
 		}
 	}
 
@@ -169,7 +187,7 @@ func (m *PodPolicyMatcher) Match(pod *v1.Pod) (compiledPodDrainPolicy, bool) {
 
 // matchesNamespace reports whether one of the namespace globs of the policy matches the namespace of the pod.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: PodPolicyMatcher.Match
-func (p compiledPodDrainPolicy) matchesNamespace(pod *v1.Pod) bool {
+func (p compiledPodDrainPolicy) matchesNamespace(pod *corev1.Pod) bool {
 	for _, namespace := range p.namespaces {
 		if matches, _ := filepath.Match(namespace, pod.Namespace); matches {
 			return true
@@ -181,7 +199,7 @@ func (p compiledPodDrainPolicy) matchesNamespace(pod *v1.Pod) bool {
 
 // matchesOwner reports whether the kind of the controller of the pod is one of the owner kinds of the policy.
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: compiledPodDrainPolicy.matchesOwner
-func (p compiledPodDrainPolicy) matchesOwner(pod *v1.Pod) bool {
+func (p compiledPodDrainPolicy) matchesOwner(pod *corev1.Pod) bool {
 	if p.ownerKinds == nil {
 		return true
 	}

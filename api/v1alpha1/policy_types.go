@@ -10,7 +10,7 @@ type RuleKind string
 
 // NVSentinel: commons/pkg/ruleset/ruleset.go: KindHealthEvent
 const (
-	// RuleKindIncident is a rule that reads one failure of the Incident as the variable `incident`.
+	// RuleKindIncident is a rule that reads one entry of the Incident as the variable `incident`.
 	RuleKindIncident RuleKind = "Incident"
 	// RuleKindNode is a rule that reads the metadata and the spec of the Node of the Incident as the variable `node`.
 	RuleKindNode RuleKind = "Node"

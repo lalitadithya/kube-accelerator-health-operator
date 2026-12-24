@@ -26,7 +26,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
@@ -36,10 +36,10 @@ import (
 
 // The service accounts of the namespace default with the Role admin-incidents-all, and their agents.
 const (
-	// reporterAccount is the service account of the token of each fullServer.
-	reporterAccount = "incident-reporter"
-	// reporterAgent is the agent of the calls of reporterAccount: its namespace/name.
-	reporterAgent = metav1.NamespaceDefault + "/" + reporterAccount
+	// agentAccount is the service account of the token of each fullServer.
+	agentAccount = "incident-reporter"
+	// agent is the agent of the calls of agentAccount: its namespace/name.
+	agent = metav1.NamespaceDefault + "/" + agentAccount
 	// secondAccount is a second service account with admin-incidents-all, for the specs of two agents of one node.
 	secondAccount = "second-reporter"
 	// secondAgent is the agent of the calls of secondAccount.
@@ -63,15 +63,21 @@ func (bearer) RequireTransportSecurity() bool {
 func accountToken(ctx context.Context, account, audience string) bearer {
 	GinkgoHelper()
 
-	Expect(client.IgnoreAlreadyExists(env.Client.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
-		Name: account, Namespace: metav1.NamespaceDefault}}))).To(Succeed())
+	serviceAccount := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: account, Namespace: metav1.NamespaceDefault},
+	}
+	Expect(client.IgnoreAlreadyExists(env.Client.Create(ctx, serviceAccount))).To(Succeed())
 
-	request, err := env.Clientset.CoreV1().ServiceAccounts(metav1.NamespaceDefault).CreateToken(ctx, account,
-		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: []string{audience}}},
-		metav1.CreateOptions{})
+	tokenRequest := &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{Audiences: []string{audience}},
+	}
+
+	issued, err := env.Clientset.CoreV1().
+		ServiceAccounts(metav1.NamespaceDefault).
+		CreateToken(ctx, account, tokenRequest, metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred())
 
-	return bearer(request.Status.Token)
+	return bearer(issued.Status.Token)
 }
 
 // bindRole binds the Role to the account of the namespace default until the spec or the suite ends.
@@ -85,18 +91,25 @@ func bindRole(ctx context.Context, account, role string) {
 	})
 }
 
-// reporterToken returns a token of the account for the audience of the apiserver, with its pod on a new Node.
-func reporterToken(ctx context.Context, account string) bearer {
+// tokenOf returns a token of the account for the audience of the apiserver, with its pod on a new Node.
+func tokenOf(ctx context.Context, account string) bearer {
 	GinkgoHelper()
 
-	Expect(client.IgnoreAlreadyExists(env.Client.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
-		Name: account, Namespace: metav1.NamespaceDefault}}))).To(Succeed())
+	serviceAccount := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: account, Namespace: metav1.NamespaceDefault},
+	}
+	Expect(client.IgnoreAlreadyExists(env.Client.Create(ctx, serviceAccount))).To(Succeed())
 
 	name := account + "-" + utilrand.String(6)
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceDefault},
-		Spec: corev1.PodSpec{NodeName: name, ServiceAccountName: account,
-			Containers: []corev1.Container{{Name: "reporter", Image: "reporter"}}}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceDefault},
+		Spec: corev1.PodSpec{
+			NodeName:           name,
+			ServiceAccountName: account,
+			Containers:         []corev1.Container{{Name: "reporter", Image: "reporter"}},
+		},
+	}
 
 	for _, object := range []client.Object{node, pod} {
 		Expect(env.Client.Create(ctx, object)).To(Succeed())
@@ -105,14 +118,27 @@ func reporterToken(ctx context.Context, account string) bearer {
 		})
 	}
 
-	request, err := env.Clientset.CoreV1().ServiceAccounts(metav1.NamespaceDefault).CreateToken(ctx, account,
-		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{
-			Audiences: []string{apiserveroptions.DefaultTokenAudience},
-			BoundObjectRef: &authenticationv1.BoundObjectReference{Kind: "Pod", APIVersion: "v1", Name: pod.Name,
-				UID: pod.UID}}}, metav1.CreateOptions{})
+	issued, err := env.Clientset.CoreV1().
+		ServiceAccounts(metav1.NamespaceDefault).
+		CreateToken(ctx, account, podTokenRequest(pod), metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred())
 
-	return bearer(request.Status.Token)
+	return bearer(issued.Status.Token)
+}
+
+// podTokenRequest returns the request of a token for the audience of the apiserver, bound to the pod.
+func podTokenRequest(pod *corev1.Pod) *authenticationv1.TokenRequest {
+	return &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{
+			Audiences: []string{apiserveroptions.DefaultTokenAudience},
+			BoundObjectRef: &authenticationv1.BoundObjectReference{
+				Kind:       "Pod",
+				APIVersion: "v1",
+				Name:       pod.Name,
+				UID:        pod.UID,
+			},
+		},
+	}
 }
 
 // fullServer is a whole apiserver with the history on, as its command runs it, with a client of its gRPC API.
@@ -121,8 +147,8 @@ type fullServer struct {
 	server *apiservertesting.TestServer
 	// incidents reports incidents to its gRPC API, over TLS with the certificate of the apiserver.
 	incidents incidentv1.IncidentServiceV1Client
-	// reporter is the token of the caller of report: the token of a scheduled pod of reporterAccount.
-	reporter bearer
+	// agentToken is the token of the caller of report: the token of a scheduled pod of agentAccount.
+	agentToken bearer
 }
 
 // startFullServer starts a whole apiserver with the history on, the options and the flags, until the container ends.
@@ -133,20 +159,31 @@ func startFullServer(ctx context.Context, options apiservertesting.Options, flag
 }
 
 // startFullServerIn starts a whole apiserver as startFullServer does, with the certificate in the folder dir.
-func startFullServerIn(ctx context.Context, dir string, options apiservertesting.Options,
-	flags ...string) *fullServer {
+func startFullServerIn(ctx context.Context, dir string, options apiservertesting.Options, flags ...string) *fullServer {
 	GinkgoHelper()
 
 	options.Full = true
+	defaultFlags := []string{
+		"--history-enabled",
+		"--grpc-primary-rate-limit-enabled=false",
+		"--grpc-secondary-rate-limit-enabled=false",
+	}
 
-	server, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, dir, options, append([]string{
-		"--history-enabled", "--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false"},
-		flags...)...)
+	testServer, err := apiservertesting.StartTestServer(
+		ctx,
+		serverKubeconfig,
+		dir,
+		options,
+		append(defaultFlags, flags...)...,
+	)
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(server.Stop)
+	DeferCleanup(testServer.Stop)
 
-	return &fullServer{server: server, incidents: incidentsClientOf(server.GRPCAddress, server.CA),
-		reporter: reporterToken(ctx, reporterAccount)}
+	return &fullServer{
+		server:     testServer,
+		incidents:  incidentsClientOf(testServer.GRPCAddress, testServer.CA),
+		agentToken: tokenOf(ctx, agentAccount),
+	}
 }
 
 // incidentsClientOf returns a client of the gRPC API at the address over TLS with the CA, with the dial options.
@@ -156,8 +193,9 @@ func incidentsClientOf(address string, ca []byte, options ...grpc.DialOption) in
 	roots := x509.NewCertPool()
 	Expect(roots.AppendCertsFromPEM(ca)).To(BeTrue())
 
-	conn, err := grpc.NewClient(address, append(options, grpc.WithTransportCredentials(credentials.NewTLS(
-		&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})))...)
+	transportCredentials := credentials.NewTLS(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
+
+	conn, err := grpc.NewClient(address, append(options, grpc.WithTransportCredentials(transportCredentials))...)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(conn.Close)
 
@@ -172,41 +210,48 @@ func newNode(ctx context.Context) *corev1.Node {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	Expect(env.Client.Create(ctx, node)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
+		incident := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
-		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &v1alpha1.Incident{
-			ObjectMeta: metav1.ObjectMeta{Name: name}}))).To(Succeed())
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
 	})
 
 	return node
 }
 
 // nodeFailure is a critical failure of the node, as a health check reports it.
-func nodeFailure(node string) *incidentv1.Incident {
+func nodeFailure(nodeName string) *incidentv1.Incident {
 	return &incidentv1.Incident{
-		Impact: []*incidentv1.Impact{{Scope: incidentv1.ScopeType_NODE,
-			ComponentKind: incidentv1.ComponentKindNode, Identifier: &incidentv1.Impact_Name{Name: node}}},
-		Reason: "DeviceFellOffBus",
-		Status: incidentv1.IncidentStatus_CRITICAL,
-		RemediationLadder: []*incidentv1.RemediationStep{
-			{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"}},
+		Impact: []*incidentv1.Impact{{
+			Scope:         incidentv1.ScopeType_NODE,
+			ComponentKind: incidentv1.ComponentKindNode,
+			Identifier:    &incidentv1.Impact_Name{Name: nodeName},
+		}},
+		Reason:            "DeviceFellOffBus",
+		Status:            incidentv1.IncidentStatus_CRITICAL,
+		RemediationLadder: []*incidentv1.RemediationStep{{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"}},
 	}
 }
 
-// report sends the incidents of the node to the gRPC API of the server in one call, as reporterAccount.
-func (s *fullServer) report(ctx context.Context, node string, incidents ...*incidentv1.Incident) error {
-	return s.reportAs(ctx, s.reporter, node, incidents...)
+// report sends the incidents of the node to the gRPC API of the server in one call, as agentAccount.
+func (s *fullServer) report(ctx context.Context, nodeName string, incidents ...*incidentv1.Incident) error {
+	return s.reportAs(ctx, s.agentToken, nodeName, incidents...)
 }
 
 // reportAs sends the incidents in one call with the token and the node in the metadata; an empty value sends none.
-func (s *fullServer) reportAs(ctx context.Context, token bearer, node string,
-	incidents ...*incidentv1.Incident) error {
+func (s *fullServer) reportAs(
+	ctx context.Context,
+	token bearer,
+	nodeName string,
+	incidents ...*incidentv1.Incident,
+) error {
 	var opts []grpc.CallOption
 	if token != "" {
 		opts = append(opts, grpc.PerRPCCredentials(token))
 	}
 
-	if node != "" {
-		ctx = metadata.AppendToOutgoingContext(ctx, incidentv1.NodeMetadataKey, node)
+	if nodeName != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, incidentv1.NodeMetadataKey, nodeName)
 	}
 
 	_, err := s.incidents.Report(ctx, &incidentv1.Incidents{Version: 1, Incidents: incidents}, opts...)
@@ -215,89 +260,145 @@ func (s *fullServer) reportAs(ctx context.Context, token bearer, node string,
 }
 
 // entryOf returns the entry of the type in the Incident, and fails the spec when the Incident has no such entry.
-func entryOf(incident *v1alpha1.Incident, entryType v1alpha1.IncidentType) v1alpha1.IncidentEntry {
+func entryOf(
+	incident *incidentv1alpha1.Incident,
+	entryType incidentv1alpha1.IncidentType,
+) incidentv1alpha1.IncidentEntry {
 	GinkgoHelper()
 
-	i := slices.IndexFunc(incident.Spec.Incidents, func(e v1alpha1.IncidentEntry) bool { return e.Type == entryType })
-	Expect(i).To(BeNumerically(">=", 0), "the Incident %s has no entry %s", incident.Name, entryType)
+	index := slices.IndexFunc(incident.Spec.Incidents, func(entry incidentv1alpha1.IncidentEntry) bool {
+		return entry.Type == entryType
+	})
+	Expect(index).To(BeNumerically(">=", 0), "the Incident %s has no entry %s", incident.Name, entryType)
 
-	return incident.Spec.Incidents[i]
+	return incident.Spec.Incidents[index]
 }
 
 // impactsManager returns the field manager of the impacts of the agent on the entity in the entry of the type.
-func impactsManager(agent string, entryType v1alpha1.IncidentType, entity string) string {
+func impactsManager(agent string, entryType incidentv1alpha1.IncidentType, entity string) string {
 	sum := sha256.Sum256([]byte(agent + "/" + string(entryType) + "/" + entity))
 
 	return "agent-" + hex.EncodeToString(sum[:])[:16]
 }
 
-// expectWritten checks the Incident of the node and a report of the failure of the reporter that c reads.
-func expectWritten(ctx context.Context, c client.Client, node *corev1.Node, failure *incidentv1.Incident) {
+// expectWritten checks the Incident of the node and a report of the failure of the agent that k8sClient reads.
+func expectWritten(ctx context.Context, kubeClient client.Client, node *corev1.Node, failure *incidentv1.Incident) {
 	GinkgoHelper()
 
-	incident := getIncident(ctx, c, node.Name)
-	Expect(incident.Spec.NodeMeta).To(Equal(&v1alpha1.NodeMeta{Name: node.Name, UID: node.UID}))
-	Expect(incident.OwnerReferences).To(ConsistOf(metav1.OwnerReference{APIVersion: "v1", Kind: "Node",
-		Name: node.Name, UID: node.UID}), "the Node owns its Incident, so the garbage collector deletes it with the Node")
+	incident := getIncident(ctx, kubeClient, node.Name)
+	Expect(incident.Spec.NodeMeta).To(Equal(&incidentv1alpha1.NodeMeta{Name: node.Name, UID: node.UID}))
 
-	selector := &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node.Name}
+	nodeOwner := metav1.OwnerReference{
+		APIVersion: "v1",
+		Kind:       "Node",
+		Name:       node.Name,
+		UID:        node.UID,
+	}
+	Expect(incident.OwnerReferences).To(
+		ConsistOf(nodeOwner),
+		"the Node owns its Incident, so the garbage collector deletes it with the Node",
+	)
+
+	selector := &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: node.Name}
+	nodeImpact := incidentv1alpha1.Impact{
+		Reason:         failure.GetReason(),
+		Agent:          agent,
+		RecoveryLadder: convert.RecoveryLadder(failure.GetRemediationLadder()),
+	}
 	Expect(incident.Spec.Incidents).To(ConsistOf(
-		And(HaveField("Type", v1alpha1.IncidentTypeDeviceFailed), HaveField("Selector", BeNil()),
-			HaveField("Impact", BeEmpty())),
-		And(HaveField("Type", v1alpha1.IncidentTypeDeviceDegraded), HaveField("Selector", BeNil()),
-			HaveField("Impact", BeEmpty())),
-		And(HaveField("Type", v1alpha1.IncidentTypeNodeFailed), HaveField("Selector", selector),
-			HaveField("Impact", ConsistOf(v1alpha1.Impact{Reason: failure.GetReason(), Agent: reporterAgent,
-				RecoveryLadder: convert.RecoveryLadder(failure.GetRemediationLadder())}))),
-		And(HaveField("Type", v1alpha1.IncidentTypeNodeDegraded), HaveField("Selector", selector),
-			HaveField("Impact", BeEmpty()))))
+		And(
+			HaveField("Type", incidentv1alpha1.IncidentTypeDeviceFailed),
+			HaveField("Selector", BeNil()),
+			HaveField("Impact", BeEmpty()),
+		),
+		And(
+			HaveField("Type", incidentv1alpha1.IncidentTypeDeviceDegraded),
+			HaveField("Selector", BeNil()),
+			HaveField("Impact", BeEmpty()),
+		),
+		And(
+			HaveField("Type", incidentv1alpha1.IncidentTypeNodeFailed),
+			HaveField("Selector", selector),
+			HaveField("Impact", ConsistOf(nodeImpact)),
+		),
+		And(
+			HaveField("Type", incidentv1alpha1.IncidentTypeNodeDegraded),
+			HaveField("Selector", selector),
+			HaveField("Impact", BeEmpty()),
+		),
+	))
 	Expect(incident.ManagedFields).To(ConsistOf(
-		And(HaveField("Manager", incidentservice.FieldManager),
-			HaveField("Operation", metav1.ManagedFieldsOperationUpdate)),
-		And(HaveField("Manager", impactsManager(reporterAgent, v1alpha1.IncidentTypeNodeFailed, "")),
-			HaveField("Operation", metav1.ManagedFieldsOperationApply))))
+		And(
+			HaveField("Manager", incidentservice.FieldManager),
+			HaveField("Operation", metav1.ManagedFieldsOperationUpdate),
+		),
+		And(
+			HaveField("Manager", impactsManager(agent, incidentv1alpha1.IncidentTypeNodeFailed, "")),
+			HaveField("Operation", metav1.ManagedFieldsOperationApply),
+		),
+	))
 
-	Expect(reportsOf(ctx, c, node.Name, failure)).To(ContainElement(And(HaveField("Name", MatchRegexp(uuidName)),
-		HaveField("ManagedFields", ContainElement(HaveField("Manager", incidentservice.FieldManager))))))
+	Expect(reportsOf(ctx, kubeClient, node.Name, failure)).To(ContainElement(And(
+		HaveField("Name", MatchRegexp(uuidName)),
+		HaveField("ManagedFields", ContainElement(HaveField("Manager", incidentservice.FieldManager))),
+	)))
 }
 
-// expectTwoAgents reports the failure of a new node as two agents, and checks the Incident that c reads.
-func expectTwoAgents(ctx context.Context, full *fullServer, c client.Client) {
+// expectTwoAgents reports the failure of a new node as two agents, and checks the Incident that k8sClient reads.
+func expectTwoAgents(ctx context.Context, full *fullServer, kubeClient client.Client) {
 	GinkgoHelper()
 
 	node := newNode(ctx)
-	second := reporterToken(ctx, secondAccount)
+	second := tokenOf(ctx, secondAccount)
 	reason := nodeFailure(node.Name).GetReason()
 
 	Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
 	Expect(full.reportAs(ctx, second, node.Name, nodeFailure(node.Name))).To(Succeed())
 
-	incident := getIncident(ctx, c, node.Name)
-	Expect(entryOf(incident, v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
-		And(HaveField("Entity", ""), HaveField("Reason", reason), HaveField("Agent", reporterAgent),
-			HaveField("Resolved", false)),
-		And(HaveField("Entity", ""), HaveField("Reason", reason), HaveField("Agent", secondAgent),
-			HaveField("Resolved", false))))
+	incident := getIncident(ctx, kubeClient, node.Name)
+	Expect(entryOf(incident, incidentv1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
+		And(
+			HaveField("Entity", ""),
+			HaveField("Reason", reason),
+			HaveField("Agent", agent),
+			HaveField("Resolved", false),
+		),
+		And(
+			HaveField("Entity", ""),
+			HaveField("Reason", reason),
+			HaveField("Agent", secondAgent),
+			HaveField("Resolved", false),
+		),
+	))
 	Expect(incident.ManagedFields).To(ConsistOf(
-		And(HaveField("Manager", incidentservice.FieldManager),
-			HaveField("Operation", metav1.ManagedFieldsOperationUpdate)),
-		And(HaveField("Manager", impactsManager(reporterAgent, v1alpha1.IncidentTypeNodeFailed, "")),
-			HaveField("Operation", metav1.ManagedFieldsOperationApply)),
-		And(HaveField("Manager", impactsManager(secondAgent, v1alpha1.IncidentTypeNodeFailed, "")),
-			HaveField("Operation", metav1.ManagedFieldsOperationApply))))
+		And(
+			HaveField("Manager", incidentservice.FieldManager),
+			HaveField("Operation", metav1.ManagedFieldsOperationUpdate),
+		),
+		And(
+			HaveField("Manager", impactsManager(agent, incidentv1alpha1.IncidentTypeNodeFailed, "")),
+			HaveField("Operation", metav1.ManagedFieldsOperationApply),
+		),
+		And(
+			HaveField("Manager", impactsManager(secondAgent, incidentv1alpha1.IncidentTypeNodeFailed, "")),
+			HaveField("Operation", metav1.ManagedFieldsOperationApply),
+		),
+	))
 
 	recovered := nodeFailure(node.Name)
 	recovered.Status = incidentv1.IncidentStatus_RESOLVED
 	recovered.RemediationLadder = nil
 	Expect(full.reportAs(ctx, second, node.Name, recovered)).To(Succeed())
 
-	Expect(entryOf(getIncident(ctx, c, node.Name), v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
-		And(HaveField("Agent", reporterAgent), HaveField("Reason", reason), HaveField("Resolved", false)),
-		And(HaveField("Agent", secondAgent), HaveField("Reason", reason), HaveField("Resolved", true))))
+	nodeFailedEntry := entryOf(getIncident(ctx, kubeClient, node.Name), incidentv1alpha1.IncidentTypeNodeFailed)
+	Expect(nodeFailedEntry.Impact).To(ConsistOf(
+		And(HaveField("Agent", agent), HaveField("Reason", reason), HaveField("Resolved", false)),
+		And(HaveField("Agent", secondAgent), HaveField("Reason", reason), HaveField("Resolved", true)),
+	))
 }
 
 // specJSON returns the JSON value of a report spec, which a comparison reads with no order of the keys.
-func specJSON(spec *v1alpha1.IncidentReportSpec) any {
+func specJSON(spec *incidentv1alpha1.IncidentReportSpec) any {
 	GinkgoHelper()
 
 	data, err := json.Marshal(spec)
@@ -309,23 +410,27 @@ func specJSON(spec *v1alpha1.IncidentReportSpec) any {
 	return value
 }
 
-// reportsOf returns the IncidentReports that c reads with the spec of the report of the incident of the reporter.
-func reportsOf(ctx context.Context, c client.Client, node string,
-	incident *incidentv1.Incident) []v1alpha1.IncidentReport {
+// reportsOf returns the IncidentReports that k8sClient reads with the spec of the report of the incident of the agent.
+func reportsOf(
+	ctx context.Context,
+	kubeClient client.Client,
+	nodeName string,
+	incident *incidentv1.Incident,
+) []incidentv1alpha1.IncidentReport {
 	GinkgoHelper()
 
-	spec, err := convert.IncidentReportSpec(node, reporterAgent, incident)
+	spec, err := convert.IncidentReportSpec(nodeName, agent, incident)
 	Expect(err).NotTo(HaveOccurred())
 
 	want := specJSON(&spec)
-	list := &v1alpha1.IncidentReportList{}
-	Expect(c.List(ctx, list)).To(Succeed())
+	list := &incidentv1alpha1.IncidentReportList{}
+	Expect(kubeClient.List(ctx, list)).To(Succeed())
 
-	var reports []v1alpha1.IncidentReport
+	var reports []incidentv1alpha1.IncidentReport
 
-	for i := range list.Items {
-		if reflect.DeepEqual(specJSON(&list.Items[i].Spec), want) {
-			reports = append(reports, list.Items[i])
+	for _, report := range list.Items {
+		if reflect.DeepEqual(specJSON(&report.Spec), want) {
+			reports = append(reports, report)
 		}
 	}
 
@@ -356,14 +461,20 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 
 			Expect(full.report(ctx, node.Name, failure)).To(Succeed())
 			expectWritten(ctx, env.Client, node, failure)
-		})
+		},
+	)
 
 	It("adds the readiness of the gRPC server to /readyz", func(ctx SpecContext) {
-		Eventually(ctx, func() string {
+		readyz := func() string {
 			_, body := tryGet(ctx, admin, "/readyz?verbose", "")
 
 			return string(body)
-		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(ContainSubstring("[+]grpc ok"))
+		}
+
+		Eventually(ctx, readyz).
+			WithTimeout(eventuallyTimeout).
+			WithPolling(pollingInterval).
+			Should(ContainSubstring("[+]grpc ok"))
 	})
 
 	It("stops its gRPC server and its API at a clean shutdown", func(ctx SpecContext) {
@@ -406,15 +517,17 @@ var _ = Describe("The apiserver with its incident service in the MongoDB mode", 
 			Expect(full.report(ctx, node.Name, failure)).To(Succeed())
 			expectWritten(ctx, served, node, failure)
 
-			Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: node.Name},
-				&v1alpha1.Incident{}))).To(BeTrue())
-		})
+			err := env.Client.Get(ctx, client.ObjectKey{Name: node.Name}, &incidentv1alpha1.Incident{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		},
+	)
 
 	It("keeps the impacts of two agents of one node through its own server-side apply: an apply of each agent as "+
 		"its field manager, with the keys <agent>/<Reason>, and a resolution of one agent that leaves the other",
 		func(ctx SpecContext) {
 			expectTwoAgents(ctx, full, served)
-		})
+		},
+	)
 
 	It("keeps responsePaused of an Incident that a user paused, when an agent reports a new failure of the node",
 		func(ctx SpecContext) {
@@ -430,26 +543,41 @@ var _ = Describe("The apiserver with its incident service in the MongoDB mode", 
 
 			paused := getIncident(ctx, served, node.Name)
 			Expect(paused.Spec.ResponsePaused).To(BeTrue())
-			Expect(entryOf(paused, v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
-				And(agentImpact(reporterAgent, "DeviceFellOffBus"), HaveField("Resolved", false)),
-				And(agentImpact(reporterAgent, "GpuXidError"), HaveField("Resolved", false))))
-		})
+			Expect(entryOf(paused, incidentv1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
+				And(agentImpact(agent, "DeviceFellOffBus"), HaveField("Resolved", false)),
+				And(agentImpact(agent, "GpuXidError"), HaveField("Resolved", false)),
+			))
+		},
+	)
 
 	It("replies Unavailable and writes no Incident when MongoDB refuses the write, and writes the Incident when the "+
-		"agent sends the call again", func(ctx SpecContext) {
-		node := newNode(ctx)
-		failObjects(ctx, database, "insert")
+		"agent sends the call again",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			failObjects(ctx, database, "insert")
 
-		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unavailable))
-		Expect(apierrors.IsNotFound(served.Get(ctx, client.ObjectKey{Name: node.Name}, &v1alpha1.Incident{}))).
-			To(BeTrue())
+			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unavailable))
 
-		Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
-		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
-		Expect(entryOf(getIncident(ctx, served, node.Name), v1alpha1.IncidentTypeNodeFailed).Impact).To(ConsistOf(
-			agentImpact(reporterAgent, "DeviceFellOffBus")))
-	})
+			err := served.Get(ctx, client.ObjectKey{Name: node.Name}, &incidentv1alpha1.Incident{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+			Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
+			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
+
+			nodeFailedEntry := entryOf(getIncident(ctx, served, node.Name), incidentv1alpha1.IncidentTypeNodeFailed)
+			Expect(nodeFailedEntry.Impact).To(ConsistOf(agentImpact(agent, "DeviceFellOffBus")))
+		},
+	)
 })
+
+// blockedInserts returns the data of a fail point that holds an insert into the Incidents of the database.
+func blockedInserts(database string, blockMilliseconds int) bson.D {
+	return bson.D{
+		{Key: "blockConnection", Value: true},
+		{Key: "blockTimeMS", Value: blockMilliseconds},
+		{Key: "namespace", Value: database + ".incidents_objects"},
+	}
+}
 
 // A whole apiserver in the MongoDB mode that stops while a call waits for MongoDB.
 var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
@@ -464,18 +592,22 @@ var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
 			node := newNode(ctx)
 			failure := nodeFailure(node.Name)
 
-			Expect(replicaSet.FailCommand(ctx, 1, []string{"insert"}, bson.D{{Key: "blockConnection", Value: true},
-				{Key: "blockTimeMS", Value: 2000}, {Key: "namespace", Value: database + ".incidents_objects"}})).
-				To(Succeed())
+			blocked := blockedInserts(database, 2000)
+			Expect(replicaSet.FailCommand(ctx, 1, []string{"insert"}, blocked)).To(Succeed())
 			DeferCleanup(replicaSet.FailCommandOff)
 
 			reply := make(chan error, 1)
 
 			go func() { reply <- full.report(ctx, node.Name, failure) }()
 
-			Eventually(ctx, func() []v1alpha1.IncidentReport {
+			writtenReports := func() []incidentv1alpha1.IncidentReport {
 				return reportsOf(ctx, incidentsClient(admin), node.Name, failure)
-			}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).ShouldNot(BeEmpty())
+			}
+
+			Eventually(ctx, writtenReports).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				ShouldNot(BeEmpty())
 
 			Expect(full.server.Stop()).To(Succeed())
 
@@ -483,16 +615,24 @@ var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
 			Eventually(reply).Should(Receive(&replied))
 			Expect(replied).NotTo(HaveOccurred())
 
-			restarted, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir,
-				apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database)
+			restarted, err := apiservertesting.StartTestServer(
+				ctx,
+				serverKubeconfig,
+				certDir,
+				apiservertesting.Options{MongoDB: replicaSet},
+				"--mongodb-database="+database,
+			)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(restarted.Stop)
 
 			config, err := restarted.AdminConfig(ctx, env, "apiserver-after-shutdown-admin")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(entryOf(getIncident(ctx, incidentsClient(config), node.Name), v1alpha1.IncidentTypeNodeFailed).
-				Impact).To(ConsistOf(agentImpact(reporterAgent, "DeviceFellOffBus")))
-		})
+
+			restartedIncident := getIncident(ctx, incidentsClient(config), node.Name)
+			nodeFailedEntry := entryOf(restartedIncident, incidentv1alpha1.IncidentTypeNodeFailed)
+			Expect(nodeFailedEntry.Impact).To(ConsistOf(agentImpact(agent, "DeviceFellOffBus")))
+		},
+	)
 })
 
 // A whole apiserver in the MongoDB mode with a limit of one call in flight, which a call that waits for MongoDB holds.
@@ -501,43 +641,60 @@ var _ = Describe("The limit of calls in flight of the apiserver in the MongoDB m
 		"takes calls again after the call in flight ends; a call with no token gets Unauthenticated before the limit",
 		func(ctx SpecContext) {
 			database := replicaSet.NewDatabase()
-			full := startFullServer(ctx, apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database,
-				"--grpc-max-calls-in-flight=1")
+			full := startFullServer(
+				ctx,
+				apiservertesting.Options{MongoDB: replicaSet},
+				"--mongodb-database="+database,
+				"--grpc-max-calls-in-flight=1",
+			)
 
 			admin, err := full.server.AdminConfig(ctx, env, "apiserver-call-limit-admin")
 			Expect(err).NotTo(HaveOccurred())
 
 			served := incidentsClient(admin)
-			node, other := newNode(ctx), newNode(ctx)
+			node := newNode(ctx)
+			other := newNode(ctx)
 			failure := nodeFailure(node.Name)
 
-			Expect(replicaSet.FailCommand(ctx, 1, []string{"insert"}, bson.D{{Key: "blockConnection", Value: true},
-				{Key: "blockTimeMS", Value: 3000}, {Key: "namespace", Value: database + ".incidents_objects"}})).
-				To(Succeed())
+			blocked := blockedInserts(database, 3000)
+			Expect(replicaSet.FailCommand(ctx, 1, []string{"insert"}, blocked)).To(Succeed())
 			DeferCleanup(replicaSet.FailCommandOff)
 
 			reply := make(chan error, 1)
 
 			go func() { reply <- full.report(ctx, node.Name, failure) }()
 
-			Eventually(ctx, func() []v1alpha1.IncidentReport {
+			writtenReports := func() []incidentv1alpha1.IncidentReport {
 				return reportsOf(ctx, served, node.Name, failure)
-			}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).ShouldNot(BeEmpty(),
-				"the call writes its IncidentReport, and waits for the write of its Incident")
+			}
 
-			Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unavailable),
-				"a call of another node")
-			Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(haveCode(codes.Unauthenticated),
-				"a call with no token, which the token check refuses before the limit")
+			Eventually(ctx, writtenReports).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				ShouldNot(BeEmpty(), "the call writes its IncidentReport, and waits for the write of its Incident")
+
+			Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(
+				haveCode(codes.Unavailable),
+				"a call of another node",
+			)
+			Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(
+				haveCode(codes.Unauthenticated),
+				"a call with no token, which the token check refuses before the limit",
+			)
 
 			var replied error
-			Eventually(reply).WithTimeout(eventuallyTimeout).Should(Receive(&replied))
+			Eventually(reply).
+				WithTimeout(eventuallyTimeout).
+				Should(Receive(&replied))
 			Expect(replied).NotTo(HaveOccurred())
-			Expect(apierrors.IsNotFound(served.Get(ctx, client.ObjectKey{Name: other.Name}, &v1alpha1.Incident{}))).
-				To(BeTrue(), "a refused call writes nothing")
+
+			err = served.Get(ctx, client.ObjectKey{Name: other.Name}, &incidentv1alpha1.Incident{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a refused call writes nothing")
 
 			Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(Succeed())
-			Expect(entryOf(getIncident(ctx, served, other.Name), v1alpha1.IncidentTypeNodeFailed).Impact).
-				To(ConsistOf(agentImpact(reporterAgent, "DeviceFellOffBus")))
-		})
+
+			nodeFailedEntry := entryOf(getIncident(ctx, served, other.Name), incidentv1alpha1.IncidentTypeNodeFailed)
+			Expect(nodeFailedEntry.Impact).To(ConsistOf(agentImpact(agent, "DeviceFellOffBus")))
+		},
+	)
 })

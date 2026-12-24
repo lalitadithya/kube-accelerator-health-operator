@@ -44,7 +44,12 @@ func (s *Source) Start(ctx context.Context, queue workqueue.TypedRateLimitingInt
 // run lists the pods each period, and again after a backoff when a list fails, until ctx ends.
 // NVSentinel: pod-device-mapper/main.go: pollPodDevices
 func (s *Source) run(ctx context.Context, queue workqueue.TypedRateLimitingInterface[KubeletPod]) {
-	initial := wait.Backoff{Duration: firstBackoff, Factor: 2, Steps: math.MaxInt32, Cap: s.period}
+	initial := wait.Backoff{
+		Duration: firstBackoff,
+		Factor:   2,
+		Steps:    math.MaxInt32,
+		Cap:      s.period,
+	}
 	backoff := initial
 
 	for {
@@ -92,7 +97,8 @@ func (s *Source) queuePods(ctx context.Context, queue workqueue.TypedRateLimitin
 		queue.Add(pod)
 	}
 
-	klog.FromContext(ctx).V(4).Info("Queued the pods of the kubelet", "pods", len(pods))
+	logger := klog.FromContext(ctx)
+	logger.V(4).Info("Queued the pods of the kubelet", "pods", len(pods))
 
 	return nil
 }

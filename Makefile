@@ -64,25 +64,29 @@ SETUP_ENVTEST ?= go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SET
 # The MongoDB tests use the replica set of MONGODB_URI, or start and stop containers of MongoDB with this label.
 MONGODB_TEST_LABEL := kube-accelerator-health-operator.test=mongodb
 
+# The PostgreSQL tests start and stop containers of PostgreSQL with this label.
+POSTGRESQL_TEST_LABEL := kube-accelerator-health-operator.test=postgresql
+
 # The tests leave out the Ginkgo labels benchmark and robustness: the targets benchmark and robustness run them.
 NO_BENCHMARK := -args -ginkgo.label-filter='!benchmark && !robustness'
 
-# ROBUSTNESS_ROUNDS is the number of rounds of failures of each robustness run. A round takes about a minute.
+# ROBUSTNESS_ROUNDS is the number of rounds of failures of each robustness run. A round takes one or two minutes.
 ROBUSTNESS_ROUNDS ?= 1
 
 # ROBUSTNESS_TIMEOUT is the timeout of Ginkgo, and go test gets 10 minutes more. The value 0 turns off both timeouts.
 ROBUSTNESS_TIMEOUT ?= 2h
 ROBUSTNESS_GO_TIMEOUT = $(if $(filter 0 0s 0m 0h,$(ROBUSTNESS_TIMEOUT)),0,$(ROBUSTNESS_TIMEOUT)10m)
 
-.PHONY: test benchmark robustness coverage mongodb-test-clean
+.PHONY: test benchmark robustness coverage mongodb-test-clean postgresql-test-clean
 
-test: ## Run the tests against the API server of envtest, and the tests that need MongoDB against containers of MongoDB
+test: ## Run the tests against the API server of envtest, and the storage tests against containers of MongoDB and PostgreSQL
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./... $(NO_BENCHMARK)
 
-benchmark: ## Run the benchmark of the MongoDB driver against a container of MongoDB, and print the writes per second
-	go test -count=1 -v ./pkg/apiserver/storage/mongodb/ -args -ginkgo.label-filter=benchmark -ginkgo.v
+benchmark: ## Run the benchmarks of the MongoDB and PostgreSQL drivers against their containers, and print the writes per second
+	go test -count=1 -v ./pkg/apiserver/storage/mongodb/ ./pkg/apiserver/storage/postgresql/ \
+		-args -ginkgo.label-filter=benchmark -ginkgo.v
 
-robustness: ## Run the storage layer on three containers of MongoDB with failures, and check the history of each run
+robustness: ## Run the storage layer on containers of MongoDB and PostgreSQL with failures, and check the history of each run
 	ROBUSTNESS_ROUNDS=$(ROBUSTNESS_ROUNDS) go test -count=1 -v -timeout $(ROBUSTNESS_GO_TIMEOUT) \
 		./pkg/apiserver/storage/robustness/ -args -ginkgo.label-filter=robustness -ginkgo.v \
 		-ginkgo.timeout=$(ROBUSTNESS_TIMEOUT)
@@ -90,10 +94,13 @@ robustness: ## Run the storage layer on three containers of MongoDB with failure
 mongodb-test-clean: ## Remove the containers of MongoDB that a killed test run left, with their volumes, and no other container
 	docker ps --all --quiet --filter "label=$(MONGODB_TEST_LABEL)" | xargs --no-run-if-empty docker rm --force --volumes
 
+postgresql-test-clean: ## Remove the containers of PostgreSQL that a killed test run left, with their volumes, and no other container
+	docker ps --all --quiet --filter "label=$(POSTGRESQL_TEST_LABEL)" | xargs --no-run-if-empty docker rm --force --volumes
+
 # The coverage of each statement that a test runs, with no generated code and no code that only the tests use.
 MODULE := $(shell go list -m)
 COVERAGE_PROFILE ?= coverage.out
-TEST_ONLY_PKGS := pkg/testenv|test|pkg/apiserver/storage/mongodb/mongodbtest|cmd/apiserver/app/testing
+TEST_ONLY_PKGS := pkg/testenv|test|pkg/apiserver/storage/mongodb/mongodbtest|pkg/apiserver/storage/postgresql/postgresqltest|cmd/apiserver/app/testing
 
 coverage: ## Run the tests, print the coverage of each package and the total, and write coverage.html
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
@@ -112,15 +119,24 @@ coverage: ## Run the tests, print the coverage of each package and the total, an
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
-.PHONY: lint lint-fix
+# The pinned go-licenses and yq of the license check of the dependencies.
+GO_LICENSES_VERSION ?= v2.0.1
+GO_LICENSES ?= go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION)
+YQ_VERSION ?= v4.55.1
+YQ ?= go run github.com/mikefarah/yq/v4@$(YQ_VERSION)
 
-lint: ## Run go vet and golangci-lint with the configuration of NVSentinel
+.PHONY: lint lint-fix dependency-licenses-lint
+
+lint: dependency-licenses-lint ## Run go vet, golangci-lint with the configuration of NVSentinel, and the license check
 	go vet ./...
 	go vet -tags e2e ./test/e2e/...
 	$(GOLANGCI_LINT) run --config .golangci.yml
 
 lint-fix: ## Run golangci-lint, and apply the fixes that it can make itself
 	$(GOLANGCI_LINT) run --config .golangci.yml --fix
+
+dependency-licenses-lint: ## Fail on a dependency whose license .dependency-licenses.yaml does not allow
+	GO_LICENSES="$(GO_LICENSES)" YQ="$(YQ)" ./hack/check-dependency-licenses.sh
 
 # The development environment: a kind cluster with a local registry (.ctlptl.yaml), and Tilt (Tiltfile).
 .PHONY: dev-env dev-env-clean cluster-create cluster-delete tilt-up tilt-down tilt-ci

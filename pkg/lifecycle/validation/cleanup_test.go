@@ -13,68 +13,73 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // touch writes to the ValidationRequest name, as another writer does: the request gets a new resource version.
 func touch(ctx context.Context, name string) {
 	GinkgoHelper()
 
-	vr := get(ctx, name)
-	patch := client.MergeFrom(vr.DeepCopy())
-	vr.SetLabels(map[string]string{"touched": "true"})
-	Expect(env.Client.Patch(ctx, vr, patch)).To(Succeed())
+	validationRequest := get(ctx, name)
+	patch := client.MergeFrom(validationRequest.DeepCopy())
+	validationRequest.SetLabels(map[string]string{"touched": "true"})
+	Expect(env.Client.Patch(ctx, validationRequest, patch)).To(Succeed())
 }
 
-var _ = Describe("ValidationRequest test resource cleanup", func() {
+var _ = Describe("ValidationRequest test object cleanup", func() {
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup persists completed attempts before cleanup and retries cleanup failures
 	DescribeTable("persists completed attempts before cleanup and retries cleanup failures",
 		func(ctx SpecContext, statusConflict bool) {
-			h := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
-			vrName, nodeName := h.name("vr-cleanup"), h.name("node-cleanup")
-			h.createNodes(ctx, nodeName)
-			h.createRequest(ctx, vrName, []string{nodeName}, "test-a", "test-b")
+			harness := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
+			validationRequestName, nodeName := harness.name("vr-cleanup"), harness.name("node-cleanup")
+			harness.createNodes(ctx, nodeName)
+			harness.createRequest(ctx, validationRequestName, []string{nodeName}, "test-a", "test-b")
 
-			vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
-			first := vr.Status.TestGroups[0]
-			test, objectName := first.Tests[0], lastObject(&first)
-			h.finish(ctx, test, objectName, passed)
+			validationRequest := harness.passUntil(
+				ctx,
+				validationRequestName,
+				incidentv1alpha1.ValidationPhaseRunning,
+				maxPasses,
+			)
+			first := validationRequest.Status.TestGroups[0]
+			testName, objectName := first.Tests[0], lastObject(&first)
+			harness.finish(ctx, testName, objectName, passed)
 
 			var allowDeletion func(context.Context)
 
 			if statusConflict {
-				h.sync(ctx)
-				stale := get(ctx, vrName)
-				touch(ctx, vrName)
+				harness.sync(ctx)
+				stale := get(ctx, validationRequestName)
+				touch(ctx, validationRequestName)
 
-				_, err := h.passOn(ctx, stale)
+				_, err := harness.passOn(ctx, stale)
 				Expect(err).NotTo(HaveOccurred(), "the status write of the pass conflicts, and writes nothing")
 			} else {
-				allowDeletion = h.denyDeletion(ctx, test, objectName)
-				Expect(h.pass(ctx, vrName)).To(Succeed())
-				Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
+				allowDeletion = harness.denyDeletion(ctx, testName, objectName)
+				Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
+				Expect(harness.pass(ctx, validationRequestName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
 			}
 
-			_, exists := h.object(ctx, test, objectName)
+			_, exists := harness.object(ctx, testName, objectName)
 			Expect(exists).To(BeTrue(), "retain the result until status is durable")
 
-			vr = get(ctx, vrName)
+			attempt := get(ctx, validationRequestName).Status.TestGroups[0].Attempts[0]
 			if statusConflict {
-				Expect(vr.Status.TestGroups[0].Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseRunning))
-				Expect(h.pass(ctx, vrName)).To(Succeed())
+				Expect(attempt.Phase).To(Equal(incidentv1alpha1.ValidationPhaseRunning))
+				Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
 			} else {
-				Expect(vr.Status.TestGroups[0].Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseSucceeded))
+				Expect(attempt.Phase).To(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
 				allowDeletion(ctx)
 			}
 
-			Expect(h.pass(ctx, vrName)).To(Succeed())
+			Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
 
-			vr = get(ctx, vrName)
-			Expect(vr.Status.TestGroups[0].Attempts).To(HaveLen(1))
-			Expect(vr.Status.TestGroups[0].Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseSucceeded))
-			Expect(vr.Status.TestGroups[0].Attempts[0].FailureReason).To(BeEmpty())
+			attempts := get(ctx, validationRequestName).Status.TestGroups[0].Attempts
+			Expect(attempts).To(HaveLen(1))
+			Expect(attempts[0].Phase).To(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
+			Expect(attempts[0].FailureReason).To(BeEmpty())
 
-			_, exists = h.object(ctx, test, objectName)
+			_, exists = harness.object(ctx, testName, objectName)
 			Expect(exists).To(BeFalse())
 		},
 		Entry("running request with status conflict", true),
@@ -83,134 +88,159 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup does not retry a passed attempt when reconciling a stale ValidationRequest
 	It("does not retry a passed attempt when reconciling a stale ValidationRequest", func(ctx SpecContext) {
-		h := newHarness(ctx, jobTest("basic", withRetries(1)))
-		vrName, nodeName := h.name("vr-cleanup-stale"), h.name("node-cleanup-stale")
-		h.createNodes(ctx, nodeName)
-		h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+		harness := newHarness(ctx, jobTest("basic", withRetries(1)))
+		validationRequestName, nodeName := harness.name("vr-cleanup-stale"), harness.name("node-cleanup-stale")
+		harness.createNodes(ctx, nodeName)
+		harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
-		vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
-		snapshot := vr.DeepCopy()
-		h.finishRunning(ctx, vr, passed)
-		h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, maxPasses)
+		validationRequest := harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
+		snapshot := validationRequest.DeepCopy()
+		harness.finishRunning(ctx, validationRequest, passed)
+		harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseSucceeded, maxPasses)
 
-		_, err := h.passOn(ctx, snapshot)
+		_, err := harness.passOn(ctx, snapshot)
 		Expect(err).To(MatchError(ContainSubstring("is stale")))
 
-		_, exists := h.object(ctx, "basic", attemptObjectName(vrName, snapshot.Status.TestGroups[0].Name, 2))
+		retryObjectName := attemptObjectName(validationRequestName, snapshot.Status.TestGroups[0].Name, 2)
+		_, exists := harness.object(ctx, "basic", retryObjectName)
 		Expect(exists).To(BeFalse())
-		Expect(get(ctx, vrName).Status.Phase).To(Equal(v1alpha1.ValidationPhaseSucceeded))
+		Expect(get(ctx, validationRequestName).Status.Phase).To(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup does not fail a terminal request whose provider is no longer configured
 	It("does not fail a terminal request whose test is no longer loaded", func(ctx SpecContext) {
-		h := newHarness(ctx, jobTest("basic"))
-		vrName, nodeName := h.name("vr-cleanup-removed"), h.name("node-cleanup-removed")
-		h.createNodes(ctx, nodeName)
-		h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+		harness := newHarness(ctx, jobTest("basic"))
+		validationRequestName, nodeName := harness.name("vr-cleanup-removed"), harness.name("node-cleanup-removed")
+		harness.createNodes(ctx, nodeName)
+		harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
-		vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
-		h.finishRunning(ctx, vr, passed)
-		h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, maxPasses)
+		validationRequest := harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
+		harness.finishRunning(ctx, validationRequest, passed)
+		harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseSucceeded, maxPasses)
 
-		restarted := NewReconciler(cached, env.Client, loadTests(ctx), h.namespace, passCheckPeriod, nil)
+		restarted := NewReconciler(cached, env.Client, loadTests(ctx), harness.namespace, passCheckPeriod, nil)
 		_, unsupported := restarted.Tests.get("basic")
 		Expect(unsupported).NotTo(BeEmpty())
 
-		h.sync(ctx)
-		_, err := restarted.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: vrName}})
+		harness.sync(ctx)
+
+		reconcileRequest := reconcile.Request{NamespacedName: types.NamespacedName{Name: validationRequestName}}
+		_, err := restarted.Reconcile(ctx, reconcileRequest)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(get(ctx, vrName).Status.Phase).To(Equal(v1alpha1.ValidationPhaseSucceeded))
+		Expect(get(ctx, validationRequestName).Status.Phase).To(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup cleans up a finished attempt when the next TestGroup cannot be created
 	It("cleans up a finished attempt when the next TestGroup cannot be created", func(ctx SpecContext) {
-		h := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
-		h.limitJobs(ctx)
-		vrName, nodeName := h.name("vr-cleanup-quota"), h.name("node-cleanup-quota")
-		h.createNodes(ctx, nodeName)
-		h.createRequest(ctx, vrName, []string{nodeName}, "test-a", "test-b")
+		harness := newHarness(ctx, jobTest("test-a"), jobTest("test-b"))
+		harness.limitJobs(ctx)
+		validationRequestName, nodeName := harness.name("vr-cleanup-quota"), harness.name("node-cleanup-quota")
+		harness.createNodes(ctx, nodeName)
+		harness.createRequest(ctx, validationRequestName, []string{nodeName}, "test-a", "test-b")
 
-		vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
-		firstObject := lastObject(group(vr, "test-a", nodeName))
-		h.finish(ctx, "test-a", firstObject, passed)
+		validationRequest := harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
+		firstObject := lastObject(group(validationRequest, "test-a", nodeName))
+		harness.finish(ctx, "test-a", firstObject, passed)
 
-		Expect(h.pass(ctx, vrName)).To(Succeed())
-		Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("exceeded quota")))
+		Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
+		Expect(harness.pass(ctx, validationRequestName)).To(MatchError(ContainSubstring("exceeded quota")))
 
-		_, exists := h.object(ctx, "test-a", firstObject)
+		_, exists := harness.object(ctx, "test-a", firstObject)
 		Expect(exists).To(BeFalse())
-		vr = get(ctx, vrName)
-		Expect(group(vr, "test-a", nodeName).Attempts[0].Phase).To(Equal(v1alpha1.ValidationPhaseSucceeded))
 
-		h.setJobsUsed(ctx, 0)
-		Eventually(func() error { return h.pass(ctx, vrName) }).Should(Succeed())
+		validationRequest = get(ctx, validationRequestName)
+		Expect(group(validationRequest, "test-a", nodeName).Attempts[0].Phase).
+			To(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
 
-		vr = get(ctx, vrName)
-		Expect(group(vr, "test-b", nodeName).Phase).To(Equal(v1alpha1.ValidationPhaseRunning))
+		harness.setJobsUsed(ctx, 0)
+		Eventually(func() error { return harness.pass(ctx, validationRequestName) }).Should(Succeed())
+
+		validationRequest = get(ctx, validationRequestName)
+		Expect(group(validationRequest, "test-b", nodeName).Phase).To(Equal(incidentv1alpha1.ValidationPhaseRunning))
 	})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup keeps the node claim until the provider delete of a timed-out attempt is accepted
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup holds the active claim until the interrupted Job disappears
-	It("keeps the node claim until the delete of the test resource of a timed-out attempt is accepted",
+	It("keeps the node claim until the delete of the test object of a timed-out attempt is accepted",
 		func(ctx SpecContext) {
-			h := newHarness(ctx, jobTest("basic"))
-			vrName, otherName, nodeName := h.name("vr-cleanup-claim"), h.name("vr-cleanup-other"),
-				h.name("node-cleanup-claim")
-			h.createNodes(ctx, nodeName)
-			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+			harness := newHarness(ctx, jobTest("basic"))
+			validationRequestName := harness.name("vr-cleanup-claim")
+			otherName := harness.name("vr-cleanup-other")
+			nodeName := harness.name("node-cleanup-claim")
+			harness.createNodes(ctx, nodeName)
+			harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
-			vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
-			objectName := lastObject(&vr.Status.TestGroups[0])
-			allowDeletion := h.denyDeletion(ctx, "basic", objectName)
+			validationRequest := harness.passUntil(
+				ctx,
+				validationRequestName,
+				incidentv1alpha1.ValidationPhaseRunning,
+				maxPasses,
+			)
+			objectName := lastObject(&validationRequest.Status.TestGroups[0])
+			allowDeletion := harness.denyDeletion(ctx, "basic", objectName)
 
 			started := metav1.NewTime(time.Now().Add(-time.Hour))
-			vr.Status.TestGroups[0].Attempts[0].StartTime = &started
-			Expect(env.Client.Status().Update(ctx, vr)).To(Succeed())
+			validationRequest.Status.TestGroups[0].Attempts[0].StartTime = &started
+			Expect(env.Client.Status().Update(ctx, validationRequest)).To(Succeed())
 
-			Expect(h.pass(ctx, vrName)).To(Succeed())
-			Expect(get(ctx, vrName).Status.TestGroups[0].Attempts[0].FailureReason).
-				To(Equal(v1alpha1.ValidationFailureTestTimeout))
-			Expect(h.pass(ctx, vrName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
+			Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
+			Expect(get(ctx, validationRequestName).Status.TestGroups[0].Attempts[0].FailureReason).
+				To(Equal(incidentv1alpha1.ValidationFailureTestTimeout))
+			Expect(harness.pass(ctx, validationRequestName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
 
-			h.createRequest(ctx, otherName, []string{nodeName}, "basic")
-			Expect(h.passes(ctx, otherName, 2).Status.Phase).To(Equal(v1alpha1.ValidationPhasePending),
-				"the node stays claimed while the test resource still exists")
+			harness.createRequest(ctx, otherName, []string{nodeName}, "basic")
+			Expect(harness.passes(ctx, otherName, 2).Status.Phase).To(
+				Equal(incidentv1alpha1.ValidationPhasePending),
+				"the node stays claimed while the test object still exists",
+			)
 
 			allowDeletion(ctx)
-			h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseFailed, maxPasses)
+			harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseFailed, maxPasses)
 
-			_, exists := h.object(ctx, "basic", objectName)
+			_, exists := harness.object(ctx, "basic", objectName)
 			Expect(exists).To(BeFalse())
-			h.passUntil(ctx, otherName, v1alpha1.ValidationPhaseRunning, maxPasses)
+			harness.passUntil(ctx, otherName, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
 		})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup leaves a same-name foreign provider object untouched during finished attempt cleanup
-	It("leaves a test resource of the same name that another request controls untouched", func(ctx SpecContext) {
-		h := newHarness(ctx, jobTest("basic"))
-		vrName, nodeName := h.name("vr-foreign"), h.name("node-foreign")
-		h.createNodes(ctx, nodeName)
-		h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+	It("leaves a test object of the same name that another request controls untouched", func(ctx SpecContext) {
+		harness := newHarness(ctx, jobTest("basic"))
+		validationRequestName, nodeName := harness.name("vr-foreign"), harness.name("node-foreign")
+		harness.createNodes(ctx, nodeName)
+		harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
-		vr := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
-		objectName := lastObject(&vr.Status.TestGroups[0])
-		h.finishRunning(ctx, vr, passed)
-		vr = h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, maxPasses)
+		validationRequest := harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
+		objectName := lastObject(&validationRequest.Status.TestGroups[0])
+		harness.finishRunning(ctx, validationRequest, passed)
+		validationRequest = harness.passUntil(
+			ctx,
+			validationRequestName,
+			incidentv1alpha1.ValidationPhaseSucceeded,
+			maxPasses,
+		)
 
-		other := metav1.NewControllerRef(vr, v1alpha1.GroupVersion.WithKind("ValidationRequest"))
+		other := metav1.NewControllerRef(validationRequest, incidentv1alpha1.GroupVersion.WithKind("ValidationRequest"))
 		other.UID = "other-request"
 		replacement := &batchv1.Job{
-			ObjectMeta: metav1.ObjectMeta{Name: objectName, Namespace: h.namespace,
-				OwnerReferences: []metav1.OwnerReference{*other}},
-			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-				RestartPolicy: corev1.RestartPolicyNever,
-				Containers:    []corev1.Container{{Name: "test", Image: "test-image:latest"}},
-			}}},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            objectName,
+				Namespace:       harness.namespace,
+				OwnerReferences: []metav1.OwnerReference{*other},
+			},
+			Spec: batchv1.JobSpec{
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{
+						RestartPolicy: corev1.RestartPolicyNever,
+						Containers:    []corev1.Container{{Name: "test", Image: "test-image:latest"}},
+					},
+				},
+			},
 		}
 		Expect(env.Client.Create(ctx, replacement)).To(Succeed())
 
-		Expect(h.pass(ctx, vrName)).To(Succeed())
+		Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
 
-		job, exists := h.object(ctx, "basic", objectName)
+		job, exists := harness.object(ctx, "basic", objectName)
 		Expect(exists).To(BeTrue())
 		Expect(job.GetUID()).To(Equal(replacement.GetUID()))
 		Expect(job.GetDeletionTimestamp()).To(BeNil())
@@ -219,25 +249,34 @@ var _ = Describe("ValidationRequest test resource cleanup", func() {
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup holds the node when the original provider type is no longer configured
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup cancellation retains the claim when a running provider is missing from the configuration
 	DescribeTable("holds the node of a running attempt after a restart, until the test of the attempt is restored",
-		func(ctx SpecContext, restartedTests []*v1alpha1.ValidationTest) {
-			h := newHarness(ctx, jobTest("basic"))
-			vrName, nodeName := h.name("vr-restart"), h.name("node-restart")
-			h.createNodes(ctx, nodeName)
-			h.createRequest(ctx, vrName, []string{nodeName}, "basic")
+		func(ctx SpecContext, restartedTests []*incidentv1alpha1.ValidationTest) {
+			harness := newHarness(ctx, jobTest("basic"))
+			validationRequestName, nodeName := harness.name("vr-restart"), harness.name("node-restart")
+			harness.createNodes(ctx, nodeName)
+			harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
-			running := h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseRunning, maxPasses)
+			running := harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
+			objectName := lastObject(&running.Status.TestGroups[0])
 
-			restarted := NewReconciler(cached, env.Client, loadTests(ctx, restartedTests...), h.namespace,
-				passCheckPeriod, nil)
-			h.sync(ctx)
-			_, err := restarted.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: vrName}})
-			Expect(err).To(MatchError(ContainSubstring("restore the test, or delete the request")))
-			Expect(get(ctx, vrName).Status).To(Equal(running.Status), "the request keeps its running attempt")
+			restarted := NewReconciler(
+				cached,
+				env.Client,
+				loadTests(ctx, restartedTests...),
+				harness.namespace,
+				passCheckPeriod,
+				nil,
+			)
+			harness.sync(ctx)
 
-			h.finishRunning(ctx, running, passed)
-			h.passUntil(ctx, vrName, v1alpha1.ValidationPhaseSucceeded, maxPasses)
+			reconcileRequest := reconcile.Request{NamespacedName: types.NamespacedName{Name: validationRequestName}}
+			_, err := restarted.Reconcile(ctx, reconcileRequest)
+			Expect(err).To(MatchError(ContainSubstring("attempt " + objectName)))
+			Expect(get(ctx, validationRequestName).Status).To(Equal(running.Status), "the request keeps its running attempt")
+
+			harness.finishRunning(ctx, running, passed)
+			harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseSucceeded, maxPasses)
 		},
-		Entry("a test with another kind", []*v1alpha1.ValidationTest{podTest("basic")}),
-		Entry("no test", []*v1alpha1.ValidationTest{}),
+		Entry("a test with another kind", []*incidentv1alpha1.ValidationTest{podTest("basic")}),
+		Entry("no test", []*incidentv1alpha1.ValidationTest{}),
 	)
 })

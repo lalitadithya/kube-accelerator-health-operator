@@ -144,7 +144,7 @@ type GangDiscoveryType string
 const (
 	// GangDiscoveryKubernetes is the gangs of native Kubernetes.
 	GangDiscoveryKubernetes GangDiscoveryType = "Kubernetes"
-	// GangDiscoveryPodGroup is a scheduler that keeps its gangs in a PodGroup custom resource, such as Volcano or KAI.
+	// GangDiscoveryPodGroup is a scheduler that keeps its gangs in a PodGroup custom resource.
 	GangDiscoveryPodGroup GangDiscoveryType = "PodGroup"
 )
 
@@ -170,7 +170,7 @@ type GangDiscovery struct {
 	// +required
 	Timeout metav1.Duration `json:"timeout"`
 
-	// Name is the name of the scheduler, such as volcano.
+	// Name is the name of the scheduler.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
@@ -202,7 +202,7 @@ type GangDiscovery struct {
 
 // GroupVersionResource is the resource of a custom resource definition.
 type GroupVersionResource struct {
-	// Group is the API group of the resource, such as scheduling.volcano.sh.
+	// Group is the API group of the resource.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +required

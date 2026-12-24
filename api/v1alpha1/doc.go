@@ -4,8 +4,8 @@
 // ReadinessConfiguration and ValidationTest are files.
 // The apiserver can also serve the Incidents and IncidentReports.
 //
-// Each node has at most one Incident: its failures and the progress of the pipeline. The incident service writes the
-// spec from agent reports, and the incident controller resolves the faults that a validation ends.
+// Each node has at most one Incident: its entries and the progress of the pipeline. The incident service writes the
+// spec from agent reports, and the incident controller resolves the impacts that a validation ends.
 //
 // Each stage writes its data in its status section, and its state in its condition.
 //

@@ -73,33 +73,69 @@ func NewOptions() *Options {
 func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	fs := fss.FlagSet("generic")
 	o.FeatureGate.AddFlag(fs)
-	fs.StringVar(&o.Kubeconfig, "kubeconfig", o.Kubeconfig,
-		"Set the path of the kubeconfig file; with no path, use the in-cluster configuration.")
+	fs.StringVar(
+		&o.Kubeconfig,
+		"kubeconfig",
+		o.Kubeconfig,
+		"Set the path of the kubeconfig file; with no path, use the in-cluster configuration.",
+	)
 	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS, "Set the QPS of the client of the API server.")
 	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst, "Set the burst of the client of the API server.")
 	fs.StringVar(&o.NodeName, "node-name", o.NodeName, "Set the name of the node of the node-agent.")
 	fs.StringVar(&o.DeviceConfig, "device-config", o.DeviceConfig, "Set the YAML file of the DeviceConfiguration.")
 
-	fss.FlagSet("kubelet").StringVar(&o.KubeletHost, "kubelet-host", o.KubeletHost,
-		"Set the host of the kubelet, such as the IP address of the node.")
+	fss.FlagSet("kubelet").StringVar(
+		&o.KubeletHost,
+		"kubelet-host",
+		o.KubeletHost,
+		"Set the host of the kubelet, such as the IP address of the node.",
+	)
 
 	fs = fss.FlagSet("incident relay")
-	fs.StringVar(&o.IncidentRelaySocket, "incident-relay-socket", o.IncidentRelaySocket,
-		"Set the unix socket of the incident relay.")
-	fs.BoolVar(&o.IncidentRelayInfoOnly, "incident-relay-info-only", o.IncidentRelayInfoOnly,
-		"Set the status of each relayed incident to INFO.")
-	fs.StringVar(&o.IncidentServiceAddress, "incident-service-address", o.IncidentServiceAddress,
-		"Set the address of the incident gRPC API of the apiserver, as host:port.")
-	fs.StringVar(&o.IncidentServiceCAFile, "incident-service-ca-file", o.IncidentServiceCAFile,
-		"Set the CA file of the certificate of the incident gRPC API.")
-	fs.StringVar(&o.IncidentServiceTokenFile, "incident-service-token-file", o.IncidentServiceTokenFile,
-		"Set the token file of the node-agent for the incident gRPC API.")
+	fs.StringVar(
+		&o.IncidentRelaySocket,
+		"incident-relay-socket",
+		o.IncidentRelaySocket,
+		"Set the unix socket of the incident relay.",
+	)
+	fs.BoolVar(
+		&o.IncidentRelayInfoOnly,
+		"incident-relay-info-only",
+		o.IncidentRelayInfoOnly,
+		"Set the status of each relayed incident to INFO.",
+	)
+	fs.StringVar(
+		&o.IncidentServiceAddress,
+		"incident-service-address",
+		o.IncidentServiceAddress,
+		"Set the address of the incident gRPC API of the apiserver, as host:port.",
+	)
+	fs.StringVar(
+		&o.IncidentServiceCAFile,
+		"incident-service-ca-file",
+		o.IncidentServiceCAFile,
+		"Set the CA file of the certificate of the incident gRPC API.",
+	)
+	fs.StringVar(
+		&o.IncidentServiceTokenFile,
+		"incident-service-token-file",
+		o.IncidentServiceTokenFile,
+		"Set the token file of the node-agent for the incident gRPC API.",
+	)
 
 	fs = fss.FlagSet("serving")
-	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,
-		"Set the address of the metrics endpoint, such as :2112; 0 turns it off.")
-	fs.StringVar(&o.HealthProbeBindAddress, "health-probe-bind-address", o.HealthProbeBindAddress,
-		"Set the address of the /healthz and /readyz endpoints, such as :8081; 0 turns them off.")
+	fs.StringVar(
+		&o.MetricsBindAddress,
+		"metrics-bind-address",
+		o.MetricsBindAddress,
+		"Set the address of the metrics endpoint, such as :2112; 0 turns it off.",
+	)
+	fs.StringVar(
+		&o.HealthProbeBindAddress,
+		"health-probe-bind-address",
+		o.HealthProbeBindAddress,
+		"Set the address of the /healthz and /readyz endpoints, such as :8081; 0 turns them off.",
+	)
 
 	logsapi.AddFlags(o.Logs, fss.FlagSet("logs"))
 

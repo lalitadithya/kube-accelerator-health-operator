@@ -19,10 +19,10 @@ type buckets struct {
 	// size is the gauge of the number of the buckets.
 	size metrics.GaugeMetric
 
-	// mu guards entries and lastSweep.
+	// mu guards keyBuckets and lastSweep.
 	mu sync.Mutex
-	// entries are the buckets by key.
-	entries map[string]*bucket
+	// keyBuckets are the buckets by key.
+	keyBuckets map[string]*bucket
 	// lastSweep is the time of the last sweep.
 	lastSweep time.Time
 }
@@ -31,23 +31,23 @@ type buckets struct {
 type bucket struct {
 	// limiter is the token bucket.
 	limiter *rate.Limiter
-	// last is the time of the last use of the bucket.
-	last time.Time
+	// lastUse is the time of the last use of the bucket.
+	lastUse time.Time
 }
 
 // newBuckets returns the buckets of limit tokens a second, with a burst. The gauge size gets their number.
 func newBuckets(limit rate.Limit, burst int, size metrics.GaugeMetric) *buckets {
 	return &buckets{
-		limit:   limit,
-		burst:   burst,
-		idle:    time.Duration(float64(burst) / float64(limit) * float64(time.Second)),
-		size:    size,
-		entries: make(map[string]*bucket),
+		limit:      limit,
+		burst:      burst,
+		idle:       time.Duration(float64(burst) / float64(limit) * float64(time.Second)),
+		size:       size,
+		keyBuckets: make(map[string]*bucket),
 	}
 }
 
-// reserve takes one token from the bucket of each key, or takes none and returns the first empty key and its wait.
-func (b *buckets) reserve(now time.Time, keys []string) ([]*rate.Reservation, string, time.Duration, bool) {
+// reserve takes one token from the bucket of each key, or takes none and returns the first empty key.
+func (b *buckets) reserve(now time.Time, keys []string) ([]*rate.Reservation, string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -56,30 +56,30 @@ func (b *buckets) reserve(now time.Time, keys []string) ([]*rate.Reservation, st
 	reservations := make([]*rate.Reservation, 0, len(keys))
 
 	for _, key := range keys {
-		entry, ok := b.entries[key]
+		keyBucket, ok := b.keyBuckets[key]
 		if !ok {
-			entry = &bucket{limiter: rate.NewLimiter(b.limit, b.burst)}
-			b.entries[key] = entry
-			b.size.Set(float64(len(b.entries)))
+			keyBucket = &bucket{limiter: rate.NewLimiter(b.limit, b.burst)}
+			b.keyBuckets[key] = keyBucket
+			b.size.Set(float64(len(b.keyBuckets)))
 		}
 
-		entry.last = now
+		keyBucket.lastUse = now
 
-		reservation := entry.limiter.ReserveN(now, 1)
-		if delay := reservation.DelayFrom(now); !reservation.OK() || delay > 0 {
+		reservation := keyBucket.limiter.ReserveN(now, 1)
+		if !reservation.OK() || reservation.DelayFrom(now) > 0 {
 			reservation.CancelAt(now)
 
 			for _, taken := range reservations {
 				taken.CancelAt(now)
 			}
 
-			return nil, key, delay, false
+			return nil, key, false
 		}
 
 		reservations = append(reservations, reservation)
 	}
 
-	return reservations, "", 0, true
+	return reservations, "", true
 }
 
 // sweep drops the buckets with no use for the idle time. It runs at most once in the idle time, so it costs little.
@@ -88,12 +88,12 @@ func (b *buckets) sweep(now time.Time) {
 		return
 	}
 
-	for key, entry := range b.entries {
-		if now.Sub(entry.last) >= b.idle {
-			delete(b.entries, key)
+	for key, keyBucket := range b.keyBuckets {
+		if now.Sub(keyBucket.lastUse) >= b.idle {
+			delete(b.keyBuckets, key)
 		}
 	}
 
-	b.size.Set(float64(len(b.entries)))
+	b.size.Set(float64(len(b.keyBuckets)))
 	b.lastSweep = now
 }

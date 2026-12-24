@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
@@ -34,13 +34,13 @@ const eventReason = "RemediationPassFailed"
 // The condition of the stage, and the reasons of its states: the terminal states and the work.
 const (
 	// conditionType is the condition of the stage.
-	conditionType = v1alpha1.ConditionRemediated
+	conditionType = incidentv1alpha1.ConditionRemediated
 	// reasonSucceeded is the terminal state of success: each ladder ended at a passed Validate or at an Escalate.
-	reasonSucceeded = v1alpha1.ReasonSucceeded
+	reasonSucceeded = incidentv1alpha1.ReasonSucceeded
 	// reasonFailed is the terminal state of failure: a ladder failed at its end, or at an Escalate after a failed test.
-	reasonFailed = v1alpha1.ReasonFailed
+	reasonFailed = incidentv1alpha1.ReasonFailed
 	// reasonRunning is the state while a request, a cool-down, a validation or an escalation runs.
-	reasonRunning = v1alpha1.ReasonInProgress
+	reasonRunning = incidentv1alpha1.ReasonInProgress
 )
 
 // init adds 0 for each reason of the stage to the counter of the transitions of the stages.
@@ -61,7 +61,7 @@ type Reconciler struct {
 	remediationRequests *remediationrequests.Client
 	// validationRequests creates the ValidationRequests.
 	validationRequests *validationrequests.Client
-	// coolDown is the longest wait for a failure to resolve after the success of its RemediationRequest.
+	// coolDown is the longest wait for the impacts of an entity to resolve after the success of its RemediationRequest.
 	coolDown time.Duration
 	// priority is the order of the recovery actions in a merged ladder; the other actions follow by name.
 	priority []string
@@ -71,9 +71,15 @@ type Reconciler struct {
 
 // NewReconciler returns the Reconciler of the remediation stage, with the tests of each rule of policies.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: NewFaultRemediationReconciler
-func NewReconciler(c client.Client, policies *pipelinepolicy.Policies,
-	remediationRequests *remediationrequests.Client, validationRequests *validationrequests.Client,
-	coolDown time.Duration, priority []string, clk clock.PassiveClock) *Reconciler {
+func NewReconciler(
+	kubeClient client.Client,
+	policies *pipelinepolicy.Policies,
+	remediationRequests *remediationrequests.Client,
+	validationRequests *validationrequests.Client,
+	coolDown time.Duration,
+	priority []string,
+	passiveClock clock.PassiveClock,
+) *Reconciler {
 	tests := map[string][]string{}
 
 	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Revalidation) {
@@ -86,21 +92,35 @@ func NewReconciler(c client.Client, policies *pipelinepolicy.Policies,
 		}
 	}
 
-	return &Reconciler{client: c, policies: policies, tests: tests, remediationRequests: remediationRequests,
-		validationRequests: validationRequests, coolDown: coolDown, priority: priority, clock: clk}
+	return &Reconciler{
+		client:              kubeClient,
+		policies:            policies,
+		tests:               tests,
+		remediationRequests: remediationRequests,
+		validationRequests:  validationRequests,
+		coolDown:            coolDown,
+		priority:            priority,
+		clock:               passiveClock,
+	}
 }
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents and their requests.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.WatchNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewControllerManagedBy(mgr).
+	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
+	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
+
+	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&v1alpha1.Incident{}).
-		Watches(&v1alpha1.RemediationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest),
-			builder.WithPredicates(predicate.Funcs{UpdateFunc: countEnd})).
-		Watches(&v1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest)).
-		Complete(stage.TracedStage(Name, conditionType, mgr.GetCache(),
-			failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r))); err != nil {
+		For(&incidentv1alpha1.Incident{}).
+		Watches(
+			&incidentv1alpha1.RemediationRequest{},
+			handler.EnqueueRequestsFromMapFunc(incidentOfRequest),
+			builder.WithPredicates(predicate.Funcs{UpdateFunc: countEnd}),
+		).
+		Watches(&incidentv1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest)).
+		Complete(traced)
+	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -110,7 +130,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.remediateNode
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	incident := &v1alpha1.Incident{}
+	incident := &incidentv1alpha1.Incident{}
 	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
@@ -138,7 +158,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fmt.Errorf("failed to plan the remediation: %w", err)
 	}
 
-	if !enabled || (newPlan == nil && oldPlan == nil) {
+	noPlan := newPlan == nil && oldPlan == nil
+	if !enabled || noPlan {
 		return reconcile.Result{}, nil
 	}
 
@@ -167,7 +188,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // storedPlan returns the plan in the remediation section of incident and the generation of the section, or nil and 0.
-func storedPlan(incident *v1alpha1.Incident) (*v1alpha1.RemediationPlan, int64) {
+func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.RemediationPlan, int64) {
 	if remediation := incident.Status.Remediation; remediation != nil {
 		return remediation.Plan, remediation.ObservedGeneration
 	}
@@ -176,35 +197,49 @@ func storedPlan(incident *v1alpha1.Incident) (*v1alpha1.RemediationPlan, int64) 
 }
 
 // remediatedCondition returns the condition Remediated with reason and message: True for success, else False.
-func remediatedCondition(incident *v1alpha1.Incident, reason, message string) metav1.Condition {
+func remediatedCondition(incident *incidentv1alpha1.Incident, reason, message string) metav1.Condition {
 	status := metav1.ConditionFalse
 	if reason == reasonSucceeded {
 		status = metav1.ConditionTrue
 	}
 
-	return v1alpha1.StageCondition(incident, conditionType, status, reason, message)
+	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
 // persist writes plan, condition, generation and the stored and new requests when one changed, and returns the reply.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordRemediation
-func (r *Reconciler) persist(ctx context.Context, incident *v1alpha1.Incident, plan *v1alpha1.RemediationPlan,
-	generation int64, condition metav1.Condition, requests []v1alpha1.StageRequest,
-	generationChanged bool) (*unstructured.Unstructured, error) {
-	var stored []v1alpha1.StageRequest
+func (r *Reconciler) persist(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	plan *incidentv1alpha1.RemediationPlan,
+	generation int64,
+	condition metav1.Condition,
+	requests []incidentv1alpha1.StageRequest,
+	generationChanged bool,
+) (*unstructured.Unstructured, error) {
+	var stored []incidentv1alpha1.StageRequest
 	if incident.Status.Remediation != nil {
 		stored = incident.Status.Remediation.Requests
 	}
 
-	all := stage.AddRequests(stored, requests)
+	allRequests := stage.AddRequests(stored, requests)
 
 	condition.ObservedGeneration = generation
-	if !generationChanged && !stage.ConditionChanged(incident, condition) && len(all) == len(stored) {
+
+	unchanged := !generationChanged && !stage.ConditionChanged(incident, condition) && len(allRequests) == len(stored)
+	if unchanged {
 		return nil, nil
 	}
 
-	reply, err := stage.Record(ctx, r.client, incident, Name, &v1alpha1.IncidentStatus{
-		Remediation: &v1alpha1.RemediationStatus{Plan: plan, ObservedGeneration: generation, Requests: all}},
-		condition)
+	section := &incidentv1alpha1.IncidentStatus{
+		Remediation: &incidentv1alpha1.RemediationStatus{
+			Plan:               plan,
+			ObservedGeneration: generation,
+			Requests:           allRequests,
+		},
+	}
+
+	reply, err := stage.Record(ctx, r.client, incident, Name, section, condition)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the remediation section: %w", err)
 	}

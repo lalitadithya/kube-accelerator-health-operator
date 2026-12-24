@@ -7,7 +7,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -26,7 +26,7 @@ var (
 	// env is the API server of the suite.
 	env *testenv.Environment
 	// informers is the informer cache that the passes read, as the controller reads the cache of its manager.
-	informers cache.Cache
+	informers ctrlcache.Cache
 	// cached is the client of the passes, which reads informers and writes to the API server.
 	cached client.WithWatch
 	// stopInformers stops the informer cache.
@@ -45,7 +45,7 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 
-	informers, err = cache.New(env.Config, cacheOptions())
+	informers, err = ctrlcache.New(env.Config, cacheOptions())
 	Expect(err).NotTo(HaveOccurred())
 
 	var ctx context.Context
@@ -61,8 +61,10 @@ var _ = BeforeSuite(func() {
 
 	Expect(informers.WaitForCacheSync(ctx)).To(BeTrue())
 
-	cached, err = client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
-		Cache: &client.CacheOptions{Reader: informers}})
+	cached, err = client.NewWithWatch(env.Config, client.Options{
+		Scheme: env.Scheme,
+		Cache:  &client.CacheOptions{Reader: informers},
+	})
 	Expect(err).NotTo(HaveOccurred())
 })
 
@@ -77,7 +79,7 @@ var _ = AfterSuite(func() {
 })
 
 // cacheOptions returns the options of the cache of the controller-manager with no policy, with the scheme of the suite.
-func cacheOptions() cache.Options {
+func cacheOptions() ctrlcache.Options {
 	options := healthcache.OptionsFor(healthcache.NodeKeys(&pipelinepolicy.Policies{}), nil, nil)
 	options.Scheme = env.Scheme
 

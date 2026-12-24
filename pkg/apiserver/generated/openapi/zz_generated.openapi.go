@@ -163,21 +163,21 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AttemptSt
 				Properties: map[string]spec.Schema{
 					"objectName": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObjectName is the name of the resource of the attempt: a Job, a Pod, or the custom resource of a test runner.",
+							Description: "ObjectName is the name of the test object of the attempt: a Job, a Pod, or the custom resource of a test runner.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"objectAPIVersion": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObjectAPIVersion is the API version of the resource of the attempt.",
+							Description: "ObjectAPIVersion is the API version of the test object of the attempt.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"objectKind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObjectKind is the kind of the resource of the attempt.",
+							Description: "ObjectKind is the kind of the test object of the attempt.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -434,7 +434,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceSou
 				Properties: map[string]spec.Schema{
 					"resourceNames": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ResourceNames are the exact resource names that pods request, such as nvidia.com/gpu.",
+							Description: "ResourceNames are the exact resource names that pods request, such as example.com/gpu.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -491,12 +491,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainPlan is the drain that the stage planned from one failure and the drain section of its rule.",
+				Description: "DrainPlan is the drain that the stage planned from one entry and the drain section of its rule.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"type": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.",
+							Description: "Type is the type of the entry of the plan, which a stage compares in the precedence order of the types.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -549,7 +549,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainRequest gives the drain of a node to a drain plugin, such as the Slinky drainer of the nodes of Slurm.",
+				Description: "DrainRequest gives the drain of a node to a drain plugin.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -799,7 +799,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSect
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainSection is the drain of the failures of a rule: how the workloads leave the quarantined node.",
+				Description: "DrainSection is the drain of the entries of a rule: how the workloads leave the quarantined node.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
@@ -846,7 +846,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 				Properties: map[string]spec.Schema{
 					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Plan is the drain plan of the generation, or empty when no failure is open after an older plan.",
+							Description: "Plan is the drain plan of the generation, or empty when no entry is open after an older plan.",
 							Ref:         ref(v1alpha1.DrainPlan{}.OpenAPIModelName()),
 						},
 					},
@@ -962,7 +962,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDisco
 					},
 					"name": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Name is the name of the scheduler, such as volcano.",
+							Description: "Name is the name of the scheduler.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -1036,7 +1036,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GroupVers
 				Properties: map[string]spec.Schema{
 					"group": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Group is the API group of the resource, such as scheduling.volcano.sh.",
+							Description: "Group is the API group of the resource.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1069,12 +1069,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Impact is one fault of a failure: one entity, one reason of one agent, the recovery that the agent suggests, its end.",
+				Description: "Impact is one entity, reason and agent of an entry, with the recovery that the agent suggests and its end.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"entity": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Entity is the faulty device as kind/match, such as gpu/GPU-0, in a device failure or a copy, or else empty.",
+							Description: "Entity is the impacted device as kind/match, such as gpu/GPU-0, in a device entry or a copy, or else empty.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1082,7 +1082,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 					},
 					"reason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reason is the reason of the fault in PascalCase, such as GpuXidError.",
+							Description: "Reason is the reason of the impact in PascalCase, such as GpuXidError.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1090,7 +1090,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 					},
 					"agent": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Agent is the service account of the agent of the fault as namespace/name, or of the incident controller in a copy.",
+							Description: "Agent is the service account of the agent of the impact as namespace/name, or of the incident controller in a copy.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1116,7 +1116,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 					},
 					"resolved": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Resolved is true after the end of the fault, and false again when the fault opens again; an apply always sets it.",
+							Description: "Resolved is true after the end of the impact, and false again when the impact opens again; an apply always sets it.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -1129,7 +1129,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "ValidationTests are the names of the ValidationTests that the agent asks for; their pass resolves the fault.",
+							Description: "ValidationTests are the names of the ValidationTests that the agent asks for; their pass resolves the impact.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1179,7 +1179,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Incident(
 					},
 					"spec": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Spec is the failures of the entity.",
+							Description: "Spec is the entries of the entity.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.IncidentSpec{}.OpenAPIModelName()),
 						},
@@ -1203,12 +1203,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentEntry is one failure of the entity of an Incident: the failures of one type.",
+				Description: "IncidentEntry is one entry of an Incident: the impacts of one type on the entity.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"type": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Type is the kind of the failure.",
+							Description: "Type is the type of the entry.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1216,7 +1216,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 					},
 					"selector": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Selector selects the node or the node group of a node or a node-group failure, and is empty for a device failure.",
+							Description: "Selector selects the node or the node group of a node or a node-group entry, and is empty for a device entry.",
 							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
@@ -1232,7 +1232,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentE
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Impact are the faults of the failure, one for each entity, reason and agent; the list only grows.",
+							Description: "Impact are the impacts of the entry, one for each entity, reason and agent; the list only grows.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1502,7 +1502,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentR
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the remediation steps that the agent suggests, the preferred step first.",
+							Description: "RecoveryLadder is the recovery steps that the agent suggests, the preferred step first.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1559,12 +1559,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IncidentSpec is the failures of the entity of an Incident.",
+				Description: "IncidentSpec is the entries of the entity of an Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"responsePaused": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ResponsePaused is true while the pipeline stops its response to the failures of the Incident.",
+							Description: "ResponsePaused is true while the pipeline stops its response to the entries of the Incident.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -1579,7 +1579,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Incidents are the failures of the entity, one for each type.",
+							Description: "Incidents are the entries of the entity, one for each type.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1888,12 +1888,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollec
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "LogCollectionPlan is the log collection that the stage planned from one failure and the log collection section.",
+				Description: "LogCollectionPlan is the log collection that the stage planned from one entry and the log collection section.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"type": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Type is the type of the failure of the plan.",
+							Description: "Type is the type of the entry of the plan.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1910,7 +1910,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollec
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "LogCollectionSection is the log collection of the failures of a rule: a pod that collects the logs of the node.",
+				Description: "LogCollectionSection is the log collection of the entries of a rule: a pod that collects the logs of the node.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
@@ -2160,7 +2160,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PipelinePolicy is the rules of the stages of the pipeline for the failures of a node, and the circuit breakers.",
+				Description: "PipelinePolicy is the rules of the stages of the pipeline for the entries of an Incident, and the circuit breakers.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2328,14 +2328,14 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 					},
 					"priority": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Priority is the priority of the rule: of the rules that match, the rule with the highest priority wins.",
+							Description: "Priority is the priority of the rule: for each stage, of the rules that match and have its section, the rule with the highest priority wins.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
 					},
 					"match": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Match is the condition of the rule on one failure of the Incident and on the Node.",
+							Description: "Match is the condition of the rule on one entry of the Incident and on the Node.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
@@ -2529,12 +2529,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "QuarantinePlan is the quarantine that the stage planned from the failures and the quarantine sections of their rules.",
+				Description: "QuarantinePlan is the quarantine that the stage planned from the entries and the quarantine sections of their rules.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"operation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Operation is Quarantine for an open failure, or Unquarantine for the release of a resolved Incident.",
+							Description: "Operation is Quarantine for an open entry, or Unquarantine for the release of a resolved Incident.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2542,7 +2542,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 					},
 					"type": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.",
+							Description: "Type is the type of the entry of the plan, which a stage compares in the precedence order of the types.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2602,7 +2602,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "QuarantineSection is the quarantine of the failures of a rule: the cordon, the taint and the label of the node.",
+				Description: "QuarantineSection is the quarantine of the entries of a rule: the cordon, the taint and the label of the node.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
@@ -2849,7 +2849,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryS
 					},
 					"action": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Action is the recovery action that the reporters suggest, such as RESET or REBOOT.",
+							Description: "Action is the recovery action that the agents suggest, such as RESET or REBOOT.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2864,12 +2864,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RemediationPlan is the remediation and the validation that the rule of the failure gives each impacted entity.",
+				Description: "RemediationPlan is the remediation and the validation that the rule of the entry gives each impacted entity.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"type": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Type is the type of the failure of the plan, which a stage compares in the precedence order of the types.",
+							Description: "Type is the type of the entry of the plan, which a stage compares in the precedence order of the types.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2881,7 +2881,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Targets are the entities of the failure of the plan, resolved or not, each with its merged recovery ladder.",
+							Description: "Targets are the entities of the entry of the plan, resolved or not, each with its merged recovery ladder.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3119,7 +3119,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RemediationSection is the remediation of the failures of a rule.",
+				Description: "RemediationSection is the remediation of the entries of a rule.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
@@ -3207,19 +3207,19 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 				Properties: map[string]spec.Schema{
 					"entity": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Entity selects the entity: the node or the node group of the failure, or a device of a device failure.",
+							Description: "Entity selects the entity: the node or the node group of the entry, or a device of a device entry.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.EntitySelector{}.OpenAPIModelName()),
 						},
 					},
-					"ladder": {
+					"recoveryLadder": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
 								"x-kubernetes-list-type": "atomic",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Ladder is the steps of the impacts of the entity, each action once, in the order of the priority list of actions.",
+							Description: "RecoveryLadder is the steps of the impacts of the entity, each action once, in the order of the action priority.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3312,12 +3312,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Revalidat
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RevalidationSection is the validation of the impacted entities after their remediation, when their failure resolved.",
+				Description: "RevalidationSection is the validation of the impacted entities after their remediation, when their impacts resolved.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the remediation stage validates the entities, and false when they pass with no validation.",
+							Description: "Enabled is true when the remediation stage adds the tests of this section, and false when it adds none.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -3504,7 +3504,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_TestGroup
 				Properties: map[string]spec.Schema{
 					"name": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Name identifies the group in the request, and names the resources of its attempts.",
+							Description: "Name identifies the group in the request, and names the test objects of its attempts.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",

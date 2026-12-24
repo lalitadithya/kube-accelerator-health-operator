@@ -77,9 +77,9 @@ func update(logger klog.Logger, root string, last int64) int64 {
 		return limit
 	}
 
-	soft := int64(float64(limit) * Ratio)
-	debug.SetMemoryLimit(soft)
-	logger.Info("Set the soft memory limit below the memory limit of the cgroup", "limit", limit, "softLimit", soft)
+	softLimit := int64(float64(limit) * Ratio)
+	debug.SetMemoryLimit(softLimit)
+	logger.Info("Set the soft memory limit below the memory limit of the cgroup", "limit", limit, "softLimit", softLimit)
 
 	return limit
 }

@@ -3,7 +3,7 @@ package controller
 import (
 	"context"
 
-	v1 "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,7 +17,7 @@ const incidentKind = "Incident"
 
 // incidentOfPod returns the requests of the Incidents of the node of a pod, from the index of their nodeMeta.
 func (r *Reconciler) incidentOfPod(ctx context.Context, obj client.Object) []reconcile.Request {
-	pod, ok := obj.(*v1.Pod)
+	pod, ok := obj.(*corev1.Pod)
 	if !ok || pod.Spec.NodeName == "" {
 		return nil
 	}

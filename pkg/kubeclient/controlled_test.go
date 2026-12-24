@@ -26,23 +26,27 @@ func requestName(owner *corev1.ConfigMap) string {
 func requestOf(owner *corev1.ConfigMap) *corev1.ConfigMap {
 	GinkgoHelper()
 
-	obj := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: requestName(owner),
-		Namespace: metav1.NamespaceDefault}, Data: map[string]string{"action": "reboot"}}
-	Expect(controllerutil.SetControllerReference(owner, obj, env.Scheme)).To(Succeed())
+	request := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: requestName(owner), Namespace: metav1.NamespaceDefault},
+		Data:       map[string]string{"action": "reboot"},
+	}
+	Expect(controllerutil.SetControllerReference(owner, request, env.Scheme)).To(Succeed())
 
-	return obj
+	return request
 }
 
 // createOwner creates a ConfigMap that controls a request, and deletes both at the end of the spec.
 func createOwner(ctx context.Context) *corev1.ConfigMap {
 	GinkgoHelper()
 
-	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("owner"),
-		Namespace: metav1.NamespaceDefault}}
+	owner := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("owner"), Namespace: metav1.NamespaceDefault},
+	}
 	Expect(env.Client.Create(ctx, owner)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
-		request := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: requestName(owner),
-			Namespace: metav1.NamespaceDefault}}
+		request := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: requestName(owner), Namespace: metav1.NamespaceDefault},
+		}
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, request))).To(Succeed())
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, owner))).To(Succeed())
 	})
@@ -54,8 +58,10 @@ func createOwner(ctx context.Context) *corev1.ConfigMap {
 func createHolder(ctx context.Context, owner *corev1.ConfigMap) *corev1.ConfigMap {
 	GinkgoHelper()
 
-	holder := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: requestName(owner),
-		Namespace: metav1.NamespaceDefault}, Data: map[string]string{"action": "replace"}}
+	holder := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: requestName(owner), Namespace: metav1.NamespaceDefault},
+		Data:       map[string]string{"action": "replace"},
+	}
 	Expect(env.Client.Create(ctx, holder)).To(Succeed())
 
 	return holder
@@ -66,10 +72,10 @@ func wrappedCreates(wrap func(create func() error) error) (client.WithWatch, *at
 	creates := &atomic.Int32{}
 
 	return interceptor.NewClient(env.Client, interceptor.Funcs{
-		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		Create: func(ctx context.Context, wrapped client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			creates.Add(1)
 
-			create := func() error { return c.Create(ctx, obj, opts...) }
+			create := func() error { return wrapped.Create(ctx, obj, opts...) }
 			if wrap == nil {
 				return create()
 			}
@@ -83,10 +89,12 @@ func wrappedCreates(wrap func(create func() error) error) (client.WithWatch, *at
 func blindReader(ctx context.Context) client.Reader {
 	GinkgoHelper()
 
-	blind, err := ctrlcache.New(env.Config, ctrlcache.Options{Scheme: env.Scheme,
+	blind, err := ctrlcache.New(env.Config, ctrlcache.Options{
+		Scheme: env.Scheme,
 		ByObject: map[client.Object]ctrlcache.ByObject{
 			&corev1.ConfigMap{}: {Label: labels.SelectorFromSet(labels.Set{"example.com/never": "set"})},
-		}})
+		},
+	})
 	Expect(err).NotTo(HaveOccurred())
 
 	cacheCtx, cancel := context.WithCancel(context.Background())
@@ -116,19 +124,19 @@ func forbiddenReader() client.Reader {
 	config := rest.CopyConfig(env.Config)
 	config.Impersonate = rest.ImpersonationConfig{UserName: "nobody"}
 
-	c, err := client.New(config, client.Options{Scheme: env.Scheme})
+	reader, err := client.New(config, client.Options{Scheme: env.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 
-	return c
+	return reader
 }
 
 // storedRequest reads the request of owner from the API server.
 func storedRequest(ctx context.Context, owner *corev1.ConfigMap) *corev1.ConfigMap {
 	GinkgoHelper()
 
+	key := client.ObjectKey{Name: requestName(owner), Namespace: metav1.NamespaceDefault}
 	stored := &corev1.ConfigMap{}
-	Expect(env.Client.Get(ctx, client.ObjectKey{Name: requestName(owner), Namespace: metav1.NamespaceDefault},
-		stored)).To(Succeed())
+	Expect(env.Client.Get(ctx, key, stored)).To(Succeed())
 
 	return stored
 }
@@ -141,7 +149,7 @@ var _ = Describe("ApplyControlled", func() {
 			owner := createOwner(ctx)
 			holder := createHolder(ctx, owner)
 
-			c, creates := wrappedCreates(func(create func() error) error {
+			kubeClient, creates := wrappedCreates(func(create func() error) error {
 				err := create()
 				if apierrors.IsAlreadyExists(err) {
 					Expect(env.Client.Delete(ctx, holder)).To(Succeed())
@@ -150,13 +158,13 @@ var _ = Describe("ApplyControlled", func() {
 				return err
 			})
 
-			obj := requestOf(owner)
-			created, err := ApplyControlled(ctx, c, blindReader(ctx), owner, obj, "spec")
+			request := requestOf(owner)
+			created, err := ApplyControlled(ctx, kubeClient, blindReader(ctx), owner, request, "spec")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(created).To(BeTrue())
 			Expect(creates.Load()).To(BeEquivalentTo(2))
 			Expect(metav1.IsControlledBy(storedRequest(ctx, owner), owner)).To(BeTrue())
-			Expect(obj.UID).NotTo(Equal(holder.UID))
+			Expect(request.UID).NotTo(Equal(holder.UID))
 		})
 
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted again before the second read
@@ -164,9 +172,9 @@ var _ = Describe("ApplyControlled", func() {
 		func(ctx SpecContext) {
 			owner := createOwner(ctx)
 			holder := createHolder(ctx, owner)
-			c, creates := wrappedCreates(nil)
+			kubeClient, creates := wrappedCreates(nil)
 
-			created, err := ApplyControlled(ctx, c, blindReader(ctx), owner, requestOf(owner), "spec")
+			created, err := ApplyControlled(ctx, kubeClient, blindReader(ctx), owner, requestOf(owner), "spec")
 			Expect(created).To(BeFalse())
 			Expect(err).To(MatchError(ErrUnverified))
 			Expect(creates.Load()).To(BeEquivalentTo(2), "the call creates once more after the second read")
@@ -179,9 +187,9 @@ var _ = Describe("ApplyControlled", func() {
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/read fails
 	It("is ErrUnverified when the read fails, and creates nothing", func(ctx SpecContext) {
 		owner := createOwner(ctx)
-		c, creates := wrappedCreates(nil)
+		kubeClient, creates := wrappedCreates(nil)
 
-		created, err := ApplyControlled(ctx, c, forbiddenReader(), owner, requestOf(owner), "spec")
+		created, err := ApplyControlled(ctx, kubeClient, forbiddenReader(), owner, requestOf(owner), "spec")
 		Expect(created).To(BeFalse())
 		Expect(err).To(MatchError(ErrUnverified))
 		Expect(creates.Load()).To(BeZero())

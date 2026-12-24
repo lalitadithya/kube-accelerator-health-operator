@@ -9,7 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
@@ -27,18 +27,19 @@ func incidentOfRequest(_ context.Context, obj client.Object) []reconcile.Request
 }
 
 // countEnd counts a RemediationRequest that ends in the update, by its action and its state, and lets each update pass.
-func countEnd(e event.UpdateEvent) bool {
-	oldRequest, oldOK := e.ObjectOld.(*v1alpha1.RemediationRequest)
-	newRequest, newOK := e.ObjectNew.(*v1alpha1.RemediationRequest)
+func countEnd(updateEvent event.UpdateEvent) bool {
+	oldRequest, oldOK := updateEvent.ObjectOld.(*incidentv1alpha1.RemediationRequest)
+	newRequest, newOK := updateEvent.ObjectNew.(*incidentv1alpha1.RemediationRequest)
 
 	if !oldOK || !newOK {
 		return true
 	}
 
-	before, _ := remediationrequests.State(oldRequest)
-	after, _ := remediationrequests.State(newRequest)
+	before, _ := remediationrequests.StateOf(oldRequest)
+	after, _ := remediationrequests.StateOf(newRequest)
 
-	if before == remediationrequests.CRStateInProgress && after != remediationrequests.CRStateInProgress {
+	ended := before == remediationrequests.StateInProgress && after != remediationrequests.StateInProgress
+	if ended {
 		requestEnds.WithLabelValues(newRequest.Spec.RecoveryAction, string(after)).Inc()
 	}
 

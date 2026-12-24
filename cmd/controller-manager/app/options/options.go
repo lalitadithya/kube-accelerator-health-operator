@@ -136,36 +136,86 @@ func NewOptions() *Options {
 func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	fs := fss.FlagSet("generic")
 	o.FeatureGate.AddFlag(fs)
-	fs.StringSliceVar(&o.Controllers, "controllers", o.Controllers,
+	fs.StringSliceVar(
+		&o.Controllers,
+		"controllers",
+		o.Controllers,
 		"Set the controllers to run, from "+strings.Join(ControllerNames, ", ")+
-			": * for all, and -<name> to remove one.")
-	fs.StringVar(&o.Kubeconfig, "kubeconfig", o.Kubeconfig,
-		"Set the path of the kubeconfig file; with no path, use the in-cluster configuration.")
-	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS,
-		"Set the QPS of the shared client of the informers, the leader election and the token requests.")
-	fs.IntVar(&o.KubeAPIBurst, "kube-api-burst", o.KubeAPIBurst,
-		"Set the burst of the shared client of the informers, the leader election and the token requests.")
-	fs.BoolVar(&o.UseServiceAccountCredentials, "use-service-account-credentials", o.UseServiceAccountCredentials,
-		"Give each controller a client with the token of its own ServiceAccount.")
-	fs.StringVar(&o.ServiceAccountNamespace, "service-account-namespace", o.ServiceAccountNamespace,
-		"Set the namespace of the controller ServiceAccounts; in a pod, the default is the namespace of the pod.")
-	fs.BoolVar(&o.IncidentsFromAPIServer, "incidents-from-apiserver", o.IncidentsFromAPIServer,
-		"Read and write the Incidents in the API group of the apiserver, not as custom resources.")
-	fs.StringSliceVar(&o.ValidationTestDirs, "validation-test-dirs", o.ValidationTestDirs,
-		"Set the folders of the ValidationTests, with the YAML of one ValidationTest in each file.")
+			": * for all, and -<name> to remove one.",
+	)
+	fs.StringVar(
+		&o.Kubeconfig,
+		"kubeconfig",
+		o.Kubeconfig,
+		"Set the path of the kubeconfig file; with no path, use the in-cluster configuration.",
+	)
+	fs.Float32Var(
+		&o.KubeAPIQPS,
+		"kube-api-qps",
+		o.KubeAPIQPS,
+		"Set the QPS of the shared client of the informers, the leader election and the token requests.",
+	)
+	fs.IntVar(
+		&o.KubeAPIBurst,
+		"kube-api-burst",
+		o.KubeAPIBurst,
+		"Set the burst of the shared client of the informers, the leader election and the token requests.",
+	)
+	fs.BoolVar(
+		&o.UseServiceAccountCredentials,
+		"use-service-account-credentials",
+		o.UseServiceAccountCredentials,
+		"Give each controller a client with the token of its own ServiceAccount.",
+	)
+	fs.StringVar(
+		&o.ServiceAccountNamespace,
+		"service-account-namespace",
+		o.ServiceAccountNamespace,
+		"Set the namespace of the controller ServiceAccounts; in a pod, the default is the namespace of the pod.",
+	)
+	fs.BoolVar(
+		&o.IncidentsFromAPIServer,
+		"incidents-from-apiserver",
+		o.IncidentsFromAPIServer,
+		"Read and write the Incidents in the API group of the apiserver, not as custom resources.",
+	)
+	fs.StringSliceVar(
+		&o.ValidationTestDirs,
+		"validation-test-dirs",
+		o.ValidationTestDirs,
+		"Set the folders of the ValidationTests, with the YAML of one ValidationTest in each file.",
+	)
 
 	fs = fss.FlagSet("serving")
-	fs.StringVar(&o.MetricsBindAddress, "metrics-bind-address", o.MetricsBindAddress,
-		"Set the address of the metrics endpoint, such as :8443; 0 turns it off.")
-	fs.BoolVar(&o.MetricsSecure, "metrics-secure", o.MetricsSecure,
-		"Serve the metrics endpoint over HTTPS, with authentication and authorization.")
-	fs.StringVar(&o.HealthProbeBindAddress, "health-probe-bind-address", o.HealthProbeBindAddress,
-		"Set the address of the /healthz and /readyz endpoints, such as :8081; 0 turns them off.")
+	fs.StringVar(
+		&o.MetricsBindAddress,
+		"metrics-bind-address",
+		o.MetricsBindAddress,
+		"Set the address of the metrics endpoint, such as :8443; 0 turns it off.",
+	)
+	fs.BoolVar(
+		&o.MetricsSecure,
+		"metrics-secure",
+		o.MetricsSecure,
+		"Serve the metrics endpoint over HTTPS, with authentication and authorization.",
+	)
+	fs.StringVar(
+		&o.HealthProbeBindAddress,
+		"health-probe-bind-address",
+		o.HealthProbeBindAddress,
+		"Set the address of the /healthz and /readyz endpoints, such as :8081; 0 turns them off.",
+	)
 
 	componentbaseoptions.BindLeaderElectionFlags(&o.LeaderElection, fss.FlagSet("leader election"))
 	logsapi.AddFlags(o.Logs, fss.FlagSet("logs"))
-	fss.FlagSet("tracing").StringVar(&o.TracingConfigFile, "tracing-config-file", o.TracingConfigFile,
-		"Set the file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1.")
+
+	fs = fss.FlagSet("tracing")
+	fs.StringVar(
+		&o.TracingConfigFile,
+		"tracing-config-file",
+		o.TracingConfigFile,
+		"Set the file of the tracing configuration: a TracingConfiguration of apiserver.config.k8s.io/v1.",
+	)
 
 	o.Quarantine.AddFlags(fss.FlagSet("quarantine controller"))
 	o.Drainer.AddFlags(fss.FlagSet("drainer controller"))

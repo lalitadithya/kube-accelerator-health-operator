@@ -1,9 +1,9 @@
 package mvcc
 
 // VersionsLen returns the number of the keys in the versions of the store, for the specs of the package.
-func VersionsLen(s *Store) int {
-	s.versions.mu.Lock()
-	defer s.versions.mu.Unlock()
+func VersionsLen(store *Store) int {
+	store.versions.mu.Lock()
+	defer store.versions.mu.Unlock()
 
-	return len(s.versions.keys)
+	return len(store.versions.keys)
 }

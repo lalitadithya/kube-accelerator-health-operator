@@ -1,5 +1,5 @@
-{{- if include "kube-accelerator-health-operator.mongoDB" . }}
-# The APIService sends the API group of the apiserver to its Service (MongoDB mode only, one release a cluster).
+{{- if include "kube-accelerator-health-operator.databaseMode" . }}
+# The APIService sends the API group of the apiserver to its Service (database modes only, one release a cluster).
 apiVersion: apiregistration.k8s.io/v1
 kind: APIService
 metadata:

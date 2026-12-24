@@ -1,0 +1,35 @@
+# The licenses of the third-party Go dependencies of the module.
+#
+# `make dependency-licenses-lint` runs go-licenses on the module. The check fails when a dependency reports a license
+# that is not in `allowed` and that no entry in `exceptions` covers. A dependency with no license that go-licenses
+# finds reports "Unknown" and fails too.
+#
+# go-licenses reports the packages that the non-test code imports. Thus the check does not read the dependencies of
+# the tests: the binaries do not hold them. The container base images are not in this check.
+
+# SPDX identifiers, as go-licenses reports them.
+allowed:
+  - Apache-2.0
+  - 0BSD
+  - BSD-2-Clause
+  - BSD-2-Clause-FreeBSD
+  - BSD-3-Clause
+  - ISC
+  - MIT
+  - MIT-0
+  - OpenSSL
+  - OpenSSL-standalone
+  - PostgreSQL
+  - PSF-2.0
+  - Python-2.0
+  - Python-2.0.1
+  - SSLeay-standalone
+  - UPL-1.0
+  - X11
+  - Zlib
+
+# The dependencies that the check accepts outside `allowed`. `module` matches the module and each package in it. A
+# package that reports an allowed license passes with no exception. `reported` is the license that go-licenses reports
+# for the other packages: when one reports another license, the check fails, so that a person reviews the change. An
+# entry that no package uses fails the check, so the list stays current. Give each entry a `reason`.
+exceptions: []

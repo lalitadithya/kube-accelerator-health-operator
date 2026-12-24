@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // deviceFilter holds the devices that the mapper records: device-plugin resource names, and DRA drivers.
@@ -29,7 +29,7 @@ type deviceFilter struct {
 
 // newDeviceFilter collects the devices of every kind: Validate allows one attribute for each driver.
 // NVSentinel: pod-device-mapper/pkg/mapper/devices.go: newDeviceFilter
-func newDeviceFilter(kinds v1alpha1.DeviceKinds) deviceFilter {
+func newDeviceFilter(kinds incidentv1alpha1.DeviceKinds) deviceFilter {
 	filter := deviceFilter{
 		resourceNames:       map[string]bool{},
 		attributeByDriver:   map[string]string{},
@@ -84,8 +84,8 @@ var ErrDRALookupFailed = errors.New("failed to look up the DRA devices in the Re
 // resourceSliceResolver reads the value that identifies a DRA device from the ResourceSlices of the node.
 // NVSentinel: pod-device-mapper/pkg/mapper/devices.go: resourceSliceResolver
 type resourceSliceResolver struct {
-	// client lists the ResourceSlices.
-	client kubernetes.Interface
+	// clientset lists the ResourceSlices.
+	clientset kubernetes.Interface
 	// nodeName is the name of the node whose ResourceSlices the resolver lists.
 	nodeName string
 	// attributeByDriver maps each DRA driver to the ResourceSlice attribute whose value identifies a device.
@@ -96,10 +96,13 @@ type resourceSliceResolver struct {
 
 // newResourceSliceResolver returns a resolver of the devices of the drivers of attributeByDriver on the node.
 // NVSentinel: pod-device-mapper/pkg/mapper/devices.go: newResourceSliceResolver
-func newResourceSliceResolver(client kubernetes.Interface, nodeName string,
-	attributeByDriver map[string]string) *resourceSliceResolver {
+func newResourceSliceResolver(
+	clientset kubernetes.Interface,
+	nodeName string,
+	attributeByDriver map[string]string,
+) *resourceSliceResolver {
 	return &resourceSliceResolver{
-		client:            client,
+		clientset:         clientset,
 		nodeName:          nodeName,
 		attributeByDriver: attributeByDriver,
 		values:            map[draDevice]string{},
@@ -139,16 +142,22 @@ func (r *resourceSliceResolver) resolve(ctx context.Context, draDevices []draDev
 // loadDriver keeps the value of each device of the driver in the ResourceSlices of the node, from the cache of the API.
 // NVSentinel: pod-device-mapper/pkg/mapper/devices.go: resourceSliceResolver.loadDriver
 func (r *resourceSliceResolver) loadDriver(ctx context.Context, driver string) error {
-	list, err := r.client.ResourceV1().ResourceSlices().List(ctx, metav1.ListOptions{
-		FieldSelector: fields.AndSelectors(
-			fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorNodeName, r.nodeName),
-			fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorDriver, driver),
-		).String(),
-		ResourceVersion: "0",
-	})
+	fieldSelector := fields.AndSelectors(
+		fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorNodeName, r.nodeName),
+		fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorDriver, driver),
+	)
+
+	list, err := r.clientset.ResourceV1().
+		ResourceSlices().
+		List(ctx, metav1.ListOptions{FieldSelector: fieldSelector.String(), ResourceVersion: "0"})
 	if err != nil {
-		return fmt.Errorf("%w: failed to list the ResourceSlices of driver %s on node %s: %w", ErrDRALookupFailed,
-			driver, r.nodeName, err)
+		return fmt.Errorf(
+			"%w: failed to list the ResourceSlices of driver %s on node %s: %w",
+			ErrDRALookupFailed,
+			driver,
+			r.nodeName,
+			err,
+		)
 	}
 
 	attribute := r.attributeByDriver[driver]
@@ -160,7 +169,11 @@ func (r *resourceSliceResolver) loadDriver(ctx context.Context, driver string) e
 				continue
 			}
 
-			r.values[draDevice{driver: driver, pool: slice.Spec.Pool.Name, name: device.Name}] = value
+			r.values[draDevice{
+				driver: driver,
+				pool:   slice.Spec.Pool.Name,
+				name:   device.Name,
+			}] = value
 		}
 	}
 
@@ -170,18 +183,19 @@ func (r *resourceSliceResolver) loadDriver(ctx context.Context, driver string) e
 // currentPoolSlices returns the slices of the newest generation of each pool: the older generations are stale.
 // NVSentinel: pod-device-mapper/pkg/mapper/devices.go: currentPoolSlices
 func currentPoolSlices(resourceSlices []resourcev1.ResourceSlice) []resourcev1.ResourceSlice {
-	generation := map[string]int64{}
+	newestGeneration := map[string]int64{}
 
 	for _, slice := range resourceSlices {
-		if current, ok := generation[slice.Spec.Pool.Name]; !ok || slice.Spec.Pool.Generation > current {
-			generation[slice.Spec.Pool.Name] = slice.Spec.Pool.Generation
+		newest, seen := newestGeneration[slice.Spec.Pool.Name]
+		if !seen || slice.Spec.Pool.Generation > newest {
+			newestGeneration[slice.Spec.Pool.Name] = slice.Spec.Pool.Generation
 		}
 	}
 
 	var current []resourcev1.ResourceSlice
 
 	for _, slice := range resourceSlices {
-		if slice.Spec.Pool.Generation == generation[slice.Spec.Pool.Name] {
+		if slice.Spec.Pool.Generation == newestGeneration[slice.Spec.Pool.Name] {
 			current = append(current, slice)
 		}
 	}
@@ -191,8 +205,11 @@ func currentPoolSlices(resourceSlices []resourcev1.ResourceSlice) []resourcev1.R
 
 // attributeValue returns the string value of the attribute name, with or without the domain of the driver.
 // NVSentinel: pod-device-mapper/pkg/mapper/devices.go: attributeValue
-func attributeValue(attributes map[resourcev1.QualifiedName]resourcev1.DeviceAttribute, driver,
-	name string) (string, bool) {
+func attributeValue(
+	attributes map[resourcev1.QualifiedName]resourcev1.DeviceAttribute,
+	driver string,
+	name string,
+) (string, bool) {
 	names := []string{name}
 
 	if unqualified, found := strings.CutPrefix(name, driver+"/"); found {
@@ -203,7 +220,9 @@ func attributeValue(attributes map[resourcev1.QualifiedName]resourcev1.DeviceAtt
 
 	for _, candidate := range names {
 		attribute, ok := attributes[resourcev1.QualifiedName(candidate)]
-		if ok && attribute.StringValue != nil && *attribute.StringValue != "" {
+		hasValue := ok && attribute.StringValue != nil && *attribute.StringValue != ""
+
+		if hasValue {
 			return *attribute.StringValue, true
 		}
 	}

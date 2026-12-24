@@ -32,15 +32,15 @@ type commandLog struct {
 var ignoredCommands = []string{"hello", "isMaster", "ping", "endSessions", "aggregate", "getMore", "killCursors"}
 
 // started records the name of a command, unless it is in ignoredCommands.
-func (l *commandLog) started(_ context.Context, e *event.CommandStartedEvent) {
-	if slices.Contains(ignoredCommands, e.CommandName) {
+func (l *commandLog) started(_ context.Context, startedEvent *event.CommandStartedEvent) {
+	if slices.Contains(ignoredCommands, startedEvent.CommandName) {
 		return
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.names = append(l.names, e.CommandName)
+	l.names = append(l.names, startedEvent.CommandName)
 }
 
 // monitor returns the command monitor of the log, with the commit monitor of Connect.
@@ -48,34 +48,35 @@ func (l *commandLog) monitor() *event.CommandMonitor {
 	return commitMonitor(&event.CommandMonitor{Started: l.started})
 }
 
-// pendingOf returns a copy of the pending pairs of d, with no assertion under writeMu, which would block Close.
-func pendingOf(d *Driver) []slotTime {
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
+// pendingOf returns a copy of the pending slots of driver, with no assertion under writeMu, which would block Close.
+func pendingOf(driver *Driver) []slotTime {
+	driver.writeMu.Lock()
+	defer driver.writeMu.Unlock()
 
-	return slices.Clone(d.pending)
+	return slices.Clone(driver.pending)
 }
 
-// resetTimer starts the timer of the pending pairs of d again after after, as startFlush does under writeMu.
-func resetTimer(d *Driver, after time.Duration) {
+// resetTimer starts the timer of the pending slots of driver again with delay, as startFlush does under writeMu.
+func resetTimer(driver *Driver, delay time.Duration) {
 	GinkgoHelper()
 
-	d.writeMu.Lock()
-	timer := d.flush
+	driver.writeMu.Lock()
+
+	timer := driver.flush
 	if timer != nil {
-		timer.Reset(after)
+		timer.Reset(delay)
 	}
-	d.writeMu.Unlock()
+	driver.writeMu.Unlock()
 
 	Expect(timer).NotTo(BeNil(), "the driver has a timer")
 }
 
-// recordNow records the pending slots of d, as Close does under writeMu.
-func recordNow(d *Driver) {
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
+// recordNow records the pending slots of driver, as Close does under writeMu.
+func recordNow(driver *Driver) {
+	driver.writeMu.Lock()
+	defer driver.writeMu.Unlock()
 
-	d.recordPending()
+	driver.recordPending()
 }
 
 // take returns the commands since the last take, and clears the log.
@@ -94,22 +95,28 @@ func monitoredClient(ctx context.Context) (*mongo.Client, *commandLog) {
 	GinkgoHelper()
 
 	log := &commandLog{}
+	clientOptions := options.Client().
+		ApplyURI(server.URI).
+		SetAppName(appName).
+		SetTimeout(clientTimeout).
+		SetReadPreference(readpref.Primary()).
+		SetReadConcern(readconcern.Majority()).
+		SetWriteConcern(writeconcern.Majority()).
+		SetMonitor(log.monitor())
 
-	c, err := mongo.Connect(options.Client().ApplyURI(server.URI).SetAppName(appName).SetTimeout(clientTimeout).
-		SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority()).
-		SetWriteConcern(writeconcern.Majority()).SetMonitor(log.monitor()))
+	monitored, err := mongo.Connect(clientOptions)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(c.Ping(ctx, readpref.Primary())).To(Succeed())
-	DeferCleanup(func() { Expect(Disconnect(c)).To(Succeed()) })
+	Expect(monitored.Ping(ctx, readpref.Primary())).To(Succeed())
+	DeferCleanup(func() { Expect(Disconnect(monitored)).To(Succeed()) })
 
-	return c, log
+	return monitored, log
 }
 
 // slotOf returns the slot of revision in the document of the counter, and reports whether the slot holds revision.
-func slotOf(ctx context.Context, d *Driver, revision int64) (bson.Timestamp, bool) {
+func slotOf(ctx context.Context, driver *Driver, revision int64) (bson.Timestamp, bool) {
 	GinkgoHelper()
 
-	at, ok, err := d.sharedTimeOf(ctx, revision)
+	at, ok, err := driver.sharedTimeOf(ctx, revision)
 	Expect(err).NotTo(HaveOccurred())
 
 	return at, ok
@@ -117,51 +124,60 @@ func slotOf(ctx context.Context, d *Driver, revision int64) (bson.Timestamp, boo
 
 var _ = Describe("The commands of a write of the MongoDB driver", func() {
 	It("records the slot of a write in the increment of the next write of the process, with no command of its own, "+
-		"and with a timer when no write follows", func(ctx SpecContext) {
-		database := server.NewDatabase()
-		c, log := monitoredClient(ctx)
-		d := open(ctx, c, database)
-		d.delay = time.Hour
+		"and with a timer when no write follows",
+		func(ctx SpecContext) {
+			database := server.NewDatabase()
+			monitored, log := monitoredClient(ctx)
+			driver := open(ctx, monitored, database)
+			driver.delay = time.Hour
 
-		first := write(ctx, d, "/pods/ns/a", []byte("a"), 0)
-		_, ok := slotOf(ctx, d, first)
-		Expect(ok).To(BeFalse(), "the slot of the last write waits for the next write")
+			first := write(ctx, driver, "/pods/ns/a", []byte("a"), 0)
+			_, ok := slotOf(ctx, driver, first)
+			Expect(ok).To(BeFalse(), "the slot of the last write waits for the next write")
 
-		second := write(ctx, d, "/pods/ns/b", []byte("b"), 0)
-		at, ok := slotOf(ctx, d, first)
-		Expect(ok).To(BeTrue())
-		Expect(at.IsZero()).To(BeFalse())
+			second := write(ctx, driver, "/pods/ns/b", []byte("b"), 0)
+			at, ok := slotOf(ctx, driver, first)
+			Expect(ok).To(BeTrue())
+			Expect(at.IsZero()).To(BeFalse())
 
-		other := open(ctx, client, database)
-		older, err := other.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: first})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(older.Entries).To(Equal([]mvcc.Entry{{Key: "/pods/ns/a", Value: []byte("a"), ModRevision: first,
-			CreateRevision: first}}))
+			other := open(ctx, client, database)
+			older, err := other.Range(ctx, podsAt(first))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(older.Entries).To(Equal([]mvcc.Entry{
+				{
+					Key:            "/pods/ns/a",
+					Value:          []byte("a"),
+					ModRevision:    first,
+					CreateRevision: first,
+				},
+			}))
 
-		Expect(pendingOf(d)).To(HaveLen(2))
-		log.take()
-		resetTimer(d, 50*time.Millisecond)
+			Expect(pendingOf(driver)).To(HaveLen(2))
+			log.take()
+			resetTimer(driver, 50*time.Millisecond)
 
-		Eventually(func() bool {
-			_, ok := slotOf(ctx, d, second)
+			Eventually(func() bool {
+				_, ok := slotOf(ctx, driver, second)
 
-			return ok
-		}).WithTimeout(5 * time.Second).Should(BeTrue())
-		Expect(updates(log.take())).To(Equal(1))
+				return ok
+			}).
+				WithTimeout(5 * time.Second).
+				Should(BeTrue())
+			Expect(updates(log.take())).To(Equal(1))
 
-		third := write(ctx, other, "/pods/ns/c", []byte("c"), 0)
-		atSecond, err := d.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: second})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(atSecond.Entries).To(HaveLen(2))
-		Expect(third).To(Equal(second + 1))
-	})
+			third := write(ctx, other, "/pods/ns/c", []byte("c"), 0)
+			atSecond, err := driver.Range(ctx, podsAt(second))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(atSecond.Entries).To(HaveLen(2))
+			Expect(third).To(Equal(second + 1))
+		})
 
 	DescribeTable("records exact slots when the client commits a transaction again after a commit that ran",
 		func(ctx SpecContext, failCommit func(ctx context.Context)) {
 			database := server.NewDatabase()
-			c := targetClient(ctx)
-			d := open(ctx, c, database)
-			d.delay = time.Hour
+			target := targetClient(ctx)
+			driver := open(ctx, target, database)
+			driver.delay = time.Hour
 			other := open(ctx, client, database)
 			other.delay = time.Hour
 
@@ -181,31 +197,40 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 				next <- revision
 			}()
 
-			revision := write(ctx, d, "/pods/ns/a", []byte("a"), 0)
+			revision := write(ctx, driver, "/pods/ns/a", []byte("a"), 0)
 			Expect(<-next).To(Equal(revision + 1))
 
-			for _, writer := range []*Driver{d, other} {
+			for _, writer := range []*Driver{driver, other} {
 				recordNow(writer)
 			}
 
 			reader := open(ctx, client, database)
 
-			at, err := reader.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: revision})
+			atRevision, err := reader.Range(ctx, podsAt(revision))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(at.Entries).To(HaveLen(2))
+			Expect(atRevision.Entries).To(HaveLen(2))
 
-			before, err := reader.Range(ctx, mvcc.RangeRequest{Start: "/pods/", End: "/pods0", Revision: revision - 1})
+			before, err := reader.Range(ctx, podsAt(revision-1))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(before.Entries).To(HaveLen(1))
 		},
 		Entry("after a write concern error: WithTransaction commits again", func(ctx context.Context) {
 			GinkgoHelper()
 
-			Expect(server.FailCommand(ctx, 0, []string{"commitTransaction"}, bson.D{{Key: "appName", Value: targetApp},
-				{Key: "blockConnection", Value: true}, {Key: "blockTimeMS", Value: 500},
-				{Key: "writeConcernError", Value: bson.D{{Key: "code", Value: codeWriteConcernFailed},
-					{Key: "codeName", Value: "WriteConcernFailed"}, {Key: "errmsg", Value: "the commit ran"},
-					{Key: "errInfo", Value: bson.D{{Key: "wtimeout", Value: true}}}}}})).To(Succeed())
+			writeConcernError := bson.D{
+				{Key: "code", Value: codeWriteConcernFailed},
+				{Key: "codeName", Value: "WriteConcernFailed"},
+				{Key: "errmsg", Value: "the commit ran"},
+				{Key: "errInfo", Value: bson.D{{Key: "wtimeout", Value: true}}},
+			}
+			data := bson.D{
+				{Key: "appName", Value: targetApp},
+				{Key: "blockConnection", Value: true},
+				{Key: "blockTimeMS", Value: 500},
+				{Key: "writeConcernError", Value: writeConcernError},
+			}
+
+			Expect(server.FailCommand(ctx, 0, []string{"commitTransaction"}, data)).To(Succeed())
 			DeferCleanup(server.FailCommandOff)
 		}),
 	)
@@ -237,12 +262,19 @@ const codeWriteConcernFailed = 64
 func targetClient(ctx context.Context) *mongo.Client {
 	GinkgoHelper()
 
-	c, err := mongo.Connect(options.Client().ApplyURI(server.URI).SetAppName(targetApp).SetTimeout(clientTimeout).
-		SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority()).
-		SetWriteConcern(writeconcern.Majority()).SetMonitor(commitMonitor(nil)))
-	Expect(err).NotTo(HaveOccurred())
-	Expect(c.Ping(ctx, readpref.Primary())).To(Succeed())
-	DeferCleanup(func() { Expect(Disconnect(c)).To(Succeed()) })
+	clientOptions := options.Client().
+		ApplyURI(server.URI).
+		SetAppName(targetApp).
+		SetTimeout(clientTimeout).
+		SetReadPreference(readpref.Primary()).
+		SetReadConcern(readconcern.Majority()).
+		SetWriteConcern(writeconcern.Majority()).
+		SetMonitor(commitMonitor(nil))
 
-	return c
+	target, err := mongo.Connect(clientOptions)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(target.Ping(ctx, readpref.Primary())).To(Succeed())
+	DeferCleanup(func() { Expect(Disconnect(target)).To(Succeed()) })
+
+	return target
 }

@@ -23,27 +23,30 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
 // The ValidationTests of the specs.
 const (
-	// smokeTestName is a Job test that sleeps 5 seconds and passes, as e2e-smoke-test of the Tilt values of NVSentinel.
+	// smokeTestName is a Job test that sleeps 5 seconds and passes.
 	smokeTestName = "e2e-smoke-test"
 
-	// runnerTestName is a test of the stand-in test runner, as nccl-loopback of the NVCRE values of NVSentinel.
+	// runnerTestName is a test of the stand-in test runner.
 	runnerTestName = "e2e-nccl-loopback"
 )
 
 // testImage is the image of the test pods. A real node pulls it from Docker Hub once. KWOK runs no image.
 const testImage = "busybox:1.36"
 
-// runnerGVK is the kind of the stand-in test runner, in the shape of the Certification of NVCRE.
-var runnerGVK = schema.GroupVersionKind{Group: "e2e.accelerator-health.node.x-k8s.io", Version: "v1alpha1",
-	Kind: "Certification"}
+// runnerGVK is the kind of the stand-in test runner.
+var runnerGVK = schema.GroupVersionKind{
+	Group:   "e2e.accelerator-health.node.x-k8s.io",
+	Version: "v1alpha1",
+	Kind:    "Certification",
+}
 
-// The conditions of the stand-in test runner, as the conditions of a Certification of NVCRE.
+// The conditions of the stand-in test runner.
 const (
 	// runnerInProgress is the condition of a run that has not ended.
 	runnerInProgress = "InProgress"
@@ -62,7 +65,7 @@ const (
 	newNodeLabel = framework.TestLabelPrefix + "new-node"
 	// rackLabel groups the new nodes of the specs into the batches of their racks.
 	rackLabel = framework.TestLabelPrefix + "rack"
-	// readyLabel is the label that the readiness criterion of the Tilt values reads.
+	// readyLabel is the label that the readiness criterion of the Tiltfile reads.
 	readyLabel = framework.TestLabelPrefix + "ready"
 	// gateTaintFlag is the flag of the gate taint of the new nodes.
 	gateTaintFlag = "--new-node-gate-taint"
@@ -73,7 +76,11 @@ const (
 )
 
 // validationTest returns a ValidationTest with the spec and the template.
-func validationTest(name string, spec v1alpha1.ValidationTestSpec, template map[string]any) *v1alpha1.ValidationTest {
+func validationTest(
+	name string,
+	spec incidentv1alpha1.ValidationTestSpec,
+	template map[string]any,
+) *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
 	raw, err := json.Marshal(template)
@@ -81,30 +88,38 @@ func validationTest(name string, spec v1alpha1.ValidationTestSpec, template map[
 
 	spec.Template = &runtime.RawExtension{Raw: raw}
 
-	return &v1alpha1.ValidationTest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
+	return &incidentv1alpha1.ValidationTest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
 }
 
-// jobTest returns a ValidationTest that runs the script in a Job, as a test of the k8s-job-provider of NVSentinel.
-func jobTest(name, script string) *v1alpha1.ValidationTest {
+// jobTest returns a ValidationTest that runs the script in a Job.
+func jobTest(name, script string) *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
-	return validationTest(name, v1alpha1.ValidationTestSpec{}, map[string]any{
+	return validationTest(name, incidentv1alpha1.ValidationTestSpec{}, map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "Job",
-		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
-			"containers": []any{map[string]any{"name": "test", "image": testImage, "command": []any{"sh", "-c", script}}},
-		}}},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"containers": []any{map[string]any{
+						"name":    "test",
+						"image":   testImage,
+						"command": []any{"sh", "-c", script},
+					}},
+				},
+			},
+		},
 	})
 }
 
 // smokeTest returns the ValidationTest of e2e-smoke-test.
-func smokeTest() *v1alpha1.ValidationTest {
+func smokeTest() *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
 	return jobTest(smokeTestName, "sleep 5")
 }
 
-// runnerCategories are the categories of the template of runnerTest, as the category of nccl-loopback of NVSentinel.
+// runnerCategories are the categories of the template of runnerTest.
 func runnerCategories() []any {
 	return []any{map[string]any{
 		"domain":  "communication",
@@ -113,22 +128,25 @@ func runnerCategories() []any {
 	}}
 }
 
-// runnerTest returns the ValidationTest of e2e-nccl-loopback, with batches of one node or more, as nccl-loopback.
-func runnerTest() *v1alpha1.ValidationTest {
+// runnerTest returns the ValidationTest of e2e-nccl-loopback, with batches of one node or more.
+func runnerTest() *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
-	return validationTest(runnerTestName, v1alpha1.ValidationTestSpec{
+	spec := incidentv1alpha1.ValidationTestSpec{
 		NodesPath:             "spec.target.nodeNames",
-		SuccessCondition:      &v1alpha1.ConditionMatch{Type: runnerSucceeded, Status: metav1.ConditionTrue},
-		FailureCondition:      &v1alpha1.ConditionMatch{Type: runnerFailed, Status: metav1.ConditionTrue},
+		SuccessCondition:      &incidentv1alpha1.ConditionMatch{Type: runnerSucceeded, Status: metav1.ConditionTrue},
+		FailureCondition:      &incidentv1alpha1.ConditionMatch{Type: runnerFailed, Status: metav1.ConditionTrue},
 		SupportsBatchingNodes: true,
 		MinimumNodesPerBatch:  1,
-		BatchFailurePolicy:    v1alpha1.BatchFailurePolicyFail,
-	}, map[string]any{
+		BatchFailurePolicy:    incidentv1alpha1.BatchFailurePolicyFail,
+	}
+	template := map[string]any{
 		"apiVersion": runnerGVK.GroupVersion().String(),
 		"kind":       runnerGVK.Kind,
 		"spec":       map[string]any{"categories": runnerCategories()},
-	})
+	}
+
+	return validationTest(runnerTestName, spec, template)
 }
 
 // allowLifecycle gives the lifecycle controller the rights on the kind in its namespace, as a test runner does.
@@ -139,10 +157,15 @@ func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
 	plural := resource.Resource
 	verbs := []string{"get", "create", "patch", "delete"}
 	role := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{Name: "e2e-lifecycle-" + plural, Labels: map[string]string{
-			aggregateToLifecycle: "true",
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "e2e-lifecycle-" + plural,
+			Labels: map[string]string{aggregateToLifecycle: "true"},
+		},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{gvk.Group},
+			Resources: []string{plural},
+			Verbs:     verbs,
 		}},
-		Rules: []rbacv1.PolicyRule{{APIGroups: []string{gvk.Group}, Resources: []string{plural}, Verbs: verbs}},
 	}
 
 	Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(Succeed())
@@ -152,81 +175,109 @@ func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
 		Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(Succeed())
 	})
 
-	user := fmt.Sprintf("system:serviceaccount:%s:%s", framework.Namespace,
-		framework.ServiceAccountOf(framework.Lifecycle))
+	user := fmt.Sprintf(
+		"system:serviceaccount:%s:%s",
+		framework.Namespace,
+		framework.ServiceAccountOf(framework.Lifecycle),
+	)
 
 	for _, verb := range verbs {
 		Eventually(ctx, func(g Gomega) {
-			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-				User: user,
-				ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: framework.Namespace, Verb: verb,
-					Group: gvk.Group, Resource: plural},
-			}}
+			review := &authorizationv1.SubjectAccessReview{
+				Spec: authorizationv1.SubjectAccessReviewSpec{
+					User: user,
+					ResourceAttributes: &authorizationv1.ResourceAttributes{
+						Namespace: framework.Namespace,
+						Verb:      verb,
+						Group:     gvk.Group,
+						Resource:  plural,
+					},
+				},
+			}
 			g.Expect(f.Client.Create(ctx, review)).To(Succeed())
-			g.Expect(review.Status.Allowed).To(BeTrue(), "%s cannot %s %s: %s", user, verb, plural,
-				review.Status.Reason)
-		}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+			g.Expect(review.Status.Allowed).To(BeTrue(), "%s cannot %s %s: %s", user, verb, plural, review.Status.Reason)
+		}).
+			WithTimeout(framework.Timeout).
+			WithPolling(framework.Interval).
+			Should(Succeed())
 	}
 }
 
 // createValidationRequest creates an on-demand ValidationRequest of the tests on the nodes, and returns its name.
-func createValidationRequest(ctx context.Context, nodes []string, tests ...string) string {
+func createValidationRequest(ctx context.Context, nodeNames []string, tests ...string) string {
 	GinkgoHelper()
 
-	request := &v1alpha1.ValidationRequest{
+	validationRequest := &incidentv1alpha1.ValidationRequest{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: "e2e-validation-"},
-		Spec:       v1alpha1.ValidationRequestSpec{Tests: tests, Trigger: v1alpha1.ValidationTriggerOnDemand},
+		Spec:       incidentv1alpha1.ValidationRequestSpec{Tests: tests, Trigger: incidentv1alpha1.ValidationTriggerOnDemand},
 	}
 
-	for _, node := range nodes {
-		request.Spec.Targets = append(request.Spec.Targets, v1alpha1.ValidationTarget{Name: node})
+	for _, nodeName := range nodeNames {
+		target := incidentv1alpha1.ValidationTarget{Name: nodeName}
+		validationRequest.Spec.Targets = append(validationRequest.Spec.Targets, target)
 	}
 
-	Expect(f.Client.Create(ctx, request, client.FieldOwner(framework.FieldOwner))).To(Succeed())
-	GinkgoWriter.Printf("Created the ValidationRequest %s for the nodes %v\n", request.Name, nodes)
+	Expect(f.Client.Create(ctx, validationRequest, client.FieldOwner(framework.FieldOwner))).To(Succeed())
+	GinkgoWriter.Printf("Created the ValidationRequest %s for the nodes %v\n", validationRequest.Name, nodeNames)
 
-	return request.Name
+	return validationRequest.Name
 }
 
 // getValidationRequest reads the ValidationRequest.
-func getValidationRequest(ctx context.Context, name string) (*v1alpha1.ValidationRequest, error) {
-	request := &v1alpha1.ValidationRequest{}
-	if err := f.Client.Get(ctx, types.NamespacedName{Name: name}, request); err != nil {
+func getValidationRequest(ctx context.Context, name string) (*incidentv1alpha1.ValidationRequest, error) {
+	validationRequest := &incidentv1alpha1.ValidationRequest{}
+	if err := f.Client.Get(ctx, types.NamespacedName{Name: name}, validationRequest); err != nil {
 		return nil, fmt.Errorf("failed to read the ValidationRequest %s: %w", name, err)
 	}
 
-	return request, nil
+	return validationRequest, nil
 }
 
 // waitForPhase waits until the ValidationRequest has the phase, and returns it. Another end phase stops it at once.
-func waitForPhase(ctx context.Context, name string, phase v1alpha1.ValidationPhase) *v1alpha1.ValidationRequest {
+func waitForPhase(
+	ctx context.Context,
+	name string,
+	phase incidentv1alpha1.ValidationPhase,
+) *incidentv1alpha1.ValidationRequest {
 	GinkgoHelper()
 
-	var request *v1alpha1.ValidationRequest
+	var validationRequest *incidentv1alpha1.ValidationRequest
 
 	Eventually(ctx, func(g Gomega) {
 		var err error
 
-		request, err = getValidationRequest(ctx, name)
+		validationRequest, err = getValidationRequest(ctx, name)
 		g.Expect(err).NotTo(HaveOccurred())
 
-		ended := request.Status.Phase == v1alpha1.ValidationPhaseSucceeded ||
-			request.Status.Phase == v1alpha1.ValidationPhaseFailed
-		if ended && request.Status.Phase != phase {
-			StopTrying(fmt.Sprintf("the ValidationRequest %s ended with the phase %s, not %s: %s", name,
-				request.Status.Phase, phase, describeRequest(request))).Now()
+		ended := validationRequest.Status.Phase == incidentv1alpha1.ValidationPhaseSucceeded ||
+			validationRequest.Status.Phase == incidentv1alpha1.ValidationPhaseFailed
+		if ended && validationRequest.Status.Phase != phase {
+			StopTrying(fmt.Sprintf(
+				"the ValidationRequest %s ended with the phase %s, not %s: %s",
+				name,
+				validationRequest.Status.Phase,
+				phase,
+				describeRequest(validationRequest),
+			)).Now()
 		}
 
-		g.Expect(request.Status.Phase).To(Equal(phase), "the ValidationRequest %s: %s", name,
-			describeRequest(request))
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+		g.Expect(validationRequest.Status.Phase).To(
+			Equal(phase),
+			"the ValidationRequest %s: %s",
+			name,
+			describeRequest(validationRequest),
+		)
+	}).
+		WithTimeout(framework.Timeout).
+		WithPolling(framework.Interval).
+		Should(Succeed())
 
-	return request
+	return validationRequest
 }
 
 // describeRequest returns the status of the ValidationRequest as JSON, for the messages of the failures.
-func describeRequest(request *v1alpha1.ValidationRequest) string {
-	status, err := json.Marshal(request.Status)
+func describeRequest(validationRequest *incidentv1alpha1.ValidationRequest) string {
+	status, err := json.Marshal(validationRequest.Status)
 	if err != nil {
 		return err.Error()
 	}
@@ -235,7 +286,7 @@ func describeRequest(request *v1alpha1.ValidationRequest) string {
 }
 
 // runnerResources returns the resources of the stand-in test runner that the ValidationRequest controls.
-func runnerResources(ctx context.Context, request string) ([]unstructured.Unstructured, error) {
+func runnerResources(ctx context.Context, validationRequestName string) ([]unstructured.Unstructured, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(runnerGVK.GroupVersion().WithKind(runnerGVK.Kind + "List"))
 
@@ -243,19 +294,22 @@ func runnerResources(ctx context.Context, request string) ([]unstructured.Unstru
 		return nil, fmt.Errorf("failed to list the %s resources: %w", runnerGVK.Kind, err)
 	}
 
-	var found []unstructured.Unstructured
+	var controlled []unstructured.Unstructured
 
 	for _, item := range list.Items {
 		owner := metav1.GetControllerOf(&item)
-		if owner != nil && owner.Kind == "ValidationRequest" && owner.Name == request {
-			found = append(found, item)
+
+		isControlled := owner != nil && owner.Kind == "ValidationRequest" && owner.Name == validationRequestName
+		if isControlled {
+			controlled = append(controlled, item)
 		}
 	}
 
-	return found, nil
+	return controlled, nil
 }
 
-// completeRunnerResource sets the conditions of a run with the condition ended True, as NVSentinel FinishCertification.
+// completeRunnerResource sets the conditions of a run with the condition ended True.
+// NVSentinel: tests/helpers/nvcre_certification_monitor.go: FinishCertification
 func completeRunnerResource(ctx context.Context, name, ended string) error {
 	resource := &unstructured.Unstructured{}
 	resource.SetGroupVersionKind(runnerGVK)
@@ -266,13 +320,19 @@ func completeRunnerResource(ctx context.Context, name, ended string) error {
 	}
 
 	base := resource.DeepCopy()
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
+	lastTransitionTime := now.Format(time.RFC3339)
 
 	var conditions []any
 
 	for _, conditionType := range []string{runnerInProgress, runnerSucceeded, runnerFailed} {
-		condition := map[string]any{"type": conditionType, "status": "False", "reason": "NotApplicable",
-			"message": "", "lastTransitionTime": now}
+		condition := map[string]any{
+			"type":               conditionType,
+			"status":             "False",
+			"reason":             "NotApplicable",
+			"message":            "",
+			"lastTransitionTime": lastTransitionTime,
+		}
 		if conditionType == ended {
 			condition["status"] = "True"
 			condition["reason"] = "AllWorkflows" + ended
@@ -293,11 +353,11 @@ func completeRunnerResource(ctx context.Context, name, ended string) error {
 	return nil
 }
 
-// createNewNode creates the gated KWOK node name of the rack, with readyLabel when ready, and deletes it after.
-func createNewNode(ctx context.Context, name, rack string, gate corev1.Taint, ready bool) {
+// createNewNode creates the gated KWOK node nodeName of the rack, with readyLabel when ready, and deletes it after.
+func createNewNode(ctx context.Context, nodeName, rack string, gate corev1.Taint, ready bool) {
 	GinkgoHelper()
 
-	node, err := framework.KWOKNode(name)
+	node, err := framework.KWOKNode(nodeName)
 	Expect(err).NotTo(HaveOccurred())
 
 	node.Labels[newNodeLabel] = "true"
@@ -309,57 +369,80 @@ func createNewNode(ctx context.Context, name, rack string, gate corev1.Taint, re
 	}
 
 	Expect(f.Client.Create(ctx, node, client.FieldOwner(framework.FieldOwner))).To(Succeed())
-	GinkgoWriter.Printf("Created the new node %s of %s\n", name, rack)
+	GinkgoWriter.Printf("Created the new node %s of %s\n", nodeName, rack)
 
 	DeferCleanup(func(ctx context.Context) {
-		requests, err := f.ValidationRequestsOfNode(ctx, name)
+		validationRequests, err := f.ValidationRequestsOfNode(ctx, nodeName)
 		Expect(err).NotTo(HaveOccurred())
 
-		for _, request := range requests {
-			Expect(client.IgnoreNotFound(f.Client.Delete(ctx, &request))).To(Succeed())
+		for _, validationRequest := range validationRequests {
+			Expect(client.IgnoreNotFound(f.Client.Delete(ctx, &validationRequest))).To(Succeed())
 		}
 
-		Expect(f.DeleteNode(ctx, name)).To(Succeed())
+		Expect(f.DeleteNode(ctx, nodeName)).To(Succeed())
 	})
 }
 
 // waitForNewNodeRequest waits until one ValidationRequest targets each of the nodes and no other node, and returns it.
 // NVSentinel: tests/helpers/kube.go: WaitForValidationRequestForNodes
-func waitForNewNodeRequest(ctx context.Context, nodes []string) *v1alpha1.ValidationRequest {
+func waitForNewNodeRequest(ctx context.Context, nodeNames []string) *incidentv1alpha1.ValidationRequest {
 	GinkgoHelper()
 
-	var request v1alpha1.ValidationRequest
+	var validationRequest incidentv1alpha1.ValidationRequest
 
 	Eventually(ctx, func(g Gomega) {
-		for _, node := range nodes {
-			requests, err := f.ValidationRequestsOfNode(ctx, node)
+		for _, nodeName := range nodeNames {
+			validationRequests, err := f.ValidationRequestsOfNode(ctx, nodeName)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(requests).To(HaveLen(1), "the ValidationRequests of the node %s", node)
-			g.Expect(requests[0].TargetNodeNames()).To(ConsistOf(nodes), "the ValidationRequest %s",
-				requests[0].Name)
+			g.Expect(validationRequests).To(HaveLen(1), "the ValidationRequests of the node %s", nodeName)
+			g.Expect(validationRequests[0].TargetNodeNames()).To(
+				ConsistOf(nodeNames),
+				"the ValidationRequest %s",
+				validationRequests[0].Name,
+			)
 
-			request = requests[0]
+			validationRequest = validationRequests[0]
 		}
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+	}).
+		WithTimeout(framework.Timeout).
+		WithPolling(framework.Interval).
+		Should(Succeed())
 
-	GinkgoWriter.Printf("The ValidationRequest %s targets the new nodes %v\n", request.Name, nodes)
+	GinkgoWriter.Printf("The ValidationRequest %s targets the new nodes %v\n", validationRequest.Name, nodeNames)
 
-	return &request
+	return &validationRequest
 }
 
 // waitForNewNodeCondition waits until the node has NewNodeValidated of the ValidationRequest, which matches matchers.
 // NVSentinel: tests/helpers/kube.go: WaitForNodeConditionWithCheckName
-func waitForNewNodeCondition(ctx context.Context, node, request string, matchers ...gomegatypes.GomegaMatcher) {
+func waitForNewNodeCondition(
+	ctx context.Context,
+	nodeName string,
+	validationRequestName string,
+	matchers ...gomegatypes.GomegaMatcher,
+) {
 	GinkgoHelper()
 
+	conditionMatchers := append(
+		[]gomegatypes.GomegaMatcher{
+			HaveField("Type", incidentv1alpha1.NodeConditionNewNodeValidated),
+			HaveField("Message", HavePrefix("Request "+validationRequestName+": ")),
+		},
+		matchers...,
+	)
+
 	Eventually(ctx, func(g Gomega) {
-		current, err := f.GetNode(ctx, node)
+		node, err := f.GetNode(ctx, nodeName)
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(current.Status.Conditions).To(ContainElement(And(append([]gomegatypes.GomegaMatcher{
-			HaveField("Type", v1alpha1.NodeConditionNewNodeValidated),
-			HaveField("Message", HavePrefix("Request "+request+": "))}, matchers...)...)),
-			"the conditions of the node %s", node)
-	}).WithTimeout(framework.Timeout).WithPolling(framework.Interval).Should(Succeed())
+		g.Expect(node.Status.Conditions).To(
+			ContainElement(And(conditionMatchers...)),
+			"the conditions of the node %s",
+			nodeName,
+		)
+	}).
+		WithTimeout(framework.Timeout).
+		WithPolling(framework.Interval).
+		Should(Succeed())
 }
 
 // gateTaint returns the gate taint of the new nodes, from the flag of the controller-manager, as key=value:effect.
@@ -379,5 +462,9 @@ func gateTaint(ctx context.Context) corev1.Taint {
 
 	key, taintValue, _ := strings.Cut(keyValue, "=")
 
-	return corev1.Taint{Key: key, Value: taintValue, Effect: corev1.TaintEffect(effect)}
+	return corev1.Taint{
+		Key:    key,
+		Value:  taintValue,
+		Effect: corev1.TaintEffect(effect),
+	}
 }

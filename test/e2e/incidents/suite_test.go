@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -23,15 +23,21 @@ func TestIncidents(t *testing.T) {
 }
 
 // allIncidentsPolicy is the PipelinePolicy of the suite: its rule selects each incident, and turns no stage on.
-func allIncidentsPolicy() *v1alpha1.PipelinePolicy {
-	return &v1alpha1.PipelinePolicy{
+func allIncidentsPolicy() *incidentv1alpha1.PipelinePolicy {
+	return &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-all-incidents"},
-		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{
-			Name: "all-incidents",
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
-				Expression: "true"}}},
-			Remediation: &v1alpha1.RemediationSection{Enabled: false},
-		}}},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{{
+				Name: "all-incidents",
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: "true",
+					}},
+				},
+				Remediation: &incidentv1alpha1.RemediationSection{Enabled: false},
+			}},
+		},
 	}
 }
 

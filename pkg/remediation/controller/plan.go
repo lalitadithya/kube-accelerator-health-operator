@@ -11,7 +11,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -19,8 +19,15 @@ import (
 // plan returns the plan of apply: nil with no new work, the stored plan at its generation, else a plan from the rule.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidates
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.getTestsForHealthEvent
-func (r *Reconciler) plan(ctx context.Context, spec *v1alpha1.IncidentSpec, oldPlan *v1alpha1.RemediationPlan,
-	generationChanged, newWork bool) (plan *v1alpha1.RemediationPlan, enabled bool, err error) {
+func (r *Reconciler) plan(
+	ctx context.Context,
+	spec *incidentv1alpha1.IncidentSpec,
+	oldPlan *incidentv1alpha1.RemediationPlan,
+	generationChanged bool,
+	newWork bool,
+) (plan *incidentv1alpha1.RemediationPlan, enabled bool, err error) {
+	logger := klog.FromContext(ctx)
+
 	switch {
 	case !newWork:
 		return nil, true, nil
@@ -28,59 +35,71 @@ func (r *Reconciler) plan(ctx context.Context, spec *v1alpha1.IncidentSpec, oldP
 		return oldPlan, true, nil
 	}
 
-	failure := stage.SelectedEntry(spec)
-	if failure == nil {
+	entry := stage.SelectedEntry(spec)
+	if entry == nil {
 		return nil, true, nil
 	}
 
-	name := v1alpha1.NodeName(spec)
+	nodeName := incidentv1alpha1.NodeName(spec)
 
 	node := &corev1.Node{}
-	if err = r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
-		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
+	if err = r.client.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
+		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", nodeName, err)
 	}
 
-	rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Remediation, failure, node)
+	rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Remediation, entry, node)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to evaluate the remediation rules: %w", err)
 	}
 
 	if rule.Section == nil || !rule.Section.Enabled {
-		klog.FromContext(ctx).V(2).Info("No rule turns the remediation on", "node", name, "failure", failure.Type)
+		logger.V(2).Info("No rule turns the remediation on", "node", nodeName, "entryType", entry.Type)
 
 		return nil, false, nil
 	}
 
-	plan = &v1alpha1.RemediationPlan{Type: failure.Type, Targets: r.plannedTargets(failure),
-		Parameters: maps.Clone(rule.Section.Parameters), Tests: slices.Clone(r.tests[rule.Name])}
+	plan = &incidentv1alpha1.RemediationPlan{
+		Type:       entry.Type,
+		Targets:    r.plannedTargets(entry),
+		Parameters: maps.Clone(rule.Section.Parameters),
+		Tests:      slices.Clone(r.tests[rule.Name]),
+	}
 
-	klog.FromContext(ctx).V(2).Info("Planned the remediation", "node", name, "failure", failure.Type,
-		"targets", len(plan.Targets), "parameters", plan.Parameters, "tests", plan.Tests)
+	logger.V(2).Info("Planned the remediation",
+		"node", nodeName,
+		"entryType", entry.Type,
+		"targets", len(plan.Targets),
+		"parameters", plan.Parameters,
+		"tests", plan.Tests)
 
 	return plan, true, nil
 }
 
-// plannedTargets returns a target for each entity of failure, resolved or not, in the order of their first impacts.
-func (r *Reconciler) plannedTargets(failure *v1alpha1.IncidentEntry) []v1alpha1.RemediationTarget {
-	var targets []v1alpha1.RemediationTarget
+// plannedTargets returns a target for each entity of entry, resolved or not, in the order of their first impacts.
+func (r *Reconciler) plannedTargets(entry *incidentv1alpha1.IncidentEntry) []incidentv1alpha1.RemediationTarget {
+	var targets []incidentv1alpha1.RemediationTarget
 
-	for j := range failure.Impact {
-		impact := &failure.Impact[j]
-
-		entity, ok := v1alpha1.ImpactEntity(failure, impact)
+	for _, impact := range entry.Impact {
+		entity, ok := incidentv1alpha1.ImpactEntity(entry, &impact)
 		if !ok {
 			continue
 		}
 
-		i := slices.IndexFunc(targets, func(t v1alpha1.RemediationTarget) bool { return t.Entity == entity })
-		if i < 0 {
-			targets = append(targets, v1alpha1.RemediationTarget{Entity: entity, Ladder: r.mergedLadder(failure, entity)})
-			i = len(targets) - 1
+		targetIndex := slices.IndexFunc(targets, func(target incidentv1alpha1.RemediationTarget) bool {
+			return target.Entity == entity
+		})
+		if targetIndex < 0 {
+			target := incidentv1alpha1.RemediationTarget{
+				Entity:         entity,
+				RecoveryLadder: r.mergedLadder(entry, entity),
+			}
+			targets = append(targets, target)
+			targetIndex = len(targets) - 1
 		}
 
 		for _, test := range impact.ValidationTests {
-			if !slices.Contains(targets[i].Tests, test) {
-				targets[i].Tests = append(targets[i].Tests, test)
+			if !slices.Contains(targets[targetIndex].Tests, test) {
+				targets[targetIndex].Tests = append(targets[targetIndex].Tests, test)
 			}
 		}
 	}
@@ -89,23 +108,25 @@ func (r *Reconciler) plannedTargets(failure *v1alpha1.IncidentEntry) []v1alpha1.
 }
 
 // mergedLadder returns each step of the ladders of entity once: one ladder in its order, several by priority and name.
-func (r *Reconciler) mergedLadder(failure *v1alpha1.IncidentEntry,
-	entity v1alpha1.EntitySelector) []v1alpha1.RecoveryStep {
+func (r *Reconciler) mergedLadder(
+	entry *incidentv1alpha1.IncidentEntry,
+	entity incidentv1alpha1.EntitySelector,
+) []incidentv1alpha1.RecoveryStep {
 	var (
-		merged, first []v1alpha1.RecoveryStep
-		seen, several bool
+		merged, firstLadder        []incidentv1alpha1.RecoveryStep
+		ladderSeen, severalLadders bool
 	)
 
-	for _, impact := range failure.Impact {
-		if impactEntity, ok := v1alpha1.ImpactEntity(failure, &impact); !ok || impactEntity != entity {
+	for _, impact := range entry.Impact {
+		if impactEntity, ok := incidentv1alpha1.ImpactEntity(entry, &impact); !ok || impactEntity != entity {
 			continue
 		}
 
 		switch {
-		case !seen:
-			first, seen = impact.RecoveryLadder, true
-		case !slices.Equal(first, impact.RecoveryLadder):
-			several = true
+		case !ladderSeen:
+			firstLadder, ladderSeen = impact.RecoveryLadder, true
+		case !slices.Equal(firstLadder, impact.RecoveryLadder):
+			severalLadders = true
 		}
 
 		for _, step := range impact.RecoveryLadder {
@@ -115,21 +136,25 @@ func (r *Reconciler) mergedLadder(failure *v1alpha1.IncidentEntry,
 		}
 	}
 
-	if !several {
+	if !severalLadders {
 		return merged
 	}
 
-	rank := func(action string) int {
-		if i := slices.Index(r.priority, action); i >= 0 {
-			return i
-		}
-
-		return len(r.priority)
-	}
-
-	slices.SortStableFunc(merged, func(a, b v1alpha1.RecoveryStep) int {
-		return cmp.Or(cmp.Compare(rank(a.Action), rank(b.Action)), cmp.Compare(a.Action, b.Action))
+	slices.SortStableFunc(merged, func(step, otherStep incidentv1alpha1.RecoveryStep) int {
+		return cmp.Or(
+			cmp.Compare(r.actionRank(step.Action), r.actionRank(otherStep.Action)),
+			cmp.Compare(step.Action, otherStep.Action),
+		)
 	})
 
 	return merged
+}
+
+// actionRank returns the place of action in the priority list, or the length of the list for an action that it lacks.
+func (r *Reconciler) actionRank(action string) int {
+	if place := slices.Index(r.priority, action); place >= 0 {
+		return place
+	}
+
+	return len(r.priority)
 }

@@ -15,11 +15,11 @@ func TestCELFields(t *testing.T) {
 	RunSpecs(t, "CEL Fields Suite")
 }
 
-// The variables of the specs, as the kubernetes-object-monitor of NVSentinel and the Node rules bind them.
+// The variables of the specs: the variables of a rule on any object, and of a Node rule.
 const (
-	// testResourceVar is the object variable of the kubernetes-object-monitor.
+	// testResourceVar is the variable of a rule on any object.
 	testResourceVar = "resource"
-	// testLookupFunc is the lookup function of the kubernetes-object-monitor.
+	// testLookupFunc is the function of a rule on any object that reads another object.
 	testLookupFunc = "lookup"
 	// testNodeVar is the variable of a Node rule.
 	testNodeVar = "node"
@@ -31,8 +31,10 @@ func newTestEnv() *cel.Env {
 		cel.Variable(testResourceVar, cel.DynType),
 		cel.Variable(testNodeVar, cel.DynType),
 		cel.Variable("now", cel.TimestampType),
-		cel.Function(testLookupFunc,
-			cel.Overload("lookup_string_string_string_string",
+		cel.Function(
+			testLookupFunc,
+			cel.Overload(
+				"lookup_string_string_string_string",
 				[]*cel.Type{cel.StringType, cel.StringType, cel.StringType, cel.StringType},
 				cel.DynType,
 			),

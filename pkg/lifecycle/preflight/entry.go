@@ -20,7 +20,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
@@ -77,34 +77,45 @@ func ReadTemplate(path string) (*admissionregistrationv1.MutatingWebhookConfigur
 	}
 
 	if template.Name == "" || len(template.Webhooks) != 1 {
-		return nil, fmt.Errorf("the entry template %s must have a name and one webhook, but it has the name %q and "+
-			"%d webhooks", path, template.Name, len(template.Webhooks))
+		return nil, fmt.Errorf(
+			"the entry template %s must have a name and one webhook, but it has the name %q and %d webhooks",
+			path,
+			template.Name,
+			len(template.Webhooks),
+		)
 	}
 
 	return template, nil
 }
 
 // configuration returns the configuration of template with the match conditions of the rules, or no webhook with none.
-func configuration(template *admissionregistrationv1.MutatingWebhookConfiguration,
-	rules []lifecyclepolicy.Rule) *admissionregistrationv1.MutatingWebhookConfiguration {
-	result := &admissionregistrationv1.MutatingWebhookConfiguration{
-		TypeMeta: metav1.TypeMeta{APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
-			Kind: "MutatingWebhookConfiguration"},
+func configuration(
+	template *admissionregistrationv1.MutatingWebhookConfiguration,
+	rules []lifecyclepolicy.Rule,
+) *admissionregistrationv1.MutatingWebhookConfiguration {
+	webhookConfiguration := &admissionregistrationv1.MutatingWebhookConfiguration{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
+			Kind:       "MutatingWebhookConfiguration",
+		},
 		ObjectMeta: metav1.ObjectMeta{Name: template.Name},
 	}
 
 	if len(rules) == 0 {
-		return result
+		return webhookConfiguration
 	}
 
-	webhook := template.Webhooks[0].DeepCopy()
-	webhook.MatchConditions = append(webhook.MatchConditions,
-		admissionregistrationv1.MatchCondition{Name: NamespacesCondition,
-			Expression: "request.namespace.matches(" + strconv.Quote(namespacesRegexp(rules)) + ")"},
-		admissionregistrationv1.MatchCondition{Name: DevicesCondition, Expression: DevicesExpression})
-	result.Webhooks = []admissionregistrationv1.MutatingWebhook{*webhook}
+	namespaces := admissionregistrationv1.MatchCondition{
+		Name:       NamespacesCondition,
+		Expression: "request.namespace.matches(" + strconv.Quote(namespacesRegexp(rules)) + ")",
+	}
+	devices := admissionregistrationv1.MatchCondition{Name: DevicesCondition, Expression: DevicesExpression}
 
-	return result
+	webhook := template.Webhooks[0].DeepCopy()
+	webhook.MatchConditions = append(webhook.MatchConditions, namespaces, devices)
+	webhookConfiguration.Webhooks = []admissionregistrationv1.MutatingWebhook{*webhook}
+
+	return webhookConfiguration
 }
 
 // namespacesRegexp returns the regular expression of the namespace globs of the rules, or of each namespace.
@@ -128,7 +139,7 @@ func namespacesRegexp(rules []lifecyclepolicy.Rule) string {
 }
 
 // namespaceGlobs returns the namespace globs of match, or none when match can select a pod of each namespace.
-func namespaceGlobs(match v1alpha1.Match) []string {
+func namespaceGlobs(match incidentv1alpha1.Match) []string {
 	var globs []string
 
 	if len(match.All) > 0 {
@@ -153,13 +164,22 @@ func namespaceGlobs(match v1alpha1.Match) []string {
 }
 
 // ApplyConfiguration applies configuration with server-side apply, again after each failure, until a write succeeds.
-func ApplyConfiguration(ctx context.Context, c client.Client,
-	configuration *admissionregistrationv1.MutatingWebhookConfiguration) {
+func ApplyConfiguration(
+	ctx context.Context,
+	kubeClient client.Client,
+	configuration *admissionregistrationv1.MutatingWebhookConfiguration,
+) {
 	logger := klog.FromContext(ctx).WithValues("webhook", Name, "configuration", configuration.Name)
-	backoff := wait.Backoff{Duration: firstRetry, Factor: 2, Jitter: 0.1, Steps: math.MaxInt32, Cap: maxRetry}
+	backoff := wait.Backoff{
+		Duration: firstRetry,
+		Factor:   2,
+		Jitter:   0.1,
+		Steps:    math.MaxInt32,
+		Cap:      maxRetry,
+	}
 
 	err := backoff.DelayFunc().Until(ctx, true, false, func(ctx context.Context) (bool, error) {
-		if err := apply(ctx, c, configuration); err != nil {
+		if err := apply(ctx, kubeClient, configuration); err != nil {
 			logger.Error(err, "Failed to write the entry of the webhook, and tries again")
 
 			return false, nil
@@ -175,7 +195,7 @@ func ApplyConfiguration(ctx context.Context, c client.Client,
 }
 
 // apply writes the fields of obj, an object with its kind, with server-side apply, with force, as FieldManager.
-func apply(ctx context.Context, c client.Client, obj client.Object) error {
+func apply(ctx context.Context, kubeClient client.Client, obj client.Object) error {
 	kind := obj.GetObjectKind().GroupVersionKind().Kind
 
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
@@ -186,8 +206,10 @@ func apply(ctx context.Context, c client.Client, obj client.Object) error {
 	fields := &unstructured.Unstructured{Object: content}
 	unstructured.RemoveNestedField(fields.Object, "metadata", "creationTimestamp")
 
-	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(fields), client.FieldOwner(FieldManager),
-		client.ForceOwnership); err != nil {
+	applyConfiguration := client.ApplyConfigurationFromUnstructured(fields)
+
+	err = kubeClient.Apply(ctx, applyConfiguration, client.FieldOwner(FieldManager), client.ForceOwnership)
+	if err != nil {
 		return fmt.Errorf("failed to apply the %s %s: %w", kind, obj.GetName(), err)
 	}
 

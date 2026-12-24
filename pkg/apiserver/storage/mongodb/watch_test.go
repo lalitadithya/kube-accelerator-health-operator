@@ -28,151 +28,184 @@ const (
 )
 
 // expectExpired checks that the next event of the watch is the ERROR event Expired (410), and that the watch ends.
-func expectExpired(w watch.Interface) {
+func expectExpired(watcher watch.Interface) {
 	GinkgoHelper()
 
-	event := nextEvent(w)
+	event := nextEvent(watcher)
 	Expect(event.Type).To(Equal(watch.Error), "%v", event.Object)
-	Expect(event.Object).To(And(HaveField("Code", BeEquivalentTo(http.StatusGone)),
-		HaveField("Reason", metav1.StatusReasonExpired)))
-	Eventually(w.ResultChan()).Should(BeClosed())
+	Expect(event.Object).To(And(
+		HaveField("Code", BeEquivalentTo(http.StatusGone)),
+		HaveField("Reason", metav1.StatusReasonExpired),
+	))
+	Eventually(watcher.ResultChan()).Should(BeClosed())
 }
 
 var _ = Describe("The MongoDB driver with a change stream", func() {
 	It("sends each write between a list and a watch from the revision of the list once, and misses none, while the "+
-		"writers of other apiservers write", func(ctx SpecContext) {
-		database := server.NewDatabase()
-		s, d := newStore(ctx, client, database)
+		"writers of other apiservers write",
+		func(ctx SpecContext) {
+			database := server.NewDatabase()
+			store, driver := newStore(ctx, client, database)
 
-		var (
-			mu      sync.Mutex
-			created = map[string]bool{}
-			stop    atomic.Bool
-			wg      sync.WaitGroup
-		)
+			var (
+				mu      sync.Mutex
+				created = map[string]bool{}
+				stop    atomic.Bool
+				wg      sync.WaitGroup
+			)
 
-		count := func() int {
-			mu.Lock()
-			defer mu.Unlock()
+			count := func() int {
+				mu.Lock()
+				defer mu.Unlock()
 
-			return len(created)
-		}
+				return len(created)
+			}
 
-		for i := range boundaryWriters {
-			writer, _ := newStore(ctx, connect(ctx), database)
+			for i := range boundaryWriters {
+				writer, _ := newStore(ctx, connect(ctx), database)
 
-			wg.Go(func() {
-				defer GinkgoRecover()
+				wg.Go(func() {
+					defer GinkgoRecover()
 
-				for j := 0; !stop.Load(); j++ {
-					name := fmt.Sprintf("w%d-%04d", i, j)
-					createPod(ctx, writer, name)
+					for j := 0; !stop.Load(); j++ {
+						name := fmt.Sprintf("w%d-%04d", i, j)
+						createPod(ctx, writer, name)
 
-					mu.Lock()
-					created[name] = true
-					mu.Unlock()
-				}
-			})
-		}
+						mu.Lock()
+						created[name] = true
+						mu.Unlock()
+					}
+				})
+			}
 
-		Eventually(count).Should(BeNumerically(">=", boundaryWrites))
+			Eventually(count).Should(BeNumerically(">=", boundaryWrites))
 
-		list := &example.PodList{}
-		Expect(s.GetList(ctx, "/pods/", storage.ListOptions{Recursive: true, Predicate: storage.Everything},
-			list)).To(Succeed())
-		start := revisionOf(list.ResourceVersion)
+			list := &example.PodList{}
+			listOptions := storage.ListOptions{Recursive: true, Predicate: storage.Everything}
+			Expect(store.GetList(ctx, "/pods/", listOptions, list)).To(Succeed())
+			start := revisionOf(list.ResourceVersion)
 
-		listed := count()
-		Eventually(count).Should(BeNumerically(">=", listed+boundaryWrites))
+			listed := count()
+			Eventually(count).Should(BeNumerically(">=", listed+boundaryWrites))
 
-		w := watchFrom(ctx, s, start)
+			watcher := watchFrom(ctx, store, start)
 
-		watched := count()
-		Eventually(count).Should(BeNumerically(">=", watched+boundaryWrites))
-		stop.Store(true)
-		wg.Wait()
+			watched := count()
+			Eventually(count).Should(BeNumerically(">=", watched+boundaryWrites))
+			stop.Store(true)
+			wg.Wait()
 
-		last, err := d.Revision(ctx)
-		Expect(err).NotTo(HaveOccurred())
+			last, err := driver.Revision(ctx)
+			Expect(err).NotTo(HaveOccurred())
 
-		names := map[string]bool{}
-		for i := range list.Items {
-			names[list.Items[i].Name] = true
-		}
+			names := map[string]bool{}
+			for i := range list.Items {
+				names[list.Items[i].Name] = true
+			}
 
-		for revision := start + 1; revision <= last; revision++ {
-			event := nextEvent(w)
-			Expect(event.Type).To(Equal(watch.Added))
-			Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(revision)))
+			for revision := start + 1; revision <= last; revision++ {
+				event := nextEvent(watcher)
+				Expect(event.Type).To(Equal(watch.Added))
+				Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(revision)))
 
-			pod, ok := event.Object.(*example.Pod)
-			Expect(ok).To(BeTrue())
-			Expect(names).NotTo(HaveKey(pod.Name), "the list and the watch both have a write")
-			names[pod.Name] = true
-		}
+				pod, ok := event.Object.(*example.Pod)
+				Expect(ok).To(BeTrue())
+				Expect(names).NotTo(HaveKey(pod.Name), "the list and the watch both have a write")
+				names[pod.Name] = true
+			}
 
-		Consistently(w.ResultChan()).WithTimeout(time.Second).ShouldNot(Receive())
-		Expect(names).To(Equal(created))
-	})
+			Consistently(watcher.ResultChan()).
+				WithTimeout(time.Second).
+				ShouldNot(Receive())
+			Expect(names).To(Equal(created))
+		})
 
 	It("sends DELETED, then ADDED, for a delete and a create of the same name", func(ctx SpecContext) {
-		s, _ := newStore(ctx, client, server.NewDatabase())
-		createPod(ctx, s, "a")
-		w := watchFrom(ctx, s, listAll(ctx, s))
+		store, _ := newStore(ctx, client, server.NewDatabase())
+		createPod(ctx, store, "a")
+		watcher := watchFrom(ctx, store, listAll(ctx, store))
 
-		Expect(s.Delete(ctx, "/pods/ns/a", &example.Pod{}, nil, storage.ValidateAllObjectFunc, nil,
-			storage.DeleteOptions{})).To(Succeed())
-		again := createPod(ctx, s, "a")
+		err := store.Delete(
+			ctx,
+			"/pods/ns/a",
+			&example.Pod{},
+			nil,
+			storage.ValidateAllObjectFunc,
+			nil,
+			storage.DeleteOptions{},
+		)
+		Expect(err).NotTo(HaveOccurred())
 
-		Expect(nextEvent(w)).To(And(HaveField("Type", watch.Deleted),
-			HaveField("Object", HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(again-1)))))
-		Expect(nextEvent(w)).To(And(HaveField("Type", watch.Added),
-			HaveField("Object", HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(again)))))
+		again := createPod(ctx, store, "a")
+
+		Expect(nextEvent(watcher)).To(And(
+			HaveField("Type", watch.Deleted),
+			HaveField("Object", HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(again-1))),
+		))
+		Expect(nextEvent(watcher)).To(And(
+			HaveField("Type", watch.Added),
+			HaveField("Object", HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(again))),
+		))
 	})
 
-	DescribeTable("ends the watch with 410 Expired at an error of a getMore of the stream, so that the cache lists "+
-		"again", func(ctx SpecContext, data bson.D) {
-		s, _ := newStore(ctx, client, server.NewDatabase())
-		w := watchFrom(ctx, s, listAll(ctx, s))
+	DescribeTable("ends the watch with 410 Expired at an error of a getMore of the stream, so that the cache lists again",
+		func(ctx SpecContext, data bson.D) {
+			store, _ := newStore(ctx, client, server.NewDatabase())
+			watcher := watchFrom(ctx, store, listAll(ctx, store))
 
-		failCommand(ctx, 1, []string{"getMore"}, data)
-		expectExpired(w)
-	},
+			failCommand(ctx, 1, []string{"getMore"}, data)
+			expectExpired(watcher)
+		},
 		Entry("a lost history: ChangeStreamHistoryLost (286)", bson.D{{Key: "errorCode", Value: 286}}),
-		Entry("a failover: NotWritablePrimary (10107) with the label ResumableChangeStreamError, and the client of "+
-			"MongoDB starts the stream again on a new cursor", bson.D{{Key: "errorCode", Value: 10107},
-			{Key: "errorLabels", Value: bson.A{"ResumableChangeStreamError"}}}),
+		Entry(
+			"a failover: NotWritablePrimary (10107) with the label ResumableChangeStreamError, and the client of "+
+				"MongoDB starts the stream again on a new cursor",
+			bson.D{
+				{Key: "errorCode", Value: 10107},
+				{Key: "errorLabels", Value: bson.A{"ResumableChangeStreamError"}},
+			},
+		),
 	)
 
 	It("ends the watch with 410 Expired when the stream does not open: for example a user with no action "+
-		"changeStream (Unauthorized, 13)", func(ctx SpecContext) {
-		s, _ := newStore(ctx, client, server.NewDatabase())
-		start := listAll(ctx, s)
+		"changeStream (Unauthorized, 13)",
+		func(ctx SpecContext) {
+			store, _ := newStore(ctx, client, server.NewDatabase())
+			start := listAll(ctx, store)
 
-		failCommand(ctx, 1, []string{"aggregate"}, bson.D{{Key: "errorCode", Value: 13}})
-		expectExpired(watchFrom(ctx, s, start))
-	})
+			failCommand(ctx, 1, []string{"aggregate"}, bson.D{{Key: "errorCode", Value: 13}})
+			expectExpired(watchFrom(ctx, store, start))
+		})
 
 	DescribeTable("ends the watch with 410 Expired at a change that the driver does not write",
-		func(ctx SpecContext, change func(ctx context.Context, objects *mongo.Collection) error) {
+		func(ctx SpecContext, foreignChange func(ctx context.Context, objects *mongo.Collection) error) {
 			database := server.NewDatabase()
-			s, _ := newStore(ctx, client, database)
-			createPod(ctx, s, "a")
-			w := watchFrom(ctx, s, listAll(ctx, s))
+			store, _ := newStore(ctx, client, database)
+			createPod(ctx, store, "a")
+			watcher := watchFrom(ctx, store, listAll(ctx, store))
 
-			Expect(change(ctx, client.Database(database).Collection("pods"+objectsSuffix))).To(Succeed())
-			expectExpired(w)
+			objects := client.Database(database).Collection("pods" + objectsSuffix)
+			Expect(foreignChange(ctx, objects)).To(Succeed())
+			expectExpired(watcher)
 		},
 		Entry("an update that is not a replace", func(ctx context.Context, objects *mongo.Collection) error {
-			_, err := objects.UpdateOne(ctx, bson.D{{Key: fieldID, Value: encodeKey("/pods/ns/a")}},
-				bson.D{{Key: "$set", Value: bson.D{{Key: "other", Value: true}}}})
+			filter := bson.D{{Key: fieldID, Value: encodeKey("/pods/ns/a")}}
+			update := bson.D{{Key: "$set", Value: bson.D{{Key: "other", Value: true}}}}
 
-			return err
+			_, err := objects.UpdateOne(ctx, filter, update)
+			if err != nil {
+				return fmt.Errorf("failed to update the document: %w", err)
+			}
+
+			return nil
 		}),
 		Entry("a delete with no tombstone", func(ctx context.Context, objects *mongo.Collection) error {
 			_, err := objects.DeleteOne(ctx, bson.D{{Key: fieldID, Value: encodeKey("/pods/ns/a")}})
+			if err != nil {
+				return fmt.Errorf("failed to delete the document: %w", err)
+			}
 
-			return err
+			return nil
 		}),
 	)
 })

@@ -1,5 +1,5 @@
 // Package celfields finds the field paths that a compiled CEL expression reads from an object variable. A caller
-// prunes an informer cache to these paths. The package ports the celfields package of NVSentinel.
+// prunes an informer cache to these paths.
 //
 // A path is a list of segments, and stands for the whole subtree under it. Thus it covers each element of a
 // comprehension, and each key of a computed index. A use of the whole object, such as size(resource), gives no paths,

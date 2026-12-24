@@ -28,12 +28,15 @@ func (d *faultyWatcher) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.E
 	return func(yield func(mvcc.Event, error) bool) {
 		sent := 0
 
-		for e, err := range d.Driver.Watch(ctx, after) {
-			if sent++; err == nil && d.gap.Load() && sent == 2 {
+		for event, err := range d.Driver.Watch(ctx, after) {
+			sent++
+
+			dropped := err == nil && d.gap.Load() && sent == 2
+			if dropped {
 				continue
 			}
 
-			if !yield(e, err) || err != nil {
+			if !yield(event, err) || err != nil {
 				return
 			}
 		}
@@ -41,31 +44,33 @@ func (d *faultyWatcher) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.E
 }
 
 // expired checks that the next event of the watch is the ERROR event Expired, and that the watch then ends.
-func expired(w watch.Interface) {
+func expired(podWatch watch.Interface) {
 	GinkgoHelper()
 
 	var event watch.Event
-	Eventually(w.ResultChan()).Should(Receive(&event))
+	Eventually(podWatch.ResultChan()).Should(Receive(&event))
 	Expect(event.Type).To(Equal(watch.Error))
-	Expect(event.Object).To(And(HaveField("Code", BeEquivalentTo(http.StatusGone)),
-		HaveField("Reason", metav1.StatusReasonExpired)))
-	Eventually(w.ResultChan()).Should(BeClosed())
+	Expect(event.Object).To(And(
+		HaveField("Code", BeEquivalentTo(http.StatusGone)),
+		HaveField("Reason", metav1.StatusReasonExpired),
+	))
+	Eventually(podWatch.ResultChan()).Should(BeClosed())
 }
 
 var _ = Describe("The storage layer over a driver whose watch fails", func() {
 	It("ends a watch with 410 Expired at a gap in the revisions: no event after the gap reaches it",
 		func(ctx SpecContext) {
 			driver := &faultyWatcher{Driver: openDriver(ctx, replicaSet.NewDatabase())}
-			s := newStoreOver(driver)
-			start := create(ctx, s, "before", 1)
-			w := watchFrom(ctx, s, start)
+			store := newStoreOver(driver)
+			start := create(ctx, store, "before", 1)
+			podWatch := watchFrom(ctx, store, start)
 
 			driver.gap.Store(true)
-			create(ctx, s, "gap", 3)
+			create(ctx, store, "gap", 3)
 
 			var event watch.Event
-			Eventually(w.ResultChan()).Should(Receive(&event))
+			Eventually(podWatch.ResultChan()).Should(Receive(&event))
 			Expect(event.Type).To(Equal(watch.Added))
-			expired(w)
+			expired(podWatch)
 		})
 })

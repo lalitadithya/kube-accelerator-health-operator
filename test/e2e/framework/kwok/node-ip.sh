@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Prints the IP address that KWOK gives to its fake nodes: the second to last
-# address of the Docker network of kind, which no container uses. It is a copy
-# of tilt/kwok-node-ip.sh of NVSentinel.
+# address of the Docker network of kind, which no container uses.
 #
 # Without an address, KWOK gives its own pod IP to the fake nodes. kindnetd
 # cannot route through a pod IP, and restarts in a loop

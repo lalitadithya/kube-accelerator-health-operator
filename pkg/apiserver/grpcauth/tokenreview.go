@@ -36,7 +36,12 @@ const DefaultTokenReviewRetryWindow = 8 * time.Second
 
 // DefaultTokenReviewBackoff is the time between the attempts of a TokenReview in the retry window.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: DefaultTokenReviewBackoff
-var DefaultTokenReviewBackoff = wait.Backoff{Duration: 500 * time.Millisecond, Factor: 2, Jitter: 0.1, Steps: 8}
+var DefaultTokenReviewBackoff = wait.Backoff{
+	Duration: 500 * time.Millisecond,
+	Factor:   2,
+	Jitter:   0.1,
+	Steps:    8,
+}
 
 // The keys of the extra fields of a TokenReview for the token of a pod: the node field exists since Kubernetes 1.32.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: extraPodUIDKey
@@ -63,8 +68,8 @@ type Identity struct {
 // Validator authenticates tokens with the TokenReview API. Concurrent use is safe.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: Validator
 type Validator struct {
-	// client sends the TokenReviews.
-	client kubernetes.Interface
+	// clientset sends the TokenReviews.
+	clientset kubernetes.Interface
 	// audience is the audience that each token must have.
 	audience string
 
@@ -88,16 +93,16 @@ type ValidatorOption func(*Validator)
 // WithCacheSize sets the number of the verdicts that the cache keeps: more than the tokens of all the callers.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: WithCacheSize
 func WithCacheSize(size int) ValidatorOption {
-	return func(v *Validator) {
-		v.cacheSize = size
+	return func(validator *Validator) {
+		validator.cacheSize = size
 	}
 }
 
 // NewValidator returns a Validator for the tokens of the audience, which must not be empty.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: NewValidator
-func NewValidator(client kubernetes.Interface, audience string, opts ...ValidatorOption) *Validator {
-	v := &Validator{
-		client:      client,
+func NewValidator(clientset kubernetes.Interface, audience string, opts ...ValidatorOption) *Validator {
+	validator := &Validator{
+		clientset:   clientset,
 		audience:    audience,
 		retryWindow: DefaultTokenReviewRetryWindow,
 		backoff:     DefaultTokenReviewBackoff,
@@ -106,12 +111,12 @@ func NewValidator(client kubernetes.Interface, audience string, opts ...Validato
 	}
 
 	for _, opt := range opts {
-		opt(v)
+		opt(validator)
 	}
 
-	v.cache = newVerdictCache(v.cacheSize, v.clock)
+	validator.cache = newVerdictCache(validator.cacheSize, validator.clock)
 
-	return v
+	return validator
 }
 
 // Authenticate returns the identity of the caller of the token, from the cache or from a TokenReview.
@@ -133,8 +138,12 @@ func (v *Validator) Authenticate(ctx context.Context, token string) (*Identity, 
 		v.cache.put(token, identity)
 	}
 
-	klog.FromContext(ctx).V(4).Info("Request authenticated", "user", identity.Username, "podUID", identity.PodUID,
-		"node", identity.NodeName, "cachedVerdict", cached)
+	logger := klog.FromContext(ctx)
+	logger.V(4).Info("Request authenticated",
+		"user", identity.Username,
+		"podUID", identity.PodUID,
+		"node", identity.NodeName,
+		"cachedVerdict", cached)
 
 	return identity, nil
 }
@@ -146,7 +155,7 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 		Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{v.audience}},
 	}
 
-	result, err := CreateTokenReview(ctx, v.client, review, v.retryWindow, v.backoff)
+	result, err := CreateTokenReview(ctx, v.clientset, review, v.retryWindow, v.backoff)
 	if err != nil {
 		return nil, err
 	}
@@ -160,11 +169,17 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 	}
 
 	if !slices.Contains(result.Status.Audiences, v.audience) {
-		logger.V(2).Info("Token audience mismatch", "user", result.Status.User.Username,
-			"tokenAudiences", result.Status.Audiences, "audience", v.audience)
+		logger.V(2).Info("Token audience mismatch",
+			"user", result.Status.User.Username,
+			"tokenAudiences", result.Status.Audiences,
+			"audience", v.audience)
 
-		return nil, status.Errorf(codes.Unauthenticated, "the token audiences %v do not include the audience %q",
-			result.Status.Audiences, v.audience)
+		return nil, status.Errorf(
+			codes.Unauthenticated,
+			"the token audiences %v do not include the audience %q",
+			result.Status.Audiences,
+			v.audience,
+		)
 	}
 
 	identity := &Identity{Username: result.Status.User.Username, Groups: result.Status.User.Groups}
@@ -191,8 +206,13 @@ func (v *Validator) authenticateUncached(ctx context.Context, token string) (*Id
 
 // CreateTokenReview sends a TokenReview, and tries again in the window after an error that can go away.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: CreateTokenReview
-func CreateTokenReview(callerCtx context.Context, client kubernetes.Interface, review *authenticationv1.TokenReview,
-	window time.Duration, backoff wait.Backoff) (*authenticationv1.TokenReview, error) {
+func CreateTokenReview(
+	callerCtx context.Context,
+	clientset kubernetes.Interface,
+	review *authenticationv1.TokenReview,
+	window time.Duration,
+	backoff wait.Backoff,
+) (*authenticationv1.TokenReview, error) {
 	opCtx, cancel := context.WithTimeout(callerCtx, window)
 	defer cancel()
 
@@ -202,7 +222,9 @@ func CreateTokenReview(callerCtx context.Context, client kubernetes.Interface, r
 	)
 
 	waitErr := wait.ExponentialBackoffWithContext(opCtx, backoff, func(attemptCtx context.Context) (bool, error) {
-		result, err = client.AuthenticationV1().TokenReviews().Create(attemptCtx, review, metav1.CreateOptions{})
+		result, err = clientset.AuthenticationV1().
+			TokenReviews().
+			Create(attemptCtx, review, metav1.CreateOptions{})
 
 		switch {
 		case err == nil:
@@ -280,7 +302,12 @@ const authErrorDomain = "accelerator-health.node.x-k8s.io"
 // withAuthUnavailableDetail adds the detail AuthBackendUnavailableReason to st, when it can, and returns its error.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: withAuthUnavailableDetail
 func withAuthUnavailableDetail(st *status.Status) error {
-	detailed, err := st.WithDetails(&errdetails.ErrorInfo{Reason: AuthBackendUnavailableReason, Domain: authErrorDomain})
+	errorInfo := &errdetails.ErrorInfo{
+		Reason: AuthBackendUnavailableReason,
+		Domain: authErrorDomain,
+	}
+
+	detailed, err := st.WithDetails(errorInfo)
 	if err != nil {
 		return st.Err()
 	}
@@ -308,8 +335,7 @@ func tokenReviewError(ctx context.Context, err error) error {
 	}
 
 	if apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err) {
-		logger.Error(err, "The apiserver cannot create TokenReviews: its ClusterRole must give create on "+
-			"authentication.k8s.io/tokenreviews, as system:auth-delegator does")
+		logger.Error(err, "The apiserver has no permission to create TokenReviews")
 	} else {
 		logger.Error(err, "The TokenReview failed permanently")
 	}
@@ -334,7 +360,8 @@ func isRetryableAPIError(err error) bool {
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: canonicalUsername
 var canonicalUsername = regexp.MustCompile(
 	`^system:serviceaccount:([a-z0-9]([-a-z0-9]*[a-z0-9])?):` +
-		`([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$`)
+		`([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$`,
+)
 
 // The longest names of the parts of the username of a service account.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: maxNamespaceLen
@@ -345,22 +372,30 @@ const (
 	maxServiceAccountLen = 253
 )
 
-// ValidateServiceAccountUsername checks that sa is a username that the kube-apiserver can give.
+// ValidateServiceAccountUsername checks that username is a username of a service account that the kube-apiserver gives.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: ValidateServiceAccountUsername
-func ValidateServiceAccountUsername(sa string) error {
-	m := canonicalUsername.FindStringSubmatch(sa)
-	if m == nil {
-		return fmt.Errorf("%q is not the username of a service account: want system:serviceaccount:<namespace>:<name> "+
-			"with a DNS-1123 label as namespace and a DNS-1123 subdomain as name, with no space and no capital", sa)
+func ValidateServiceAccountUsername(username string) error {
+	usernameParts := canonicalUsername.FindStringSubmatch(username)
+	if usernameParts == nil {
+		return fmt.Errorf("%q is not the username of a service account", username)
 	}
 
-	if namespace := m[1]; len(namespace) > maxNamespaceLen {
-		return fmt.Errorf("%q has a namespace of %d characters; the limit is %d", sa, len(namespace), maxNamespaceLen)
+	if namespace := usernameParts[1]; len(namespace) > maxNamespaceLen {
+		return fmt.Errorf(
+			"%q has a namespace of %d characters; the limit is %d",
+			username,
+			len(namespace),
+			maxNamespaceLen,
+		)
 	}
 
-	if name := m[3]; len(name) > maxServiceAccountLen {
-		return fmt.Errorf("%q has a ServiceAccount name of %d characters; the limit is %d", sa, len(name),
-			maxServiceAccountLen)
+	if name := usernameParts[3]; len(name) > maxServiceAccountLen {
+		return fmt.Errorf(
+			"%q has a ServiceAccount name of %d characters; the limit is %d",
+			username,
+			len(name),
+			maxServiceAccountLen,
+		)
 	}
 
 	return nil

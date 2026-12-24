@@ -20,7 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The defaults of a ValidationTest.
@@ -61,21 +61,23 @@ var (
 // The values of the enums of a ValidationTest.
 var (
 	// batchFailurePolicies are the values of batchFailurePolicy.
-	batchFailurePolicies = []v1alpha1.BatchFailurePolicy{v1alpha1.BatchFailurePolicyFail,
-		v1alpha1.BatchFailurePolicyIgnore}
+	batchFailurePolicies = []incidentv1alpha1.BatchFailurePolicy{
+		incidentv1alpha1.BatchFailurePolicyFail,
+		incidentv1alpha1.BatchFailurePolicyIgnore,
+	}
 	// conditionStatuses are the values of the status of a condition of a test runner.
 	conditionStatuses = []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionFalse, metav1.ConditionUnknown}
 )
 
 // applyDefaults sets the defaults of a test: one node in a batch, the policy Fail, and a timeout of 30 minutes.
 // NVSentinel: lifecycle-manager/pkg/config/config.go: applyDefaults
-func applyDefaults(spec *v1alpha1.ValidationTestSpec) {
+func applyDefaults(spec *incidentv1alpha1.ValidationTestSpec) {
 	if spec.MinimumNodesPerBatch == 0 {
 		spec.MinimumNodesPerBatch = defaultMinimumNodesPerBatch
 	}
 
 	if spec.BatchFailurePolicy == "" {
-		spec.BatchFailurePolicy = v1alpha1.BatchFailurePolicyFail
+		spec.BatchFailurePolicy = incidentv1alpha1.BatchFailurePolicyFail
 	}
 
 	if spec.Timeout == nil {
@@ -86,7 +88,7 @@ func applyDefaults(spec *v1alpha1.ValidationTestSpec) {
 // validate returns each rule of a ValidationTest that test breaks.
 // NVSentinel: lifecycle-manager/pkg/config/config.go: validateTest
 // NVSentinel: lifecycle-manager/pkg/config/config.go: validateProvider
-func validate(ctx context.Context, test *v1alpha1.ValidationTest) error {
+func validate(ctx context.Context, test *incidentv1alpha1.ValidationTest) error {
 	allErrs := validateName(test.Name, field.NewPath("metadata", "name"))
 
 	spec, path := &test.Spec, field.NewPath("spec")
@@ -101,26 +103,41 @@ func validate(ctx context.Context, test *v1alpha1.ValidationTest) error {
 
 	switch {
 	case spec.MinimumNodesPerBatch < 1:
-		allErrs = append(allErrs, field.Invalid(path.Child("minimumNodesPerBatch"), spec.MinimumNodesPerBatch,
-			"must be at least 1"))
+		allErrs = append(allErrs, field.Invalid(
+			path.Child("minimumNodesPerBatch"),
+			spec.MinimumNodesPerBatch,
+			"must be at least 1",
+		))
 	case !spec.SupportsBatchingNodes && spec.MinimumNodesPerBatch != 1:
-		allErrs = append(allErrs, field.Invalid(path.Child("minimumNodesPerBatch"), spec.MinimumNodesPerBatch,
-			"must be 1 when supportsBatchingNodes is false"))
+		allErrs = append(allErrs, field.Invalid(
+			path.Child("minimumNodesPerBatch"),
+			spec.MinimumNodesPerBatch,
+			"must be 1 when supportsBatchingNodes is false",
+		))
 	}
 
 	if !slices.Contains(batchFailurePolicies, spec.BatchFailurePolicy) {
-		allErrs = append(allErrs, field.NotSupported(path.Child("batchFailurePolicy"), spec.BatchFailurePolicy,
-			batchFailurePolicies))
+		allErrs = append(allErrs, field.NotSupported(
+			path.Child("batchFailurePolicy"),
+			spec.BatchFailurePolicy,
+			batchFailurePolicies,
+		))
 	}
 
 	if spec.Timeout.Duration < minTimeout {
-		allErrs = append(allErrs, field.Invalid(path.Child("timeout"), spec.Timeout.Duration.String(),
-			fmt.Sprintf("must be at least %s, so that each attempt has an end", minTimeout)))
+		allErrs = append(allErrs, field.Invalid(
+			path.Child("timeout"),
+			spec.Timeout.Duration.String(),
+			fmt.Sprintf("must be at least %s", minTimeout),
+		))
 	}
 
 	if spec.Retries < 0 || spec.Retries > maxRetries {
-		allErrs = append(allErrs, field.Invalid(path.Child("retries"), spec.Retries,
-			fmt.Sprintf("must be from 0 to %d", maxRetries)))
+		allErrs = append(allErrs, field.Invalid(
+			path.Child("retries"),
+			spec.Retries,
+			fmt.Sprintf("must be from 0 to %d", maxRetries),
+		))
 	}
 
 	allErrs = append(allErrs, validatePatterns(spec.EnvPatterns, path.Child("envPatterns"))...)
@@ -135,7 +152,7 @@ func validatePatterns(patterns []string, path *field.Path) field.ErrorList {
 
 	for _, pattern := range patterns {
 		if _, err := filepath.Match(pattern, ""); pattern == "" || err != nil {
-			allErrs = append(allErrs, field.Invalid(path, pattern, "must be a glob pattern of a name, such as NCCL_*"))
+			allErrs = append(allErrs, field.Invalid(path, pattern, "must be a glob pattern of a name"))
 		}
 	}
 
@@ -158,13 +175,16 @@ func validateName(name string, path *field.Path) field.ErrorList {
 }
 
 // validateTemplate checks the template as the API server checks an embedded resource, and decodes a Job or a Pod.
-func validateTemplate(ctx context.Context, spec *v1alpha1.ValidationTestSpec, path *field.Path) field.ErrorList {
-	runnerFields := spec.NodesPath != "" || spec.SuccessCondition != nil || spec.FailureCondition != nil
+func validateTemplate(
+	ctx context.Context,
+	spec *incidentv1alpha1.ValidationTestSpec,
+	path *field.Path,
+) field.ErrorList {
+	hasRunnerField := spec.NodesPath != "" || spec.SuccessCondition != nil || spec.FailureCondition != nil
 
 	if spec.Template == nil {
-		if runnerFields {
-			return field.ErrorList{field.Forbidden(path, "nodesPath, successCondition and failureCondition need a "+
-				"template")}
+		if hasRunnerField {
+			return field.ErrorList{field.Forbidden(path, "nodesPath, successCondition and failureCondition need a template")}
 		}
 
 		return nil
@@ -181,9 +201,9 @@ func validateTemplate(ctx context.Context, spec *v1alpha1.ValidationTestSpec, pa
 		return validateRunner(spec, path)
 	}
 
-	if runnerFields {
-		allErrs = append(allErrs, field.Forbidden(path, "a Job or a Pod takes no nodesPath, successCondition or "+
-			"failureCondition"))
+	if hasRunnerField {
+		forbidden := field.Forbidden(path, "a Job or a Pod takes no nodesPath, successCondition or failureCondition")
+		allErrs = append(allErrs, forbidden)
 	}
 
 	if _, _, err := codecs.UniversalDeserializer().Decode(spec.Template.Raw, nil, nil); err != nil {
@@ -204,26 +224,33 @@ func templateKind(ctx context.Context, raw []byte, path *field.Path) (schema.Gro
 }
 
 // validateRunner checks a test with the template of a test runner, and that the core can set the nodes at nodesPath.
-func validateRunner(spec *v1alpha1.ValidationTestSpec, path *field.Path) field.ErrorList {
-	if spec.NodesPath == "" || spec.SuccessCondition == nil || spec.FailureCondition == nil {
-		return field.ErrorList{field.Required(path, "the template of a test runner needs nodesPath, "+
-			"successCondition and failureCondition")}
+func validateRunner(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path) field.ErrorList {
+	hasAllRunnerFields := spec.NodesPath != "" && spec.SuccessCondition != nil && spec.FailureCondition != nil
+	if !hasAllRunnerFields {
+		return field.ErrorList{
+			field.Required(path, "the template of a test runner needs nodesPath, successCondition and failureCondition"),
+		}
 	}
 
 	nodesPath := path.Child("nodesPath")
 	allErrs := maxCharacters(spec.NodesPath, maxNodesPathLength, nodesPath)
 
 	if !nodesPathFormat.MatchString(spec.NodesPath) {
-		allErrs = append(allErrs, field.Invalid(nodesPath, spec.NodesPath,
-			"must be a field under spec, such as spec.target.nodeNames"))
+		allErrs = append(allErrs, field.Invalid(
+			nodesPath,
+			spec.NodesPath,
+			"must be a field under spec, such as spec.target.nodeNames",
+		))
 	}
 
 	runner := &unstructured.Unstructured{}
 	if err := runner.UnmarshalJSON(spec.Template.Raw); err != nil {
 		allErrs = append(allErrs, field.Invalid(path.Child("template"), runner.GetKind(), err.Error()))
-	} else if err := unstructured.SetNestedStringSlice(runner.Object, nil,
-		strings.Split(spec.NodesPath, ".")...); err != nil {
-		allErrs = append(allErrs, field.Invalid(nodesPath, spec.NodesPath, err.Error()))
+	} else {
+		err := unstructured.SetNestedStringSlice(runner.Object, nil, strings.Split(spec.NodesPath, ".")...)
+		if err != nil {
+			allErrs = append(allErrs, field.Invalid(nodesPath, spec.NodesPath, err.Error()))
+		}
 	}
 
 	allErrs = append(allErrs, validateCondition(spec.SuccessCondition, path.Child("successCondition"))...)
@@ -233,7 +260,7 @@ func validateRunner(spec *v1alpha1.ValidationTestSpec, path *field.Path) field.E
 
 // validateCondition checks a condition of a test runner: its type, and a status of True, False or Unknown.
 // NVSentinel: lifecycle-manager/pkg/config/config.go: validateConditionSpec
-func validateCondition(condition *v1alpha1.ConditionMatch, path *field.Path) field.ErrorList {
+func validateCondition(condition *incidentv1alpha1.ConditionMatch, path *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 
 	if condition.Type == "" {

@@ -1,7 +1,9 @@
-# The apiserver: the incident gRPC API, the preflight webhook, and in the MongoDB mode the API of the Incidents.
+# The apiserver: the incident gRPC API, the preflight webhook, and in a database mode the API of the Incidents.
 # A change of the entry template of the preflight webhook, of the audit policy or of the override rules restarts the
 # apiserver pods.
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
+{{- $postgreSQL := include "kube-accelerator-health-operator.postgreSQL" . }}
+{{- $postgreSQLKey := and $postgreSQL .Values.apiserver.postgresql.tlsSecret.name .Values.apiserver.postgresql.tlsSecret.clientCertificate }}
 {{- $auditDir := trimSuffix "/" (required "apiserver.audit.logDir is necessary: the folder of the audit files on the node" .Values.apiserver.audit.logDir) }}
 {{- $user := 65532 }}
 apiVersion: apps/v1
@@ -44,10 +46,16 @@ spec:
       {{- with .Values.systemPriorityClassName }}
       priorityClassName: {{ . | quote }}
       {{- end }}
-      {{- with .Values.seLinuxOptions }}
+      {{- if or .Values.seLinuxOptions $postgreSQLKey }}
       securityContext:
+        {{- with .Values.seLinuxOptions }}
         seLinuxOptions:
           {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- if $postgreSQLKey }}
+        # The group of the files of the volume postgresql: the apiserver reads the key of PostgreSQL as its group.
+        fsGroup: {{ $user }}
+        {{- end }}
       {{- end }}
       # Longer than the shutdown: the gRPC server stops in 20 seconds, then the API in 60 seconds (--request-timeout).
       terminationGracePeriodSeconds: {{ add (max .Values.apiserver.shutdownDelaySeconds 20) 65 }}
@@ -146,7 +154,7 @@ spec:
             {{- end }}
             - --kube-api-qps={{ .Values.apiserver.kubeAPIQPS }}
             - --kube-api-burst={{ .Values.apiserver.kubeAPIBurst | int }}
-            # The ServiceAccount of the incident controller: the one other writer of the spec of an Incident.
+            # The ServiceAccount of the incident controller.
             - --incident-controller-service-account={{ .Release.Namespace }}:{{ ternary "incident-controller" "controller-manager" .Values.controllerManager.useServiceAccountCredentials }}
             - --v={{ .Values.apiserver.logLevel }}
             - --logging-format={{ .Values.logFormat }}
@@ -186,6 +194,23 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- if $postgreSQL }}
+            # The PostgreSQL mode: the apiserver serves the Incidents and the IncidentReports from PostgreSQL.
+            {{- with .Values.apiserver.postgresql }}
+            - --postgresql-uri-file=/var/run/apiserver/postgresql/{{ required "apiserver.postgresql.uriSecret.key is necessary with PostgreSQL" .uriSecret.key }}
+            - --postgresql-schema={{ required "apiserver.postgresql.schema is necessary with PostgreSQL" .schema }}
+            - --postgresql-sslmode={{ required "apiserver.postgresql.sslmode is necessary with PostgreSQL" .sslmode }}
+            - --postgresql-timeout={{ required "apiserver.postgresql.timeout is necessary with PostgreSQL" .timeout }}
+            {{- if .tlsSecret.name }}
+            # The TLS files of PostgreSQL, from the Secret of apiserver.postgresql.tlsSecret.
+            - --postgresql-ca-file=/var/run/apiserver/postgresql/ca.crt
+            {{- if .tlsSecret.clientCertificate }}
+            - --postgresql-cert-file=/var/run/apiserver/postgresql/tls.crt
+            - --postgresql-key-file=/var/run/apiserver/postgresql/tls.key
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
           env:
             # The name of the pod, the name of its audit file.
             - name: POD_NAME
@@ -196,7 +221,7 @@ spec:
             - name: GOGC
               value: "50"
             {{- if .Values.apiserver.panicOnCacheInconsistency }}
-            # A mismatch of the watch cache and MongoDB stops the apiserver.
+            # A mismatch of the watch cache and the database stops the apiserver.
             - name: KUBE_WATCHCACHE_CONSISTENCY_CHECKER
               value: "true"
             {{- end }}
@@ -255,6 +280,11 @@ spec:
             {{- if $mongoDB }}
             - name: mongodb
               mountPath: /var/run/apiserver/mongodb
+              readOnly: true
+            {{- end }}
+            {{- if $postgreSQL }}
+            - name: postgresql
+              mountPath: /var/run/apiserver/postgresql
               readOnly: true
             {{- end }}
             {{- if .Values.tracing.enabled }}
@@ -316,6 +346,35 @@ spec:
                       path: tls.crt
                     - key: tls.key
                       path: tls.key
+                    {{- end }}
+              {{- end }}
+              {{- end }}
+        {{- end }}
+        {{- if $postgreSQL }}
+        # The connection string of PostgreSQL, which can hold a password: it comes only from a Secret. The TLS files of
+        # PostgreSQL are next to it. The driver refuses a key that other users can read, so only the owner and the
+        # group can read the key.
+        - name: postgresql
+          projected:
+            sources:
+              - secret:
+                  name: {{ required "apiserver.postgresql.uriSecret.name is necessary with apiserver.postgresql.enabled" .Values.apiserver.postgresql.uriSecret.name }}
+                  items:
+                    - key: {{ .Values.apiserver.postgresql.uriSecret.key }}
+                      path: {{ .Values.apiserver.postgresql.uriSecret.key }}
+              {{- with .Values.apiserver.postgresql.tlsSecret }}
+              {{- if .name }}
+              - secret:
+                  name: {{ .name }}
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+                    {{- if .clientCertificate }}
+                    - key: tls.crt
+                      path: tls.crt
+                    - key: tls.key
+                      path: tls.key
+                      mode: 0440
                     {{- end }}
               {{- end }}
               {{- end }}

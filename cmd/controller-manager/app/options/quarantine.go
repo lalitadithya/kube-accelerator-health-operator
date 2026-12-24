@@ -15,9 +15,11 @@ type QuarantineControllerOptions struct {
 // newQuarantineControllerOptions returns the defaults: 3 calls for each node at 300 QPS give 100 nodes a second.
 // NVSentinel: docs/requirements/scale-test-report.md: QPS
 func newQuarantineControllerOptions() *QuarantineControllerOptions {
-	return &QuarantineControllerOptions{&config.QuarantineControllerConfiguration{
-		Client: config.ClientConfiguration{QPS: 300, Burst: 600},
-	}}
+	return &QuarantineControllerOptions{
+		QuarantineControllerConfiguration: &config.QuarantineControllerConfiguration{
+			Client: config.ClientConfiguration{QPS: 300, Burst: 600},
+		},
+	}
 }
 
 // AddFlags adds the flags of the quarantine controller to fs.

@@ -13,7 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 var (
@@ -64,14 +64,14 @@ const (
 	MaxLength = 63
 )
 
-// truncateWithHash truncates s to maxLen, with the first 8 hexadecimal characters of the hash of original at its end.
+// truncateWithHash truncates name to maxLen, and ends it with the first 8 hexadecimal digits of the hash of original.
 // NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: truncateWithHash
-func truncateWithHash(s, original string, maxLen int) string {
+func truncateWithHash(name, original string, maxLen int) string {
 	hash := sha256.Sum256([]byte(original))
 	hashSuffix := hex.EncodeToString(hash[:])[:8]
 
-	truncateAt := int(math.Min(float64(maxLen-1-8), float64(len(s))))
-	truncated := strings.TrimRight(s[:truncateAt], "-")
+	truncateAt := int(math.Min(float64(maxLen-1-8), float64(len(name))))
+	truncated := strings.TrimRight(name[:truncateAt], "-")
 
 	return truncated + "-" + hashSuffix
 }
@@ -119,12 +119,19 @@ func ConfigMapName(gangID string) string {
 // NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: Coordinator.addPeerToConfigMap
 // NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: Coordinator.updateMasterAddr
 func Data(gangID string, expectedCount int, peers []*corev1.Pod) map[string]string {
-	sorted := slices.SortedFunc(slices.Values(peers), func(a, b *corev1.Pod) int { return cmp.Compare(a.Name, b.Name) })
+	sorted := slices.SortedFunc(slices.Values(peers), func(left, right *corev1.Pod) int {
+		return cmp.Compare(left.Name, right.Name)
+	})
 
 	lines := make([]string, 0, len(sorted))
 	for _, p := range sorted {
-		lines = append(lines, fmt.Sprintf("%s;%s;%d;%s", p.Name, p.Status.PodIP, len(lines),
-			p.Annotations[v1alpha1.PreflightChecksAnnotation]))
+		lines = append(lines, fmt.Sprintf(
+			"%s;%s;%d;%s",
+			p.Name,
+			p.Status.PodIP,
+			len(lines),
+			p.Annotations[incidentv1alpha1.PreflightChecksAnnotation],
+		))
 	}
 
 	masterAddr := ""

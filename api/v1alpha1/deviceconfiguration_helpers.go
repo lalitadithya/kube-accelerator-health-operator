@@ -66,7 +66,7 @@ func (e DeviceKind) Drivers() []string {
 	return drivers
 }
 
-// DriverForDeviceClass returns the driver of the entry that lists the DeviceClass.
+// DriverForDeviceClass returns the driver of the device source that lists the DeviceClass.
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityType.DriverForDeviceClass
 func (e DeviceKind) DriverForDeviceClass(deviceClass string) (string, bool) {
 	for _, device := range e.Devices {

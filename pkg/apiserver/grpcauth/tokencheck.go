@@ -33,24 +33,25 @@ func CheckToken(ctx context.Context) error {
 func checkTokenForm(token string, present bool) error {
 	switch {
 	case !present:
-		return status.Error(codes.Unauthenticated, "the request has no token: send the token of a service account "+
-			"in the metadata authorization, as Bearer <token>")
+		return status.Error(codes.Unauthenticated, "the request has no token")
 	case len(token) > MaxTokenLength:
-		return status.Errorf(codes.Unauthenticated, "the bearer token has %d bytes: a token has at most %d bytes",
-			len(token), MaxTokenLength)
+		return status.Errorf(
+			codes.Unauthenticated,
+			"the bearer token has %d bytes: a token has at most %d bytes",
+			len(token),
+			MaxTokenLength,
+		)
 	}
 
 	parts := strings.SplitN(token, ".", jwsParts+1)
 	if len(parts) != jwsParts {
-		return status.Errorf(codes.Unauthenticated, "the bearer token is not a compact JWS: it must have %d parts "+
-			"with a dot between them", jwsParts)
+		return status.Errorf(codes.Unauthenticated, "the bearer token is not a compact JWS of %d parts", jwsParts)
 	}
 
 	for _, part := range parts {
 		decoded, err := base64.RawURLEncoding.DecodeString(part)
 		if err != nil || len(decoded) == 0 {
-			return status.Error(codes.Unauthenticated, "the bearer token is not a compact JWS: each of its parts "+
-				"must be base64url with no padding, and not empty")
+			return status.Error(codes.Unauthenticated, "the bearer token has a part that is empty or not base64url")
 		}
 	}
 

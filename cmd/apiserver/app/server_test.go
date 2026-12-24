@@ -15,7 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The media types that the clients of the specs ask for.
@@ -29,22 +29,24 @@ const (
 )
 
 // listReports lists the reports as the user of config, with the query parameters.
-func listReports(config *rest.Config, params map[string]string) (*v1alpha1.IncidentReportList, error) {
-	request := groupClient(config).Get().Resource("incidentreports")
+func listReports(config *rest.Config, params map[string]string) (*incidentv1alpha1.IncidentReportList, error) {
+	request := groupClient(config).
+		Get().
+		Resource("incidentreports")
 	for key, value := range params {
 		request = request.Param(key, value)
 	}
 
-	list := &v1alpha1.IncidentReportList{}
+	list := &incidentv1alpha1.IncidentReportList{}
 
 	return list, request.Do(GinkgoT().Context()).Into(list)
 }
 
 // reportNames returns the names of the reports of list, in order.
-func reportNames(list *v1alpha1.IncidentReportList) []string {
+func reportNames(list *incidentv1alpha1.IncidentReportList) []string {
 	var names []string
-	for i := range list.Items {
-		names = append(names, list.Items[i].Name)
+	for _, report := range list.Items {
+		names = append(names, report.Name)
 	}
 
 	return names
@@ -69,7 +71,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			groups := &apidiscoveryv2.APIGroupDiscoveryList{}
 			Expect(json.Unmarshal(body, groups)).To(Succeed())
 			Expect(groups.Items).To(ConsistOf(And(
-				HaveField("Name", v1alpha1.APIGroupName),
+				HaveField("Name", incidentv1alpha1.APIGroupName),
 				HaveField("Versions", ConsistOf(And(
 					HaveField("Version", "v1alpha1"),
 					HaveField("Resources", ContainElement(And(
@@ -78,7 +80,10 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 						HaveField("SingularResource", "incidentreport"),
 						HaveField("ResponseKind.Kind", "IncidentReport"),
 						HaveField("Verbs", ConsistOf("create", "get", "list")),
-						HaveField("ShortNames", ConsistOf("ir")))))))))))
+						HaveField("ShortNames", ConsistOf("ir")),
+					))),
+				))),
+			)))
 		})
 	})
 
@@ -89,85 +94,109 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(reportNames(list)).To(Equal(want))
 			},
-			Entry("a label selector", map[string]string{"labelSelector": "example.com/pool=inference"},
-				[]string{"report-gpu"}),
+			Entry("a label selector", map[string]string{"labelSelector": "example.com/pool=inference"}, []string{"report-gpu"}),
 			// metrics-server: pkg/api/node_test.go: TestNodeList/With FieldOptions
-			Entry("the field selector metadata.name", map[string]string{"fieldSelector": "metadata.name=report-node"},
-				[]string{"report-node"}),
-			Entry("selectors that select no report", map[string]string{"labelSelector": "example.com/pool=none"},
-				nil),
+			Entry(
+				"the field selector metadata.name",
+				map[string]string{"fieldSelector": "metadata.name=report-node"},
+				[]string{"report-node"},
+			),
+			Entry("selectors that select no report", map[string]string{"labelSelector": "example.com/pool=none"}, nil),
 		)
 
 		// metrics-server: pkg/api/table_test.go: TestNodeList_ConvertToTable
 		It("returns the table that kubectl asks for, with the metadata of each report, and the pages that kubectl "+
-			"get --chunk-size reads", func(ctx SpecContext) {
-			code, body := get(ctx, admin, groupVersionPath+"/incidentreports", tableMediaType)
-			Expect(code).To(Equal(http.StatusOK), string(body))
+			"get --chunk-size reads",
+			func(ctx SpecContext) {
+				code, body := get(ctx, admin, groupVersionPath+"/incidentreports", tableMediaType)
+				Expect(code).To(Equal(http.StatusOK), string(body))
 
-			result := table(body)
-			Expect(result.Kind).To(Equal("Table"))
-			Expect(result.ResourceVersion).To(Equal("3"))
-			Expect(result.ColumnDefinitions).To(HaveEach(HaveField("Type", "string")))
+				result := table(body)
+				Expect(result.Kind).To(Equal("Table"))
+				Expect(result.ResourceVersion).To(Equal("3"))
+				Expect(result.ColumnDefinitions).To(HaveEach(HaveField("Type", "string")))
 
-			var (
-				names      []string
-				priorities []int32
-			)
+				var (
+					names      []string
+					priorities []int32
+				)
 
-			for _, column := range result.ColumnDefinitions {
-				names = append(names, column.Name)
-				priorities = append(priorities, column.Priority)
-			}
+				for _, column := range result.ColumnDefinitions {
+					names = append(names, column.Name)
+					priorities = append(priorities, column.Priority)
+				}
 
-			Expect(names).To(Equal([]string{"Name", "Node", "Agent", "Reason", "Status", "Age", "Component", "Action"}))
-			Expect(priorities).To(Equal([]int32{0, 0, 0, 0, 0, 0, 1, 1}))
-			Expect(result.Rows).To(HaveLen(2))
-			Expect(result.Rows[1].Cells).To(Equal([]any{"report-node", "node-1", "monitors/health-check", "DeviceFellOffBus",
-				"CRITICAL", "5m", "node/node-1", "REBOOT"}))
+				Expect(names).To(Equal([]string{"Name", "Node", "Agent", "Reason", "Status", "Age", "Component", "Action"}))
+				Expect(priorities).To(Equal([]int32{0, 0, 0, 0, 0, 0, 1, 1}))
+				Expect(result.Rows).To(HaveLen(2))
+				Expect(result.Rows[1].Cells).To(Equal([]any{
+					"report-node",
+					"node-1",
+					"monitors/health-check",
+					"DeviceFellOffBus",
+					"CRITICAL",
+					"5m",
+					"node/node-1",
+					"REBOOT",
+				}))
 
-			metadata := &metav1.PartialObjectMetadata{}
-			Expect(json.Unmarshal(result.Rows[1].Object.Raw, metadata)).To(Succeed())
-			Expect(metadata.Kind).To(Equal("PartialObjectMetadata"))
-			Expect(metadata.Name).To(Equal("report-node"))
-			Expect(metadata.Labels).To(Equal(nodeReport.Labels))
+				metadata := &metav1.PartialObjectMetadata{}
+				Expect(json.Unmarshal(result.Rows[1].Object.Raw, metadata)).To(Succeed())
+				Expect(metadata.Kind).To(Equal("PartialObjectMetadata"))
+				Expect(metadata.Name).To(Equal("report-node"))
+				Expect(metadata.Labels).To(Equal(nodeReport.Labels))
 
-			code, body = get(ctx, admin, groupVersionPath+"/incidentreports?limit=1", tableMediaType)
-			Expect(code).To(Equal(http.StatusOK), string(body))
+				code, body = get(ctx, admin, groupVersionPath+"/incidentreports?limit=1", tableMediaType)
+				Expect(code).To(Equal(http.StatusOK), string(body))
 
-			page := table(body)
-			Expect(page.Rows).To(HaveLen(1))
-			Expect(page.Continue).NotTo(BeEmpty())
-			Expect(page.RemainingItemCount).To(HaveValue(BeEquivalentTo(1)))
-		})
+				page := table(body)
+				Expect(page.Rows).To(HaveLen(1))
+				Expect(page.Continue).NotTo(BeEmpty())
+				Expect(page.RemainingItemCount).To(HaveValue(BeEquivalentTo(1)))
+			},
+		)
 	})
 
 	Describe("get", func() {
 		// metrics-server: pkg/api/node_test.go: TestNodeGet/Normal
 		It("gets a report with every field of its spec", func(ctx SpecContext) {
-			body, err := groupClient(admin).Get().Resource("incidentreports").Name("report-node").DoRaw(ctx)
+			body, err := groupClient(admin).
+				Get().
+				Resource("incidentreports").
+				Name("report-node").
+				DoRaw(ctx)
 			Expect(err).NotTo(HaveOccurred())
 
-			report := &v1alpha1.IncidentReport{}
+			report := &incidentv1alpha1.IncidentReport{}
 			Expect(json.Unmarshal(body, report)).To(Succeed())
 
 			want := nodeReport
+
 			Expect(report.Kind).To(Equal("IncidentReport"))
-			Expect(report.APIVersion).To(Equal(v1alpha1.APIGroupVersion.String()))
+			Expect(report.APIVersion).To(Equal(incidentv1alpha1.APIGroupVersion.String()))
 			Expect(report.UID).To(Equal(want.UID))
 			Expect(report.ResourceVersion).To(Equal("2"))
 			Expect(report.Spec).To(BeComparableTo(want.Spec))
 			Expect(report.Spec.Measurements["xid"].Raw).To(MatchJSON(
-				`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`))
+				`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`,
+			))
 		})
 
 		// metrics-server: pkg/api/node_test.go: TestNodeGet/Node doesn't exist
 		It("returns NotFound of the resource incidentreports for a name that the store does not have",
 			func(ctx SpecContext) {
-				err := groupClient(admin).Get().Resource("incidentreports").Name("report-missing").Do(ctx).Error()
+				err := groupClient(admin).
+					Get().
+					Resource("incidentreports").
+					Name("report-missing").
+					Do(ctx).
+					Error()
 				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 				Expect(err).To(MatchError(
-					`incidentreports.api.accelerator-health.node.x-k8s.io "report-missing" not found`))
-			})
+					`incidentreports.api.accelerator-health.node.x-k8s.io "report-missing" not found`,
+				))
+			},
+		)
 
 		It("returns one row for kubectl get with a name", func(ctx SpecContext) {
 			code, body := get(ctx, admin, groupVersionPath+"/incidentreports/report-gpu", tableMediaType)
@@ -175,8 +204,16 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 			result := table(body)
 			Expect(result.Rows).To(HaveLen(1))
-			Expect(result.Rows[0].Cells).To(Equal([]any{"report-gpu", "node-2", "monitors/gpu-health-monitor",
-				"GpuDoubleBitEccError", "WARNING", "3h", "gpu/gpu-1a2b", "COMPONENT_RESET"}))
+			Expect(result.Rows[0].Cells).To(Equal([]any{
+				"report-gpu",
+				"node-2",
+				"monitors/gpu-health-monitor",
+				"GpuDoubleBitEccError",
+				"WARNING",
+				"3h",
+				"gpu/gpu-1a2b",
+				"COMPONENT_RESET",
+			}))
 		})
 	})
 
@@ -218,9 +255,13 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 				schema := document.Components.Schemas[incidentReportSchema]
 				Expect(schema["x-kubernetes-group-version-kind"]).To(ConsistOf(map[string]any{
-					"group": v1alpha1.APIGroupName, "version": "v1alpha1", "kind": "IncidentReport"}))
+					"group":   incidentv1alpha1.APIGroupName,
+					"version": "v1alpha1",
+					"kind":    "IncidentReport",
+				}))
 				Expect(schema["properties"]).To(HaveKey("spec"))
-			})
+			},
+		)
 	})
 
 	Describe("authentication and authorization", func() {
@@ -235,25 +276,39 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 		})
 
 		It("authenticates the token of a service account with a TokenReview", func(ctx SpecContext) {
-			account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{GenerateName: "apiserver-reader-",
-				Namespace: metav1.NamespaceDefault}}
+			account := &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{
+					GenerateName: "apiserver-reader-",
+					Namespace:    metav1.NamespaceDefault,
+				},
+			}
 			Expect(env.Client.Create(ctx, account)).To(Succeed())
 			DeferCleanup(func(ctx SpecContext) { Expect(env.Client.Delete(ctx, account)).To(Succeed()) })
 
-			readerBinding(ctx, rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: account.Name,
-				Namespace: account.Namespace})
+			subject := rbacv1.Subject{
+				Kind:      rbacv1.ServiceAccountKind,
+				Name:      account.Name,
+				Namespace: account.Namespace,
+			}
+			readerBinding(ctx, subject)
 
-			token, err := env.Clientset.CoreV1().ServiceAccounts(account.Namespace).CreateToken(ctx, account.Name,
-				&authenticationv1.TokenRequest{}, metav1.CreateOptions{})
+			token, err := env.Clientset.CoreV1().
+				ServiceAccounts(account.Namespace).
+				CreateToken(ctx, account.Name, &authenticationv1.TokenRequest{}, metav1.CreateOptions{})
 			Expect(err).NotTo(HaveOccurred())
 
 			withToken := rest.AnonymousClientConfig(anonymous)
 			withToken.BearerToken = token.Status.Token
-			Eventually(ctx, func() error {
+			listWithToken := func() error {
 				_, err := listReports(withToken, nil)
 
 				return err
-			}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
+			}
+
+			Eventually(ctx, listWithToken).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Succeed())
 
 			withToken.BearerToken = "not-a-token"
 			_, err = listReports(withToken, nil)

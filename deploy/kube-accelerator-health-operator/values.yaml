@@ -1,4 +1,4 @@
-# The log format of the apiserver and the controller-manager (--logging-format): json or text.
+# The log format of the apiserver, the controller-manager and the node-agent (--logging-format): json or text.
 logFormat: json
 
 # The Secrets of the registries of the images of each pod of the chart: the apiserver, the controller-manager, the node-agent and the default log collector pod, such as [{name: registry-credentials}].
@@ -50,7 +50,7 @@ validationTests:
   # The ConfigMaps of the ValidationTests, with one ValidationTest in each key. The controller-manager and the apiserver start only after each ConfigMap exists, and read the tests at their start.
   configMaps: []
 
-# The image of the apiserver and the controller-manager.
+# The image of the apiserver, the controller-manager and the node-agent, and of the init container of the apiserver.
 image:
   # The repository of the image.
   repository: kube-accelerator-health-operator
@@ -190,9 +190,9 @@ controllerManager:
     burst: 1000
     # The number of passes that the controller runs at the same time (--remediation-concurrent-reconciles).
     concurrentReconciles: 1
-    # The longest wait for a failure to resolve after the success of its RemediationRequest (--remediation-cool-down).
+    # The longest wait for the impacts of an entity to resolve after its RemediationRequest (--remediation-cool-down).
     coolDown: 10m
-    # The order of the recovery actions of a merged ladder (--remediation-action-priority). The actions that are not in the list come after it, by name. A single ladder keeps the order of its agent.
+    # The order of the recovery actions of a merged ladder (--remediation-action-priority).
     actionPriority: [COMPONENT_RESET, REBOOT, RESTART_BM, REPLACE_VM, CONTACT_SUPPORT]
   # The lifecycle controller. It runs the tests of the ValidationRequests in the namespace of the release, and creates the ValidationRequests of the new nodes of the NewNode rules.
   lifecycle:
@@ -216,7 +216,7 @@ controllerManager:
     burst: 400
     # The number of passes that the controller runs at the same time (--preflight-concurrent-reconciles).
     concurrentReconciles: 1
-  # The incident controller. It deletes the Incidents that a TTL rule matches, and resolves the faults with validation tests after a passed validation. It writes the failures as conditions of the Nodes.
+  # The incident controller. It deletes the Incidents that a TTL rule matches, and resolves the impacts with validation tests after a passed validation. It writes the entry types as conditions of the Nodes.
   incident:
     # The QPS of the client of the controller (--incident-qps).
     qps: 200
@@ -227,7 +227,7 @@ controllerManager:
     # The time with no activity before the delete of an Incident whose spec.responsePaused is not true (--incident-ttl). The minimum is 1m.
     incidentTTL: 336h
 
-# The apiserver: the incident gRPC API, the preflight webhook, and the API of the Incidents in the MongoDB mode.
+# The apiserver: the incident gRPC API, the preflight webhook, and the API of the Incidents in a database mode.
 apiserver:
   # The number of replicas of the apiserver when autoscaling.enabled is false.
   replicas: 2
@@ -259,7 +259,7 @@ apiserver:
   kubeAPIQPS: 2100
   # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
   kubeAPIBurst: 4200
-  # The log verbosity of the apiserver (--v): 2 logs each Incident write, and 4 logs each batch and each IncidentReport.
+  # The log verbosity of the apiserver (--v): 2 logs each Incident write, and 4 logs the authentication of each call, each SubjectAccessReview and each IncidentReport.
   logLevel: 2
   # The port of the incident gRPC API, with TLS, on the container and on the Service.
   grpcPort: 50051
@@ -293,7 +293,7 @@ apiserver:
       changes: 2
       # The time window of the secondary rate limit.
       window: 5m
-  # Stop the apiserver when its watch cache of the Incidents does not agree with MongoDB, as the end-to-end tests do.
+  # Stop the apiserver when its watch cache of the Incidents does not agree with the database, as the end-to-end tests do.
   panicOnCacheInconsistency: false
   # The history of the incidents: the IncidentReports.
   history:
@@ -370,6 +370,25 @@ apiserver:
     # The database of the apiserver.
     database: accelerator-health
     # The longest time of one operation on MongoDB, also of a transaction with its retries.
+    timeout: 10s
+  # The PostgreSQL mode: the apiserver keeps the Incidents and the IncidentReports in PostgreSQL, in place of custom resources. Use one database mode at most.
+  postgresql:
+    # Use the PostgreSQL mode, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to 27 connections, so set max_connections of the server for autoscaling.maxReplicas.
+    enabled: false
+    # The Secret with the connection string of PostgreSQL, and its key. The connection string has the host, the database, the user and the password, and no TLS parameter.
+    uriSecret:
+      name: ""
+      key: uri
+    # The Secret with the TLS files of PostgreSQL: ca.crt, and tls.crt and tls.key, or empty for no TLS files.
+    tlsSecret:
+      name: ""
+      # The Secret has tls.crt and tls.key: the client certificate of the user. With false, ca.crt alone.
+      clientCertificate: true
+    # The schema of the apiserver. At start, the apiserver makes the schema when it is absent, and its tables. Thus the user needs the right CREATE on the database, or on a schema that exists. From PostgreSQL 15, the schema public gives this right only to the owner of the database.
+    schema: accelerator_health
+    # The sslmode of the connections: disable, allow, prefer, require, verify-ca or verify-full. allow and prefer can connect with no TLS. For a server with no TLS, set disable, with no tlsSecret.
+    sslmode: verify-full
+    # The longest time of one operation on PostgreSQL.
     timeout: 10s
   # Where the apiserver runs: the control plane node of the development environment.
   nodeSelector:

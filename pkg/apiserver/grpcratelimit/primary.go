@@ -31,7 +31,13 @@ type PrimaryLimits struct {
 }
 
 // DefaultPrimaryLimits are the limits of the design: 2 requests of each node a minute, and 4 more INFO requests.
-var DefaultPrimaryLimits = PrimaryLimits{Enabled: true, PerMinute: 2, Burst: 2, InfoPerMinute: 4, InfoBurst: 4}
+var DefaultPrimaryLimits = PrimaryLimits{
+	Enabled:       true,
+	PerMinute:     2,
+	Burst:         2,
+	InfoPerMinute: 4,
+	InfoBurst:     4,
+}
 
 // perSecond returns the tokens that a bucket gets in a second, for a limit of perMinute requests a minute.
 func perSecond(perMinute float64) rate.Limit {
@@ -70,49 +76,74 @@ type tierLimits struct {
 
 // tierOf returns the INFO tier for a request with only INFO incidents, and else the main tier.
 func tierOf(req any) tier {
-	incidents, _ := req.(*incidentv1.Incidents)
+	call, _ := req.(*incidentv1.Incidents)
 	current := criticalTier
 
-	for i, incident := range incidents.GetIncidents() {
-		t, ok := statusTiers[incident.GetStatus()]
-		if !ok || (i > 0 && t != current) {
+	for i, incident := range call.GetIncidents() {
+		incidentTier, ok := statusTiers[incident.GetStatus()]
+		if !ok || (i > 0 && incidentTier != current) {
 			return criticalTier
 		}
 
-		current = t
+		current = incidentTier
 	}
 
 	return current
 }
 
-// NewPrimaryInterceptor returns an interceptor that applies the primary limits with the clock c.
-func NewPrimaryInterceptor(limits PrimaryLimits, c clock.PassiveClock) grpc.UnaryServerInterceptor {
-	if c == nil {
-		c = clock.RealClock{}
+// NewPrimaryInterceptor returns an interceptor that applies the primary limits, with bucketClock for its buckets.
+func NewPrimaryInterceptor(limits PrimaryLimits, bucketClock clock.PassiveClock) grpc.UnaryServerInterceptor {
+	if bucketClock == nil {
+		bucketClock = clock.RealClock{}
 	}
 
 	RegisterMetrics()
 	limitEnabled.WithLabelValues(limitPrimary).Set(1)
 
+	criticalBuckets := newBuckets(
+		perSecond(limits.PerMinute),
+		limits.Burst,
+		bucketCount.WithLabelValues(limitPrimary, string(criticalTier)),
+	)
+	infoBuckets := newBuckets(
+		perSecond(limits.InfoPerMinute),
+		limits.InfoBurst,
+		bucketCount.WithLabelValues(limitPrimary, string(infoTier)),
+	)
+
 	tiers := map[tier]tierLimits{
-		criticalTier: {buckets: newBuckets(perSecond(limits.PerMinute), limits.Burst,
-			bucketCount.WithLabelValues(limitPrimary, string(criticalTier))), requests: "request",
-			perMinute: limits.PerMinute, burst: limits.Burst},
-		infoTier: {buckets: newBuckets(perSecond(limits.InfoPerMinute), limits.InfoBurst,
-			bucketCount.WithLabelValues(limitPrimary, string(infoTier))), requests: "INFO request",
-			perMinute: limits.InfoPerMinute, burst: limits.InfoBurst},
+		criticalTier: {
+			buckets:   criticalBuckets,
+			requests:  "request",
+			perMinute: limits.PerMinute,
+			burst:     limits.Burst,
+		},
+		infoTier: {
+			buckets:   infoBuckets,
+			requests:  "INFO request",
+			perMinute: limits.InfoPerMinute,
+			burst:     limits.InfoBurst,
+		},
 	}
 
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		tierName := tierOf(req)
+		requestTier := tierOf(req)
+		limitsOfTier := tiers[requestTier]
+		nodeName := grpcauth.CallerFromContext(ctx).Node
 
-		t := tiers[tierName]
-		if _, node, wait, ok := t.buckets.reserve(c.Now(), []string{grpcauth.CallerFromContext(ctx).Node}); !ok {
-			refusals.WithLabelValues(limitPrimary, string(tierName)).Inc()
+		_, _, ok := limitsOfTier.buckets.reserve(bucketClock.Now(), []string{nodeName})
+		if !ok {
+			refusals.WithLabelValues(limitPrimary, string(requestTier)).Inc()
 
-			return nil, status.Errorf(codes.ResourceExhausted, "the node %s has no %s left: the primary limit is %g "+
-				"%ss a minute with a burst of %d; try again in %s", node, t.requests, t.perMinute, t.requests, t.burst,
-				wait.Round(time.Second))
+			return nil, status.Errorf(
+				codes.ResourceExhausted,
+				"the node %s has no %s left: the primary limit is %g %ss a minute with a burst of %d",
+				nodeName,
+				limitsOfTier.requests,
+				limitsOfTier.perMinute,
+				limitsOfTier.requests,
+				limitsOfTier.burst,
+			)
 		}
 
 		return handler(ctx, req)

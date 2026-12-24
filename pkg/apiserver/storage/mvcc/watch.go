@@ -16,17 +16,17 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// resultBuffer is the number of events that a watch holds for its client, as in etcd3 of k8s.io/apiserver.
+// resultBuffer is the number of events that a watch holds for its client.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: outgoingBufSize
 const resultBuffer = 100
 
 // The messages of the refusals of a watch: the store serves only the watch of the reflector of the watch cache.
 const (
 	// selectorRefused is the message of a watch with a label or field selector.
-	selectorRefused = "a watch of the storage cannot have a label or field selector: the watch cache filters"
+	selectorRefused = "a watch of the storage cannot have a label or field selector"
 
 	// initialEventsRefused is the message of a watch that asks for initial events.
-	initialEventsRefused = "a watch of the storage sends no initial events: list, then watch from the " +
-		"resourceVersion of the list"
+	initialEventsRefused = "a watch of the storage sends no initial events"
 )
 
 // watcher sends the events of one watch to its client, in the order of their revisions.
@@ -84,23 +84,29 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 		startErr = storage.NewTooLargeResourceVersionError(revision, current, 1)
 	}
 
-	w := &watcher{store: s, key: preparedKey, recursive: opts.Recursive, result: make(chan watch.Event, resultBuffer)}
-	w.ctx, w.cancel = context.WithCancel(ctx)
-	stopOnClose := context.AfterFunc(s.ctx, w.cancel)
+	storeWatch := &watcher{
+		store:     s,
+		key:       preparedKey,
+		recursive: opts.Recursive,
+		result:    make(chan watch.Event, resultBuffer),
+	}
+	storeWatch.ctx, storeWatch.cancel = context.WithCancel(ctx)
+	stopOnClose := context.AfterFunc(s.ctx, storeWatch.cancel)
 
-	if !s.spawn(func() {
+	started := s.spawn(func() {
 		defer stopOnClose()
 
-		w.run(revisionOf(revision), startErr)
-	}) {
-		w.cancel()
+		storeWatch.run(revisionOf(revision), startErr)
+	})
+	if !started {
+		storeWatch.cancel()
 
 		return nil, errors.New("the storage is closed")
 	}
 
 	utilflowcontrol.WatchInitialized(ctx)
 
-	return w, nil
+	return storeWatch, nil
 }
 
 // refused returns BadRequest for a watch with a selector, or with initial events from sendInitialEvents or from 0.
@@ -149,7 +155,7 @@ func (w *watcher) run(after int64, startErr error) {
 
 	next := after + 1
 
-	for e, err := range w.store.driver.Watch(w.ctx, after) {
+	for event, err := range w.store.driver.Watch(w.ctx, after) {
 		switch {
 		case w.ctx.Err() != nil:
 			return
@@ -157,24 +163,24 @@ func (w *watcher) run(after int64, startErr error) {
 			w.sendError(expired(err))
 
 			return
-		case e.Revision != next:
-			w.sendError(expired(fmt.Errorf("the watch got the revision %d where the revision %d must be",
-				e.Revision, next)))
+		case event.Revision != next:
+			gapErr := fmt.Errorf("the watch got the revision %d where the revision %d must be", event.Revision, next)
+			w.sendError(expired(gapErr))
 
 			return
 		}
 
 		next++
 
-		w.remember(e)
+		w.remember(event)
 
-		if !w.selects(e.Key) {
+		if !w.selects(event.Key) {
 			continue
 		}
 
 		etcd3metrics.RecordEtcdEvent(w.store.groupResource)
 
-		obj, err := w.decode(e.Value, e.Revision)
+		obj, err := w.decode(event.Value, event.Revision)
 		if err != nil {
 			etcd3metrics.RecordDecodeError(w.store.groupResource)
 			w.sendError(err)
@@ -182,7 +188,7 @@ func (w *watcher) run(after int64, startErr error) {
 			return
 		}
 
-		if !w.send(watch.Event{Type: e.Type, Object: obj}) {
+		if !w.send(watch.Event{Type: event.Type, Object: obj}) {
 			return
 		}
 	}
@@ -193,14 +199,14 @@ func (w *watcher) run(after int64, startErr error) {
 }
 
 // remember keeps the version of the key of an event, so that a write with that version needs no read of the driver.
-func (w *watcher) remember(e Event) {
-	if e.Type == watch.Deleted {
-		w.store.versions.forget(e.Key, e.Revision)
+func (w *watcher) remember(event Event) {
+	if event.Type == watch.Deleted {
+		w.store.versions.forget(event.Key, event.Revision)
 
 		return
 	}
 
-	w.store.versions.record(e.Key, e.Revision, e.CreateRevision)
+	w.store.versions.record(event.Key, event.Revision, event.CreateRevision)
 }
 
 // selects reports whether the watch sends the events of key.

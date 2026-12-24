@@ -60,16 +60,16 @@ type Config struct {
 // NewConfig creates the manager and the controller of the process, but runs none of them.
 // NVSentinel: pod-device-mapper/main.go: runMapper
 func NewConfig(opts options.CompletedOptions, logger logr.Logger) (*Config, error) {
-	cfg, err := restConfig(opts.Kubeconfig)
+	config, err := restConfig(opts.Kubeconfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to configure the client: %w", err)
 	}
 
-	cfg = rest.AddUserAgent(cfg, serviceName)
-	cfg.QPS = opts.KubeAPIQPS
-	cfg.Burst = opts.KubeAPIBurst
+	config = rest.AddUserAgent(config, serviceName)
+	config.QPS = opts.KubeAPIQPS
+	config.Burst = opts.KubeAPIBurst
 
-	clientset, err := kubernetes.NewForConfig(cfg)
+	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
@@ -79,14 +79,19 @@ func NewConfig(opts options.CompletedOptions, logger logr.Logger) (*Config, erro
 		return nil, fmt.Errorf("failed to create the pod device mapper: %w", err)
 	}
 
-	incidentRelay, err := relay.New(relay.Options{Socket: opts.IncidentRelaySocket, Node: opts.NodeName,
-		Address: opts.IncidentServiceAddress, CAFile: opts.IncidentServiceCAFile,
-		TokenFile: opts.IncidentServiceTokenFile, InfoOnly: opts.IncidentRelayInfoOnly})
+	incidentRelay, err := relay.New(relay.Options{
+		Socket:    opts.IncidentRelaySocket,
+		NodeName:  opts.NodeName,
+		Address:   opts.IncidentServiceAddress,
+		CAFile:    opts.IncidentServiceCAFile,
+		TokenFile: opts.IncidentServiceTokenFile,
+		InfoOnly:  opts.IncidentRelayInfoOnly,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the incident relay: %w", err)
 	}
 
-	mgr, err := newManager(cfg, opts, logger)
+	mgr, err := newManager(config, opts, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up the manager: %w", err)
 	}
@@ -100,10 +105,10 @@ func NewConfig(opts options.CompletedOptions, logger logr.Logger) (*Config, erro
 }
 
 // newManager creates the manager with the endpoints, no leader election, and logger in the context of each runnable.
-func newManager(cfg *rest.Config, opts options.CompletedOptions, logger logr.Logger) (ctrl.Manager, error) {
+func newManager(config *rest.Config, opts options.CompletedOptions, logger logr.Logger) (ctrl.Manager, error) {
 	shutdownTimeout := gracefulShutdownTimeout
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		Logger: logger,
 		BaseContext: func() context.Context {
 			return klog.NewContext(context.Background(), logger)

@@ -14,7 +14,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 )
 
@@ -25,24 +25,38 @@ const badValue = 2
 func failObjects(ctx context.Context, database string, commands ...string) {
 	GinkgoHelper()
 
-	Expect(replicaSet.FailCommand(ctx, 0, commands, bson.D{{Key: "errorCode", Value: badValue},
-		{Key: "namespace", Value: database + ".incidents_objects"}})).To(Succeed())
+	failPointData := bson.D{
+		{Key: "errorCode", Value: badValue},
+		{Key: "namespace", Value: database + ".incidents_objects"},
+	}
+	Expect(replicaSet.FailCommand(ctx, 0, commands, failPointData)).To(Succeed())
 	DeferCleanup(replicaSet.FailCommandOff)
 }
 
 // The start of the apiserver in the MongoDB mode, with a connection string that has credentials.
 var _ = Describe("The start of the apiserver in the MongoDB mode", func() {
 	It("fails when MongoDB does not answer, with an error that names the file of the connection string and does "+
-		"not show the password", func(ctx SpecContext) {
-		uri := filepath.Join(GinkgoT().TempDir(), "mongodb-uri")
-		Expect(os.WriteFile(uri, []byte("mongodb://apiserver:Secret-Password-1@127.0.0.1:1/?replicaSet=rs0\n"),
-			0o600)).To(Succeed())
+		"not show the password",
+		func(ctx SpecContext) {
+			uri := filepath.Join(GinkgoT().TempDir(), "mongodb-uri")
+			connectionString := []byte("mongodb://apiserver:Secret-Password-1@127.0.0.1:1/?replicaSet=rs0\n")
+			Expect(os.WriteFile(uri, connectionString, 0o600)).To(Succeed())
 
-		_, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, apiservertesting.Options{},
-			"--mongodb-uri-file="+uri, "--mongodb-database="+replicaSet.NewDatabase(), "--mongodb-timeout=1s")
-		Expect(err).To(MatchError(And(ContainSubstring("failed to connect to MongoDB with the connection string in "+
-			uri), Not(ContainSubstring("Secret-Password-1")))))
-	})
+			_, err := apiservertesting.StartTestServer(
+				ctx,
+				serverKubeconfig,
+				certDir,
+				apiservertesting.Options{},
+				"--mongodb-uri-file="+uri,
+				"--mongodb-database="+replicaSet.NewDatabase(),
+				"--mongodb-timeout=1s",
+			)
+			Expect(err).To(MatchError(And(
+				ContainSubstring("failed to connect to MongoDB with the connection string in "+uri),
+				Not(ContainSubstring("Secret-Password-1")),
+			)))
+		},
+	)
 })
 
 // The check storage-incidents of /readyz, which passes after the first list of the watch cache of the Incidents.
@@ -50,13 +64,23 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 	startServer := func(ctx context.Context, database string) (*apiservertesting.TestServer, *rest.Config) {
 		GinkgoHelper()
 
-		testServer, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir,
-			apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database)
+		testServer, err := apiservertesting.StartTestServer(
+			ctx,
+			serverKubeconfig,
+			certDir,
+			apiservertesting.Options{MongoDB: replicaSet},
+			"--mongodb-database="+database,
+		)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(testServer.Stop)
 
-		return testServer, &rest.Config{Host: testServer.URL, Timeout: 10 * time.Second,
-			TLSClientConfig: rest.TLSClientConfig{CAData: testServer.CA}}
+		probe := &rest.Config{
+			Host:            testServer.URL,
+			Timeout:         10 * time.Second,
+			TLSClientConfig: rest.TLSClientConfig{CAData: testServer.CA},
+		}
+
+		return testServer, probe
 	}
 
 	readyz := func(ctx context.Context, config *rest.Config) func() string {
@@ -72,60 +96,86 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 		failObjects(ctx, database, "find")
 		_, probe := startServer(ctx, database)
 
-		Eventually(ctx, readyz(ctx, probe)).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).
+		Eventually(ctx, readyz(ctx, probe)).
+			WithTimeout(eventuallyTimeout).
+			WithPolling(pollingInterval).
 			Should(ContainSubstring("[-]storage-incidents failed"))
-		Consistently(ctx, readyz(ctx, probe)).WithTimeout(2 * time.Second).
+		Consistently(ctx, readyz(ctx, probe)).
+			WithTimeout(2 * time.Second).
 			Should(ContainSubstring("[-]storage-incidents failed"))
 
 		Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
-		Eventually(ctx, readyz(ctx, probe)).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).
+		Eventually(ctx, readyz(ctx, probe)).
+			WithTimeout(eventuallyTimeout).
+			WithPolling(pollingInterval).
 			Should(ContainSubstring("[+]storage-incidents ok"))
-		Eventually(ctx, func() int {
+
+		readyzCode := func() int {
 			code, _ := tryGet(ctx, probe, "/readyz", "")
 
 			return code
-		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Equal(http.StatusOK))
+		}
+
+		Eventually(ctx, readyzCode).
+			WithTimeout(eventuallyTimeout).
+			WithPolling(pollingInterval).
+			Should(Equal(http.StatusOK))
 	})
 
 	It("stays ready while the cache lists again after an error of its change stream, and until the cache is ready; "+
-		"then the cache has the Incident of a write during the error", func(ctx SpecContext) {
-		database := replicaSet.NewDatabase()
-		testServer, probe := startServer(ctx, database)
-		Eventually(ctx, readyz(ctx, probe)).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).
-			Should(ContainSubstring("[+]storage-incidents ok"))
+		"then the cache has the Incident of a write during the error",
+		func(ctx SpecContext) {
+			database := replicaSet.NewDatabase()
+			testServer, probe := startServer(ctx, database)
+			Eventually(ctx, readyz(ctx, probe)).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(ContainSubstring("[+]storage-incidents ok"))
 
-		admin, err := testServer.AdminConfig(ctx, env, "apiserver-readiness-admin")
-		Expect(err).NotTo(HaveOccurred())
+			admin, err := testServer.AdminConfig(ctx, env, "apiserver-readiness-admin")
+			Expect(err).NotTo(HaveOccurred())
 
-		watchCode := func() int {
-			code, _ := tryGet(ctx, admin, groupVersionPath+"/incidents?watch=1&timeoutSeconds=1", "")
+			watchCode := func() int {
+				code, _ := tryGet(ctx, admin, groupVersionPath+"/incidents?watch=1&timeoutSeconds=1", "")
 
-			return code
-		}
-		Expect(watchCode()).To(Equal(http.StatusOK))
+				return code
+			}
+			Expect(watchCode()).To(Equal(http.StatusOK))
 
-		failObjects(ctx, database, "getMore", "find")
+			failObjects(ctx, database, "getMore", "find")
 
-		Eventually(ctx, watchCode).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).
-			Should(Equal(http.StatusTooManyRequests))
-		Consistently(ctx, readyz(ctx, probe)).WithTimeout(3 * time.Second).
-			Should(ContainSubstring("[+]storage-incidents ok"))
-		Expect(watchCode()).To(Equal(http.StatusTooManyRequests))
+			Eventually(ctx, watchCode).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Equal(http.StatusTooManyRequests))
+			Consistently(ctx, readyz(ctx, probe)).
+				WithTimeout(3 * time.Second).
+				Should(ContainSubstring("[+]storage-incidents ok"))
+			Expect(watchCode()).To(Equal(http.StatusTooManyRequests))
 
-		c := apiServerClient(admin)
-		outage := createIncident(ctx, c, "readiness-outage")
+			adminClient := apiServerClient(admin)
+			outage := createIncident(ctx, adminClient, "readiness-outage")
 
-		Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
-		Eventually(ctx, watchCode).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Equal(http.StatusOK))
+			Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
+			Eventually(ctx, watchCode).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Equal(http.StatusOK))
 
-		code, body := get(ctx, probe, "/readyz?verbose", "")
-		Expect(code).To(Equal(http.StatusOK), string(body))
+			code, body := get(ctx, probe, "/readyz?verbose", "")
+			Expect(code).To(Equal(http.StatusOK), string(body))
 
-		Eventually(ctx, func(g Gomega) {
-			cached := &v1alpha1.IncidentList{}
-			g.Expect(c.List(ctx, cached, &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: "0"}})).
-				To(Succeed())
-			g.Expect(cached.Items).To(ContainElement(HaveField("ObjectMeta.Name", outage.Name)))
-		}).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
-	})
+			cacheListOptions := &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: "0"}}
+			cacheHasOutage := func(g Gomega) {
+				cached := &incidentv1alpha1.IncidentList{}
+				g.Expect(adminClient.List(ctx, cached, cacheListOptions)).To(Succeed())
+				g.Expect(cached.Items).To(ContainElement(HaveField("ObjectMeta.Name", outage.Name)))
+			}
+
+			Eventually(ctx, cacheHasOutage).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Succeed())
+		},
+	)
 })

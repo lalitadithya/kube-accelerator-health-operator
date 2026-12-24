@@ -14,14 +14,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
-	v1 "k8s.io/kubelet/pkg/apis/podresources/v1"
+	podresourcesv1 "k8s.io/kubelet/pkg/apis/podresources/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
 
@@ -41,14 +41,18 @@ type PodDeviceMapper struct {
 	filter deviceFilter
 	// resolver finds the value that identifies each DRA device.
 	resolver *resourceSliceResolver
-	// kubernetesClient patches the pods, reads a pod that the kubelet does not find, and lists the ResourceSlices.
-	kubernetesClient kubernetes.Interface
+	// clientset patches the pods, reads a pod that the kubelet does not find, and lists the ResourceSlices.
+	clientset kubernetes.Interface
 }
 
 // NewPodDeviceMapper returns the reconciler of the device kinds on the node, with the PodResources API at socket.
 // NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: NewPodDeviceMapper
-func NewPodDeviceMapper(kinds v1alpha1.DeviceKinds, kubernetesClient kubernetes.Interface, nodeName,
-	socket string) (*PodDeviceMapper, error) {
+func NewPodDeviceMapper(
+	kinds incidentv1alpha1.DeviceKinds,
+	clientset kubernetes.Interface,
+	nodeName string,
+	socket string,
+) (*PodDeviceMapper, error) {
 	grpcClient, err := newKubeletGRPClient(socket)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client of the PodResources API: %w", err)
@@ -59,8 +63,8 @@ func NewPodDeviceMapper(kinds v1alpha1.DeviceKinds, kubernetesClient kubernetes.
 	return &PodDeviceMapper{
 		kubeletGRPCClient: grpcClient,
 		filter:            filter,
-		resolver:          newResourceSliceResolver(kubernetesClient, nodeName, filter.attributeByDriver),
-		kubernetesClient:  kubernetesClient,
+		resolver:          newResourceSliceResolver(clientset, nodeName, filter.attributeByDriver),
+		clientset:         clientset,
 	}, nil
 }
 
@@ -76,8 +80,10 @@ func (mapper *PodDeviceMapper) SetupWithManager(mgr ctrl.Manager, source *Source
 
 	err := builder.TypedControllerManagedBy[KubeletPod](mgr).
 		Named(Name).
-		WithOptions(controller.TypedOptions[KubeletPod]{MaxConcurrentReconciles: 1,
-			ReconciliationTimeout: passTimeout}).
+		WithOptions(controller.TypedOptions[KubeletPod]{
+			MaxConcurrentReconciles: 1,
+			ReconciliationTimeout:   passTimeout,
+		}).
 		WithLogConstructor(func(pod *KubeletPod) logr.Logger {
 			logger := mgr.GetLogger().WithValues("controller", Name)
 			if pod != nil {
@@ -96,6 +102,7 @@ func (mapper *PodDeviceMapper) SetupWithManager(mgr ctrl.Manager, source *Source
 }
 
 // closeConnection closes the connection to the PodResources API when ctx ends.
+// NVSentinel: pod-device-mapper/pkg/mapper/grpcclient.go: kubeletGRPClient.Close
 func (mapper *PodDeviceMapper) closeConnection(ctx context.Context) error {
 	<-ctx.Done()
 
@@ -109,19 +116,26 @@ func (mapper *PodDeviceMapper) closeConnection(ctx context.Context) error {
 // Reconcile writes the devices of the pod in the PodResources API to its annotation; a pod that has ended has none.
 // NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: podDeviceMapper.UpdatePodDevicesAnnotations
 func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (reconcile.Result, error) {
-	if pod.Phase == corev1.PodSucceeded || pod.Phase == corev1.PodFailed {
-		klog.FromContext(ctx).V(4).Info("Did not read the devices of the pod: it has ended, so it has none",
-			"phase", pod.Phase)
+	logger := klog.FromContext(ctx)
+
+	if hasEnded(pod.Phase) {
+		logger.V(4).Info("Did not read the devices of the pod: it has ended, so it has none", "phase", pod.Phase)
 
 		return reconcile.Result{}, mapper.updateAnnotation(ctx, pod, nil)
 	}
 
 	podResources, err := mapper.kubeletGRPCClient.GetPodResources(ctx, pod)
 	if err != nil {
-		current, getErr := mapper.kubernetesClient.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(getErr) || (getErr == nil && (current.UID != pod.UID ||
-			current.Status.Phase == corev1.PodSucceeded || current.Status.Phase == corev1.PodFailed)) {
-			klog.FromContext(ctx).V(2).Info("Did not write the device annotation: the pod no longer exists or has ended")
+		current, getErr := mapper.clientset.CoreV1().
+			Pods(pod.Namespace).
+			Get(ctx, pod.Name, metav1.GetOptions{})
+
+		podGone := apierrors.IsNotFound(getErr)
+		podReplaced := getErr == nil && current.UID != pod.UID
+		podEnded := getErr == nil && hasEnded(current.Status.Phase)
+
+		if podGone || podReplaced || podEnded {
+			logger.V(2).Info("Did not write the device annotation: the pod no longer exists or has ended")
 
 			return reconcile.Result{}, nil
 		}
@@ -137,26 +151,37 @@ func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (r
 	return reconcile.Result{}, mapper.updateAnnotation(ctx, pod, deviceAnnotation)
 }
 
+// hasEnded reports whether a pod in the phase has ended: it succeeded or failed.
+func hasEnded(phase corev1.PodPhase) bool {
+	return phase == corev1.PodSucceeded || phase == corev1.PodFailed
+}
+
 // updateAnnotation patches the device annotation of the pod to deviceAnnotation when it differs, or removes it for nil.
 // NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: podDeviceMapper.updateAnnotations
 // NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: podDeviceMapper.patchPodWithRetry
-func (mapper *PodDeviceMapper) updateAnnotation(ctx context.Context, pod KubeletPod,
-	deviceAnnotation *devices.DeviceAnnotation) error {
+func (mapper *PodDeviceMapper) updateAnnotation(
+	ctx context.Context,
+	pod KubeletPod,
+	deviceAnnotation *devices.DeviceAnnotation,
+) error {
+	logger := klog.FromContext(ctx)
+
 	patch, err := getPatchRequestForPod(ctx, pod, deviceAnnotation)
 	if err != nil {
 		return fmt.Errorf("failed to get the patch of the pod: %w", err)
 	}
 
 	if patch == nil {
-		klog.FromContext(ctx).V(4).Info("Did not write the device annotation: it is current")
+		logger.V(4).Info("Did not write the device annotation: it is current")
 
 		return nil
 	}
 
-	_, err = mapper.kubernetesClient.CoreV1().Pods(pod.Namespace).Patch(ctx, pod.Name, types.MergePatchType, patch,
-		metav1.PatchOptions{FieldManager: Name})
+	_, err = mapper.clientset.CoreV1().
+		Pods(pod.Namespace).
+		Patch(ctx, pod.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: Name})
 	if apierrors.IsNotFound(err) {
-		klog.FromContext(ctx).V(2).Info("Did not write the device annotation: the pod no longer exists")
+		logger.V(2).Info("Did not write the device annotation: the pod no longer exists")
 
 		return nil
 	}
@@ -170,8 +195,10 @@ func (mapper *PodDeviceMapper) updateAnnotation(ctx context.Context, pod Kubelet
 
 // deviceAnnotation returns the device annotation of the pod, or nil for no device of a kind or an unresolved device.
 // NVSentinel: pod-device-mapper/pkg/mapper/grpcclient.go: kubeletGRPClient.ListPodResources
-func (mapper *PodDeviceMapper) deviceAnnotation(ctx context.Context,
-	podResources *v1.PodResources) (*devices.DeviceAnnotation, error) {
+func (mapper *PodDeviceMapper) deviceAnnotation(
+	ctx context.Context,
+	podResources *podresourcesv1.PodResources,
+) (*devices.DeviceAnnotation, error) {
 	allocation := mapper.collectAllocation(podResources)
 
 	var resolved map[draDevice]string
@@ -190,7 +217,7 @@ func (mapper *PodDeviceMapper) deviceAnnotation(ctx context.Context,
 
 // collectAllocation returns the devices of the pod that the mapper records: device-plugin IDs, and DRA devices.
 // NVSentinel: pod-device-mapper/pkg/mapper/grpcclient.go: kubeletGRPClient.collectAllocations
-func (mapper *PodDeviceMapper) collectAllocation(podResources *v1.PodResources) *podAllocation {
+func (mapper *PodDeviceMapper) collectAllocation(podResources *podresourcesv1.PodResources) *podAllocation {
 	allocation := &podAllocation{devices: make(map[string][]string)}
 
 	for _, container := range podResources.GetContainers() {
@@ -220,15 +247,20 @@ func (mapper *PodDeviceMapper) collectAllocation(podResources *v1.PodResources) 
 
 // getPatchRequestForPod returns the merge patch that changes the annotation of pod to deviceAnnotation, or nil.
 // NVSentinel: pod-device-mapper/pkg/mapper/mapper.go: podDeviceMapper.getPatchRequestForPod
-func getPatchRequestForPod(ctx context.Context, pod KubeletPod,
-	deviceAnnotation *devices.DeviceAnnotation) ([]byte, error) {
+func getPatchRequestForPod(
+	ctx context.Context,
+	pod KubeletPod,
+	deviceAnnotation *devices.DeviceAnnotation,
+) ([]byte, error) {
+	logger := klog.FromContext(ctx)
+
 	if deviceAnnotation == nil {
 		if !pod.HasAnnotation {
 			return nil, nil
 		}
 
-		klog.FromContext(ctx).V(2).Info("Removing the device annotation of the pod: it has no device of a kind, or " +
-			"a DRA device of the pod has no value yet")
+		logger.V(2).Info("Removing the device annotation of the pod: it has no device of a kind, or a DRA device of " +
+			"the pod has no value yet")
 
 		return annotationPatch(nil)
 	}
@@ -242,16 +274,20 @@ func getPatchRequestForPod(ctx context.Context, pod KubeletPod,
 		return nil, nil
 	}
 
-	klog.FromContext(ctx).V(2).Info("Updating the device annotation of the pod", "annotation",
-		string(deviceAnnotationJSON))
+	logger.V(2).Info("Updating the device annotation of the pod", "annotation", string(deviceAnnotationJSON))
 
 	return annotationPatch(string(deviceAnnotationJSON))
 }
 
 // annotationPatch returns the merge patch that sets the device annotation to value, or removes it for nil.
 func annotationPatch(value any) ([]byte, error) {
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{
-		devices.PodDeviceAnnotationName: value}}})
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]any{
+				devices.PodDeviceAnnotationName: value,
+			},
+		},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the patch: %w", err)
 	}

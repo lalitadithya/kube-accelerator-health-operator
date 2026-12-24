@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // readyLabel is the label that the readiness criterion of the specs reads.
@@ -35,11 +35,21 @@ var _ = Describe("The gate reconciler", func() {
 		node.Spec.Taints = append(node.Spec.Taints, otherTaint)
 		Expect(env.Client.Create(ctx, node)).To(Succeed())
 
-		request := expectRequest(ctx, node)
-		endRequest(ctx, request, v1alpha1.ValidationPhaseSucceeded, testResult(node, v1alpha1.ValidationOutcomePassed))
+		validationRequest := expectValidationRequest(ctx, node)
+		endValidationRequest(
+			ctx,
+			validationRequest,
+			incidentv1alpha1.ValidationPhaseSucceeded,
+			testResult(node, incidentv1alpha1.ValidationOutcomePassed),
+		)
 
-		expectResult(ctx, node, corev1.ConditionTrue, v1alpha1.ReasonSucceeded,
-			"Request "+request.Name+": the tests passed, and the gate taint is removed")
+		expectResult(
+			ctx,
+			node,
+			corev1.ConditionTrue,
+			incidentv1alpha1.ReasonSucceeded,
+			"Request "+validationRequest.Name+": the tests passed, and the gate taint is removed",
+		)
 		Expect(gateOf(ctx, Default, node.Name)).To(BeEmpty())
 		Expect(nodeOf(ctx, node).Spec.Taints).To(ContainElement(otherTaint), "a taint that is no gate taint stays")
 	})
@@ -55,14 +65,29 @@ var _ = Describe("The gate reconciler", func() {
 			failed := createNode(ctx, spec, "failed", nil)
 			passed := createNode(ctx, spec, "passed", nil)
 
-			request := expectRequest(ctx, failed, passed)
-			endRequest(ctx, request, v1alpha1.ValidationPhaseFailed,
-				testResult(failed, v1alpha1.ValidationOutcomeFailed), testResult(passed, v1alpha1.ValidationOutcomePassed))
+			validationRequest := expectValidationRequest(ctx, failed, passed)
+			endValidationRequest(
+				ctx,
+				validationRequest,
+				incidentv1alpha1.ValidationPhaseFailed,
+				testResult(failed, incidentv1alpha1.ValidationOutcomeFailed),
+				testResult(passed, incidentv1alpha1.ValidationOutcomePassed),
+			)
 
-			expectResult(ctx, failed, corev1.ConditionFalse, v1alpha1.ReasonFailed,
-				"Request "+request.Name+": failed tests: "+dcgmTest)
-			expectResult(ctx, passed, corev1.ConditionFalse, v1alpha1.ReasonFailed,
-				"Request "+request.Name+": the ValidationRequest failed on other nodes")
+			expectResult(
+				ctx,
+				failed,
+				corev1.ConditionFalse,
+				incidentv1alpha1.ReasonFailed,
+				"Request "+validationRequest.Name+": failed tests: "+dcgmTest,
+			)
+			expectResult(
+				ctx,
+				passed,
+				corev1.ConditionFalse,
+				incidentv1alpha1.ReasonFailed,
+				"Request "+validationRequest.Name+": the ValidationRequest failed on other nodes",
+			)
 			Expect(gateOf(ctx, Default, failed.Name)).To(ConsistOf(gate))
 			Expect(gateOf(ctx, Default, passed.Name)).To(ConsistOf(gate))
 		})
@@ -76,13 +101,18 @@ var _ = Describe("The gate reconciler", func() {
 			startGateReconciler(ctx, nil)
 
 			node := createNode(ctx, spec, "node", nil)
-			request := expectRequest(ctx, node)
-			expectCondition(ctx, node, request)
+			validationRequest := expectValidationRequest(ctx, node)
+			expectCondition(ctx, node, validationRequest)
 
-			Expect(env.Client.Delete(ctx, request)).To(Succeed())
+			Expect(env.Client.Delete(ctx, validationRequest)).To(Succeed())
 
-			expectResult(ctx, node, corev1.ConditionFalse, v1alpha1.ReasonFailed,
-				"Request "+request.Name+": the ValidationRequest is gone")
+			expectResult(
+				ctx,
+				node,
+				corev1.ConditionFalse,
+				incidentv1alpha1.ReasonFailed,
+				"Request "+validationRequest.Name+": the ValidationRequest is gone",
+			)
 			Expect(gateOf(ctx, Default, node.Name)).To(ConsistOf(gate))
 		})
 
@@ -95,34 +125,53 @@ var _ = Describe("The gate reconciler", func() {
 			startGateReconciler(ctx, nil)
 
 			node := createNode(ctx, spec, "node", nil)
-			first := expectRequest(ctx, node)
+			first := expectValidationRequest(ctx, node)
 			expectCondition(ctx, node, first)
 
 			again := recreateNode(ctx, node)
 
-			var second *v1alpha1.ValidationRequest
+			var second *incidentv1alpha1.ValidationRequest
 
 			Eventually(ctx, func(g Gomega) {
-				for _, request := range requestsOf(ctx, g, node.Name) {
-					if request.Name != first.Name {
-						second = &request
+				for _, validationRequest := range validationRequestsOf(ctx, g, node.Name) {
+					if validationRequest.Name != first.Name {
+						second = &validationRequest
 					}
 				}
 
 				g.Expect(second).NotTo(BeNil())
-			}).WithTimeout(timeout).Should(Succeed())
+			}).
+				WithTimeout(timeout).
+				Should(Succeed())
 
 			expectCondition(ctx, again, second)
-			endRequest(ctx, first, v1alpha1.ValidationPhaseSucceeded, testResult(node, v1alpha1.ValidationOutcomePassed))
+			endValidationRequest(
+				ctx,
+				first,
+				incidentv1alpha1.ValidationPhaseSucceeded,
+				testResult(node, incidentv1alpha1.ValidationOutcomePassed),
+			)
 
 			Consistently(ctx, func(g Gomega) {
 				g.Expect(gateOf(ctx, g, again.Name)).To(ConsistOf(gate))
-			}).WithTimeout(quiet).Should(Succeed())
+			}).
+				WithTimeout(quiet).
+				Should(Succeed())
 
-			endRequest(ctx, second, v1alpha1.ValidationPhaseSucceeded, testResult(again, v1alpha1.ValidationOutcomePassed))
+			endValidationRequest(
+				ctx,
+				second,
+				incidentv1alpha1.ValidationPhaseSucceeded,
+				testResult(again, incidentv1alpha1.ValidationOutcomePassed),
+			)
 
-			expectResult(ctx, again, corev1.ConditionTrue, v1alpha1.ReasonSucceeded,
-				"Request "+second.Name+": the tests passed, and the gate taint is removed")
+			expectResult(
+				ctx,
+				again,
+				corev1.ConditionTrue,
+				incidentv1alpha1.ReasonSucceeded,
+				"Request "+second.Name+": the tests passed, and the gate taint is removed",
+			)
 			Expect(gateOf(ctx, Default, again.Name)).To(BeEmpty())
 		})
 
@@ -132,17 +181,31 @@ var _ = Describe("The gate reconciler", func() {
 			spec := specName()
 			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
 			startReconciler(ctx, 0, interceptor.Funcs{})
-			startGateReconciler(ctx, loadCriteria(v1alpha1.ReadinessCriterion{Name: "test-criterion",
-				Expression: "'" + readyLabel + "' in node.metadata.labels"}))
+
+			criterion := incidentv1alpha1.ReadinessCriterion{
+				Name:       "test-criterion",
+				Expression: "'" + readyLabel + "' in node.metadata.labels",
+			}
+			startGateReconciler(ctx, loadCriteria(criterion))
 
 			node := createNode(ctx, spec, "node", map[string]string{readyLabel: "true"})
-			request := expectRequest(ctx, node)
+			validationRequest := expectValidationRequest(ctx, node)
 
 			updateNode(ctx, node.Name, func(current *corev1.Node) { delete(current.Labels, readyLabel) })
-			endRequest(ctx, request, v1alpha1.ValidationPhaseSucceeded, testResult(node, v1alpha1.ValidationOutcomePassed))
+			endValidationRequest(
+				ctx,
+				validationRequest,
+				incidentv1alpha1.ValidationPhaseSucceeded,
+				testResult(node, incidentv1alpha1.ValidationOutcomePassed),
+			)
 
-			expectResult(ctx, node, corev1.ConditionUnknown, v1alpha1.ReasonInProgress,
-				"Request "+request.Name+": the tests passed; waiting for the readiness criterion test-criterion")
+			expectResult(
+				ctx,
+				node,
+				corev1.ConditionUnknown,
+				incidentv1alpha1.ReasonInProgress,
+				"Request "+validationRequest.Name+": the tests passed; waiting for the readiness criterion test-criterion",
+			)
 			Expect(gateOf(ctx, Default, node.Name)).To(ConsistOf(gate))
 
 			updateNode(ctx, node.Name, func(current *corev1.Node) { current.Labels[readyLabel] = "true" })
@@ -150,7 +213,9 @@ var _ = Describe("The gate reconciler", func() {
 			Eventually(ctx, func(g Gomega) {
 				g.Expect(gateOf(ctx, g, node.Name)).To(BeEmpty())
 				g.Expect(conditionOf(ctx, g, node.Name)).To(HaveField("Status", corev1.ConditionTrue))
-			}).WithTimeout(wakeTimeout).Should(Succeed(), "the update of the Node wakes the reconciler")
+			}).
+				WithTimeout(wakeTimeout).
+				Should(Succeed(), "the update of the Node wakes the reconciler")
 		})
 
 	It("removes the gate taint one time for each request, so a gate taint that someone adds again stays",
@@ -161,13 +226,20 @@ var _ = Describe("The gate reconciler", func() {
 			startGateReconciler(ctx, nil)
 
 			node := createNode(ctx, spec, "node", nil)
-			request := expectRequest(ctx, node)
-			endRequest(ctx, request, v1alpha1.ValidationPhaseSucceeded, testResult(node, v1alpha1.ValidationOutcomePassed))
+			validationRequest := expectValidationRequest(ctx, node)
+			endValidationRequest(
+				ctx,
+				validationRequest,
+				incidentv1alpha1.ValidationPhaseSucceeded,
+				testResult(node, incidentv1alpha1.ValidationOutcomePassed),
+			)
 
 			Eventually(ctx, func(g Gomega) {
 				g.Expect(gateOf(ctx, g, node.Name)).To(BeEmpty())
 				g.Expect(conditionOf(ctx, g, node.Name)).To(HaveField("Status", corev1.ConditionTrue))
-			}).WithTimeout(timeout).Should(Succeed())
+			}).
+				WithTimeout(timeout).
+				Should(Succeed())
 
 			updateNode(ctx, node.Name, func(current *corev1.Node) {
 				current.Spec.Taints = append(current.Spec.Taints, gate)
@@ -176,8 +248,10 @@ var _ = Describe("The gate reconciler", func() {
 			Consistently(ctx, func(g Gomega) {
 				g.Expect(gateOf(ctx, g, node.Name)).To(ConsistOf(gate))
 				g.Expect(conditionOf(ctx, g, node.Name)).To(HaveField("Status", corev1.ConditionTrue))
-				g.Expect(requestsOf(ctx, g, node.Name)).To(HaveLen(1))
-			}).WithTimeout(quiet).Should(Succeed())
+				g.Expect(validationRequestsOf(ctx, g, node.Name)).To(HaveLen(1))
+			}).
+				WithTimeout(quiet).
+				Should(Succeed())
 		})
 })
 
@@ -186,9 +260,14 @@ func expectResult(ctx context.Context, node *corev1.Node, status corev1.Conditio
 	GinkgoHelper()
 
 	Eventually(ctx, func(g Gomega) {
-		g.Expect(conditionOf(ctx, g, node.Name)).To(And(HaveField("Status", status), HaveField("Reason", reason),
-			HaveField("Message", message)))
-	}).WithTimeout(timeout).Should(Succeed())
+		g.Expect(conditionOf(ctx, g, node.Name)).To(And(
+			HaveField("Status", status),
+			HaveField("Reason", reason),
+			HaveField("Message", message),
+		))
+	}).
+		WithTimeout(timeout).
+		Should(Succeed())
 }
 
 // nodeOf reads the Node of node from the API server.

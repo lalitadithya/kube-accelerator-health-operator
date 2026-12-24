@@ -14,10 +14,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	v1 "k8s.io/kubelet/pkg/apis/podresources/v1"
+	podresourcesv1 "k8s.io/kubelet/pkg/apis/podresources/v1"
 )
 
 // deviceInfo is one device of a container: a device-plugin ID, or a DRA device when driverName is set.
@@ -34,10 +33,10 @@ type deviceInfo struct {
 // testKubelet is the kubelet of a spec: /pods lists the pods of its node in envtest, and Get gives their devices.
 // NVSentinel: pod-device-mapper/pkg/mapper/grpcclient_test.go: MockPodResourcesServer
 type testKubelet struct {
-	v1.UnimplementedPodResourcesListerServer
+	podresourcesv1.UnimplementedPodResourcesListerServer
 
-	// node is the name of the node of the kubelet.
-	node string
+	// nodeName is the name of the node of the kubelet.
+	nodeName string
 	// tokenFile is the token file of the node-agent.
 	tokenFile string
 	// socket is the socket of the PodResources API.
@@ -52,7 +51,7 @@ type testKubelet struct {
 	// pods maps each pod to its containers and their devices.
 	pods map[types.NamespacedName]map[string][]deviceInfo
 	// podsHook answers a request to /pods in place of the kubelet when it returns true.
-	podsHook func(w http.ResponseWriter, r *http.Request) bool
+	podsHook func(writer http.ResponseWriter, request *http.Request) bool
 	// getErr returns the error of a call of Get, or nil for the answer of the kubelet.
 	getErr func() error
 }
@@ -65,29 +64,33 @@ func startKubelet() *testKubelet {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(os.RemoveAll, dir)
 
-	k := &testKubelet{node: uniqueName("node"), tokenFile: filepath.Join(dir, "token"),
-		socket: filepath.Join(dir, "kubelet.sock"), token: "token-1",
-		pods: map[types.NamespacedName]map[string][]deviceInfo{}}
-	Expect(os.WriteFile(k.tokenFile, []byte(k.token+"\n"), 0o600)).To(Succeed())
+	kubelet := &testKubelet{
+		nodeName:  uniqueName("node"),
+		tokenFile: filepath.Join(dir, "token"),
+		socket:    filepath.Join(dir, "kubelet.sock"),
+		token:     "token-1",
+		pods:      map[types.NamespacedName]map[string][]deviceInfo{},
+	}
+	Expect(os.WriteFile(kubelet.tokenFile, []byte(kubelet.token+"\n"), 0o600)).To(Succeed())
 
-	k.server = httptest.NewTLSServer(http.HandlerFunc(k.servePods))
-	DeferCleanup(k.server.Close)
+	kubelet.server = httptest.NewTLSServer(http.HandlerFunc(kubelet.servePods))
+	DeferCleanup(kubelet.server.Close)
 
-	listener, err := net.Listen("unix", k.socket)
+	listener, err := net.Listen("unix", kubelet.socket)
 	Expect(err).NotTo(HaveOccurred())
 
-	server := grpc.NewServer()
-	v1.RegisterPodResourcesListerServer(server, k)
+	grpcServer := grpc.NewServer()
+	podresourcesv1.RegisterPodResourcesListerServer(grpcServer, kubelet)
 
 	go func() {
 		defer GinkgoRecover()
 
-		Expect(server.Serve(listener)).To(Succeed())
+		Expect(grpcServer.Serve(listener)).To(Succeed())
 	}()
 
-	DeferCleanup(server.Stop)
+	DeferCleanup(grpcServer.Stop)
 
-	return k
+	return kubelet
 }
 
 // allocate gives the devices of each container to the pod of namespace and name.
@@ -110,7 +113,7 @@ func (k *testKubelet) rotateToken(token string) {
 }
 
 // setPodsHook makes hook answer the requests to /pods in place of the kubelet when it returns true.
-func (k *testKubelet) setPodsHook(hook func(w http.ResponseWriter, r *http.Request) bool) {
+func (k *testKubelet) setPodsHook(hook func(writer http.ResponseWriter, request *http.Request) bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
@@ -126,37 +129,44 @@ func (k *testKubelet) setGetErr(getErr func() error) {
 }
 
 // servePods answers the /pods endpoint with the pods of the node in envtest, for the token of the kubelet.
-func (k *testKubelet) servePods(w http.ResponseWriter, r *http.Request) {
+func (k *testKubelet) servePods(writer http.ResponseWriter, request *http.Request) {
 	k.mu.Lock()
 	token, hook := k.token, k.podsHook
 	k.mu.Unlock()
 
-	if hook != nil && hook(w, r) {
+	if hook != nil && hook(writer, request) {
 		return
 	}
 
-	if r.URL.Path != "/pods" || r.Header.Get("Authorization") != "Bearer "+token {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	wrongPath := request.URL.Path != "/pods"
+	wrongToken := request.Header.Get("Authorization") != "Bearer "+token
+
+	if wrongPath || wrongToken {
+		http.Error(writer, "Unauthorized", http.StatusUnauthorized)
 
 		return
 	}
 
-	pods, err := env.Clientset.CoreV1().Pods(metav1.NamespaceAll).List(r.Context(),
-		metav1.ListOptions{FieldSelector: "spec.nodeName=" + k.node})
+	pods, err := env.Clientset.CoreV1().
+		Pods(metav1.NamespaceAll).
+		List(request.Context(), metav1.ListOptions{FieldSelector: "spec.nodeName=" + k.nodeName})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
 
 		return
 	}
 
-	if err := json.NewEncoder(w).Encode(pods); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err := json.NewEncoder(writer).Encode(pods); err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
 	}
 }
 
 // Get returns the devices of the pod as the PodResources API of a kubelet: an error for a pod that it does not run.
 // NVSentinel: pod-device-mapper/pkg/mapper/grpcclient_test.go: MockPodResourcesServer.List
-func (k *testKubelet) Get(ctx context.Context, req *v1.GetPodResourcesRequest) (*v1.GetPodResourcesResponse, error) {
+func (k *testKubelet) Get(
+	ctx context.Context,
+	req *podresourcesv1.GetPodResourcesRequest,
+) (*podresourcesv1.GetPodResourcesResponse, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
@@ -166,30 +176,35 @@ func (k *testKubelet) Get(ctx context.Context, req *v1.GetPodResourcesRequest) (
 		}
 	}
 
-	pod, err := env.Clientset.CoreV1().Pods(req.GetPodNamespace()).Get(ctx, req.GetPodName(), metav1.GetOptions{})
-	if err != nil || pod.Spec.NodeName != k.node || pod.Status.Phase == corev1.PodSucceeded ||
-		pod.Status.Phase == corev1.PodFailed {
+	pod, err := env.Clientset.CoreV1().
+		Pods(req.GetPodNamespace()).
+		Get(ctx, req.GetPodName(), metav1.GetOptions{})
+
+	runsOnNode := err == nil && pod.Spec.NodeName == k.nodeName
+	if !runsOnNode || hasEnded(pod.Status.Phase) {
 		return nil, fmt.Errorf("pod %s in namespace %s not found", req.GetPodName(), req.GetPodNamespace())
 	}
 
-	podResources := &v1.PodResources{Name: req.GetPodName(), Namespace: req.GetPodNamespace()}
-	for name, devices := range k.pods[types.NamespacedName{Namespace: req.GetPodNamespace(), Name: req.GetPodName()}] {
+	podKey := types.NamespacedName{Namespace: req.GetPodNamespace(), Name: req.GetPodName()}
+	podResources := &podresourcesv1.PodResources{Name: req.GetPodName(), Namespace: req.GetPodNamespace()}
+
+	for name, devices := range k.pods[podKey] {
 		podResources.Containers = append(podResources.Containers, containerResources(name, devices))
 	}
 
-	return &v1.GetPodResourcesResponse{PodResources: podResources}, nil
+	return &podresourcesv1.GetPodResourcesResponse{PodResources: podResources}, nil
 }
 
 // containerResources returns the container name with its devices, as the PodResources API gives them.
 // NVSentinel: pod-device-mapper/pkg/mapper/grpcclient_test.go: MockPodResourcesServer.List
-func containerResources(name string, devices []deviceInfo) *v1.ContainerResources {
-	container := &v1.ContainerResources{Name: name}
+func containerResources(name string, devices []deviceInfo) *podresourcesv1.ContainerResources {
+	container := &podresourcesv1.ContainerResources{Name: name}
 
 	for _, device := range devices {
 		if device.driverName != "" {
-			container.DynamicResources = append(container.DynamicResources, &v1.DynamicResource{
+			container.DynamicResources = append(container.DynamicResources, &podresourcesv1.DynamicResource{
 				ClaimName: "claim",
-				ClaimResources: []*v1.ClaimResource{{
+				ClaimResources: []*podresourcesv1.ClaimResource{{
 					DriverName: device.driverName,
 					PoolName:   device.resourceName,
 					DeviceName: device.id,
@@ -199,7 +214,7 @@ func containerResources(name string, devices []deviceInfo) *v1.ContainerResource
 			continue
 		}
 
-		container.Devices = append(container.Devices, &v1.ContainerDevices{
+		container.Devices = append(container.Devices, &podresourcesv1.ContainerDevices{
 			ResourceName: device.resourceName,
 			DeviceIds:    []string{device.id},
 		})

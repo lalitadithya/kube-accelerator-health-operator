@@ -17,7 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
@@ -36,10 +36,10 @@ var getOptions = metav1.GetOptions{}
 // reportsGroupVersion returns the group and the version of the IncidentReports of the mode.
 func reportsGroupVersion() schema.GroupVersion {
 	if f.IncidentsFromAPIServer {
-		return v1alpha1.APIGroupVersion
+		return incidentv1alpha1.APIGroupVersion
 	}
 
-	return v1alpha1.GroupVersion
+	return incidentv1alpha1.GroupVersion
 }
 
 // reportsClient writes and reads the IncidentReports of the mode through the kube-apiserver.
@@ -56,7 +56,7 @@ func newReportsClient(config *rest.Config) *reportsClient {
 
 	scheme := kubeclient.NewScheme(f.IncidentsFromAPIServer)
 
-	c, err := client.New(config, client.Options{Scheme: scheme})
+	kubeClient, err := client.New(config, client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
 
 	groupVersion := reportsGroupVersion()
@@ -68,13 +68,15 @@ func newReportsClient(config *rest.Config) *reportsClient {
 	group, err := rest.RESTClientFor(groupConfig)
 	Expect(err).NotTo(HaveOccurred())
 
-	return &reportsClient{Client: c, group: group}
+	return &reportsClient{Client: kubeClient, group: group}
 }
 
 // list lists the IncidentReports with the options.
-func (c *reportsClient) list(ctx context.Context, opts ...client.ListOption) (*v1alpha1.IncidentReportList,
-	error) {
-	list := &v1alpha1.IncidentReportList{}
+func (c *reportsClient) list(
+	ctx context.Context,
+	opts ...client.ListOption,
+) (*incidentv1alpha1.IncidentReportList, error) {
+	list := &incidentv1alpha1.IncidentReportList{}
 	if err := c.List(ctx, list, opts...); err != nil {
 		return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
 	}
@@ -83,19 +85,24 @@ func (c *reportsClient) list(ctx context.Context, opts ...client.ListOption) (*v
 }
 
 // create creates report, with a new UUID name when it has none, and returns the status code and the report or error.
-func (c *reportsClient) create(ctx context.Context, report *v1alpha1.IncidentReport) (int,
-	*v1alpha1.IncidentReport, error) {
+func (c *reportsClient) create(
+	ctx context.Context,
+	report *incidentv1alpha1.IncidentReport,
+) (int, *incidentv1alpha1.IncidentReport, error) {
 	named := report.DeepCopy()
 	if named.Name == "" {
 		named.Name = string(uuid.NewUUID())
 	}
 
-	result := c.group.Post().Resource("incidentreports").Body(named).Do(ctx)
+	result := c.group.Post().
+		Resource("incidentreports").
+		Body(named).
+		Do(ctx)
 
 	var code int
 	result.StatusCode(&code)
 
-	created := &v1alpha1.IncidentReport{}
+	created := &incidentv1alpha1.IncidentReport{}
 	if err := result.Into(created); err != nil {
 		return code, nil, fmt.Errorf("failed to create the IncidentReport %s: %w", named.Name, err)
 	}
@@ -104,24 +111,35 @@ func (c *reportsClient) create(ctx context.Context, report *v1alpha1.IncidentRep
 }
 
 // newReport returns a report of the XID error 79 of two GPUs for the run, with the run in a measurement and in a label.
-func newReport(run string) *v1alpha1.IncidentReport {
-	return &v1alpha1.IncidentReport{
+func newReport(run string) *incidentv1alpha1.IncidentReport {
+	return &incidentv1alpha1.IncidentReport{
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{runLabel: run}},
-		Spec: v1alpha1.IncidentReportSpec{
+		Spec: incidentv1alpha1.IncidentReportSpec{
 			Node:   "e2e-apiserver-node",
 			Agent:  framework.Namespace + "/e2e-apiserver",
 			Reason: "GpuXidError",
-			Status: v1alpha1.ReportStatusCritical,
-			Impacts: []v1alpha1.ReportImpact{
-				{Scope: v1alpha1.ScopeDevice, ComponentKind: framework.GPU, ID: "gpu-0"},
-				{Scope: v1alpha1.ScopeDevice, ComponentKind: framework.GPU, ID: "gpu-1"}},
-			RecoveryLadder: []v1alpha1.RecoveryStep{
-				{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
-				{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
+			Status: incidentv1alpha1.ReportStatusCritical,
+			Impacts: []incidentv1alpha1.ReportImpact{
+				{
+					Scope:         incidentv1alpha1.ScopeDevice,
+					ComponentKind: framework.GPU,
+					ID:            "gpu-0",
+				},
+				{
+					Scope:         incidentv1alpha1.ScopeDevice,
+					ComponentKind: framework.GPU,
+					ID:            "gpu-1",
+				},
+			},
+			RecoveryLadder: []incidentv1alpha1.RecoveryStep{
+				{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
+				{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"},
+			},
 			Measurements: map[string]runtime.RawExtension{
 				"xid": {Raw: []byte(`{"@type":"type.googleapis.com/google.protobuf.Int64Value","value":"79"}`)},
-				"run": {Raw: fmt.Appendf(nil, `{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"%s"}`,
-					run)},
+				"run": {
+					Raw: fmt.Appendf(nil, `{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"%s"}`, run),
+				},
 			},
 			ValidationTests: []string{"dcgm-diag"},
 		},
@@ -134,8 +152,16 @@ func bind(ctx context.Context, user, clusterRole string) {
 
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: user},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: clusterRole},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     clusterRole,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:     rbacv1.UserKind,
+			APIGroup: rbacv1.GroupName,
+			Name:     user,
+		}},
 	}
 	Expect(client.IgnoreAlreadyExists(f.Client.Create(ctx, binding))).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {

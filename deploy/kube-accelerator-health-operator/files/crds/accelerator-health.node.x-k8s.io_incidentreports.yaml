@@ -130,14 +130,14 @@ spec:
                 pattern: ^[A-Z][A-Za-z0-9]*$
                 type: string
               recoveryLadder:
-                description: RecoveryLadder is the remediation steps that the agent
-                  suggests, the preferred step first.
+                description: RecoveryLadder is the recovery steps that the agent suggests,
+                  the preferred step first.
                 items:
                   description: RecoveryStep is one step of a recovery ladder.
                   properties:
                     action:
-                      description: Action is the recovery action that the reporters
-                        suggest, such as RESET or REBOOT.
+                      description: Action is the recovery action that the agents suggest,
+                        such as RESET or REBOOT.
                       maxLength: 64
                       type: string
                     scope:

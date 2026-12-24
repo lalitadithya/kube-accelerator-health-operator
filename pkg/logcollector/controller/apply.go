@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
@@ -22,15 +22,15 @@ import (
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.checkLogCollectorTimedOut
 const podTimeout = 5 * time.Minute
 
-// podLabelValue is the value of the label v1alpha1.LogCollectorLabel of each pod of the stage.
+// podLabelValue is the value of the label incidentv1alpha1.LogCollectorLabel of each pod of the stage.
 const podLabelValue = "true"
 
-// collecting starts the message of LogCollected while the pod of the plan runs: the name of the pod follows.
-const collecting = "Collecting the logs of the node in the pod "
+// collectingMessage starts the message of LogCollected while the pod of the plan runs: the name of the pod follows.
+const collectingMessage = "Collecting the logs of the node in the pod "
 
-// PodName returns the name of the pod of the Incident with the UID uid for its failure of incidentType.
-func PodName(uid types.UID, incidentType v1alpha1.IncidentType) string {
-	return "log-collector-" + string(uid) + "-" + strings.ToLower(string(incidentType))
+// PodName returns the name of the pod of the Incident with the UID uid for its entry of entryType.
+func PodName(uid types.UID, entryType incidentv1alpha1.IncidentType) string {
+	return "log-collector-" + string(uid) + "-" + strings.ToLower(string(entryType))
 }
 
 // apply makes the pod of plan when it does not exist, and returns Succeeded for an ended, timed-out or refused pod.
@@ -39,8 +39,11 @@ func PodName(uid types.UID, incidentType v1alpha1.IncidentType) string {
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.checkLogCollectorComplete
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.checkLogCollectorFailed
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.checkLogCollectorTimedOut
-func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
-	plan *v1alpha1.LogCollectionPlan) (metav1.Condition, time.Duration, error) {
+func (r *Reconciler) apply(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	plan *incidentv1alpha1.LogCollectionPlan,
+) (metav1.Condition, time.Duration, error) {
 	if plan == nil {
 		return logCollectedCondition(incident, reasonSucceeded, "No rule turns the log collection on"), 0, nil
 	}
@@ -56,38 +59,54 @@ func (r *Reconciler) apply(ctx context.Context, incident *v1alpha1.Incident,
 	case err != nil:
 		return metav1.Condition{}, 0, fmt.Errorf("failed to read the pod %s from the cache: %w", name, err)
 	case pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed:
-		return logCollectedCondition(incident, reasonSucceeded, fmt.Sprintf("The pod %s of the log collection "+
-			"ended with the phase %s", name, pod.Status.Phase)), 0, nil
+		return logCollectedCondition(incident, reasonSucceeded, fmt.Sprintf(
+			"The pod %s of the log collection ended with the phase %s",
+			name,
+			pod.Status.Phase,
+		)), 0, nil
 	}
 
 	deadline := pod.CreationTimestamp.Add(podTimeout)
 	if now := r.clock.Now(); now.Before(deadline) {
-		return logCollectedCondition(incident, reasonRunning, collecting+name), deadline.Sub(now), nil
+		return logCollectedCondition(incident, reasonRunning, collectingMessage+name), deadline.Sub(now), nil
 	}
 
-	return logCollectedCondition(incident, reasonSucceeded, fmt.Sprintf("The pod %s of the log collection timed out "+
-		"after %s", name, podTimeout)), 0, nil
+	return logCollectedCondition(incident, reasonSucceeded, fmt.Sprintf(
+		"The pod %s of the log collection timed out after %s",
+		name,
+		podTimeout,
+	)), 0, nil
 }
 
 // createPod creates the pod name of the pod file with the trace context: InProgress, or Succeeded for a refused pod.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.launchLogCollectorJob
-func (r *Reconciler) createPod(ctx context.Context, incident *v1alpha1.Incident,
-	name string) (metav1.Condition, time.Duration, error) {
+func (r *Reconciler) createPod(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	name string,
+) (metav1.Condition, time.Duration, error) {
+	logger := klog.FromContext(ctx)
+
 	pod := r.pod.DeepCopy()
 	pod.Name = name
 	pod.Namespace = r.namespace
 	pod.OwnerReferences = nil
-	pod.Spec.NodeName = v1alpha1.NodeName(&incident.Spec)
+	pod.Spec.NodeName = incidentv1alpha1.NodeName(&incident.Spec)
 	pod.Spec.ActiveDeadlineSeconds = new(int64(podTimeout.Seconds()))
 
 	if pod.Labels == nil {
 		pod.Labels = map[string]string{}
 	}
 
-	pod.Labels[v1alpha1.LogCollectorLabel] = podLabelValue
+	pod.Labels[incidentv1alpha1.LogCollectorLabel] = podLabelValue
 
-	if err := controllerutil.SetControllerReference(incident, pod, r.client.Scheme(),
-		controllerutil.WithBlockOwnerDeletion(false)); err != nil {
+	err := controllerutil.SetControllerReference(
+		incident,
+		pod,
+		r.client.Scheme(),
+		controllerutil.WithBlockOwnerDeletion(false),
+	)
+	if err != nil {
 		return metav1.Condition{}, 0, fmt.Errorf("failed to set the owner of the pod %s: %w", name, err)
 	}
 
@@ -95,19 +114,22 @@ func (r *Reconciler) createPod(ctx context.Context, incident *v1alpha1.Incident,
 
 	switch {
 	case refused(err):
-		klog.FromContext(ctx).Error(err, "The API server refused the pod of the log collection, so the remediation "+
-			"goes on", "node", pod.Spec.NodeName, "pod", name)
+		logger.Error(err, "The API server refused the pod of the log collection, so the remediation goes on",
+			"node", pod.Spec.NodeName,
+			"pod", name)
 
-		return logCollectedCondition(incident, reasonSucceeded, fmt.Sprintf("The API server refused the pod %s of the "+
-			"log collection: %v", name, err)), 0, nil
+		return logCollectedCondition(incident, reasonSucceeded, fmt.Sprintf(
+			"The API server refused the pod %s of the log collection: %v",
+			name,
+			err,
+		)), 0, nil
 	case err != nil:
 		return metav1.Condition{}, 0, fmt.Errorf("failed to create the pod %s: %w", name, err)
 	}
 
-	klog.FromContext(ctx).V(2).Info("Created the pod of the log collection", "node", pod.Spec.NodeName, "pod", name,
-		"created", created)
+	logger.V(2).Info("Created the pod of the log collection", "node", pod.Spec.NodeName, "pod", name, "created", created)
 
-	return logCollectedCondition(incident, reasonRunning, collecting+name), podTimeout, nil
+	return logCollectedCondition(incident, reasonRunning, collectingMessage+name), podTimeout, nil
 }
 
 // refused reports whether the API server refused the request itself, so that a retry gets the same answer.

@@ -3,7 +3,6 @@ package gang
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,8 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
@@ -34,29 +33,41 @@ const Name = "preflight"
 type Reconciler struct {
 	// client reads the pods from the cache, and creates and applies the gang ConfigMaps.
 	client client.Client
-	// reader reads the PodGroups and the gang ConfigMaps from the API server, with the account of the controller.
-	reader client.Reader
+	// apiReader reads the PodGroups and the gang ConfigMaps from the API server, with the account of the controller.
+	apiReader client.Reader
 	// mapper gives the kinds of the PodGroups.
 	mapper meta.RESTMapper
 	// discoverers are the gang discoveries of the Preflight rules, by the name of the rule.
 	discoverers map[string]*Discoverer
 }
 
-// NewReconciler returns a Reconciler with the manager client c, the API reader, the REST mapper and the discoverers.
+// NewReconciler returns a Reconciler with the manager client, the API reader, the REST mapper and the discoverers.
 // NVSentinel: preflight/pkg/controller/gang_controller.go: NewGangController
-func NewReconciler(c client.Client, reader client.Reader, mapper meta.RESTMapper,
-	discoverers map[string]*Discoverer) *Reconciler {
-	return &Reconciler{client: c, reader: reader, mapper: mapper, discoverers: discoverers}
+func NewReconciler(
+	kubeClient client.Client,
+	apiReader client.Reader,
+	mapper meta.RESTMapper,
+	discoverers map[string]*Discoverer,
+) *Reconciler {
+	return &Reconciler{
+		client:      kubeClient,
+		apiReader:   apiReader,
+		mapper:      mapper,
+		discoverers: discoverers,
+	}
 }
 
 // SetupWithManager registers the controller with mgr: a new gang pod, or one that gets a new IP, queues its gang.
 // NVSentinel: preflight/pkg/controller/gang_controller.go: GangController.SetupWithManager
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewControllerManagedBy(mgr).
+	traced := stage.TracedBy(Name, nil, r)
+
+	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(gangOfPod)).
 		WithEventFilter(gangPodPredicate()).
-		Complete(stage.TracedBy(Name, nil, r)); err != nil {
+		Complete(traced)
+	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -67,28 +78,31 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // NVSentinel: preflight/pkg/controller/gang_controller.go: GangController.podIPChangedPredicate
 func gangPodPredicate() predicate.Predicate {
 	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool {
-			pod, ok := e.Object.(*corev1.Pod)
+		CreateFunc: func(createEvent event.CreateEvent) bool {
+			pod, ok := createEvent.Object.(*corev1.Pod)
 			if !ok {
 				return false
 			}
 
-			return pod.Labels[v1alpha1.PreflightLabel] == v1alpha1.PreflightLabelValue && cache.HasGangConfigVolume(pod)
+			preflightPod := pod.Labels[incidentv1alpha1.PreflightLabel] == incidentv1alpha1.PreflightLabelValue
+
+			return preflightPod && healthcache.HasGangConfigVolume(pod)
 		},
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			oldPod, ok := e.ObjectOld.(*corev1.Pod)
+		UpdateFunc: func(updateEvent event.UpdateEvent) bool {
+			oldPod, ok := updateEvent.ObjectOld.(*corev1.Pod)
 			if !ok {
 				return false
 			}
 
-			newPod, ok := e.ObjectNew.(*corev1.Pod)
+			newPod, ok := updateEvent.ObjectNew.(*corev1.Pod)
 			if !ok {
 				return false
 			}
 
-			return newPod.Labels[v1alpha1.PreflightLabel] == v1alpha1.PreflightLabelValue && cache.HasGangConfigVolume(newPod) &&
-				oldPod.Status.PodIP != newPod.Status.PodIP &&
-				newPod.Status.PodIP != ""
+			preflightPod := newPod.Labels[incidentv1alpha1.PreflightLabel] == incidentv1alpha1.PreflightLabelValue
+			newPodIP := oldPod.Status.PodIP != newPod.Status.PodIP && newPod.Status.PodIP != ""
+
+			return preflightPod && healthcache.HasGangConfigVolume(newPod) && newPodIP
 		},
 		DeleteFunc: func(_ event.DeleteEvent) bool {
 			return false
@@ -107,7 +121,7 @@ func gangOfPod(_ context.Context, obj client.Object) []reconcile.Request {
 		return nil
 	}
 
-	name := cache.GangConfigMap(pod)
+	name := healthcache.GangConfigMap(pod)
 	if name == "" {
 		return nil
 	}
@@ -123,8 +137,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	ctx = tracing.Step(ctx, tracing.StepPreconditions)
 
 	pods := &corev1.PodList{}
-	if err := r.client.List(ctx, pods, client.InNamespace(req.Namespace), client.MatchingFields{cache.GangIndex: req.Name},
-		client.MatchingLabels{v1alpha1.PreflightLabel: v1alpha1.PreflightLabelValue}); err != nil {
+
+	err := r.client.List(
+		ctx,
+		pods,
+		client.InNamespace(req.Namespace),
+		client.MatchingFields{healthcache.GangIndex: req.Name},
+		client.MatchingLabels{incidentv1alpha1.PreflightLabel: incidentv1alpha1.PreflightLabelValue},
+	)
+	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to list the pods of the gang: %w", err)
 	}
 
@@ -142,8 +163,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	discoverer, ok := r.discoverers[rule]
 	if !ok {
-		return reconcile.Result{}, fmt.Errorf("the pods of the gang name the Preflight rule %s, which has no gang "+
-			"discovery in the LifecyclePolicies that the controller-manager read at its start", rule)
+		return reconcile.Result{}, fmt.Errorf(
+			"the pods of the gang name the Preflight rule %s, which has no gang discovery",
+			rule,
+		)
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepDecide)
@@ -168,13 +191,16 @@ func livePods(pods []corev1.Pod) []*corev1.Pod {
 	var members []*corev1.Pod
 
 	for i := range pods {
-		p := &pods[i]
+		pod := &pods[i]
 
-		if p.DeletionTimestamp != nil || (p.Status.Phase != corev1.PodRunning && p.Status.Phase != corev1.PodPending) {
+		deleted := pod.DeletionTimestamp != nil
+		runsOrWaits := pod.Status.Phase == corev1.PodRunning || pod.Status.Phase == corev1.PodPending
+
+		if deleted || !runsOrWaits {
 			continue
 		}
 
-		members = append(members, p)
+		members = append(members, pod)
 	}
 
 	return members
@@ -183,12 +209,14 @@ func livePods(pods []corev1.Pod) []*corev1.Pod {
 // gangOf returns the rule and the PodGroup in the records of the members, or an error for an absent or other record.
 func gangOf(members []*corev1.Pod) (rule, podGroup string, err error) {
 	for _, member := range members {
-		memberRule := member.Annotations[v1alpha1.PreflightRuleAnnotation]
-		memberPodGroup := member.Annotations[v1alpha1.PreflightPodGroupAnnotation]
+		memberRule := member.Annotations[incidentv1alpha1.PreflightRuleAnnotation]
+		memberPodGroup := member.Annotations[incidentv1alpha1.PreflightPodGroupAnnotation]
 
 		if memberRule == "" || memberPodGroup == "" {
-			return "", "", fmt.Errorf("the pod %s has the gang volume, and no record of its Preflight rule or its "+
-				"PodGroup", member.Name)
+			return "", "", fmt.Errorf(
+				"the pod %s has the gang volume, and no record of its Preflight rule or its PodGroup",
+				member.Name,
+			)
 		}
 
 		if rule == "" {
@@ -198,9 +226,16 @@ func gangOf(members []*corev1.Pod) (rule, podGroup string, err error) {
 		}
 
 		if memberRule != rule || memberPodGroup != podGroup {
-			return "", "", fmt.Errorf("the pod %s names the Preflight rule %s and the PodGroup %s, and the pod %s "+
-				"names the Preflight rule %s and the PodGroup %s", members[0].Name, rule, podGroup, member.Name,
-				memberRule, memberPodGroup)
+			return "", "", fmt.Errorf(
+				"the pod %s names the Preflight rule %s and the PodGroup %s, and the pod %s "+
+					"names the Preflight rule %s and the PodGroup %s",
+				members[0].Name,
+				rule,
+				podGroup,
+				member.Name,
+				memberRule,
+				memberPodGroup,
+			)
 		}
 	}
 
@@ -209,15 +244,24 @@ func gangOf(members []*corev1.Pod) (rule, podGroup string, err error) {
 
 // desired returns the PodGroup as owner and the data of the gang ConfigMap, and fails for a req of another name.
 // NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: Coordinator.RegisterPeerInConfigMap
-func (r *Reconciler) desired(ctx context.Context, req reconcile.Request, discoverer *Discoverer, podGroupName string,
-	members []*corev1.Pod) (*metav1.OwnerReference, map[string]string, error) {
+func (r *Reconciler) desired(
+	ctx context.Context,
+	req reconcile.Request,
+	discoverer *Discoverer,
+	podGroupName string,
+	members []*corev1.Pod,
+) (*metav1.OwnerReference, map[string]string, error) {
 	gangID := discoverer.GangID(req.Namespace, podGroupName)
 	if name := ConfigMapName(gangID); name != req.Name {
-		return nil, nil, fmt.Errorf("the gang volume of the pods names the ConfigMap %s, and the gang %s has the "+
-			"ConfigMap %s", req.Name, gangID, name)
+		return nil, nil, fmt.Errorf(
+			"the gang volume of the pods names the ConfigMap %s, and the gang %s has the ConfigMap %s",
+			req.Name,
+			gangID,
+			name,
+		)
 	}
 
-	podGroup, err := discoverer.PodGroup(ctx, r.reader, r.mapper, req.Namespace, podGroupName)
+	podGroup, err := discoverer.PodGroup(ctx, r.apiReader, r.mapper, req.Namespace, podGroupName)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read the PodGroup of the gang: %w", err)
 	}
@@ -243,8 +287,12 @@ func (r *Reconciler) desired(ctx context.Context, req reconcile.Request, discove
 	}
 
 	if size > corev1.MaxSecretSize {
-		return nil, nil, fmt.Errorf("the data of the gang %s has %d bytes, and a ConfigMap holds at most %d bytes",
-			gangID, size, corev1.MaxSecretSize)
+		return nil, nil, fmt.Errorf(
+			"the data of the gang %s has %d bytes, and a ConfigMap holds at most %d bytes",
+			gangID,
+			size,
+			corev1.MaxSecretSize,
+		)
 	}
 
 	return OwnerReference(podGroup), data, nil
@@ -253,22 +301,34 @@ func (r *Reconciler) desired(ctx context.Context, req reconcile.Request, discove
 // write creates the gang ConfigMap of req, or applies data to it if it has PreflightLabel and owner, and else fails.
 // NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: Coordinator.EnsureConfigMap
 // NVSentinel: preflight/pkg/gang/coordinator/coordinator.go: Coordinator.updateConfigMap
-func (r *Reconciler) write(ctx context.Context, req reconcile.Request, owner *metav1.OwnerReference,
-	data map[string]string) error {
+func (r *Reconciler) write(
+	ctx context.Context,
+	req reconcile.Request,
+	owner *metav1.OwnerReference,
+	data map[string]string,
+) error {
 	logger := klog.FromContext(ctx)
-	labels := map[string]string{v1alpha1.PreflightLabel: v1alpha1.PreflightLabelValue}
+	labels := map[string]string{incidentv1alpha1.PreflightLabel: incidentv1alpha1.PreflightLabelValue}
 
 	current := &corev1.ConfigMap{}
 
-	err := r.reader.Get(ctx, req.NamespacedName, current)
+	err := r.apiReader.Get(ctx, req.NamespacedName, current)
 	if apierrors.IsNotFound(err) {
-		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace,
-			Labels: labels, OwnerReferences: []metav1.OwnerReference{*owner}}, Data: data}
+		configMap := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            req.Name,
+				Namespace:       req.Namespace,
+				Labels:          labels,
+				OwnerReferences: []metav1.OwnerReference{*owner},
+			},
+			Data: data,
+		}
 		if err := r.client.Create(ctx, configMap, client.FieldOwner(Name)); err != nil {
 			return fmt.Errorf("failed to create the gang ConfigMap: %w", err)
 		}
 
-		logger.V(2).Info("Created the gang ConfigMap", "gangID", data[DataKeyGangID],
+		logger.V(2).Info("Created the gang ConfigMap",
+			"gangID", data[DataKeyGangID],
 			"expectedCount", data[DataKeyExpectedCount])
 
 		return nil
@@ -278,23 +338,50 @@ func (r *Reconciler) write(ctx context.Context, req reconcile.Request, owner *me
 		return fmt.Errorf("failed to get the gang ConfigMap: %w", err)
 	}
 
-	if current.Labels[v1alpha1.PreflightLabel] != v1alpha1.PreflightLabelValue ||
-		!slices.ContainsFunc(current.OwnerReferences, func(ref metav1.OwnerReference) bool { return ref.UID == owner.UID }) {
-		return fmt.Errorf("the ConfigMap %s does not have the label %s=true and the owner %s %s, which the preflight "+
-			"controller gives to each gang ConfigMap that it creates", req.Name, v1alpha1.PreflightLabel, owner.Kind,
-			owner.Name)
+	labeled := current.Labels[incidentv1alpha1.PreflightLabel] == incidentv1alpha1.PreflightLabelValue
+	owned := hasOwner(current, owner.UID)
+
+	if !labeled || !owned {
+		return fmt.Errorf(
+			"the ConfigMap %s does not have the label %s=true and the owner %s %s",
+			req.Name,
+			incidentv1alpha1.PreflightLabel,
+			owner.Kind,
+			owner.Name,
+		)
 	}
 
-	configMap := corev1ac.ConfigMap(req.Name, req.Namespace).WithUID(current.UID).WithLabels(labels).
-		WithOwnerReferences(metav1ac.OwnerReference().WithAPIVersion(owner.APIVersion).WithKind(owner.Kind).
-			WithName(owner.Name).WithUID(owner.UID)).
+	ownerReference := metav1ac.OwnerReference().
+		WithAPIVersion(owner.APIVersion).
+		WithKind(owner.Kind).
+		WithName(owner.Name).
+		WithUID(owner.UID)
+
+	configMapApply := corev1ac.ConfigMap(req.Name, req.Namespace).
+		WithUID(current.UID).
+		WithLabels(labels).
+		WithOwnerReferences(ownerReference).
 		WithData(data)
-	if err := r.client.Apply(ctx, configMap, client.FieldOwner(Name), client.ForceOwnership); err != nil {
+
+	err = r.client.Apply(ctx, configMapApply, client.FieldOwner(Name), client.ForceOwnership)
+	if err != nil {
 		return fmt.Errorf("failed to apply the gang ConfigMap: %w", err)
 	}
 
-	logger.V(2).Info("Applied the gang ConfigMap", "gangID", data[DataKeyGangID],
+	logger.V(2).Info("Applied the gang ConfigMap",
+		"gangID", data[DataKeyGangID],
 		"expectedCount", data[DataKeyExpectedCount])
 
 	return nil
+}
+
+// hasOwner reports whether the ConfigMap has an owner reference with the UID.
+func hasOwner(configMap *corev1.ConfigMap, uid types.UID) bool {
+	for _, owner := range configMap.OwnerReferences {
+		if owner.UID == uid {
+			return true
+		}
+	}
+
+	return false
 }

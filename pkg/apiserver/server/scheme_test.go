@@ -8,12 +8,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/apitesting"
 	"k8s.io/apimachinery/pkg/api/apitesting/fuzzer"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metafuzzer "k8s.io/apimachinery/pkg/apis/meta/fuzzer"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion"
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // roundTrips is the number of random objects of each kind in the round trip.
@@ -24,7 +24,7 @@ var _ = Describe("The scheme of the apiserver", func() {
 	DescribeTable("keeps every field of a random object through v1alpha1 and JSON",
 		func(kind string) {
 			filler := fuzzer.FuzzerFor(metafuzzer.Funcs, rand.NewSource(GinkgoRandomSeed()), Codecs)
-			codec := apitesting.TestCodec(Codecs, v1alpha1.APIGroupVersion)
+			codec := apitesting.TestCodec(Codecs, incidentv1alpha1.APIGroupVersion)
 
 			for range roundTrips {
 				original, err := Scheme.New(internalversion.SchemeGroupVersion.WithKind(kind))
@@ -32,7 +32,7 @@ var _ = Describe("The scheme of the apiserver", func() {
 
 				filler.Fill(original)
 
-				typeMeta, err := apimeta.TypeAccessor(original)
+				typeMeta, err := meta.TypeAccessor(original)
 				Expect(err).NotTo(HaveOccurred())
 				typeMeta.SetKind("")
 				typeMeta.SetAPIVersion("")
@@ -48,8 +48,11 @@ var _ = Describe("The scheme of the apiserver", func() {
 
 				decoded, err := runtime.Decode(codec, data)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(apiequality.Semantic.DeepEqual(original, decoded)).To(BeTrue(),
-					"the round trip changed the object:\n%s", string(data))
+				Expect(apiequality.Semantic.DeepEqual(original, decoded)).To(
+					BeTrue(),
+					"the round trip changed the object:\n%s",
+					string(data),
+				)
 			}
 		},
 		Entry("IncidentReport", "IncidentReport"),

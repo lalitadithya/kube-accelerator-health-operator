@@ -14,7 +14,9 @@ import (
 
 // newAuditDirCommand returns the command audit-dir, which gives the folder of the audit files to a user and a group.
 func newAuditDirCommand() *cobra.Command {
-	path, uid, gid := "", -1, -1
+	path := ""
+	uid := -1
+	gid := -1
 
 	cmd := &cobra.Command{
 		Use: "audit-dir",
@@ -30,7 +32,7 @@ rights.`,
 			case !filepath.IsAbs(path):
 				return fmt.Errorf("--path must be the absolute path of the audit folder, got %q", path)
 			case uid < 0 || gid < 0:
-				return errors.New("--uid and --gid are necessary: the user and the group of the apiserver")
+				return errors.New("--uid and --gid are necessary")
 			}
 
 			if err := auditfile.Own(path, uid, gid); err != nil {

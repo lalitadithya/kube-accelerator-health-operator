@@ -5,15 +5,15 @@ import (
 	"fmt"
 	"slices"
 
-	v1 "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // Apply adds to node, in place, the taints, the cordon and the labels of plan that node lacks, and returns them.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.QuarantineNode
-func Apply(ctx context.Context, node *v1.Node, plan *v1alpha1.QuarantinePlan) []string {
+func Apply(ctx context.Context, node *corev1.Node, plan *incidentv1alpha1.QuarantinePlan) []string {
 	var added []string
 
 	for i := range plan.Taints {
@@ -40,29 +40,35 @@ func Apply(ctx context.Context, node *v1.Node, plan *v1alpha1.QuarantinePlan) []
 // addTaint adds taint to node, unless node has a taint with its key and its effect; it reports whether it added it.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.applyTaints
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: reconcileTaintsWithNode
-func addTaint(ctx context.Context, node *v1.Node, taint *v1alpha1.QuarantineTaint) bool {
+func addTaint(ctx context.Context, node *corev1.Node, taint *incidentv1alpha1.QuarantineTaint) bool {
 	for _, onNode := range node.Spec.Taints {
 		if onNode.Key != taint.Key || onNode.Effect != taint.Effect {
 			continue
 		}
 
 		if onNode.Value != taint.Value {
-			klog.FromContext(ctx).Info("Skipping rule taint because the node has the same taint key with another "+
-				"value", "node", node.Name, "taint", taint, "nodeTaintValue", onNode.Value)
+			klog.FromContext(ctx).Info("Skipping rule taint because the node has the same taint key with another value",
+				"node", node.Name,
+				"taint", taint,
+				"nodeTaintValue", onNode.Value)
 		}
 
 		return false
 	}
 
-	node.Spec.Taints = append(node.Spec.Taints, v1.Taint{Key: taint.Key, Value: taint.Value, Effect: taint.Effect})
+	node.Spec.Taints = append(node.Spec.Taints, corev1.Taint{
+		Key:    taint.Key,
+		Value:  taint.Value,
+		Effect: taint.Effect,
+	})
 
 	return true
 }
 
 // addLabel sets label on node, and reports whether node lacked the label or had another value.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.applyLabels
-func addLabel(node *v1.Node, label *v1alpha1.QuarantineLabel) bool {
-	if value, found := node.Labels[label.Key]; found && value == label.Value {
+func addLabel(node *corev1.Node, label *incidentv1alpha1.QuarantineLabel) bool {
+	if valueOnNode, found := node.Labels[label.Key]; found && valueOnNode == label.Value {
 		return false
 	}
 
@@ -77,16 +83,16 @@ func addLabel(node *v1.Node, label *v1alpha1.QuarantineLabel) bool {
 
 // Lift removes from node, in place, the taints, the cordon and the label keys of plan that node has, and returns them.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.UnQuarantineNodeAndRemoveAnnotations
-func Lift(node *v1.Node, plan *v1alpha1.QuarantinePlan) []string {
+func Lift(node *corev1.Node, plan *incidentv1alpha1.QuarantinePlan) []string {
 	var lifted []string
 
 	for _, taint := range plan.Taints {
-		count := len(node.Spec.Taints)
-		node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(t v1.Taint) bool {
-			return t.Key == taint.Key && t.Effect == taint.Effect && t.Value == taint.Value
+		taintsBefore := len(node.Spec.Taints)
+		node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(onNode corev1.Taint) bool {
+			return onNode.Key == taint.Key && onNode.Effect == taint.Effect && onNode.Value == taint.Value
 		})
 
-		if len(node.Spec.Taints) < count {
+		if len(node.Spec.Taints) < taintsBefore {
 			lifted = append(lifted, fmt.Sprintf("taint %s=%s:%s", taint.Key, taint.Value, taint.Effect))
 		}
 	}

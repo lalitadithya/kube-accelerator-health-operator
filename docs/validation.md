@@ -1,0 +1,162 @@
+# Validation
+
+## Overview
+
+The lifecycle controller runs active tests on nodes. A `ValidationRequest` names the tests and the nodes. The
+controller runs each test in a Job, a Pod, or the custom resource of a test runner. It records the outcome of each test
+on each node in the status of the request.
+
+Three parts of the pipeline create `ValidationRequest`s:
+
+- **The remediation stage** tests an entity after its repair. See [Remediation](remediation.md#validation).
+- **The lifecycle controller** tests each new node before the node accepts workloads. See
+  [New Nodes](#new-nodes).
+- **An operator** can create a request by hand, with the trigger `OnDemand`.
+
+### Why Do You Need This?
+
+- **A repair can fail silently**: a node can come back from a reboot with the same bad device.
+- **New hardware can be bad**: a new node can have a bad device before its first workload.
+- **A passive check sees only some failures**: an active test, such as a diagnostic, finds more.
+
+## How It Works
+
+The controller does these steps for each `ValidationRequest`:
+
+1. It makes a test group for each test on each node. A test with `supportsBatchingNodes` gets one group for all the
+   nodes.
+2. It waits while a node runs another request. A node runs one request at a time.
+3. For a `NewNode` request, it waits for each node to meet the readiness criteria.
+4. It creates the test object of the group: a Job, a Pod, or the custom resource of a runner.
+5. It checks a test that runs each minute, or at the timeout of the test when that comes first.
+6. It records the outcome of the test on each node of the group. After a failure, it tries again, up to `retries`.
+7. At the end, it sets the phase of the request to `Succeeded` or `Failed`.
+
+The controller deletes the test object of each finished attempt. The request controls its test objects, so the garbage
+collector also deletes them with the request. The controller watches no test object. Thus a test object that ends
+before the next check waits for that check.
+
+### Test Outcomes
+
+A Job or a Pod test reports its outcome with an exit code. The first container that does not exit `0` decides:
+
+| Exit code | Outcome |
+| --- | --- |
+| `0` | `Passed` |
+| `2` | `Unknown`: the test cannot tell. |
+| Another code | `Failed` |
+
+The termination message of the container can hold a JSON result:
+
+```json
+{"errorCode": "LOW_BANDWIDTH", "metrics": {"busbw_gbps": 212.4}, "message": "The bus bandwidth is low"}
+```
+
+The controller copies the error code, up to 32 metrics, and the message into the result. The message has at most
+1,024 bytes. A message that is not JSON becomes the message of the result.
+
+A `passIf` expression of the `ValidationTest` can fail a passed test. It reads the result as the variable `status`:
+
+```yaml
+passIf: double(status.metrics.busbw_gbps) >= 400.0
+```
+
+A runner test reports its outcome with the `successCondition` and the `failureCondition` of its custom resource. See
+[Write a Test Runner](validation-runner.md).
+
+### Attempts and Failures
+
+An attempt fails with one of these reasons:
+
+| Reason | Description |
+| --- | --- |
+| `TestFailed` | The test failed. |
+| `TestTimeout` | The attempt took longer than the timeout of the test: 30 minutes by default. |
+| `NodeReadinessViolation` | A node of a `NewNode` request no longer met its readiness criteria. The retry waits. |
+| `NodeDeleted` | Someone deleted a node of the attempt. |
+| `BatchMinimumNotMet` | The test could not get `minimumNodesPerBatch` nodes. |
+
+A test that cannot run fails, and its result says why. For example, a test with `plugin` fails: the controller calls no
+plugin yet. A node that no longer exists goes into `status.skipped.nodes`.
+
+When the controller ends an attempt early, the nodes of the attempt stay busy until its test object is gone.
+
+### Restarts with a Changed Test
+
+The controller-manager reads the `ValidationTest`s at its start. After a restart, an attempt can need a test that no
+longer loads, or that now has another kind. Then the controller cannot check the attempt. It keeps the nodes of the
+attempt busy, and the pass fails with an error. To free the nodes, do one of these steps:
+
+- Restore the test as it was, and restart the controller-manager.
+- Delete the `ValidationRequest`.
+
+## New Nodes
+
+A `NewNode` rule of a `LifecyclePolicy` tests the new nodes that it matches, before they accept workloads. A new node
+joins the cluster with a gate taint, which the kubelet sets at its registration. The lifecycle controller removes the
+taint after the tests pass.
+
+### How It Works
+
+1. A node with the gate taint and no condition `NewNodeValidated` is new.
+2. The top `NewNode` rule that matches the node, and the value of its `groupBy` label, give its batch.
+3. A batch ends after the batch period, at 100 nodes, or at once with no batch period.
+4. At the end of a batch, the controller creates the `ValidationRequest` `newnode-<time>` with the nodes as owners.
+5. Each node gets the condition `NewNodeValidated` with the status `Unknown`.
+6. After the request succeeds, the controller waits for the readiness criteria of the node.
+7. It removes the gate taint, and sets `NewNodeValidated` to `True`.
+
+A node of a failed or a deleted request keeps its gate taint, and its condition is `False`. The controller sets the
+condition one time, so a gate taint that someone adds again stays.
+
+The condition `NewNodeValidated` has these states:
+
+| Status | Message |
+| --- | --- |
+| `Unknown` | `Request <name>: new node validation requested` |
+| `Unknown` | `Request <name>: the tests passed; waiting for the readiness criterion <name>` |
+| `True` | `Request <name>: the tests passed, and the gate taint is removed` |
+| `False` | `Request <name>:` and the reason of the failure |
+
+### The Gate Taint
+
+The gate taint tells a new node from an old node. Set it in two places:
+
+1. In the kubelet of the new nodes, as a registration taint, such as `--register-with-taints`.
+2. In the chart value `controllerManager.lifecycle.newNodeGateTaint`, such as
+   `example.com/new-node=pending:NoSchedule`.
+
+A `NewNode` rule needs the gate taint. With no gate taint, a `NewNode` rule stops the start of the controller-manager.
+A `NewNode` rule with `groupBy` also needs a batch period, the chart value
+`controllerManager.lifecycle.newNodeBatchPeriod`.
+
+### Readiness Criteria
+
+A readiness criterion is a CEL expression on the variables `node` and `resourceSlices`. A test of a new node starts
+only when the node meets each criterion. The gate taint goes only when the node meets each criterion again:
+
+```yaml
+controllerManager:
+  lifecycle:
+    readinessCriteria:
+    - name: gpu-allocatable
+      expression: "resourceSlices.exists(s, s.spec.driver == 'gpu.example.com' && has(s.spec.devices) && size(s.spec.devices) > 0)"
+```
+
+A change of a field that a criterion reads wakes the request. Else the controller checks again after 30 seconds. A
+criterion on a field outside the cache, such as the managed fields, fails the request.
+
+## Configuration
+
+- For the `LifecyclePolicy` and the flags of the lifecycle controller, see
+  [Lifecycle Configuration](configuration/lifecycle.md).
+- For the `ValidationTest` files, see [ValidationTest Configuration](configuration/validation-tests.md).
+
+## Known Limits
+
+- The controller tests the whole node for a device target. A device validation tests all of the devices of the node.
+- A target with a node group fails: the controller tests only nodes.
+- The controller calls no test plugin: a test with `plugin` fails.
+- The controller does not publish or localize the failures of a request: `publishIncident`, `localizeFaults` and
+  `localizeBy` have no effect.
+- The controller runs no `Periodic` or `Postflight` rule.

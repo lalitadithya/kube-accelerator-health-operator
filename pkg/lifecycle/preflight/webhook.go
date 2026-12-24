@@ -16,7 +16,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 )
@@ -59,26 +59,33 @@ type test struct {
 
 // NewWebhook returns the webhook of the Preflight rules for the relay socket, or an error that names each bad rule.
 // NVSentinel: preflight/pkg/webhook/handler.go: NewHandler
-func NewWebhook(ctx context.Context, policies *lifecyclepolicy.Policies,
-	validationTests map[string]*v1alpha1.ValidationTest,
-	template *admissionregistrationv1.MutatingWebhookConfiguration, socket string) (*Webhook, error) {
-	rules := lifecyclepolicy.Rules(policies, v1alpha1.LifecycleTriggerPreflight)
+func NewWebhook(
+	ctx context.Context,
+	policies *lifecyclepolicy.Policies,
+	validationTests map[string]*incidentv1alpha1.ValidationTest,
+	template *admissionregistrationv1.MutatingWebhookConfiguration,
+	socket string,
+) (*Webhook, error) {
+	rules := lifecyclepolicy.Rules(policies, incidentv1alpha1.LifecycleTriggerPreflight)
 	gangs, err := gang.NewDiscoverers(policies)
-	w := &Webhook{policies: policies, tests: map[string]*test{}, gangs: gangs, socket: socket}
+	webhook := &Webhook{
+		policies: policies,
+		tests:    map[string]*test{},
+		gangs:    gangs,
+		socket:   socket,
+	}
 	errs := []error{err}
 
 	for _, rule := range rules {
-		errs = append(errs, w.addTests(rule, validationTests))
+		errs = append(errs, webhook.addTests(rule, validationTests))
 	}
 
 	switch {
 	case len(rules) == 0:
 	case template == nil:
-		errs = append(errs, errors.New("the Preflight rules need --preflight-webhook-template, the entry of the "+
-			"webhook: with no entry, the kube-apiserver sends no pod to the webhook"))
+		errs = append(errs, errors.New("the Preflight rules need --preflight-webhook-template"))
 	case len(template.Webhooks[0].ClientConfig.CABundle) == 0:
-		errs = append(errs, errors.New("the Preflight rules need the CA bundle of the entry template: the "+
-			"kube-apiserver checks the certificate of the webhook with it"))
+		errs = append(errs, errors.New("the Preflight rules need the CA bundle of the entry template"))
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -86,39 +93,53 @@ func NewWebhook(ctx context.Context, policies *lifecyclepolicy.Policies,
 	}
 
 	if template != nil {
-		w.configuration = configuration(template, rules)
+		webhook.configuration = configuration(template, rules)
 	}
 
-	klog.FromContext(ctx).Info("Read the Preflight rules", "rules", len(rules), "tests", len(w.tests),
-		"gangs", len(w.gangs))
+	klog.FromContext(ctx).Info("Read the Preflight rules",
+		"rules", len(rules),
+		"tests", len(webhook.tests),
+		"gangs", len(webhook.gangs))
 
-	return w, nil
+	return webhook, nil
 }
 
 // addTests prepares the tests of rule, and returns an error that names rule for each test that a check cannot run.
-func (w *Webhook) addTests(rule lifecyclepolicy.Rule, validationTests map[string]*v1alpha1.ValidationTest) error {
+func (w *Webhook) addTests(
+	rule lifecyclepolicy.Rule,
+	validationTests map[string]*incidentv1alpha1.ValidationTest,
+) error {
 	var errs []error
 
 	checks := map[string]string{}
 
 	for _, reference := range rule.Tests {
-		t, err := w.prepareTest(validationTests, reference.Name)
+		preparedTest, err := w.prepareTest(validationTests, reference.Name)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("the Preflight rule %s names the ValidationTest %s: %w", rule.Name,
-				reference.Name, err))
+			errs = append(errs, fmt.Errorf(
+				"the Preflight rule %s names the ValidationTest %s: %w",
+				rule.Name,
+				reference.Name,
+				err,
+			))
 
 			continue
 		}
 
-		for _, container := range t.template.Containers {
+		for _, container := range preparedTest.template.Containers {
 			if other, ok := checks[container.Name]; ok {
-				errs = append(errs, fmt.Errorf("the Preflight rule %s has two checks with the name %s, of the "+
-					"ValidationTests %s and %s", rule.Name, container.Name, other, t.name))
+				errs = append(errs, fmt.Errorf(
+					"the Preflight rule %s has two checks with the name %s, of the ValidationTests %s and %s",
+					rule.Name,
+					container.Name,
+					other,
+					preparedTest.name,
+				))
 
 				continue
 			}
 
-			checks[container.Name] = t.name
+			checks[container.Name] = preparedTest.name
 		}
 	}
 
@@ -126,9 +147,9 @@ func (w *Webhook) addTests(rule lifecyclepolicy.Rule, validationTests map[string
 }
 
 // prepareTest returns the test name of validationTests, and prepares it at its first use.
-func (w *Webhook) prepareTest(validationTests map[string]*v1alpha1.ValidationTest, name string) (*test, error) {
-	if t, ok := w.tests[name]; ok {
-		return t, nil
+func (w *Webhook) prepareTest(validationTests map[string]*incidentv1alpha1.ValidationTest, name string) (*test, error) {
+	if prepared, ok := w.tests[name]; ok {
+		return prepared, nil
 	}
 
 	validationTest, ok := validationTests[name]
@@ -136,23 +157,22 @@ func (w *Webhook) prepareTest(validationTests map[string]*v1alpha1.ValidationTes
 		return nil, errors.New("no test file has it")
 	}
 
-	t, err := newTest(validationTest)
+	prepared, err := newTest(validationTest)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare it: %w", err)
 	}
 
-	w.tests[name] = t
+	w.tests[name] = prepared
 
-	return t, nil
+	return prepared, nil
 }
 
 // newTest returns the test of a ValidationTest with a Pod template, with a name of its own for each volume.
-func newTest(validationTest *v1alpha1.ValidationTest) (*test, error) {
+func newTest(validationTest *incidentv1alpha1.ValidationTest) (*test, error) {
 	spec := validationTest.Spec
 
 	if spec.Plugin != "" {
-		return nil, fmt.Errorf("it needs the plugin %s, but a check runs only the containers of a Pod template",
-			spec.Plugin)
+		return nil, fmt.Errorf("it needs the plugin %s, but a check runs only the containers of a Pod template", spec.Plugin)
 	}
 
 	if spec.Template == nil {
@@ -174,8 +194,10 @@ func newTest(validationTest *v1alpha1.ValidationTest) (*test, error) {
 	}
 
 	if len(fields) > 0 {
-		return nil, fmt.Errorf("its Pod template sets spec.%s, but a check takes only spec.%s", strings.Join(fields,
-			", spec."), strings.Join(templateFields, ", spec."))
+		setFields := strings.Join(fields, ", spec.")
+		takenFields := strings.Join(templateFields, ", spec.")
+
+		return nil, fmt.Errorf("its Pod template sets spec.%s, but a check takes only spec.%s", setFields, takenFields)
 	}
 
 	if len(pod.Spec.Containers) == 0 {
@@ -184,8 +206,12 @@ func newTest(validationTest *v1alpha1.ValidationTest) (*test, error) {
 
 	renameVolumes(validationTest.Name, &pod.Spec)
 
-	return &test{name: validationTest.Name, template: pod.Spec, envPatterns: spec.EnvPatterns,
-		volumeMountPatterns: spec.VolumeMountPatterns}, nil
+	return &test{
+		name:                validationTest.Name,
+		template:            pod.Spec,
+		envPatterns:         spec.EnvPatterns,
+		volumeMountPatterns: spec.VolumeMountPatterns,
+	}, nil
 }
 
 // otherFields returns the JSON names of the fields of spec, other than the templateFields, that the template sets.
@@ -214,7 +240,7 @@ func (w *Webhook) Configuration() *admissionregistrationv1.MutatingWebhookConfig
 	return w.configuration
 }
 
-// Handler returns the HTTP handler, which denies a body that it cannot decode with status 200, unlike NVSentinel.
+// Handler returns the HTTP handler, which denies a body that it cannot decode with status 200.
 func (w *Webhook) Handler() http.Handler {
 	return &admission.Webhook{Handler: w}
 }
@@ -260,6 +286,11 @@ func (w *Webhook) Handle(ctx context.Context, req admission.Request) admission.R
 
 	patchType := admissionv1.PatchTypeJSONPatch
 
-	return admission.Response{AdmissionResponse: admissionv1.AdmissionResponse{Allowed: true, Patch: patchBytes,
-		PatchType: &patchType}}
+	return admission.Response{
+		AdmissionResponse: admissionv1.AdmissionResponse{
+			Allowed:   true,
+			Patch:     patchBytes,
+			PatchType: &patchType,
+		},
+	}
 }

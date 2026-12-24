@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PauseImage is the image of the pods of the tests: the sandbox image of containerd, which stops at once on SIGTERM.
+// PauseImage is the image of the pods of the tests: the pause image, which stops at once on SIGTERM.
 const PauseImage = "registry.k8s.io/pause:3.10"
 
 // PodOptions change the pods of [Framework.CreatePods].
@@ -74,7 +74,7 @@ func (f *Framework) DeleteNamespace(ctx context.Context, name string) error {
 
 // CreatePods creates count pods of [PauseImage] on the node in the namespace, and returns their names.
 // NVSentinel: tests/helpers/node_drainer.go: CreatePodsFromTemplate
-func (f *Framework) CreatePods(ctx context.Context, namespace, node string, count int, opts PodOptions) []string {
+func (f *Framework) CreatePods(ctx context.Context, namespace, nodeName string, count int, opts PodOptions) []string {
 	ginkgo.GinkgoHelper()
 
 	names := make([]string, 0, count)
@@ -88,7 +88,7 @@ func (f *Framework) CreatePods(ctx context.Context, namespace, node string, coun
 				Finalizers:   opts.Finalizers,
 			},
 			Spec: corev1.PodSpec{
-				NodeName:                      node,
+				NodeName:                      nodeName,
 				TerminationGracePeriodSeconds: ptr.To[int64](1),
 				Tolerations:                   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
 				Containers: []corev1.Container{{
@@ -122,8 +122,10 @@ func (f *Framework) WaitForPodsRunning(ctx context.Context, namespace string, na
 			}
 
 			return pod.Status.Phase, nil
-		}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.Equal(corev1.PodRunning),
-			"the pod %s/%s is not Running", namespace, name)
+		}).
+			WithTimeout(Timeout).
+			WithPolling(Interval).
+			Should(gomega.Equal(corev1.PodRunning), "the pod %s/%s is not Running", namespace, name)
 	}
 }
 
@@ -136,8 +138,10 @@ func (f *Framework) WaitForPodsDeleted(ctx context.Context, namespace string, na
 		gomega.Eventually(ctx, func() bool {
 			_, err := f.GetPod(ctx, namespace, name)
 			return apierrors.IsNotFound(err)
-		}).WithTimeout(Timeout).WithPolling(Interval).Should(gomega.BeTrue(), "the pod %s/%s is not gone",
-			namespace, name)
+		}).
+			WithTimeout(Timeout).
+			WithPolling(Interval).
+			Should(gomega.BeTrue(), "the pod %s/%s is not gone", namespace, name)
 	}
 }
 
@@ -159,13 +163,18 @@ func (f *Framework) ConsistentlyPodsExist(ctx context.Context, namespace string,
 		}
 
 		return nil
-	}).WithTimeout(NeverTimeout).WithPolling(Interval).Should(gomega.Succeed())
+	}).
+		WithTimeout(NeverTimeout).
+		WithPolling(Interval).
+		Should(gomega.Succeed())
 }
 
 // GetPod reads the pod.
 func (f *Framework) GetPod(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
+	key := types.NamespacedName{Namespace: namespace, Name: name}
+
 	pod := &corev1.Pod{}
-	if err := f.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, pod); err != nil {
+	if err := f.Client.Get(ctx, key, pod); err != nil {
 		return nil, fmt.Errorf("failed to read the pod %s/%s: %w", namespace, name, err)
 	}
 

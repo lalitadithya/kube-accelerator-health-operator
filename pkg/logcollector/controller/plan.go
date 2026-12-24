@@ -8,39 +8,43 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // plan makes the LogCollectionPlan of the selected entry of spec from its rule and the Node: nil with no rule on.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: FaultRemediationReconciler.runLogCollector
-func (r *Reconciler) plan(ctx context.Context, spec *v1alpha1.IncidentSpec) (*v1alpha1.LogCollectionPlan, error) {
-	failure := stage.SelectedEntry(spec)
-	if failure == nil {
+func (r *Reconciler) plan(
+	ctx context.Context,
+	spec *incidentv1alpha1.IncidentSpec,
+) (*incidentv1alpha1.LogCollectionPlan, error) {
+	logger := klog.FromContext(ctx)
+
+	entry := stage.SelectedEntry(spec)
+	if entry == nil {
 		return nil, nil
 	}
 
-	name := v1alpha1.NodeName(spec)
+	name := incidentv1alpha1.NodeName(spec)
 
 	node := &corev1.Node{}
 	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
 		return nil, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.LogCollection, failure, node)
+	rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.LogCollection, entry, node)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate the log collection rules: %w", err)
 	}
 
 	if rule.Section == nil || !rule.Section.Enabled {
-		klog.FromContext(ctx).V(2).Info("No rule turns the log collection on", "node", name, "failure", failure.Type)
+		logger.V(2).Info("No rule turns the log collection on", "node", name, "entryType", entry.Type)
 
 		return nil, nil
 	}
 
-	klog.FromContext(ctx).V(2).Info("Planned the log collection", "node", name, "failure", failure.Type, "rule",
-		rule.Name)
+	logger.V(2).Info("Planned the log collection", "node", name, "entryType", entry.Type, "rule", rule.Name)
 
-	return &v1alpha1.LogCollectionPlan{Type: failure.Type}, nil
+	return &incidentv1alpha1.LogCollectionPlan{Type: entry.Type}, nil
 }

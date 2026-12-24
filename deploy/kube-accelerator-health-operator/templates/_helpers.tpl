@@ -101,7 +101,7 @@ The unix socket of the incident relay of the node-agent on each node, which each
 {{- end }}
 
 {{/*
-"true" in the MongoDB mode, where the apiserver serves the Incidents and the IncidentReports. Else "".
+"true" in the MongoDB mode. Else "".
 */}}
 {{- define "kube-accelerator-health-operator.mongoDB" -}}
 {{- if .Values.apiserver.mongodb.enabled }}
@@ -110,10 +110,34 @@ The unix socket of the incident relay of the node-agent on each node, which each
 {{- end }}
 
 {{/*
-The API group of the IncidentReports: the group of the apiserver in the MongoDB mode, else the group of the CRDs.
+"true" in the PostgreSQL mode. Else "".
+*/}}
+{{- define "kube-accelerator-health-operator.postgreSQL" -}}
+{{- if .Values.apiserver.postgresql.enabled }}
+{{- true }}
+{{- end }}
+{{- end }}
+
+{{/*
+"true" in a database mode, MongoDB or PostgreSQL, where the apiserver serves the Incidents and the IncidentReports.
+Else "", the CRD mode. The chart refuses the two database modes together.
+*/}}
+{{- define "kube-accelerator-health-operator.databaseMode" -}}
+{{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
+{{- $postgreSQL := include "kube-accelerator-health-operator.postgreSQL" . }}
+{{- if and $mongoDB $postgreSQL }}
+{{- fail "apiserver.mongodb.enabled and apiserver.postgresql.enabled exclude each other" }}
+{{- end }}
+{{- if or $mongoDB $postgreSQL }}
+{{- true }}
+{{- end }}
+{{- end }}
+
+{{/*
+The API group of the IncidentReports: the group of the apiserver in a database mode, else the group of the CRDs.
 */}}
 {{- define "kube-accelerator-health-operator.reportsGroup" -}}
-{{- if include "kube-accelerator-health-operator.mongoDB" . -}}
+{{- if include "kube-accelerator-health-operator.databaseMode" . -}}
 api.accelerator-health.node.x-k8s.io
 {{- else -}}
 accelerator-health.node.x-k8s.io
@@ -121,11 +145,11 @@ accelerator-health.node.x-k8s.io
 {{- end }}
 
 {{/*
-The API groups of the Incidents in the RBAC rules: the group of the CRD, and in the MongoDB mode the group of the apiserver.
+The API groups of the Incidents in the RBAC rules: the group of the CRD, and in a database mode the group of the apiserver.
 */}}
 {{- define "kube-accelerator-health-operator.incidentGroups" -}}
 - accelerator-health.node.x-k8s.io
-{{- if include "kube-accelerator-health-operator.mongoDB" . }}
+{{- if include "kube-accelerator-health-operator.databaseMode" . }}
 - api.accelerator-health.node.x-k8s.io
 {{- end }}
 {{- end }}

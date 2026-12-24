@@ -1,5 +1,5 @@
 // Package readiness reads the readiness criteria of the new nodes from the file of a ReadinessConfiguration, and
-// evaluates them. It ports the readiness criteria of the lifecycle-manager of NVSentinel.
+// evaluates them.
 //
 // The controller-manager reads the file once, at its start. The decoder refuses a field that the API does not have.
 // A file that does not exist, or two criteria with one name, stops the start. A name or an expression out of the

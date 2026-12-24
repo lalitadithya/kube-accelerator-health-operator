@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/klog/v2"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
 
@@ -22,7 +22,7 @@ import (
 type templateKind int
 
 const (
-	// kindRunner is the custom resource of a Kubernetes-native test runner, such as the Certification of NVCRE.
+	// kindRunner is the custom resource of a Kubernetes-native test runner.
 	kindRunner templateKind = iota
 	// kindJob is a batch/v1 Job, which the controller runs.
 	kindJob
@@ -44,8 +44,8 @@ type test struct {
 	// name is the name of the ValidationTest.
 	name string
 	// spec is the spec of the ValidationTest.
-	spec v1alpha1.ValidationTestSpec
-	// template is the test resource of a run.
+	spec incidentv1alpha1.ValidationTestSpec
+	// template is the test object of a run.
 	template *unstructured.Unstructured
 	// gvk is the kind of the template.
 	gvk schema.GroupVersionKind
@@ -68,56 +68,63 @@ type Tests struct {
 
 // NewTests prepares the tests of validationTests, and fails for a template or a passIf expression that is not correct.
 // NVSentinel: lifecycle-manager/pkg/config/config.go: loadTemplates
-func NewTests(ctx context.Context, validationTests map[string]*v1alpha1.ValidationTest,
-	mapper meta.RESTMapper) (*Tests, error) {
+func NewTests(
+	ctx context.Context,
+	validationTests map[string]*incidentv1alpha1.ValidationTest,
+	mapper meta.RESTMapper,
+) (*Tests, error) {
 	tests := &Tests{tests: map[string]*test{}}
 
 	for _, name := range slices.Sorted(maps.Keys(validationTests)) {
-		t, err := newTest(validationTests[name], mapper)
+		validationTest, err := newTest(validationTests[name], mapper)
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize ValidationTest %s: %w", name, err)
 		}
 
-		if t.unsupported != "" {
-			klog.FromContext(ctx).Info("The lifecycle controller cannot run a ValidationTest; a request that names "+
-				"it fails it", "test", t.name, "reason", t.unsupported)
+		if validationTest.unsupported != "" {
+			logger := klog.FromContext(ctx)
+			logger.Info("The lifecycle controller cannot run a ValidationTest; a request that names it fails it",
+				"test", validationTest.name,
+				"reason", validationTest.unsupported)
 		}
 
-		tests.tests[name] = t
+		tests.tests[name] = validationTest
 	}
 
 	return tests, nil
 }
 
 // newTest prepares validationTest: it compiles its passIf expression and reads its template.
-func newTest(validationTest *v1alpha1.ValidationTest, mapper meta.RESTMapper) (*test, error) {
-	t := &test{name: validationTest.Name, spec: validationTest.Spec}
+func newTest(validationTest *incidentv1alpha1.ValidationTest, mapper meta.RESTMapper) (*test, error) {
+	loaded := &test{name: validationTest.Name, spec: validationTest.Spec}
 
-	if t.spec.PassIf != "" {
-		passIf, err := celrule.NewResultRule(t.spec.PassIf)
+	if loaded.spec.PassIf != "" {
+		passIf, err := celrule.NewResultRule(loaded.spec.PassIf)
 		if err != nil {
 			return nil, fmt.Errorf("failed to compile passIf: %w", err)
 		}
 
-		t.passIf = passIf
+		loaded.passIf = passIf
 	}
 
-	if t.spec.Plugin != "" {
-		t.unsupported = fmt.Sprintf("the test needs the plugin %s, and the lifecycle controller calls no plugin yet",
-			t.spec.Plugin)
+	if loaded.spec.Plugin != "" {
+		loaded.unsupported = fmt.Sprintf(
+			"the test needs the plugin %s, and the lifecycle controller calls no plugin yet",
+			loaded.spec.Plugin,
+		)
 
-		return t, nil
+		return loaded, nil
 	}
 
-	if err := t.readTemplate(mapper); err != nil {
+	if err := loaded.readTemplate(mapper); err != nil {
 		return nil, fmt.Errorf("failed to read the template: %w", err)
 	}
 
-	if t.kind != kindRunner && t.spec.SupportsBatchingNodes {
-		t.unsupported = fmt.Sprintf("a %s runs on one node, so the test cannot run on a batch of nodes", t.gvk.Kind)
+	if loaded.kind != kindRunner && loaded.spec.SupportsBatchingNodes {
+		loaded.unsupported = fmt.Sprintf("a %s runs on one node, so the test cannot run on a batch of nodes", loaded.gvk.Kind)
 	}
 
-	return t, nil
+	return loaded, nil
 }
 
 // readTemplate reads the template of the test, which the controller-manager decoded strictly, and finds its kind.
@@ -159,8 +166,10 @@ func (t *test) readRunner(mapper meta.RESTMapper) error {
 	}
 
 	if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
-		t.unsupported = fmt.Sprintf("%s is cluster-scoped, and the lifecycle controller creates the resources of "+
-			"the tests in its namespace", t.gvk)
+		t.unsupported = fmt.Sprintf(
+			"%s is cluster-scoped, and the lifecycle controller creates the resources of the tests in its namespace",
+			t.gvk,
+		)
 
 		return nil
 	}

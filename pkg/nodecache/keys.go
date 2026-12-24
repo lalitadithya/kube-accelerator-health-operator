@@ -4,7 +4,6 @@ package nodecache
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 )
@@ -127,10 +126,11 @@ func UncachedField(expression string) (string, error) {
 		return "", fmt.Errorf("failed to find the fields that the expression reads: %w", err)
 	}
 
-	if slices.ContainsFunc(paths, func(path []string) bool {
-		return len(path) > 1 && path[0] == metadataSegment && path[1] == managedFieldsSegment
-	}) {
-		return managedFieldsField, nil
+	for _, path := range paths {
+		readsManagedFields := len(path) > 1 && path[0] == metadataSegment && path[1] == managedFieldsSegment
+		if readsManagedFields {
+			return managedFieldsField, nil
+		}
 	}
 
 	return "", nil
@@ -177,42 +177,42 @@ func (k Keys) KeepsLabel(key string) bool {
 	return kept
 }
 
-// RetainLabels returns the entries of in that the set keeps, or in itself when the set keeps all.
+// RetainLabels returns the labels that the set keeps, or labels itself when the set keeps all.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.RetainLabels
-func (k Keys) RetainLabels(in map[string]string) map[string]string {
+func (k Keys) RetainLabels(labels map[string]string) map[string]string {
 	if !k.pruneLabels {
-		return in
+		return labels
 	}
 
-	return retain(in, k.labels)
+	return retain(labels, k.labels)
 }
 
-// RetainAnnotations returns the entries of in that the set keeps, or in itself when the set keeps all.
+// RetainAnnotations returns the annotations that the set keeps, or annotations itself when the set keeps all.
 // NVSentinel: commons/pkg/nodecache/keys.go: Keys.RetainAnnotations
-func (k Keys) RetainAnnotations(in map[string]string) map[string]string {
+func (k Keys) RetainAnnotations(annotations map[string]string) map[string]string {
 	if !k.pruneAnnotations {
-		return in
+		return annotations
 	}
 
-	return retain(in, k.annotations)
+	return retain(annotations, k.annotations)
 }
 
-// retain returns the entries of in that keys name, and nil for a nil in.
+// retain returns the entries of values that keys name, and nil for nil values.
 // NVSentinel: commons/pkg/nodecache/keys.go: retain
-func retain(in map[string]string, keys map[string]struct{}) map[string]string {
-	if in == nil {
+func retain(values map[string]string, keys map[string]struct{}) map[string]string {
+	if values == nil {
 		return nil
 	}
 
-	out := make(map[string]string, len(keys))
+	kept := make(map[string]string, len(keys))
 
 	for key := range keys {
-		if value, present := in[key]; present {
-			out[key] = value
+		if value, present := values[key]; present {
+			kept[key] = value
 		}
 	}
 
-	return out
+	return kept
 }
 
 // addMetadataPath records a path that starts at metadata.

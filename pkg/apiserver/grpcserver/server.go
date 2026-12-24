@@ -59,31 +59,32 @@ func (s *Server) PrepareRun() preparedServer {
 func (s preparedServer) Run(ctx context.Context) error {
 	logger := klog.FromContext(ctx)
 
-	g, gCtx := errgroup.WithContext(ctx)
+	group, groupCtx := errgroup.WithContext(ctx)
 
-	backgroundCtx, stopBackground := context.WithCancel(gCtx)
+	backgroundCtx, stopBackground := context.WithCancel(groupCtx)
 	defer stopBackground()
 
 	for _, task := range s.background {
-		g.Go(func() error { return task(backgroundCtx) })
+		group.Go(func() error { return task(backgroundCtx) })
 	}
 
-	g.Go(func() error {
+	group.Go(func() error {
 		logger.Info("gRPC server listening", "address", s.secureServing.Listener.Addr().String())
 
 		s.serving.Store(true)
 		defer s.serving.Store(false)
 
-		if err := s.grpcServer.Serve(s.secureServing.Listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+		err := s.grpcServer.Serve(s.secureServing.Listener)
+		if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			return fmt.Errorf("failed to serve the gRPC API: %w", err)
 		}
 
 		return nil
 	})
 
-	g.Go(func() error {
-		<-gCtx.Done()
-		logger.Info("Shutting down the gRPC server", "cause", context.Cause(gCtx))
+	group.Go(func() error {
+		<-groupCtx.Done()
+		logger.Info("Shutting down the gRPC server", "cause", context.Cause(groupCtx))
 
 		s.serving.Store(false)
 		stopBackground()
@@ -92,7 +93,7 @@ func (s preparedServer) Run(ctx context.Context) error {
 		return nil
 	})
 
-	if err := g.Wait(); err != nil {
+	if err := group.Wait(); err != nil {
 		return fmt.Errorf("failed to run the gRPC server: %w", err)
 	}
 

@@ -9,8 +9,13 @@ import (
 )
 
 // StageCondition returns the condition conditionType of a stage at the generation of incident that the stage read.
-func StageCondition(incident *Incident, conditionType string, status metav1.ConditionStatus, reason,
-	message string) metav1.Condition {
+func StageCondition(
+	incident *Incident,
+	conditionType string,
+	status metav1.ConditionStatus,
+	reason string,
+	message string,
+) metav1.Condition {
 	conditions := slices.Clone(incident.Status.Conditions)
 
 	meta.SetStatusCondition(&conditions, metav1.Condition{
@@ -24,32 +29,44 @@ func StageCondition(incident *Incident, conditionType string, status metav1.Cond
 	return *meta.FindStatusCondition(conditions, conditionType)
 }
 
-// RuleSetName returns the name of a rule of a policy in the status of an Incident, such as gpu-nodes/default.
-func RuleSetName(policy, rule string) string {
+// RuleName returns the name of a rule of a policy in the status of an Incident, such as gpu-nodes/default.
+func RuleName(policy, rule string) string {
 	return policy + "/" + rule
 }
 
 // TargetNodeNames returns the nodes that the ValidationRequest targets by name.
 func (vr *ValidationRequest) TargetNodeNames() []string {
-	var names []string
+	var nodeNames []string
 
 	for _, target := range vr.Spec.Targets {
 		if target.Name != "" {
-			names = append(names, target.Name)
+			nodeNames = append(nodeNames, target.Name)
 		}
 	}
 
-	return names
+	return nodeNames
 }
 
-// IncidentResolved reports whether every fault of spec is resolved: each impact of each entry is resolved.
+// IncidentResolved reports whether each impact of each entry of spec is resolved.
 func IncidentResolved(spec *IncidentSpec) bool {
-	return !slices.ContainsFunc(spec.Incidents, func(entry IncidentEntry) bool { return EntryOpen(&entry) })
+	for i := range spec.Incidents {
+		if EntryOpen(&spec.Incidents[i]) {
+			return false
+		}
+	}
+
+	return true
 }
 
-// EntryOpen reports whether a fault of entry is open: an impact of the entry is not resolved.
+// EntryOpen reports whether an impact of entry is open: not resolved.
 func EntryOpen(entry *IncidentEntry) bool {
-	return slices.ContainsFunc(entry.Impact, func(impact Impact) bool { return !impact.Resolved })
+	for i := range entry.Impact {
+		if !entry.Impact[i].Resolved {
+			return true
+		}
+	}
+
+	return false
 }
 
 // EntityOf returns the entity of an impact for the selector of a device: its kind and its match, as kind/match.
@@ -69,7 +86,8 @@ func SelectorOf(entity string) (EntitySelector, bool) {
 
 // ImpactEntity returns the entity of an impact of entry: its device in a device entry, else the selector of the entry.
 func ImpactEntity(entry *IncidentEntry, impact *Impact) (EntitySelector, bool) {
-	if entry.Type == IncidentTypeDeviceFailed || entry.Type == IncidentTypeDeviceDegraded {
+	deviceEntry := entry.Type == IncidentTypeDeviceFailed || entry.Type == IncidentTypeDeviceDegraded
+	if deviceEntry {
 		return SelectorOf(impact.Entity)
 	}
 

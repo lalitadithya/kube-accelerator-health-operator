@@ -11,7 +11,7 @@ import (
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// PipelinePolicy is the rules of the stages of the pipeline for the failures of a node, and the circuit breakers.
+// PipelinePolicy is the rules of the stages of the pipeline for the entries of an Incident, and the circuit breakers.
 type PipelinePolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -62,11 +62,12 @@ type PipelineRule struct {
 	// +required
 	Name string `json:"name"`
 
-	// Priority is the priority of the rule: of the rules that match, the rule with the highest priority wins.
+	// Priority is the priority of the rule: for each stage, of the rules that match and have its section, the rule with
+	// the highest priority wins.
 	// +optional
 	Priority int32 `json:"priority,omitempty"`
 
-	// Match is the condition of the rule on one failure of the Incident and on the Node.
+	// Match is the condition of the rule on one entry of the Incident and on the Node.
 	// +required
 	Match Match `json:"match"`
 
@@ -93,7 +94,7 @@ type PipelineRule struct {
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: QuarantineRuleSet
 
-// QuarantineSection is the quarantine of the failures of a rule: the cordon, the taint and the label of the node.
+// QuarantineSection is the quarantine of the entries of a rule: the cordon, the taint and the label of the node.
 // +kubebuilder:validation:XValidation:rule="self.enabled == (has(self.cordon) || has(self.taint) || has(self.label))",message="an enabled quarantine sets at least one of cordon, taint and label, and a disabled quarantine sets none of them"
 //
 //nolint:lll // kubebuilder marker must stay on one line
@@ -141,7 +142,7 @@ type QuarantineLabel struct {
 
 // NVSentinel: node-drainer/pkg/config/rule_sets.go: DrainRuleSet
 
-// DrainSection is the drain of the failures of a rule: how the workloads leave the quarantined node.
+// DrainSection is the drain of the entries of a rule: how the workloads leave the quarantined node.
 // +kubebuilder:validation:XValidation:rule="self.enabled ? has(self.policies) : !has(self.policies)",message="an enabled drain sets policies, and a disabled drain sets no other field"
 //
 //nolint:lll // kubebuilder marker must stay on one line
@@ -214,7 +215,7 @@ const (
 	DrainModeWaitForCompletion DrainMode = "WaitForCompletion"
 	// DrainModeDeleteAfterTimeout waits until the pods exit, and deletes the pods that are left after the timeout.
 	DrainModeDeleteAfterTimeout DrainMode = "DeleteAfterTimeout"
-	// DrainModeExternal gives the pods to a drain plugin, such as the Slinky drainer for the nodes of a Slurm cluster.
+	// DrainModeExternal gives the pods to a drain plugin in a DrainRequest.
 	DrainModeExternal DrainMode = "External"
 	// DrainModeSkip leaves the pods on the node, and the drain does not wait for them.
 	DrainModeSkip DrainMode = "Skip"
@@ -222,7 +223,7 @@ const (
 
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: ReconcilerConfig
 
-// LogCollectionSection is the log collection of the failures of a rule: a pod that collects the logs of the node.
+// LogCollectionSection is the log collection of the entries of a rule: a pod that collects the logs of the node.
 type LogCollectionSection struct {
 	// Enabled is true when the stage collects the logs of the node before its remediation.
 	// +required
@@ -231,7 +232,7 @@ type LogCollectionSection struct {
 
 // NVSentinel: fault-remediation/pkg/config/rule_sets.go: RemediationRuleSet
 
-// RemediationSection is the remediation of the failures of a rule.
+// RemediationSection is the remediation of the entries of a rule.
 // +kubebuilder:validation:XValidation:rule="self.enabled || !has(self.parameters)",message="a disabled remediation sets no other field"
 //
 //nolint:lll // kubebuilder marker must stay on one line
@@ -248,12 +249,12 @@ type RemediationSection struct {
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: ValidationRuleSet
 
-// RevalidationSection is the validation of the impacted entities after their remediation, when their failure resolved.
+// RevalidationSection is the validation of the impacted entities after their remediation, when their impacts resolved.
 // +kubebuilder:validation:XValidation:rule="self.enabled || !has(self.tests)",message="a disabled revalidation names no test"
 //
 //nolint:lll // kubebuilder marker must stay on one line
 type RevalidationSection struct {
-	// Enabled is true when the remediation stage validates the entities, and false when they pass with no validation.
+	// Enabled is true when the remediation stage adds the tests of this section, and false when it adds none.
 	// +required
 	Enabled bool `json:"enabled"`
 

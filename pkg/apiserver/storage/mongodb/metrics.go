@@ -5,21 +5,19 @@ import (
 	"errors"
 	"strconv"
 	"sync"
-	"time"
 
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
 // The namespace, the subsystems and the labels of the metrics of the driver.
 const (
 	// metricsNamespace is the namespace of the metrics.
 	metricsNamespace = "accelerator_health"
-
-	// subsystemStorage is the subsystem of the metrics that any storage driver can have.
-	subsystemStorage = "storage"
 
 	// subsystemMongoDB is the subsystem of the metrics of MongoDB only.
 	subsystemMongoDB = "mongodb"
@@ -43,7 +41,7 @@ const (
 	tooOldNoClusterTime = "no_cluster_time"
 )
 
-// The reasons of the end of a change stream, in the metric watchEnds.
+// The reasons of the end of a change stream, in the metric of the watch ends of mvcc.
 const (
 	// endTooOld is a watch from a revision with no known cluster time.
 	endTooOld = "too_old"
@@ -65,85 +63,68 @@ const (
 var latencyBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
 var (
-	// writeLockWait is the wait of a write for the write lock of its resource in the process.
-	writeLockWait = metrics.NewHistogramVec(&metrics.HistogramOpts{
-		Namespace: metricsNamespace,
-		Subsystem: subsystemStorage,
-		Name:      "write_lock_wait_seconds",
-		Help: "The wait of a write of the MongoDB storage for the write lock of its resource in the replica. " +
-			"The lock sets the limit of the writes of a replica.",
-		Buckets:        latencyBuckets,
-		StabilityLevel: metrics.ALPHA,
-	}, []string{labelResource})
-
 	// transactionRetries counts the runs of the transaction of a write after the first one.
-	transactionRetries = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace: metricsNamespace,
-		Subsystem: subsystemMongoDB,
-		Name:      "transaction_retries_total",
-		Help: "The runs of the transaction of a write after the first one, such as after a WriteConflict on the " +
-			"counter with another replica.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{labelResource})
-
-	// revision is the last revision that the driver wrote or read.
-	revision = metrics.NewGaugeVec(&metrics.GaugeOpts{
-		Namespace:      metricsNamespace,
-		Subsystem:      subsystemStorage,
-		Name:           "revision",
-		Help:           "The last revision that the MongoDB storage wrote or read, by resource.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{labelResource})
+	transactionRetries = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace: metricsNamespace,
+			Subsystem: subsystemMongoDB,
+			Name:      "transaction_retries_total",
+			Help: "The runs of the transaction of a write after the first one, such as after a WriteConflict on the " +
+				"counter with another replica.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource},
+	)
 
 	// slotRecordFailures counts the records of the slots of the cluster times that failed. The timer tries again.
-	slotRecordFailures = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace:      metricsNamespace,
-		Subsystem:      subsystemMongoDB,
-		Name:           "slot_record_failures_total",
-		Help:           "The records of the cluster times of revisions that failed. The timer tries again.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{labelResource})
+	slotRecordFailures = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace:      metricsNamespace,
+			Subsystem:      subsystemMongoDB,
+			Name:           "slot_record_failures_total",
+			Help:           "The records of the cluster times of revisions that failed. The timer tries again.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource},
+	)
 
 	// tooOld counts the reads and the watches that are too old: the 410 answers, by reason.
-	tooOld = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace: metricsNamespace,
-		Subsystem: subsystemMongoDB,
-		Name:      "too_old_total",
-		Help: "The reads and the watches of the MongoDB storage that are too old, by reason: no_slot, " +
-			"snapshot_window or no_cluster_time.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{labelResource, labelReason})
-
-	// watchEnds counts the change streams that ended with an error, by reason.
-	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: resumeTokenRecoveries
-	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: changeStreamReopens
-	watchEnds = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace: metricsNamespace,
-		Subsystem: subsystemStorage,
-		Name:      "watch_ends_total",
-		Help: "The change streams that ended with an error, by resource and reason: too_old, open_failed, " +
-			"closed_cursor, new_cursor or stream_error. The watch cache then lists again.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{labelResource, labelReason})
+	tooOld = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace: metricsNamespace,
+			Subsystem: subsystemMongoDB,
+			Name:      "too_old_total",
+			Help: "The reads and the watches of the MongoDB storage that are too old, by reason: no_slot, " +
+				"snapshot_window or no_cluster_time.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource, labelReason},
+	)
 
 	// commandDuration is the duration of each command of the client.
-	commandDuration = metrics.NewHistogramVec(&metrics.HistogramOpts{
-		Namespace:      metricsNamespace,
-		Subsystem:      subsystemMongoDB,
-		Name:           "command_duration_seconds",
-		Help:           "The duration of the commands of the MongoDB client of the apiserver, by command.",
-		Buckets:        latencyBuckets,
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"command"})
+	commandDuration = metrics.NewHistogramVec(
+		&metrics.HistogramOpts{
+			Namespace:      metricsNamespace,
+			Subsystem:      subsystemMongoDB,
+			Name:           "command_duration_seconds",
+			Help:           "The duration of the commands of the MongoDB client of the apiserver, by command.",
+			Buckets:        latencyBuckets,
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{"command"},
+	)
 
 	// commandFailures counts the commands of the client that failed, by command and error code.
-	commandFailures = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace:      metricsNamespace,
-		Subsystem:      subsystemMongoDB,
-		Name:           "command_failures_total",
-		Help:           "The commands of the MongoDB client of the apiserver that failed, by command and error code.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"command", "code"})
+	commandFailures = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace:      metricsNamespace,
+			Subsystem:      subsystemMongoDB,
+			Name:           "command_failures_total",
+			Help:           "The commands of the MongoDB client of the apiserver that failed, by command and error code.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{"command", "code"},
+	)
 
 	// poolCheckedOut is the number of the connections of the pool that are in use.
 	poolCheckedOut = metrics.NewGauge(&metrics.GaugeOpts{
@@ -165,35 +146,35 @@ var (
 	})
 
 	// poolCheckoutFailures counts the connections that the pool did not give, by reason.
-	poolCheckoutFailures = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace:      metricsNamespace,
-		Subsystem:      subsystemMongoDB,
-		Name:           "pool_checkout_failures_total",
-		Help:           "The connections that the pool of the MongoDB client of the apiserver did not give, by reason.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{labelReason})
+	poolCheckoutFailures = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace:      metricsNamespace,
+			Subsystem:      subsystemMongoDB,
+			Name:           "pool_checkout_failures_total",
+			Help:           "The connections that the pool of the MongoDB client of the apiserver did not give, by reason.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelReason},
+	)
 
-	// watchProofTime is the time of the last proof that a change stream of a resource was caught up.
-	// NVSentinel: store-client/pkg/client/lagreporter.go: lagCollector
-	watchProofTime = metrics.NewGaugeVec(&metrics.GaugeOpts{
-		Namespace: metricsNamespace,
-		Subsystem: subsystemStorage,
-		Name:      "watch_proof_time_seconds",
-		Help: "The Unix time of the last proof that a change stream of the resource was caught up: an empty read of " +
-			"the stream, or the commit time of its last event. 0 before the first proof of a watch.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{labelResource})
-
-	// registerMetrics adds the metrics to the registry once.
-	registerMetrics sync.Once
+	// registerMetricsOnce adds the metrics to the registry once.
+	registerMetricsOnce sync.Once
 )
 
-// RegisterMetrics adds the metrics of the driver to the registry of /metrics. A second call does nothing.
+// RegisterMetrics adds the metrics of the driver and of mvcc to the registry of /metrics. A second call does nothing.
 func RegisterMetrics() {
-	registerMetrics.Do(func() {
-		legacyregistry.MustRegister(writeLockWait, transactionRetries, revision, slotRecordFailures, tooOld,
-			watchEnds, commandDuration, commandFailures, poolCheckedOut, poolCheckoutDuration, poolCheckoutFailures,
-			watchProofTime)
+	registerMetricsOnce.Do(func() {
+		mvcc.RegisterMetrics()
+		legacyregistry.MustRegister(
+			transactionRetries,
+			slotRecordFailures,
+			tooOld,
+			commandDuration,
+			commandFailures,
+			poolCheckedOut,
+			poolCheckoutDuration,
+			poolCheckoutFailures,
+		)
 	})
 }
 
@@ -205,19 +186,19 @@ func metricsMonitor(next *event.CommandMonitor) *event.CommandMonitor {
 
 	return &event.CommandMonitor{
 		Started: next.Started,
-		Succeeded: func(ctx context.Context, e *event.CommandSucceededEvent) {
-			commandDuration.WithLabelValues(e.CommandName).Observe(e.Duration.Seconds())
+		Succeeded: func(ctx context.Context, succeededEvent *event.CommandSucceededEvent) {
+			commandDuration.WithLabelValues(succeededEvent.CommandName).Observe(succeededEvent.Duration.Seconds())
 
 			if next.Succeeded != nil {
-				next.Succeeded(ctx, e)
+				next.Succeeded(ctx, succeededEvent)
 			}
 		},
-		Failed: func(ctx context.Context, e *event.CommandFailedEvent) {
-			commandDuration.WithLabelValues(e.CommandName).Observe(e.Duration.Seconds())
-			commandFailures.WithLabelValues(e.CommandName, errorCode(e.Failure)).Inc()
+		Failed: func(ctx context.Context, failedEvent *event.CommandFailedEvent) {
+			commandDuration.WithLabelValues(failedEvent.CommandName).Observe(failedEvent.Duration.Seconds())
+			commandFailures.WithLabelValues(failedEvent.CommandName, errorCode(failedEvent.Failure)).Inc()
 
 			if next.Failed != nil {
-				next.Failed(ctx, e)
+				next.Failed(ctx, failedEvent)
 			}
 		},
 	}
@@ -235,21 +216,18 @@ func errorCode(err error) string {
 
 // poolMonitor returns the pool monitor of the metrics of the pool.
 func poolMonitor() *event.PoolMonitor {
-	return &event.PoolMonitor{Event: func(e *event.PoolEvent) {
-		switch e.Type {
-		case event.ConnectionCheckedOut:
-			poolCheckedOut.Inc()
-			poolCheckoutDuration.Observe(e.Duration.Seconds())
-		case event.ConnectionCheckedIn:
-			poolCheckedOut.Dec()
-		case event.ConnectionCheckOutFailed:
-			poolCheckoutDuration.Observe(e.Duration.Seconds())
-			poolCheckoutFailures.WithLabelValues(e.Reason).Inc()
-		}
-	}}
-}
-
-// observeLockWait records the wait for the write lock from start.
-func (d *Driver) observeLockWait(start time.Time) {
-	writeLockWait.WithLabelValues(d.resource).Observe(time.Since(start).Seconds())
+	return &event.PoolMonitor{
+		Event: func(poolEvent *event.PoolEvent) {
+			switch poolEvent.Type {
+			case event.ConnectionCheckedOut:
+				poolCheckedOut.Inc()
+				poolCheckoutDuration.Observe(poolEvent.Duration.Seconds())
+			case event.ConnectionCheckedIn:
+				poolCheckedOut.Dec()
+			case event.ConnectionCheckOutFailed:
+				poolCheckoutDuration.Observe(poolEvent.Duration.Seconds())
+				poolCheckoutFailures.WithLabelValues(poolEvent.Reason).Inc()
+			}
+		},
+	}
 }

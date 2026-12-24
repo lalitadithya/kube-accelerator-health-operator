@@ -1,5 +1,5 @@
 // Package controller moves the workloads off the quarantined node of each Incident, as the drain sections of the
-// PipelinePolicies say, with the condition Drained. It ports node-drainer of NVSentinel, with its custom drain.
+// PipelinePolicies say, with the condition Drained.
 //
 // A pass is level triggered, trusts the cache, and holds the lock of package incidentlock. It acts only on an
 // Incident that is not deleted or paused, with Quarantined Succeeded at the generation. For a new generation, plan

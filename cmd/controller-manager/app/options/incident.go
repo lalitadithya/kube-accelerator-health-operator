@@ -19,19 +19,25 @@ type IncidentControllerOptions struct {
 // NVSentinel: docs/requirements/scale-test-report.md: QPS
 // NVSentinel: janitor/main.go: parseFlags
 func newIncidentControllerOptions() *IncidentControllerOptions {
-	return &IncidentControllerOptions{&config.IncidentControllerConfiguration{
-		Client:               config.ClientConfiguration{QPS: 200, Burst: 400},
-		ConcurrentReconciles: 1,
-		IncidentTTL:          14 * 24 * time.Hour,
-	}}
+	return &IncidentControllerOptions{
+		IncidentControllerConfiguration: &config.IncidentControllerConfiguration{
+			Client:               config.ClientConfiguration{QPS: 200, Burst: 400},
+			ConcurrentReconciles: 1,
+			IncidentTTL:          14 * 24 * time.Hour,
+		},
+	}
 }
 
 // AddFlags adds the flags of the incident controller to fs.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.AddFlags
 func (o *IncidentControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Incident, &o.Client, &o.ConcurrentReconciles)
-	fs.DurationVar(&o.IncidentTTL, "incident-ttl", o.IncidentTTL,
-		"Set the time with no activity before the delete of an Incident whose response is not paused.")
+	fs.DurationVar(
+		&o.IncidentTTL,
+		"incident-ttl",
+		o.IncidentTTL,
+		"Set the time with no activity before the delete of an Incident whose response is not paused.",
+	)
 }
 
 // Validate checks the options and returns each error that it finds.

@@ -1,5 +1,5 @@
 // Package controller quarantines the node of each Incident, as the quarantine sections of the PipelinePolicies say,
-// with the condition Quarantined. It ports fault-quarantine of NVSentinel.
+// with the condition Quarantined.
 //
 // A pass is level triggered, and trusts the cache. It holds the lock of package incidentlock. It skips a deleted
 // Incident and a paused response. When the generation changed, plan recommends Quarantine with the type of

@@ -14,10 +14,12 @@ type PreflightControllerOptions struct {
 
 // newPreflightControllerOptions returns the defaults: 2 calls for each gang at 200 QPS give 100 gangs a second.
 func newPreflightControllerOptions() *PreflightControllerOptions {
-	return &PreflightControllerOptions{&config.PreflightControllerConfiguration{
-		Client:               config.ClientConfiguration{QPS: 200, Burst: 400},
-		ConcurrentReconciles: 1,
-	}}
+	return &PreflightControllerOptions{
+		PreflightControllerConfiguration: &config.PreflightControllerConfiguration{
+			Client:               config.ClientConfiguration{QPS: 200, Burst: 400},
+			ConcurrentReconciles: 1,
+		},
+	}
 }
 
 // AddFlags adds the flags of the preflight controller to fs.

@@ -21,12 +21,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
@@ -37,10 +37,10 @@ import (
 // quarantineStage is the field manager of the quarantine stage, with which the specs record the quarantine.
 const quarantineStage = "quarantine"
 
-// agent is the reporter that owns the impacts of the specs: namespace/name of its service account.
+// agent is the agent of the impacts of the specs: the namespace/name of its service account.
 const agent = "monitors/health-monitor"
 
-// gpuReason is the reason of the GPU faults of the specs.
+// gpuReason is the reason of the GPU impacts of the specs.
 const gpuReason = "GpuDoubleBitEccError"
 
 // requestNamespace is the namespace of the DrainRequests of the drainers of the specs.
@@ -54,23 +54,34 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, names.Add(1))
 }
 
-// gpuKinds returns the GPU kind of the chart of NVSentinel, for its device plugin and DRA driver.
-func gpuKinds() v1alpha1.DeviceKinds {
-	return v1alpha1.DeviceKinds{"gpu": {Devices: []v1alpha1.DeviceSource{
-		{ResourceNames: []string{"nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"}, ReplicaSeparator: "::"},
-		{Driver: "gpu.nvidia.com", DeviceClasses: []string{"gpu.nvidia.com"}, EntityValueAttribute: "uuid"},
-	}}}
+// gpuKinds returns a GPU kind with the sources of the device plugin and of the DRA driver of the GPUs.
+func gpuKinds() incidentv1alpha1.DeviceKinds {
+	return incidentv1alpha1.DeviceKinds{
+		"gpu": {
+			Devices: []incidentv1alpha1.DeviceSource{
+				{
+					ResourceNames:    []string{"nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"},
+					ReplicaSeparator: "::",
+				},
+				{
+					Driver:               "gpu.nvidia.com",
+					DeviceClasses:        []string{"gpu.nvidia.com"},
+					EntityValueAttribute: "uuid",
+				},
+			},
+		},
+	}
 }
 
 // drainer is a Reconciler of the drain stage with its cache, as the controller-manager runs them.
 type drainer struct {
 	*Reconciler
 	// cache is the cache of the drainer, with the options and the indexes of the controller-manager.
-	cache cache.Cache
+	cache ctrlcache.Cache
 }
 
 // loadPolicies reads the PipelinePolicies once, and compiles their drain sections with kinds, as the drainer starts.
-func loadPolicies(ctx context.Context, kinds v1alpha1.DeviceKinds) *pipelinepolicy.Policies {
+func loadPolicies(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) *pipelinepolicy.Policies {
 	GinkgoHelper()
 
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
@@ -81,44 +92,61 @@ func loadPolicies(ctx context.Context, kinds v1alpha1.DeviceKinds) *pipelinepoli
 }
 
 // newDrainer returns a drainer that starts now, with kinds, and that reads through a cache of production.
-func newDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds) *drainer {
+func newDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) *drainer {
 	GinkgoHelper()
 
 	return buildDrainer(ctx, kinds, nil)
 }
 
 // buildDrainer returns a drainer as newDrainer does, whose reads go through intercept when it is not nil.
-func buildDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds, intercept *interceptor.Funcs) *drainer {
+func buildDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, intercept *interceptor.Funcs) *drainer {
 	GinkgoHelper()
 
 	policies := loadPolicies(ctx, kinds)
-	c := startCache(ctx, policies, kinds)
+	cache := startCache(ctx, policies, kinds)
 
-	reader, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.Scheme,
-		Cache: &client.CacheOptions{Reader: c}})
+	reader, err := client.NewWithWatch(env.Config, client.Options{
+		Scheme: env.Scheme,
+		Cache:  &client.CacheOptions{Reader: cache},
+	})
 	Expect(err).NotTo(HaveOccurred())
 
 	if intercept != nil {
 		reader = interceptor.NewClient(reader, *intercept)
 	}
 
-	return &drainer{cache: c, Reconciler: NewReconciler(reader, env.Clientset, kinds,
-		evaluator.NewNodeDrainEvaluator(policies, reader, env.Clientset, kinds), policies, requestNamespace)}
+	drainEvaluator := evaluator.NewNodeDrainEvaluator(policies, reader, env.Clientset, kinds)
+
+	return &drainer{
+		Reconciler: NewReconciler(reader, env.Clientset, kinds, drainEvaluator, policies, requestNamespace),
+		cache:      cache,
+	}
 }
 
 // startCache starts a cache with the options and the indexes of the controller-manager, and stops it at the spec end.
-func startCache(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1alpha1.DeviceKinds) cache.Cache {
+func startCache(
+	ctx context.Context,
+	policies *pipelinepolicy.Policies,
+	kinds incidentv1alpha1.DeviceKinds,
+) ctrlcache.Cache {
 	GinkgoHelper()
 
 	options := healthcache.Options(policies, nil, nil, kinds)
 	options.Scheme = env.Scheme
 
-	c, err := cache.New(env.Config, options)
+	cache, err := ctrlcache.New(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, c, kinds)).To(Succeed())
+	Expect(healthcache.Setup(ctx, cache, kinds)).To(Succeed())
 
-	for _, kind := range []client.Object{&v1alpha1.Incident{}, &corev1.Node{}, &corev1.Pod{}, &v1alpha1.DrainRequest{}} {
-		_, err := c.GetInformer(ctx, kind)
+	informerObjects := []client.Object{
+		&incidentv1alpha1.Incident{},
+		&corev1.Node{},
+		&corev1.Pod{},
+		&incidentv1alpha1.DrainRequest{},
+	}
+
+	for _, object := range informerObjects {
+		_, err := cache.GetInformer(ctx, object)
 		Expect(err).NotTo(HaveOccurred())
 	}
 
@@ -128,7 +156,8 @@ func startCache(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1
 	go func() {
 		defer GinkgoRecover()
 		defer close(done)
-		Expect(c.Start(cacheCtx)).To(Succeed())
+
+		Expect(cache.Start(cacheCtx)).To(Succeed())
 	}()
 
 	DeferCleanup(func() {
@@ -136,9 +165,9 @@ func startCache(ctx context.Context, policies *pipelinepolicy.Policies, kinds v1
 		<-done
 	})
 
-	Expect(c.WaitForCacheSync(ctx)).To(BeTrue())
+	Expect(cache.WaitForCacheSync(ctx)).To(BeTrue())
 
-	return c
+	return cache
 }
 
 // sync waits until the cache of d has the Incidents, Nodes, pods, DrainRequests and claims as the API server has them.
@@ -146,10 +175,10 @@ func (d *drainer) sync(ctx context.Context) {
 	GinkgoHelper()
 
 	lists := []func() client.ObjectList{
-		func() client.ObjectList { return &v1alpha1.IncidentList{} },
+		func() client.ObjectList { return &incidentv1alpha1.IncidentList{} },
 		func() client.ObjectList { return &corev1.NodeList{} },
 		func() client.ObjectList { return &corev1.PodList{} },
-		func() client.ObjectList { return &v1alpha1.DrainRequestList{} },
+		func() client.ObjectList { return &incidentv1alpha1.DrainRequestList{} },
 	}
 
 	if len(d.kinds) > 0 {
@@ -160,7 +189,11 @@ func (d *drainer) sync(ctx context.Context) {
 		for _, list := range lists {
 			g.Expect(versions(ctx, g, d.cache, list())).To(Equal(versions(ctx, g, env.Client, list())))
 		}
-	}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
+	}).
+		WithContext(ctx).
+		WithTimeout(eventuallyTimeout).
+		WithPolling(pollingInterval).
+		Should(Succeed())
 }
 
 // versions lists the objects of list with reader, and returns the resource version of each by namespace and name.
@@ -170,12 +203,12 @@ func versions(ctx context.Context, g Gomega, reader client.Reader, list client.O
 	found := map[string]string{}
 
 	g.Expect(meta.EachListItem(list, func(obj runtime.Object) error {
-		o, ok := obj.(client.Object)
+		object, ok := obj.(client.Object)
 		if !ok {
 			return fmt.Errorf("%T is not a client.Object", obj)
 		}
 
-		found[o.GetNamespace()+"/"+o.GetName()] = o.GetResourceVersion()
+		found[object.GetNamespace()+"/"+object.GetName()] = object.GetResourceVersion()
 
 		return nil
 	})).To(Succeed())
@@ -196,7 +229,7 @@ func (c agedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Ob
 		return err
 	}
 
-	if incident, ok := obj.(*v1alpha1.Incident); ok {
+	if incident, ok := obj.(*incidentv1alpha1.Incident); ok {
 		incident.CreationTimestamp = metav1.NewTime(incident.CreationTimestamp.Add(-c.age))
 	}
 
@@ -204,22 +237,22 @@ func (c agedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Ob
 }
 
 // newAgedDrainer returns a drainer as newDrainer does, which reads each Incident as created age earlier.
-func newAgedDrainer(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.Duration) *drainer {
+func newAgedDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, age time.Duration) *drainer {
 	GinkgoHelper()
 
-	d := newDrainer(ctx, kinds)
-	d.client = agedClient{Client: d.client, age: age}
+	reconciler := newDrainer(ctx, kinds)
+	reconciler.client = agedClient{Client: reconciler.client, age: age}
 
-	return d
+	return reconciler
 }
 
 // startManager runs the drainer in a manager with the cache of production, and stops it at the end of the spec.
-func startManager(ctx context.Context, kinds v1alpha1.DeviceKinds) {
+func startManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) {
 	startAgedManager(ctx, kinds, 0)
 }
 
 // startAgedManager runs the drainer as startManager does, and the drainer reads each Incident as created age earlier.
-func startAgedManager(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.Duration) {
+func startAgedManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, age time.Duration) {
 	policies := loadPolicies(ctx, kinds)
 
 	options := env.ManagerOptions()
@@ -229,8 +262,10 @@ func startAgedManager(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).To(Succeed())
 
-	reconciler := NewReconciler(agedClient{Client: mgr.GetClient(), age: age}, env.Clientset, kinds,
-		evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds), policies, requestNamespace)
+	kubeClient := agedClient{Client: mgr.GetClient(), age: age}
+	drainEvaluator := evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds)
+
+	reconciler := NewReconciler(kubeClient, env.Clientset, kinds, drainEvaluator, policies, requestNamespace)
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	mgrCtx, cancel := context.WithCancel(context.Background())
@@ -239,6 +274,7 @@ func startAgedManager(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.
 	go func() {
 		defer GinkgoRecover()
 		defer close(done)
+
 		Expect(mgr.Start(mgrCtx)).To(Succeed())
 	}()
 
@@ -249,10 +285,10 @@ func startAgedManager(ctx context.Context, kinds v1alpha1.DeviceKinds, age time.
 }
 
 // createPolicy creates a PipelinePolicy with rules, deletes it at the end of the spec, and returns its name.
-func createPolicy(ctx context.Context, rules ...v1alpha1.PipelineRule) string {
-	policy := &v1alpha1.PipelinePolicy{
+func createPolicy(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) string {
+	policy := &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
-		Spec:       v1alpha1.PipelinePolicySpec{Rules: rules},
+		Spec:       incidentv1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
@@ -263,54 +299,81 @@ func createPolicy(ctx context.Context, rules ...v1alpha1.PipelineRule) string {
 }
 
 // nodeMatch returns a match of one Node rule with expression.
-func nodeMatch(expression string) v1alpha1.Match {
-	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindNode, Expression: expression}}}
+func nodeMatch(expression string) incidentv1alpha1.Match {
+	return incidentv1alpha1.Match{
+		All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindNode, Expression: expression}},
+	}
 }
 
 // incidentMatch returns a match of one Incident rule with expression.
-func incidentMatch(expression string) v1alpha1.Match {
-	return v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident, Expression: expression}}}
+func incidentMatch(expression string) incidentv1alpha1.Match {
+	return incidentv1alpha1.Match{
+		All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindIncident, Expression: expression}},
+	}
 }
 
 // drainRule returns a rule named drain for every node, with a drain section that moves the pods with podPolicies.
-func drainRule(podPolicies ...v1alpha1.PodPolicy) v1alpha1.PipelineRule {
+func drainRule(podPolicies ...incidentv1alpha1.PodPolicy) incidentv1alpha1.PipelineRule {
 	return namedDrainRule("drain", nodeMatch("true"), podPolicies...)
 }
 
 // namedDrainRule returns a rule named name with match, and a drain section that moves the pods with podPolicies.
-func namedDrainRule(name string, match v1alpha1.Match, podPolicies ...v1alpha1.PodPolicy) v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{Name: name, Match: match,
-		Drain: &v1alpha1.DrainSection{Enabled: true, Policies: podPolicies}}
+func namedDrainRule(
+	name string,
+	match incidentv1alpha1.Match,
+	podPolicies ...incidentv1alpha1.PodPolicy,
+) incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
+		Name:  name,
+		Match: match,
+		Drain: &incidentv1alpha1.DrainSection{Enabled: true, Policies: podPolicies},
+	}
 }
 
 // stopRule returns a rule named name with priority and match, and a drain section that turns the drain off.
-func stopRule(name string, priority int32, match v1alpha1.Match) v1alpha1.PipelineRule {
-	return v1alpha1.PipelineRule{Name: name, Priority: priority, Match: match,
-		Drain: &v1alpha1.DrainSection{Enabled: false}}
+func stopRule(name string, priority int32, match incidentv1alpha1.Match) incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
+		Name:     name,
+		Priority: priority,
+		Match:    match,
+		Drain:    &incidentv1alpha1.DrainSection{Enabled: false},
+	}
 }
 
 // evictPolicy creates a PipelinePolicy that evicts every pod of every node, and returns the name of its rule.
 func evictPolicy(ctx context.Context) string {
-	return v1alpha1.RuleSetName(createPolicy(ctx, drainRule(v1alpha1.PodPolicy{Mode: v1alpha1.DrainModeEvict})),
-		"drain")
+	policy := createPolicy(ctx, drainRule(incidentv1alpha1.PodPolicy{Mode: incidentv1alpha1.DrainModeEvict}))
+
+	return incidentv1alpha1.RuleName(policy, "drain")
 }
 
-// evictPlan returns the plan of evictPolicy for a failure of the type: the devices, or the whole node with no device.
-func evictPlan(failureType v1alpha1.IncidentType, devices ...v1alpha1.EntitySelector) *v1alpha1.DrainPlan {
-	return &v1alpha1.DrainPlan{Type: failureType, Devices: devices,
-		Policies: []v1alpha1.PodPolicy{{Mode: v1alpha1.DrainModeEvict}}}
+// evictPlan returns the plan of evictPolicy for an entry of the type: the devices, or the whole node with no device.
+func evictPlan(
+	entryType incidentv1alpha1.IncidentType,
+	devices ...incidentv1alpha1.EntitySelector,
+) *incidentv1alpha1.DrainPlan {
+	return &incidentv1alpha1.DrainPlan{
+		Type:     entryType,
+		Devices:  devices,
+		Policies: []incidentv1alpha1.PodPolicy{{Mode: incidentv1alpha1.DrainModeEvict}},
+	}
 }
 
-// timeoutPlan returns the plan of a rule with timeoutPolicy for every pod, for a failure of the whole node.
-func timeoutPlan(timeout time.Duration) *v1alpha1.DrainPlan {
-	return &v1alpha1.DrainPlan{Type: v1alpha1.IncidentTypeNodeFailed,
-		Policies: []v1alpha1.PodPolicy{timeoutPolicy(nil, timeout)}}
+// timeoutPlan returns the plan of a rule with timeoutPolicy for every pod, for an entry of the whole node.
+func timeoutPlan(timeout time.Duration) *incidentv1alpha1.DrainPlan {
+	return &incidentv1alpha1.DrainPlan{
+		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
+		Policies: []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, timeout)},
+	}
 }
 
 // timeoutPolicy returns a pod policy that deletes the selected pods after timeout.
-func timeoutPolicy(selector *metav1.LabelSelector, timeout time.Duration) v1alpha1.PodPolicy {
-	return v1alpha1.PodPolicy{PodSelector: selector, Mode: v1alpha1.DrainModeDeleteAfterTimeout,
-		Timeout: &metav1.Duration{Duration: timeout}}
+func timeoutPolicy(selector *metav1.LabelSelector, timeout time.Duration) incidentv1alpha1.PodPolicy {
+	return incidentv1alpha1.PodPolicy{
+		PodSelector: selector,
+		Mode:        incidentv1alpha1.DrainModeDeleteAfterTimeout,
+		Timeout:     &metav1.Duration{Duration: timeout},
+	}
 }
 
 // labelled returns a selector of the pods with the label key=value.
@@ -321,8 +384,12 @@ func labelled(key, value string) *metav1.LabelSelector {
 // createNode creates a Node with labels and the hostname label, and deletes it at the end of the spec.
 func createNode(ctx context.Context, labels map[string]string) *corev1.Node {
 	name := uniqueName("node")
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name,
-		Labels: map[string]string{corev1.LabelHostname: name}}}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: map[string]string{corev1.LabelHostname: name},
+		},
+	}
 	maps.Copy(node.Labels, labels)
 	Expect(env.Client.Create(ctx, node)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
@@ -358,11 +425,11 @@ func withGrace(seconds int64) podOption {
 	return func(pod *corev1.Pod) { pod.Spec.TerminationGracePeriodSeconds = new(seconds) }
 }
 
-// onGPU gives the pod one GPU of the NVIDIA device plugin, and the device annotation that lists the GPU as gpu.
+// onGPU gives the pod one GPU of the device plugin, and the device annotation that lists the GPU as gpu.
 func onGPU(gpu string) podOption {
 	return func(pod *corev1.Pod) {
-		pod.Annotations = map[string]string{devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["` + gpu +
-			`"]}}`}
+		annotation := `{"devices":{"nvidia.com/gpu":["` + gpu + `"]}}`
+		pod.Annotations = map[string]string{devices.PodDeviceAnnotationName: annotation}
 		pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
 	}
 }
@@ -370,8 +437,13 @@ func onGPU(gpu string) podOption {
 // ownedBy gives the pod a controller of the kind.
 func ownedBy(apiVersion, kind string) podOption {
 	return func(pod *corev1.Pod) {
-		pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: "owner",
-			UID: "owner-uid", Controller: new(true)}}
+		pod.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: apiVersion,
+			Kind:       kind,
+			Name:       "owner",
+			UID:        "owner-uid",
+			Controller: new(true),
+		}}
 	}
 }
 
@@ -379,8 +451,10 @@ func ownedBy(apiVersion, kind string) podOption {
 func createPod(ctx context.Context, namespace, name, nodeName string, options ...podOption) *corev1.Pod {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec: corev1.PodSpec{NodeName: nodeName,
-			Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
+		Spec: corev1.PodSpec{
+			NodeName:   nodeName,
+			Containers: []corev1.Container{{Name: "worker", Image: "busybox"}},
+		},
 	}
 
 	for _, option := range options {
@@ -394,8 +468,13 @@ func createPod(ctx context.Context, namespace, name, nodeName string, options ..
 }
 
 // setPodStatus sets the phase and the condition Ready of the pod, or no condition Ready for a zero readySince.
-func setPodStatus(ctx context.Context, pod *corev1.Pod, phase corev1.PodPhase, ready corev1.ConditionStatus,
-	readySince time.Time) {
+func setPodStatus(
+	ctx context.Context,
+	pod *corev1.Pod,
+	phase corev1.PodPhase,
+	ready corev1.ConditionStatus,
+	readySince time.Time,
+) {
 	current := &corev1.Pod{}
 	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), current)).To(Succeed())
 
@@ -404,7 +483,9 @@ func setPodStatus(ctx context.Context, pod *corev1.Pod, phase corev1.PodPhase, r
 
 	if !readySince.IsZero() {
 		current.Status.Conditions = []corev1.PodCondition{{
-			Type: corev1.PodReady, Status: ready, LastTransitionTime: metav1.NewTime(readySince),
+			Type:               corev1.PodReady,
+			Status:             ready,
+			LastTransitionTime: metav1.NewTime(readySince),
 		}}
 	}
 
@@ -423,8 +504,9 @@ func completePod(ctx context.Context, pod *corev1.Pod) {
 
 // endPod deletes the pod with no grace period, as the kubelet does when the containers of a deleted pod end.
 func endPod(ctx context.Context, namespace, name string) {
-	err := env.Clientset.CoreV1().Pods(namespace).Delete(ctx, name,
-		metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})
+	pods := env.Clientset.CoreV1().Pods(namespace)
+
+	err := pods.Delete(ctx, name, metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})
 	if !apierrors.IsNotFound(err) {
 		Expect(err).NotTo(HaveOccurred())
 	}
@@ -434,8 +516,8 @@ func endPod(ctx context.Context, namespace, name string) {
 func deletePod(ctx context.Context, namespace, name string, seconds int64) *corev1.Pod {
 	GinkgoHelper()
 
-	Expect(env.Clientset.CoreV1().Pods(namespace).Delete(ctx, name,
-		metav1.DeleteOptions{GracePeriodSeconds: new(seconds)})).To(Succeed())
+	pods := env.Clientset.CoreV1().Pods(namespace)
+	Expect(pods.Delete(ctx, name, metav1.DeleteOptions{GracePeriodSeconds: new(seconds)})).To(Succeed())
 
 	terminating := &corev1.Pod{}
 	Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, terminating)).To(Succeed())
@@ -449,6 +531,7 @@ func waitPast(pod *corev1.Pod, seconds int64) {
 	GinkgoHelper()
 
 	deadline := pod.DeletionTimestamp.Add(time.Duration(seconds) * time.Second)
+
 	Eventually(func() bool { return time.Now().After(deadline) }).Should(BeTrue())
 }
 
@@ -490,8 +573,11 @@ func blockEvictions(ctx context.Context, namespace, key, value string) func() {
 	Expect(env.Client.Create(ctx, budget)).To(Succeed())
 
 	budget.Status = policyv1.PodDisruptionBudgetStatus{
-		ObservedGeneration: budget.Generation, DisruptionsAllowed: 0, CurrentHealthy: 1, DesiredHealthy: 1,
-		ExpectedPods: 1,
+		ObservedGeneration: budget.Generation,
+		DisruptionsAllowed: 0,
+		CurrentHealthy:     1,
+		DesiredHealthy:     1,
+		ExpectedPods:       1,
 	}
 	Expect(env.Client.Status().Update(ctx, budget)).To(Succeed())
 
@@ -503,32 +589,32 @@ func blockEvictions(ctx context.Context, namespace, key, value string) func() {
 	return unblock
 }
 
-// nodeFailure returns an open failure of the node, whose recovery is a reboot.
-func nodeFailure(node string) v1alpha1.IncidentEntry {
-	return v1alpha1.IncidentEntry{
-		Type:     v1alpha1.IncidentTypeNodeFailed,
-		Selector: &v1alpha1.EntitySelector{Kind: v1alpha1.EntityKindNode, Match: node},
-		Impact: []v1alpha1.Impact{{
-			RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeNode, Action: "REBOOT"}},
+// nodeEntry returns an open entry of the node, whose recovery is a reboot.
+func nodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
+	return incidentv1alpha1.IncidentEntry{
+		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
+		Selector: &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: nodeName},
+		Impact: []incidentv1alpha1.Impact{{
+			RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
 			Reason:         "DeviceFellOffBus",
 			Agent:          agent,
 		}},
 	}
 }
 
-// gpuImpact returns the open impact on the GPU id of a failure whose recovery is a reset of the GPU.
-func gpuImpact(id string) v1alpha1.Impact {
-	return v1alpha1.Impact{
-		Entity:         v1alpha1.EntityOf(gpu(id)),
-		RecoveryLadder: []v1alpha1.RecoveryStep{{Scope: v1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
+// gpuImpact returns the open impact on the GPU id of an entry whose recovery is a reset of the GPU.
+func gpuImpact(id string) incidentv1alpha1.Impact {
+	return incidentv1alpha1.Impact{
+		Entity:         incidentv1alpha1.EntityOf(gpu(id)),
+		RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
 		Reason:         gpuReason,
 		Agent:          agent,
 	}
 }
 
-// gpuFailure returns the open failure of the GPUs, which the incident service aggregates in one entry.
-func gpuFailure(gpus ...string) v1alpha1.IncidentEntry {
-	entry := v1alpha1.IncidentEntry{Type: v1alpha1.IncidentTypeDeviceFailed}
+// gpuEntry returns the open entry of the GPUs, which the incident service aggregates in one entry.
+func gpuEntry(gpus ...string) incidentv1alpha1.IncidentEntry {
+	entry := incidentv1alpha1.IncidentEntry{Type: incidentv1alpha1.IncidentTypeDeviceFailed}
 	for _, id := range gpus {
 		entry.Impact = append(entry.Impact, gpuImpact(id))
 	}
@@ -536,16 +622,20 @@ func gpuFailure(gpus ...string) v1alpha1.IncidentEntry {
 	return entry
 }
 
-// gpu returns the selector of the GPU gpu, as the drain section records it.
-func gpu(id string) v1alpha1.EntitySelector {
-	return v1alpha1.EntitySelector{Kind: "gpu", Match: id}
+// gpu returns the selector of the GPU id, as the drain section records it.
+func gpu(id string) incidentv1alpha1.EntitySelector {
+	return incidentv1alpha1.EntitySelector{Kind: "gpu", Match: id}
 }
 
-// createIncident creates the Incident of the node with the failures, and deletes it at the end of the spec.
-func createIncident(ctx context.Context, node string, failures ...v1alpha1.IncidentEntry) *v1alpha1.Incident {
-	incident := &v1alpha1.Incident{
-		ObjectMeta: metav1.ObjectMeta{Name: node},
-		Spec:       v1alpha1.IncidentSpec{NodeMeta: nodeMetaOf(ctx, node), Incidents: failures},
+// createIncident creates the Incident of the node with the entries, and deletes it at the end of the spec.
+func createIncident(
+	ctx context.Context,
+	nodeName string,
+	entries ...incidentv1alpha1.IncidentEntry,
+) *incidentv1alpha1.Incident {
+	incident := &incidentv1alpha1.Incident{
+		ObjectMeta: metav1.ObjectMeta{Name: nodeName},
+		Spec:       incidentv1alpha1.IncidentSpec{NodeMeta: nodeMetaOf(ctx, nodeName), Incidents: entries},
 	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
@@ -556,29 +646,29 @@ func createIncident(ctx context.Context, node string, failures ...v1alpha1.Incid
 }
 
 // nodeMetaOf returns the nodeMeta of the Node name: the UID of the Node, or a unique UID when the Node does not exist.
-func nodeMetaOf(ctx context.Context, name string) *v1alpha1.NodeMeta {
+func nodeMetaOf(ctx context.Context, name string) *incidentv1alpha1.NodeMeta {
 	node := &corev1.Node{}
 
 	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, node)
 	if apierrors.IsNotFound(err) {
-		return &v1alpha1.NodeMeta{Name: name, UID: types.UID(uniqueName("absent-node-uid"))}
+		return &incidentv1alpha1.NodeMeta{Name: name, UID: types.UID(uniqueName("absent-node-uid"))}
 	}
 
 	Expect(err).NotTo(HaveOccurred())
 
-	return &v1alpha1.NodeMeta{Name: name, UID: node.UID}
+	return &incidentv1alpha1.NodeMeta{Name: name, UID: node.UID}
 }
 
 // getIncident reads the Incident from the API server.
-func getIncident(ctx context.Context, name string) *v1alpha1.Incident {
-	incident := &v1alpha1.Incident{}
+func getIncident(ctx context.Context, name string) *incidentv1alpha1.Incident {
+	incident := &incidentv1alpha1.Incident{}
 	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, incident)).To(Succeed())
 
 	return incident
 }
 
-// updateSpec changes the failures of the Incident, as the incident service does.
-func updateSpec(ctx context.Context, name string, change func(spec *v1alpha1.IncidentSpec)) {
+// updateSpec changes the entries of the Incident, as the incident service does.
+func updateSpec(ctx context.Context, name string, change func(spec *incidentv1alpha1.IncidentSpec)) {
 	incident := getIncident(ctx, name)
 	change(&incident.Spec)
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
@@ -586,7 +676,7 @@ func updateSpec(ctx context.Context, name string, change func(spec *v1alpha1.Inc
 
 // resolveAll resolves every impact of the Incident, as the incident service does, and keeps each impact.
 func resolveAll(ctx context.Context, name string) {
-	updateSpec(ctx, name, func(spec *v1alpha1.IncidentSpec) {
+	updateSpec(ctx, name, func(spec *incidentv1alpha1.IncidentSpec) {
 		for i := range spec.Incidents {
 			for j := range spec.Incidents[i].Impact {
 				spec.Incidents[i].Impact[j].Resolved = true
@@ -602,23 +692,45 @@ func setPaused(ctx context.Context, name string, paused bool) {
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
-// recordQuarantine records the condition Quarantined and the quarantine section q, as the quarantine stage does.
-func recordQuarantine(ctx context.Context, name string, q *v1alpha1.QuarantineStatus,
-	status metav1.ConditionStatus, reason string) {
+// recordQuarantine records the condition Quarantined and the quarantine section, as the quarantine stage does.
+func recordQuarantine(
+	ctx context.Context,
+	name string,
+	section *incidentv1alpha1.QuarantineStatus,
+	status metav1.ConditionStatus,
+	reason string,
+) {
 	incident := getIncident(ctx, name)
-	condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionQuarantined, status, reason, "set by the spec")
-	_, err := stage.Record(ctx, env.Client, incident, quarantineStage, &v1alpha1.IncidentStatus{Quarantine: q},
-		condition)
+	condition := incidentv1alpha1.StageCondition(
+		incident,
+		incidentv1alpha1.ConditionQuarantined,
+		status,
+		reason,
+		"set by the spec",
+	)
+
+	_, err := stage.Record(
+		ctx,
+		env.Client,
+		incident,
+		quarantineStage,
+		&incidentv1alpha1.IncidentStatus{Quarantine: section},
+		condition,
+	)
 	Expect(err).NotTo(HaveOccurred())
 }
 
 // cordonSection is the quarantine section of a plan that cordons the node.
-var cordonSection = v1alpha1.QuarantineStatus{Plan: &v1alpha1.QuarantinePlan{
-	Operation: v1alpha1.QuarantineOperationQuarantine, Cordon: &v1alpha1.Cordon{}}}
+var cordonSection = incidentv1alpha1.QuarantineStatus{
+	Plan: &incidentv1alpha1.QuarantinePlan{
+		Operation: incidentv1alpha1.QuarantineOperationQuarantine,
+		Cordon:    &incidentv1alpha1.Cordon{},
+	},
+}
 
 // quarantine records the quarantine of the node of the Incident: the quarantine stage cordoned the node.
 func quarantine(ctx context.Context, node *corev1.Node) {
-	recordQuarantine(ctx, node.Name, cordonSection.DeepCopy(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+	recordQuarantine(ctx, node.Name, cordonSection.DeepCopy(), metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
 }
 
 // endQuarantine records the end of the quarantine of the Incident with the reason, and keeps its quarantine section.
@@ -629,11 +741,12 @@ func endQuarantine(ctx context.Context, name, reason string) {
 // markDeleted deletes the Incident while the finalizer of the node condition controller keeps it, to the spec end.
 func markDeleted(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
-	incident.Finalizers = append(incident.Finalizers, v1alpha1.NodeConditionsFinalizer)
+	incident.Finalizers = append(incident.Finalizers, incidentv1alpha1.NodeConditionsFinalizer)
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) {
-		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}},
-			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+		deleted := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		removeFinalizers := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, deleted, removeFinalizers))).To(Succeed())
 	})
 
 	Expect(env.Client.Delete(ctx, incident)).To(Succeed())
@@ -641,37 +754,48 @@ func markDeleted(ctx context.Context, name string) {
 }
 
 // seedDrain records plan and the condition Drained, with the messages of the drainer, as before a restart.
-func seedDrain(ctx context.Context, name string, plan *v1alpha1.DrainPlan, status metav1.ConditionStatus,
-	reason string) {
+func seedDrain(
+	ctx context.Context,
+	name string,
+	plan *incidentv1alpha1.DrainPlan,
+	status metav1.ConditionStatus,
+	reason string,
+) {
 	incident := getIncident(ctx, name)
 
 	message := "set by the spec"
 
 	switch {
-	case reason == v1alpha1.ReasonInProgress:
+	case reason == incidentv1alpha1.ReasonInProgress:
 		message = "Draining " + scopeOf(plan)
-	case reason == v1alpha1.ReasonSucceeded:
+	case reason == incidentv1alpha1.ReasonSucceeded:
 		message = "Drained " + scopeOf(plan)
 	}
 
-	condition := v1alpha1.StageCondition(incident, v1alpha1.ConditionDrained, status, reason, message)
-	_, err := stage.Record(ctx, env.Client, incident, Name, &v1alpha1.IncidentStatus{
-		Drain: &v1alpha1.DrainStatus{Plan: plan, ObservedGeneration: incident.Generation}}, condition)
+	condition := incidentv1alpha1.StageCondition(incident, incidentv1alpha1.ConditionDrained, status, reason, message)
+	drainStatus := &incidentv1alpha1.IncidentStatus{
+		Drain: &incidentv1alpha1.DrainStatus{
+			Plan:               plan,
+			ObservedGeneration: incident.Generation,
+		},
+	}
+
+	_, err := stage.Record(ctx, env.Client, incident, Name, drainStatus, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
 // drainedOf returns the condition Drained of the Incident, or nil when it has none.
 func drainedOf(ctx context.Context, name string) *metav1.Condition {
-	return meta.FindStatusCondition(getIncident(ctx, name).Status.Conditions, v1alpha1.ConditionDrained)
+	return meta.FindStatusCondition(getIncident(ctx, name).Status.Conditions, incidentv1alpha1.ConditionDrained)
 }
 
 // drainSection returns the drain section of the Incident.
-func drainSection(ctx context.Context, name string) *v1alpha1.DrainStatus {
+func drainSection(ctx context.Context, name string) *incidentv1alpha1.DrainStatus {
 	return getIncident(ctx, name).Status.Drain
 }
 
 // drainPlan returns the plan of the drain section of the Incident, or nil.
-func drainPlan(ctx context.Context, name string) *v1alpha1.DrainPlan {
+func drainPlan(ctx context.Context, name string) *incidentv1alpha1.DrainPlan {
 	if drain := drainSection(ctx, name); drain != nil {
 		return drain.Plan
 	}
@@ -680,102 +804,119 @@ func drainPlan(ctx context.Context, name string) *v1alpha1.DrainPlan {
 }
 
 // drainRequestsOf returns the DrainRequests that the Incident name controls.
-func drainRequestsOf(ctx context.Context, name string) []v1alpha1.DrainRequest {
+func drainRequestsOf(ctx context.Context, name string) []incidentv1alpha1.DrainRequest {
 	GinkgoHelper()
 
-	list := &v1alpha1.DrainRequestList{}
-	Expect(env.Client.List(ctx, list, client.InNamespace(requestNamespace))).To(Succeed())
+	listed := &incidentv1alpha1.DrainRequestList{}
+	Expect(env.Client.List(ctx, listed, client.InNamespace(requestNamespace))).To(Succeed())
 
-	var requests []v1alpha1.DrainRequest
+	var drainRequests []incidentv1alpha1.DrainRequest
 
-	for _, request := range list.Items {
-		if owner := metav1.GetControllerOf(&request); owner != nil && owner.Kind == "Incident" && owner.Name == name {
-			requests = append(requests, request)
+	for _, drainRequest := range listed.Items {
+		owner := metav1.GetControllerOf(&drainRequest)
+
+		controlledByIncident := owner != nil && owner.Kind == "Incident" && owner.Name == name
+		if controlledByIncident {
+			drainRequests = append(drainRequests, drainRequest)
 		}
 	}
 
-	return requests
+	return drainRequests
 }
 
 // onlyDrainRequest returns the one DrainRequest that the Incident name controls.
-func onlyDrainRequest(ctx context.Context, name string) *v1alpha1.DrainRequest {
+func onlyDrainRequest(ctx context.Context, name string) *incidentv1alpha1.DrainRequest {
 	GinkgoHelper()
 
-	requests := drainRequestsOf(ctx, name)
-	Expect(requests).To(HaveLen(1), "the Incident %s controls one DrainRequest", name)
+	drainRequests := drainRequestsOf(ctx, name)
+	Expect(drainRequests).To(HaveLen(1), "the Incident %s controls one DrainRequest", name)
 
-	return &requests[0]
+	return &drainRequests[0]
 }
 
 // setDrainComplete sets the condition DrainComplete of the DrainRequest to status, as a drain plugin does.
 // NVSentinel: plugins/slinky-drainer/pkg/controller/drainrequest_controller.go: DrainRequestReconciler.markDrainComplete
-func setDrainComplete(ctx context.Context, request *v1alpha1.DrainRequest, status metav1.ConditionStatus) {
+func setDrainComplete(ctx context.Context, drainRequest *incidentv1alpha1.DrainRequest, status metav1.ConditionStatus) {
 	GinkgoHelper()
 
-	current := &v1alpha1.DrainRequest{}
-	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(request), current)).To(Succeed())
+	current := &incidentv1alpha1.DrainRequest{}
+	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(drainRequest), current)).To(Succeed())
 
-	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDrainComplete,
-		Status: status, Reason: "DrainComplete", Message: "set by the spec"})
+	meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
+		Type:    incidentv1alpha1.ConditionDrainComplete,
+		Status:  status,
+		Reason:  "DrainComplete",
+		Message: "set by the spec",
+	})
 	Expect(env.Client.Status().Update(ctx, current)).To(Succeed())
 }
 
 // waitingFor returns the message of the condition Drained while the drain waits for the DrainRequest.
-func waitingFor(request *v1alpha1.DrainRequest) string {
-	return "Waiting for the DrainRequest " + requestNamespace + "/" + request.Name
+func waitingFor(drainRequest *incidentv1alpha1.DrainRequest) string {
+	return "Waiting for the DrainRequest " + requestNamespace + "/" + drainRequest.Name
 }
 
 // haveDrained matches a condition Drained with the status, the reason, and a message that contains message.
 func haveDrained(status metav1.ConditionStatus, reason, message string) OmegaMatcher {
-	return And(Not(BeNil()), HaveField("Status", status), HaveField("Reason", reason),
-		HaveField("Message", ContainSubstring(message)))
+	return And(
+		Not(BeNil()),
+		HaveField("Status", status),
+		HaveField("Reason", reason),
+		HaveField("Message", ContainSubstring(message)),
+	)
 }
 
 // pass runs one pass of the drainer for the Incident name, after its cache has the objects of the API server.
-func pass(ctx context.Context, d *drainer, name string) (reconcile.Result, error) {
-	d.sync(ctx)
+func pass(ctx context.Context, reconciler *drainer, name string) (reconcile.Result, error) {
+	reconciler.sync(ctx)
 
-	return d.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+	return reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 }
 
 // mustPass runs one pass that must not fail.
-func mustPass(ctx context.Context, d *drainer, name string) reconcile.Result {
+func mustPass(ctx context.Context, reconciler *drainer, name string) reconcile.Result {
 	GinkgoHelper()
 
-	result, err := pass(ctx, d, name)
+	result, err := pass(ctx, reconciler, name)
 	Expect(err).NotTo(HaveOccurred())
 
 	return result
 }
 
 // planOnce runs the pass that plans the drain of the Incident name, checks its write, and returns the plan.
-func planOnce(ctx context.Context, d *drainer, name string) *v1alpha1.DrainPlan {
+func planOnce(ctx context.Context, reconciler *drainer, name string) *incidentv1alpha1.DrainPlan {
 	GinkgoHelper()
 
 	before := getIncident(ctx, name)
 
-	if _, err := pass(ctx, d, name); err != nil {
+	if _, err := pass(ctx, reconciler, name); err != nil {
 		GinkgoWriter.Printf("The pass that plans the drain wrote its plan, and apply failed: %v\n", err)
 	}
 
 	planned := getIncident(ctx, name)
 	Expect(planned.Status.Drain).NotTo(BeNil(), "the pass writes the plan")
 	Expect(planned.Status.Drain.Plan).NotTo(BeNil(), "the pass writes the plan")
-	Expect(planned.Status.Drain.ObservedGeneration).To(Equal(before.Generation),
-		"the plan has the generation of the Incident")
-	Expect(meta.FindStatusCondition(planned.Status.Conditions, v1alpha1.ConditionDrained)).To(
-		HaveField("ObservedGeneration", before.Generation), "the pass writes its condition")
+	Expect(planned.Status.Drain.ObservedGeneration).To(
+		Equal(before.Generation),
+		"the plan has the generation of the Incident",
+	)
+	Expect(meta.FindStatusCondition(planned.Status.Conditions, incidentv1alpha1.ConditionDrained)).To(
+		HaveField("ObservedGeneration", before.Generation),
+		"the pass writes its condition",
+	)
 
 	return planned.Status.Drain.Plan
 }
 
 // startDrain runs the pass that plans a new drain of the Incident name, checks the drain, and returns the plan.
-func startDrain(ctx context.Context, d *drainer, name string) *v1alpha1.DrainPlan {
+func startDrain(ctx context.Context, reconciler *drainer, name string) *incidentv1alpha1.DrainPlan {
 	GinkgoHelper()
 
-	plan := planOnce(ctx, d, name)
-	Expect(drainedOf(ctx, name)).To(HaveField("Reason", BeElementOf(v1alpha1.ReasonInProgress,
-		v1alpha1.ReasonSucceeded)), "the pass that plans also applies the plan")
+	plan := planOnce(ctx, reconciler, name)
+	Expect(drainedOf(ctx, name)).To(
+		HaveField("Reason", BeElementOf(incidentv1alpha1.ReasonInProgress, incidentv1alpha1.ReasonSucceeded)),
+		"the pass that plans also applies the plan",
+	)
 
 	return plan
 }
@@ -785,11 +926,17 @@ func catchUp(ctx context.Context, name string) {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, name)
-	condition := stage.CurrentCondition(incident, v1alpha1.ConditionQuarantined)
+	condition := stage.CurrentCondition(incident, incidentv1alpha1.ConditionQuarantined)
 	condition.ObservedGeneration = incident.Generation
 
-	_, err := stage.Record(ctx, env.Client, incident, quarantineStage,
-		&v1alpha1.IncidentStatus{Quarantine: incident.Status.Quarantine}, condition)
+	_, err := stage.Record(
+		ctx,
+		env.Client,
+		incident,
+		quarantineStage,
+		&incidentv1alpha1.IncidentStatus{Quarantine: incident.Status.Quarantine},
+		condition,
+	)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -802,10 +949,10 @@ func deadlineResult(limit time.Duration) gomegatypes.GomegaMatcher {
 }
 
 // expectRefusedEviction runs one pass of a drain whose eviction the API server refuses with 429, and checks the error.
-func expectRefusedEviction(ctx context.Context, d *drainer, name string) {
+func expectRefusedEviction(ctx context.Context, reconciler *drainer, name string) {
 	GinkgoHelper()
 
-	_, err := pass(ctx, d, name)
+	_, err := pass(ctx, reconciler, name)
 	Expect(err).To(MatchError(ContainSubstring("failed to request the evictions")))
 	Expect(apierrors.IsTooManyRequests(err)).To(BeTrue(), "error: %v", err)
 }

@@ -17,20 +17,19 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
-	"google.golang.org/grpc/codes"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/registry/generic"
 	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
-	"k8s.io/client-go/tools/cache"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// MaxValueSize is the largest value that the driver writes: the default request limit of etcd, 1.5 MiB.
-const MaxValueSize = 3 << 19
+// storageName names MongoDB in the list metrics of the stores.
+const storageName = "mongodb"
 
 // revisionID is the ID of the document of the counter in <resource>_meta.
 const revisionID = "revision"
@@ -86,32 +85,19 @@ const (
 	codeSnapshotTooOld = 239
 )
 
-// errTooLarge is the error of etcd for a value over MaxValueSize: the handlers then write again with no managedFields.
-var errTooLarge = tooLargeError{}
-
-// tooLargeError is the type of errTooLarge.
-type tooLargeError struct{}
-
-// Error returns the message of the error of etcd for a request that is too large.
-func (tooLargeError) Error() string {
-	return "etcdserver: request is too large"
-}
-
-// Code returns the gRPC code of the error of etcd.
-func (tooLargeError) Code() codes.Code {
-	return codes.InvalidArgument
-}
-
 // Driver is an mvcc.Driver on MongoDB for one resource.
 type Driver struct {
-	// client is the client of MongoDB, which the caller owns; its timeout (--mongodb-timeout) limits each operation.
+	// client is the client of MongoDB, which the caller owns. Its timeout, --mongodb-timeout, limits each operation.
 	client *mongo.Client
 
 	// resource is the resource of the driver, in the labels of the metrics.
 	resource string
 
-	// meta and objects are the collections <resource>_meta and <resource>_objects.
-	meta, objects *mongo.Collection
+	// meta is the collection <resource>_meta.
+	meta *mongo.Collection
+
+	// objects is the collection <resource>_objects.
+	objects *mongo.Collection
 
 	// counter reads the counter of the revisions with the read concern linearizable.
 	counter *mongo.Collection
@@ -174,13 +160,24 @@ func (o *object) entry() (*mvcc.Entry, error) {
 		return nil, fmt.Errorf("failed to read the key of the entry: %w", err)
 	}
 
-	return &mvcc.Entry{Key: key, Value: nonNil(o.Value), ModRevision: o.Rev, CreateRevision: o.CreateRev}, nil
+	entry := &mvcc.Entry{
+		Key:            key,
+		Value:          nonNil(o.Value),
+		ModRevision:    o.Rev,
+		CreateRevision: o.CreateRev,
+	}
+
+	return entry, nil
 }
 
 // document returns the document of an entry of id. A deleted document is a tombstone.
 func document(id string, value []byte, revision, created int64, deleted bool) bson.D {
-	doc := bson.D{{Key: fieldID, Value: id}, {Key: fieldValue, Value: bson.Binary{Data: nonNil(value)}},
-		{Key: fieldRev, Value: revision}, {Key: fieldCreateRev, Value: created}}
+	doc := bson.D{
+		{Key: fieldID, Value: id},
+		{Key: fieldValue, Value: bson.Binary{Data: nonNil(value)}},
+		{Key: fieldRev, Value: revision},
+		{Key: fieldCreateRev, Value: created},
+	}
 	if deleted {
 		doc = append(doc, bson.E{Key: fieldDeleted, Value: true})
 	}
@@ -209,6 +206,9 @@ type sharedTime struct {
 	At bson.Timestamp `bson:"at"`
 }
 
+// counterFilter selects the document of the counter in <resource>_meta.
+var counterFilter = bson.D{{Key: fieldID, Value: revisionID}}
+
 // counterValue is the projection of a read of the value of the counter.
 var counterValue = bson.D{{Key: fieldValue, Value: 1}}
 
@@ -224,8 +224,9 @@ func encodeKey(key string) string {
 
 // Locate implements mvcc.Driver: it names the _id of key and the collection <database>.<resource>_objects.
 func (d *Driver) Locate(key string) string {
-	return fmt.Sprintf("the _id %q in the MongoDB collection %q", encodeKey(key),
-		d.objects.Database().Name()+"."+d.objects.Name())
+	collection := d.objects.Database().Name() + "." + d.objects.Name()
+
+	return fmt.Sprintf("the _id %q in the MongoDB collection %q", encodeKey(key), collection)
 }
 
 // decodeKey returns the key of the ID of a document.
@@ -249,16 +250,32 @@ func nonNil(value []byte) []byte {
 
 // NewDecorator returns a generic.StorageDecorator that keeps each resource in its collections in the database.
 func NewDecorator(client *mongo.Client, database string) generic.StorageDecorator {
-	return func(config *storagebackend.ConfigForResource, resourcePrefix string,
-		keyFunc func(runtime.Object) (string, error), newFunc, newListFunc func() runtime.Object,
-		getAttrsFunc storage.AttrFunc, triggerFuncs storage.IndexerFuncs, indexers *cache.Indexers) (
-		storage.Interface, factory.DestroyFunc, error) {
+	return func(
+		config *storagebackend.ConfigForResource,
+		resourcePrefix string,
+		keyFunc func(runtime.Object) (string, error),
+		newFunc func() runtime.Object,
+		newListFunc func() runtime.Object,
+		getAttrsFunc storage.AttrFunc,
+		triggerFuncs storage.IndexerFuncs,
+		indexers *toolscache.Indexers,
+	) (storage.Interface, factory.DestroyFunc, error) {
 		open := func() (mvcc.Driver, error) {
 			return Open(context.Background(), client, database, config.GroupResource.Resource)
 		}
 
-		return mvcc.NewDecorator(open)(config, resourcePrefix, keyFunc, newFunc, newListFunc, getAttrsFunc,
-			triggerFuncs, indexers)
+		decorator := mvcc.NewDecorator(storageName, open)
+
+		return decorator(
+			config,
+			resourcePrefix,
+			keyFunc,
+			newFunc,
+			newListFunc,
+			getAttrsFunc,
+			triggerFuncs,
+			indexers,
+		)
 	}
 }
 
@@ -266,23 +283,23 @@ func NewDecorator(client *mongo.Client, database string) generic.StorageDecorato
 func Open(ctx context.Context, client *mongo.Client, database, resource string) (*Driver, error) {
 	RegisterMetrics()
 
-	db := client.Database(database)
-	d := &Driver{
+	mongoDatabase := client.Database(database)
+	linearizableReads := options.Collection().SetReadConcern(readconcern.Linearizable())
+	driver := &Driver{
 		client:   client,
 		resource: resource,
-		meta:     db.Collection(resource + metaSuffix),
-		objects:  db.Collection(resource + objectsSuffix),
-		counter: db.Collection(resource+metaSuffix,
-			options.Collection().SetReadConcern(readconcern.Linearizable())),
-		shared: sharedTimes,
-		delay:  slotDelay,
+		meta:     mongoDatabase.Collection(resource + metaSuffix),
+		objects:  mongoDatabase.Collection(resource + objectsSuffix),
+		counter:  mongoDatabase.Collection(resource+metaSuffix, linearizableReads),
+		shared:   sharedTimes,
+		delay:    slotDelay,
 	}
 
-	if err := d.bootstrap(ctx); err != nil {
+	if err := driver.bootstrap(ctx); err != nil {
 		return nil, fmt.Errorf("failed to prepare the MongoDB database %s: %w", database, err)
 	}
 
-	return d, nil
+	return driver, nil
 }
 
 // bootstrap creates the collections and the document of the counter that do not exist. The counter starts at 1.
@@ -291,13 +308,16 @@ func (d *Driver) bootstrap(ctx context.Context) error {
 		err := d.meta.Database().CreateCollection(ctx, d.resource+suffix)
 
 		var commandErr mongo.CommandError
-		if err != nil && (!errors.As(err, &commandErr) || commandErr.Code != codeNamespaceExists) {
+
+		collectionExists := errors.As(err, &commandErr) && commandErr.Code == codeNamespaceExists
+		if err != nil && !collectionExists {
 			return fmt.Errorf("failed to create the collection %s: %w", d.resource+suffix, err)
 		}
 	}
 
-	_, err := d.meta.UpdateOne(ctx, bson.D{{Key: fieldID, Value: revisionID}}, bson.D{{Key: "$setOnInsert",
-		Value: bson.D{{Key: fieldValue, Value: int64(1)}}}}, options.UpdateOne().SetUpsert(true))
+	createCounter := bson.D{{Key: "$setOnInsert", Value: bson.D{{Key: fieldValue, Value: int64(1)}}}}
+
+	_, err := d.meta.UpdateOne(ctx, counterFilter, createCounter, options.UpdateOne().SetUpsert(true))
 	if err != nil {
 		return fmt.Errorf("failed to create the counter of the revisions: %w", err)
 	}
@@ -320,21 +340,24 @@ func (d *Driver) Close() error {
 	return nil
 }
 
-// snapshot runs the reads of fn on one majority snapshot, at the cluster time at or the newest, and returns its time.
-func (d *Driver) snapshot(ctx context.Context, at *bson.Timestamp, fn func(ctx context.Context) error) (bson.Timestamp,
-	error) {
-	opts := options.Session().SetSnapshot(true)
+// snapshot runs read on one majority snapshot, at the cluster time at or the newest, and returns its time.
+func (d *Driver) snapshot(
+	ctx context.Context,
+	at *bson.Timestamp,
+	read func(ctx context.Context) error,
+) (bson.Timestamp, error) {
+	sessionOptions := options.Session().SetSnapshot(true)
 	if at != nil {
-		opts.SetSnapshotTime(*at)
+		sessionOptions.SetSnapshotTime(*at)
 	}
 
-	session, err := d.client.StartSession(opts)
+	session, err := d.client.StartSession(sessionOptions)
 	if err != nil {
 		return bson.Timestamp{}, fmt.Errorf("failed to start the session of the snapshot: %w", err)
 	}
 	defer session.EndSession(context.WithoutCancel(ctx))
 
-	if err := fn(mongo.NewSessionContext(ctx, session)); err != nil {
+	if err := read(mongo.NewSessionContext(ctx, session)); err != nil {
 		return bson.Timestamp{}, fmt.Errorf("failed to read in the snapshot: %w", err)
 	}
 
@@ -344,12 +367,13 @@ func (d *Driver) snapshot(ctx context.Context, at *bson.Timestamp, fn func(ctx c
 // readCounter returns the value of the counter in a collection of meta.
 func readCounter(ctx context.Context, collection *mongo.Collection) (int64, error) {
 	var document counterDocument
-	if err := collection.FindOne(ctx, bson.D{{Key: fieldID, Value: revisionID}},
-		options.FindOne().SetProjection(counterValue)).Decode(&document); err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			return 0, fmt.Errorf("the collection %s has no counter: open the storage again", collection.Name())
-		}
 
+	err := collection.FindOne(ctx, counterFilter, options.FindOne().SetProjection(counterValue)).Decode(&document)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return 0, fmt.Errorf("the collection %s has no counter", collection.Name())
+	}
+
+	if err != nil {
 		return 0, fmt.Errorf("failed to find the counter in %s: %w", collection.Name(), err)
 	}
 
@@ -369,9 +393,9 @@ func (d *Driver) Get(ctx context.Context, key string) (*mvcc.Entry, int64, error
 			return fmt.Errorf("failed to read the current revision: %w", err)
 		}
 
-		var o object
+		var stored object
 
-		err = d.objects.FindOne(ctx, bson.D{{Key: fieldID, Value: encodeKey(key)}}).Decode(&o)
+		err = d.objects.FindOne(ctx, bson.D{{Key: fieldID, Value: encodeKey(key)}}).Decode(&stored)
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return nil
 		}
@@ -380,7 +404,7 @@ func (d *Driver) Get(ctx context.Context, key string) (*mvcc.Entry, int64, error
 			return fmt.Errorf("failed to find the document of the key: %w", err)
 		}
 
-		if result, err = o.entry(); err != nil {
+		if result, err = stored.entry(); err != nil {
 			return fmt.Errorf("failed to read the document of the key: %w", err)
 		}
 
@@ -400,32 +424,39 @@ func (d *Driver) Revision(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("failed to read the revision with a linearizable read: %w", err)
 	}
 
-	revision.WithLabelValues(d.resource).Set(float64(current))
+	mvcc.RecordRevision(d.resource, current)
 
 	return current, nil
 }
 
 // transactionOptions are the options of a write: snapshot reads, majority writes, on the primary.
-var transactionOptions = options.Transaction().SetReadConcern(readconcern.Snapshot()).
-	SetWriteConcern(writeconcern.Majority()).SetReadPreference(readpref.Primary())
+var transactionOptions = options.Transaction().
+	SetReadConcern(readconcern.Snapshot()).
+	SetWriteConcern(writeconcern.Majority()).
+	SetReadPreference(readpref.Primary())
 
 // Write implements mvcc.Driver with one transaction, and makes the two times of the write the pending slots.
-func (d *Driver) Write(ctx context.Context, key string, value []byte, expected int64, previous mvcc.Previous) (int64,
-	error) {
+func (d *Driver) Write(
+	ctx context.Context,
+	key string,
+	value []byte,
+	expected int64,
+	previous mvcc.Previous,
+) (int64, error) {
 	if expected == 0 && value == nil {
 		return 0, errors.New("a create needs a value")
 	}
 
-	if len(value) > MaxValueSize {
-		return 0, errTooLarge
+	if len(value) > mvcc.MaxValueSize {
+		return 0, mvcc.ErrTooLarge
 	}
 
-	locked := time.Now()
+	lockWaitStart := time.Now()
 
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	d.observeLockWait(locked)
+	mvcc.ObserveWriteLockWait(d.resource, lockWaitStart)
 
 	session, err := d.client.StartSession()
 	if err != nil {
@@ -442,38 +473,42 @@ func (d *Driver) Write(ctx context.Context, key string, value []byte, expected i
 		return 0, fmt.Errorf("failed to write %s: %w", key, err)
 	}
 
-	w, ok := result.(written)
+	committed, ok := result.(written)
 	if !ok {
 		return 0, fmt.Errorf("the transaction of a write returned %T, not a revision", result)
 	}
 
-	d.times.add(writeTimes, w.revision, w.from)
-	revision.WithLabelValues(d.resource).Set(float64(w.revision))
+	d.times.add(writeTimes, committed.revision, committed.from)
+	mvcc.RecordRevision(d.resource, committed.revision)
 
 	var slots []slotTime
-	if !w.from.IsZero() {
-		slots = append(slots, slotTime{revision: w.revision - 1, at: w.from})
+	if !committed.from.IsZero() {
+		slots = append(slots, slotTime{revision: committed.revision - 1, at: committed.from})
 	}
 
 	if at := session.OperationTime(); at != nil && sentCommits == 1 {
-		slots = append(slots, slotTime{revision: w.revision, at: *at})
+		slots = append(slots, slotTime{revision: committed.revision, at: *at})
 	}
 
 	d.setPending(slots)
 
-	return w.revision, nil
+	return committed.revision, nil
 }
 
-// withTransaction runs fn in a transaction with the options of a write, and counts each run after the first one.
-func (d *Driver) withTransaction(ctx context.Context, session *mongo.Session,
-	fn func(ctx context.Context) (any, error)) (any, error) {
+// withTransaction runs transaction with the options of a write, and counts each run after the first one.
+func (d *Driver) withTransaction(
+	ctx context.Context,
+	session *mongo.Session,
+	transaction func(ctx context.Context) (any, error),
+) (any, error) {
 	runs := 0
-
-	result, err := session.WithTransaction(ctx, func(ctx context.Context) (any, error) {
+	countedTransaction := func(ctx context.Context) (any, error) {
 		runs++
 
-		return fn(ctx)
-	}, transactionOptions)
+		return transaction(ctx)
+	}
+
+	result, err := session.WithTransaction(ctx, countedTransaction, transactionOptions)
 
 	if runs > 1 {
 		transactionRetries.WithLabelValues(d.resource).Add(float64(runs - 1))
@@ -551,8 +586,7 @@ func (d *Driver) recordSlots(ctx context.Context, slots []slotTime) error {
 		return nil
 	}
 
-	_, err := d.meta.UpdateOne(ctx, bson.D{{Key: fieldID, Value: revisionID}},
-		bson.D{{Key: "$max", Value: d.slotFields(slots)}})
+	_, err := d.meta.UpdateOne(ctx, counterFilter, bson.D{{Key: "$max", Value: d.slotFields(slots)}})
 	if err != nil {
 		return fmt.Errorf("failed to record the slots in the counter: %w", err)
 	}
@@ -594,36 +628,45 @@ type written struct {
 }
 
 // write is the transaction of a write of id: the increment of the counter, then the write of the entry.
-func (d *Driver) write(ctx context.Context, id string, value []byte, expected int64, previous mvcc.Previous) (written,
-	error) {
+func (d *Driver) write(
+	ctx context.Context,
+	id string,
+	value []byte,
+	expected int64,
+	previous mvcc.Previous,
+) (written, error) {
+	incrementedValue := options.FindOneAndUpdate().
+		SetReturnDocument(options.After).
+		SetProjection(counterValue)
+
 	var counter counterDocument
-	if err := d.meta.FindOneAndUpdate(ctx, bson.D{{Key: fieldID, Value: revisionID}}, d.increment(),
-		options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(counterValue)).
-		Decode(&counter); err != nil {
+
+	err := d.meta.FindOneAndUpdate(ctx, counterFilter, d.increment(), incrementedValue).Decode(&counter)
+	if err != nil {
 		return written{}, fmt.Errorf("failed to increment the counter of the revisions: %w", err)
 	}
 
-	w := written{revision: counter.Value}
-	if session := mongo.SessionFromContext(ctx); session != nil && session.OperationTime() != nil {
-		w.from = *session.OperationTime()
-	}
+	result := written{revision: counter.Value}
 
-	var err error
+	session := mongo.SessionFromContext(ctx)
+	if session != nil && session.OperationTime() != nil {
+		result.from = *session.OperationTime()
+	}
 
 	switch {
 	case expected == 0:
-		err = d.create(ctx, id, value, w.revision)
+		err = d.create(ctx, id, value, result.revision)
 	case previous.CreateRevision > 0 && (value != nil || previous.Value != nil):
-		err = d.replace(ctx, id, value, expected, w.revision, previous)
+		err = d.replace(ctx, id, value, expected, result.revision, previous)
 	default:
-		err = d.change(ctx, id, value, expected, w.revision)
+		err = d.change(ctx, id, value, expected, result.revision)
 	}
 
 	if err != nil {
-		return written{}, fmt.Errorf("failed to store the entry of the revision %d: %w", w.revision, err)
+		return written{}, fmt.Errorf("failed to store the entry of the revision %d: %w", result.revision, err)
 	}
 
-	return w, nil
+	return result, nil
 }
 
 // increment returns the update of the counter: the increment, and the record of the pending slots with $max.
@@ -638,11 +681,13 @@ func (d *Driver) increment() bson.D {
 
 // sharedTimeOf returns the cluster time of the state of revision from its slot, and reports whether the slot has it.
 func (d *Driver) sharedTimeOf(ctx context.Context, revision int64) (bson.Timestamp, bool, error) {
+	slotProjection := options.FindOne().SetProjection(bson.D{{Key: d.timeSlot(revision), Value: 1}})
+
 	var document timesDocument
-	if err := d.meta.FindOne(ctx, bson.D{{Key: fieldID, Value: revisionID}},
-		options.FindOne().SetProjection(bson.D{{Key: d.timeSlot(revision), Value: 1}})).Decode(&document); err != nil {
-		return bson.Timestamp{}, false, fmt.Errorf("failed to read the cluster time of the revision %d: %w", revision,
-			err)
+
+	err := d.meta.FindOne(ctx, counterFilter, slotProjection).Decode(&document)
+	if err != nil {
+		return bson.Timestamp{}, false, fmt.Errorf("failed to read the cluster time of the revision %d: %w", revision, err)
 	}
 
 	slot, ok := document.Times[strconv.FormatInt(revision%d.shared, 10)]
@@ -668,15 +713,26 @@ func (d *Driver) create(ctx context.Context, id string, value []byte, revision i
 }
 
 // replace updates or deletes the entry of id with no read when its revisions match, else it returns mvcc.ErrConflict.
-func (d *Driver) replace(ctx context.Context, id string, value []byte, expected, revision int64,
-	previous mvcc.Previous) error {
+func (d *Driver) replace(
+	ctx context.Context,
+	id string,
+	value []byte,
+	expected int64,
+	revision int64,
+	previous mvcc.Previous,
+) error {
 	replacement := document(id, value, revision, previous.CreateRevision, false)
 	if value == nil {
 		replacement = document(id, previous.Value, revision, previous.CreateRevision, true)
 	}
 
-	result, err := d.objects.ReplaceOne(ctx, bson.D{{Key: fieldID, Value: id}, {Key: fieldRev, Value: expected},
-		{Key: fieldCreateRev, Value: previous.CreateRevision}}, replacement)
+	unchanged := bson.D{
+		{Key: fieldID, Value: id},
+		{Key: fieldRev, Value: expected},
+		{Key: fieldCreateRev, Value: previous.CreateRevision},
+	}
+
+	result, err := d.objects.ReplaceOne(ctx, unchanged, replacement)
 
 	switch {
 	case err != nil:
@@ -710,8 +766,9 @@ func (d *Driver) change(ctx context.Context, id string, value []byte, expected, 
 		return mvcc.ErrConflict
 	}
 
-	err = d.replace(ctx, id, value, expected, revision, mvcc.Previous{CreateRevision: current.CreateRev,
-		Value: current.Value})
+	previous := mvcc.Previous{CreateRevision: current.CreateRev, Value: current.Value}
+
+	err = d.replace(ctx, id, value, expected, revision, previous)
 	if err != nil {
 		return fmt.Errorf("failed to replace the document that it found: %w", err)
 	}

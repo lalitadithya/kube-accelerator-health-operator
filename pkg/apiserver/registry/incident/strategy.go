@@ -7,14 +7,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/apiserver/pkg/authentication/user"
+	authuser "k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/apiserver/pkg/storage/names"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // strategy is the strategy of the resource incidents: the strategy of a custom resource with a status subresource.
@@ -45,20 +45,21 @@ func (strategy) NamespaceScoped() bool {
 // GetResetFields implements rest.ResetFieldsStrategy: a write of the resource does not own the status.
 func (strategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	return map[fieldpath.APIVersion]*fieldpath.Set{
-		fieldpath.APIVersion(v1alpha1.APIGroupVersion.String()): fieldpath.NewSet(fieldpath.MakePathOrDie("status")),
+		fieldpath.APIVersion(incidentv1alpha1.APIGroupVersion.String()): fieldpath.NewSet(fieldpath.MakePathOrDie("status")),
 	}
 }
 
 // PrepareForCreate implements rest.RESTCreateStrategy. A create cannot set the status, and the generation starts at 1.
 func (strategy) PrepareForCreate(_ context.Context, obj runtime.Object) {
-	incident := obj.(*v1alpha1.Incident)
-	incident.Status = v1alpha1.IncidentStatus{}
+	incident := obj.(*incidentv1alpha1.Incident)
+	incident.Status = incidentv1alpha1.IncidentStatus{}
 	incident.Generation = 1
 }
 
 // PrepareForUpdate implements rest.RESTUpdateStrategy: it keeps the status, and updates the generation.
 func (strategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
-	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
+	incident := obj.(*incidentv1alpha1.Incident)
+	previous := old.(*incidentv1alpha1.Incident)
 	previous.Status.DeepCopyInto(&incident.Status)
 
 	if !apiequality.Semantic.DeepEqual(incident.Spec, previous.Spec) {
@@ -68,12 +69,16 @@ func (strategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
 
 // Validate implements rest.RESTCreateStrategy: the name is a DNS subdomain, and the check of the spec passes.
 func (s strategy) Validate(ctx context.Context, obj runtime.Object) field.ErrorList {
-	incident := obj.(*v1alpha1.Incident)
-	allErrs := validation.ValidateObjectMetaAccessor(&incident.ObjectMeta, false, validation.NameIsDNSSubdomain,
-		field.NewPath("metadata"))
+	incident := obj.(*incidentv1alpha1.Incident)
+	allErrs := validation.ValidateObjectMetaAccessor(
+		&incident.ObjectMeta,
+		false,
+		validation.NameIsDNSSubdomain,
+		field.NewPath("metadata"),
+	)
+	specErrs := incidentvalidation.ValidateIncidentSpec(&incident.Spec, nil, s.writerOf(ctx), s.incidentController)
 
-	return append(allErrs, incidentvalidation.ValidateIncidentSpec(&incident.Spec, nil, s.writerOf(ctx),
-		s.incidentController)...)
+	return append(allErrs, specErrs...)
 }
 
 // WarningsOnCreate implements rest.RESTCreateStrategy.
@@ -96,10 +101,10 @@ func (strategy) AllowUnconditionalUpdate(context.Context) bool {
 
 // ValidateUpdate implements rest.RESTUpdateStrategy: it runs the check of the spec for the writer of the request.
 func (s strategy) ValidateUpdate(ctx context.Context, obj, old runtime.Object) field.ErrorList {
-	incident, previous := obj.(*v1alpha1.Incident), old.(*v1alpha1.Incident)
+	incident := obj.(*incidentv1alpha1.Incident)
+	previous := old.(*incidentv1alpha1.Incident)
 
-	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, &previous.Spec, s.writerOf(ctx),
-		s.incidentController)
+	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, &previous.Spec, s.writerOf(ctx), s.incidentController)
 }
 
 // writerOf returns the writer of the request: the API server, the incident controller, or a user for each other one.
@@ -107,7 +112,7 @@ func (s strategy) writerOf(ctx context.Context) incidentvalidation.Writer {
 	requester, ok := genericapirequest.UserFrom(ctx)
 
 	switch {
-	case ok && requester.GetName() == user.APIServerUser:
+	case ok && requester.GetName() == authuser.APIServerUser:
 		return incidentvalidation.APIServer
 	case ok && s.username != "" && requester.GetName() == s.username:
 		return incidentvalidation.IncidentController
@@ -130,18 +135,22 @@ type statusStrategy struct {
 // GetResetFields implements rest.ResetFieldsStrategy: a write of the status does not own the metadata or the spec.
 func (statusStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	return map[fieldpath.APIVersion]*fieldpath.Set{
-		fieldpath.APIVersion(v1alpha1.APIGroupVersion.String()): fieldpath.NewSet(
-			fieldpath.MakePathOrDie("metadata"), fieldpath.MakePathOrDie("spec")),
+		fieldpath.APIVersion(incidentv1alpha1.APIGroupVersion.String()): fieldpath.NewSet(
+			fieldpath.MakePathOrDie("metadata"),
+			fieldpath.MakePathOrDie("spec"),
+		),
 	}
 }
 
 // PrepareForUpdate implements rest.RESTUpdateStrategy: only the status and the managed fields change.
 func (statusStrategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
-	incident := obj.(*v1alpha1.Incident)
-	status, managedFields := incident.Status, incident.ManagedFields
+	incident := obj.(*incidentv1alpha1.Incident)
+	status := incident.Status
+	managedFields := incident.ManagedFields
 
-	old.(*v1alpha1.Incident).DeepCopyInto(incident)
-	incident.Status, incident.ManagedFields = status, managedFields
+	old.(*incidentv1alpha1.Incident).DeepCopyInto(incident)
+	incident.Status = status
+	incident.ManagedFields = managedFields
 }
 
 // ValidateUpdate implements rest.RESTUpdateStrategy. The status keeps the spec, so the check of the spec holds.

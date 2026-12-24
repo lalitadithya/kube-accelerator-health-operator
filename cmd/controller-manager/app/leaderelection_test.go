@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The metrics that tell which replica runs the controller.
@@ -24,22 +24,33 @@ const (
 	incidentController = `controller="incident-controller"`
 )
 
-// expectDeletedByTTL creates the Incident of a released node with no failure, and waits until a TTL rule deletes it.
-func expectDeletedByTTL(ctx context.Context, node string) {
+// expectDeletedByTTL creates the Incident of a released node with no entry, and waits until a TTL rule deletes it.
+func expectDeletedByTTL(ctx context.Context, nodeName string) {
 	GinkgoHelper()
 
-	incident := &v1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node},
-		Spec: v1alpha1.IncidentSpec{NodeMeta: &v1alpha1.NodeMeta{Name: node, UID: types.UID("uid-of-" + node)}}}
+	incident := &incidentv1alpha1.Incident{
+		ObjectMeta: metav1.ObjectMeta{Name: nodeName},
+		Spec: incidentv1alpha1.IncidentSpec{
+			NodeMeta: &incidentv1alpha1.NodeMeta{Name: nodeName, UID: types.UID("uid-of-" + nodeName)},
+		},
+	}
 	Expect(env.Client.Create(ctx, incident)).To(Succeed())
 
-	incident.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionQuarantined,
-		Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonUnquarantined, Message: "Unquarantined",
-		ObservedGeneration: incident.Generation, LastTransitionTime: metav1.Now()}}
+	incident.Status.Conditions = []metav1.Condition{{
+		Type:               incidentv1alpha1.ConditionQuarantined,
+		Status:             metav1.ConditionFalse,
+		Reason:             incidentv1alpha1.ReasonUnquarantined,
+		Message:            "Unquarantined",
+		ObservedGeneration: incident.Generation,
+		LastTransitionTime: metav1.Now(),
+	}}
 	Expect(env.Client.Status().Update(ctx, incident)).To(Succeed())
 
 	Eventually(ctx, func() error {
 		return env.Client.Get(ctx, client.ObjectKeyFromObject(incident), incident)
-	}).WithTimeout(30 * time.Second).Should(Satisfy(apierrors.IsNotFound))
+	}).
+		WithTimeout(30 * time.Second).
+		Should(Satisfy(apierrors.IsNotFound))
 }
 
 // The leader election of the replicas, with one lease that the leader releases when it stops.
@@ -49,11 +60,17 @@ var _ = Describe("The leader election of the controller-manager", func() {
 			const lease = "incident-leader-election"
 
 			leaseLabel := `name="` + lease + `"`
-			flags := []string{"--controllers=incident", "--leader-elect-resource-name=" + lease,
-				"--leader-elect-resource-namespace=" + leaseNamespace, "--leader-elect-retry-period=500ms"}
+			flags := []string{
+				"--controllers=incident",
+				"--leader-elect-resource-name=" + lease,
+				"--leader-elect-resource-namespace=" + leaseNamespace,
+				"--leader-elect-retry-period=500ms",
+			}
 
 			leader := startReplica(flags...)
-			Eventually(leader.metric).WithArguments(leaderMetric, leaseLabel).Should(Equal(1.0))
+			Eventually(leader.metric).
+				WithArguments(leaderMetric, leaseLabel).
+				Should(Equal(1.0))
 
 			follower := startReplica(flags...)
 
@@ -65,7 +82,9 @@ var _ = Describe("The leader election of the controller-manager", func() {
 
 			By("the leader stops: the other replica takes over before the lease of 15s expires")
 			leader.stop()
-			Eventually(follower.metric).WithArguments(leaderMetric, leaseLabel).WithTimeout(10 * time.Second).
+			Eventually(follower.metric).
+				WithArguments(leaderMetric, leaseLabel).
+				WithTimeout(10 * time.Second).
 				Should(Equal(1.0))
 
 			expectDeletedByTTL(ctx, "released-node-2")

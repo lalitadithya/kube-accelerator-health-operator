@@ -49,7 +49,7 @@ type SecureServingOptions struct {
 	WriteBufferBytes int
 }
 
-// NewSecureServingOptions returns the defaults of NVSentinel, but an idle time of 30 seconds and no read buffer.
+// NewSecureServingOptions returns the default options of the gRPC listener and of its connections.
 func NewSecureServingOptions() *SecureServingOptions {
 	return &SecureServingOptions{
 		BindAddress:       net.ParseIP("0.0.0.0"),
@@ -64,17 +64,37 @@ func NewSecureServingOptions() *SecureServingOptions {
 
 // AddFlags adds the flags of the gRPC listener to fs.
 func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
-	fs.IPVar(&s.BindAddress, "grpc-bind-address", s.BindAddress,
-		"Set the IP address that the incident gRPC API listens on.")
+	fs.IPVar(
+		&s.BindAddress,
+		"grpc-bind-address",
+		s.BindAddress,
+		"Set the IP address that the incident gRPC API listens on.",
+	)
 	fs.IntVar(&s.BindPort, "grpc-port", s.BindPort, "Set the port of the incident gRPC API.")
-	fs.DurationVar(&s.MaxConnectionAge, "grpc-max-connection-age", s.MaxConnectionAge,
-		"Set the longest age of a gRPC connection.")
-	fs.DurationVar(&s.MaxConnectionIdle, "grpc-max-connection-idle", s.MaxConnectionIdle,
-		"Set the longest idle time of a gRPC connection.")
-	fs.IntVar(&s.ReadBufferBytes, "grpc-read-buffer-bytes", s.ReadBufferBytes,
-		"Set the size of the read buffer of each gRPC connection, in bytes, or 0 for no read buffer.")
-	fs.IntVar(&s.WriteBufferBytes, "grpc-write-buffer-bytes", s.WriteBufferBytes,
-		"Set the size of the write buffer of each gRPC connection, in bytes.")
+	fs.DurationVar(
+		&s.MaxConnectionAge,
+		"grpc-max-connection-age",
+		s.MaxConnectionAge,
+		"Set the longest age of a gRPC connection.",
+	)
+	fs.DurationVar(
+		&s.MaxConnectionIdle,
+		"grpc-max-connection-idle",
+		s.MaxConnectionIdle,
+		"Set the longest idle time of a gRPC connection.",
+	)
+	fs.IntVar(
+		&s.ReadBufferBytes,
+		"grpc-read-buffer-bytes",
+		s.ReadBufferBytes,
+		"Set the size of the read buffer of each gRPC connection, in bytes, or 0 for no read buffer.",
+	)
+	fs.IntVar(
+		&s.WriteBufferBytes,
+		"grpc-write-buffer-bytes",
+		s.WriteBufferBytes,
+		"Set the size of the write buffer of each gRPC connection, in bytes.",
+	)
 }
 
 // Validate checks the options and returns every error that it finds.
@@ -88,7 +108,7 @@ func (s *SecureServingOptions) Validate() []error {
 	return append(errs, s.validateConnections()...)
 }
 
-// validateConnections checks the connection lifetimes and buffers, and accepts a read buffer of 0, unlike NVSentinel.
+// validateConnections checks the connection lifetimes and buffers, and accepts a read buffer of 0.
 // NVSentinel: platform-connectors/pkg/central/config.go: settingsFromConfig
 // NVSentinel: platform-connectors/pkg/central/config.go: positiveInt
 // NVSentinel: platform-connectors/pkg/central/config.go: positiveDuration
@@ -141,9 +161,9 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 	if info.Listener == nil {
 		address := net.JoinHostPort(s.host(), strconv.Itoa(s.BindPort))
 
-		var lc net.ListenConfig
+		var listenConfig net.ListenConfig
 
-		listener, err := lc.Listen(ctx, "tcp", address)
+		listener, err := listenConfig.Listen(ctx, "tcp", address)
 		if err != nil {
 			return fmt.Errorf("failed to listen on %s: %w", address, err)
 		}
@@ -170,19 +190,21 @@ func (s *SecureServingOptions) applyTLS(info *grpcserver.SecureServingInfo) erro
 		return fmt.Errorf("failed to parse --tls-min-version: %w", err)
 	}
 
-	cw, err := certwatcher.New(s.CertFile, s.KeyFile)
+	certWatcher, err := certwatcher.New(s.CertFile, s.KeyFile)
 	if err != nil {
 		return fmt.Errorf("failed to load TLS certificate %s: %w", s.CertFile, err)
 	}
 
-	info.ServerOptions = append(info.ServerOptions, grpc.Creds(credentials.NewTLS(&tls.Config{
-		GetCertificate: cw.GetCertificate,
+	tlsConfig := &tls.Config{
+		GetCertificate: certWatcher.GetCertificate,
 		CipherSuites:   cipherSuites,
 		MinVersion:     minTLSVersion,
-	})))
+	}
+
+	info.ServerOptions = append(info.ServerOptions, grpc.Creds(credentials.NewTLS(tlsConfig)))
 
 	info.Background = append(info.Background, func(ctx context.Context) error {
-		if err := cw.Start(ctx); err != nil && ctx.Err() == nil {
+		if err := certWatcher.Start(ctx); err != nil && ctx.Err() == nil {
 			return fmt.Errorf("failed to watch the certificate files: %w", err)
 		}
 

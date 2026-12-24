@@ -1,0 +1,152 @@
+# Audit Logs
+
+## Overview
+
+The apiserver writes an audit event for each request that it serves, in the format `audit.k8s.io/v1` of the
+kube-apiserver. Each line of an audit file is one JSON event. It tells who sent the request, what the request did,
+and what the reply was.
+
+The apiserver writes an event for these requests:
+
+- Each call of the incident gRPC API, also a call that it refuses.
+- In the MongoDB and PostgreSQL modes, each request of the API of the `Incident`s and the `IncidentReport`s.
+
+### Why Do You Need This?
+
+- **Accountability**: find which agent reported the failure that cordoned a node, and when.
+- **Security**: find the callers that the apiserver refused, and why.
+- **One format**: the events have the format of the audit events of Kubernetes, so the tools of your cluster read them.
+
+The writes of the controllers go to the kube-apiserver, so its own audit log records them. Configure the audit policy
+of the kube-apiserver for the resources of the group `accelerator-health.node.x-k8s.io` and for the `Node`s.
+
+## How It Works
+
+1. A gRPC interceptor starts an event for each call, before the authentication. Thus it records a refused call too.
+2. The authentication adds the user of the token. The authorization adds the node, the agent, the subresource and the
+   decision.
+3. At the end of the call, the audit policy decides the level of the event.
+4. The apiserver writes the event to the audit file of its pod before the reply.
+
+The generic API server of the apiserver records the requests of its API in the same file.
+
+## What Gets Logged
+
+An event of a call of the incident gRPC API has these fields:
+
+| Field | Value |
+| --- | --- |
+| `verb` | `report` |
+| `requestURI` | `/incident.IncidentServiceV1/Report` |
+| `user` | The service account of the token, with its groups. A call with no authenticated user has no user. |
+| `objectRef` | The resource `incidents` of the group `accelerator-health.node.x-k8s.io`, with the node as its name. |
+| `stage` | `ResponseComplete` |
+| `responseStatus.code` | The gRPC code of the reply as an HTTP status code, such as `403` for `PERMISSION_DENIED`. |
+| `annotations` | The agent, the subresource that allows the call, and the decision `allow` or `forbid`. |
+| `requestObject` | The call as JSON, at the level `Request` or `RequestResponse`. |
+
+The annotations have these keys:
+
+| Key | Value |
+| --- | --- |
+| `accelerator-health.node.x-k8s.io/agent` | The agent of the call, as `namespace/name`. |
+| `accelerator-health.node.x-k8s.io/subresource` | `self-info`, `self-all` or `any-all`. |
+| `authorization.k8s.io/decision` | `allow` or `forbid`. |
+
+A message that gRPC cannot decode gets no event, because gRPC refuses it before the interceptors.
+
+## Log File Location and Format
+
+- **Folder**: `/var/log/kube-accelerator-health-operator/audit` on the node of each apiserver pod, a `hostPath` volume.
+- **File**: `<pod name>.log`. Each apiserver pod writes its own file.
+- **Rotation**: at 100 MB. The apiserver keeps 10 compressed rotated files for not more than 30 days.
+- **Clean-up**: at its start, the apiserver removes the audit files of the folder that are older than 30 days. It also
+  removes the old files of deleted pods. It removes only the files named `*.log` and their rotated files.
+
+The kubelet makes a `hostPath` folder for root, and the apiserver runs with no root rights. Thus an init container of
+the apiserver gives the folder to the user of the apiserver first.
+
+A node log shipper must collect this folder. The pipeline does not ship the events.
+
+## Configuration
+
+Configure the audit under `apiserver.audit`:
+
+```yaml
+apiserver:
+  audit:
+    logDir: /var/log/kube-accelerator-health-operator/audit
+    maxSize: 100
+    maxBackup: 10
+    maxAge: 30
+    compress: true
+    policy:
+      omitStages:
+      - RequestReceived
+      rules:
+      - level: None
+        nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/metrics", "/version", "/openapi/*", "/api", "/api/*", "/apis", "/apis/*", "/preflight/*"]
+      - level: Metadata
+        verbs: ["get", "list", "watch"]
+      - level: Request
+        verbs: ["create", "update", "patch", "delete", "deletecollection"]
+      - level: Metadata
+```
+
+| Value | Flag | Description |
+| --- | --- | --- |
+| `logDir` | `--audit-log-path` | The folder of the audit files on the node. The file is `<pod name>.log`. |
+| `maxSize` | `--audit-log-maxsize` | The largest size of an audit file in megabytes before its rotation. |
+| `maxBackup` | `--audit-log-maxbackup` | The most rotated files that each apiserver pod keeps. |
+| `maxAge` | `--audit-log-maxage` | The most days that an old audit file stays. |
+| `compress` | `--audit-log-compress` | Compress the rotated files with gzip. |
+| `policy` | `--audit-policy-file` | The `omitStages` and the `rules` of a `Policy` of `audit.k8s.io/v1`. |
+
+### Remove the Events of the Calls
+
+A rule with the level `None` and the verb `report` removes the events of the gRPC calls. Put it before the other
+rules:
+
+```yaml
+rules:
+- level: None
+  verbs: ["report"]
+```
+
+### Keep the Body of the Calls
+
+The default policy gives the calls the level `Metadata`. To keep the incidents of each call, give the verb `report`
+the level `Request`:
+
+```yaml
+rules:
+- level: Request
+  verbs: ["report"]
+```
+
+## Security Considerations
+
+- The events never hold a token.
+- At the level `Request`, the events hold the incidents of each call. Treat the files as sensitive.
+- Keep the folder on the node readable only by root and the apiserver.
+
+## Operations
+
+### Check That the Audit Works
+
+```bash
+kubectl -n kube-accelerator-health-operator get pods -l app.kubernetes.io/component=apiserver -o wide
+```
+
+Then read the file `<pod name>.log` in the folder of the audit on the node of the pod.
+
+### Collect and Keep the Logs
+
+Configure your node log shipper to read `/var/log/kube-accelerator-health-operator/audit/*.log`. The apiserver removes
+the files after `maxAge` days, so ship them before that time.
+
+## Troubleshooting
+
+- **No file**: check that the init container of the apiserver ran, and that the folder exists on the node.
+- **No event of the calls**: check that the policy has no rule with the level `None` for the verb `report`.
+- **Large files**: lower the level of the verb `report` to `Metadata`, or remove the events of the calls.

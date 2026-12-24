@@ -47,46 +47,48 @@ type steps struct {
 }
 
 // WithSteps returns ctx, the context of the span of a pass of controller, with the steps of the pass and its node.
-func WithSteps(ctx context.Context, controller, node string) context.Context {
-	s := &steps{pass: ctx, controller: controller}
-	if node != "" {
-		s.node = []attribute.KeyValue{NodeKey.String(node)}
+func WithSteps(ctx context.Context, controller, nodeName string) context.Context {
+	passSteps := &steps{pass: ctx, controller: controller}
+	if nodeName != "" {
+		passSteps.node = []attribute.KeyValue{NodeKey.String(nodeName)}
 	}
 
-	return context.WithValue(ctx, stepsKey{}, s)
+	return context.WithValue(ctx, stepsKey{}, passSteps)
 }
 
 // Step ends the step that runs in the pass of ctx, and starts the step name as a child span of the pass.
 func Step(ctx context.Context, name string) context.Context {
-	s, found := ctx.Value(stepsKey{}).(*steps)
+	passSteps, found := ctx.Value(stepsKey{}).(*steps)
 	if !found {
 		return ctx
 	}
 
-	s.end(nil)
+	passSteps.end(nil)
 
-	_, s.current = trace.SpanFromContext(s.pass).TracerProvider().Tracer(tracerName).Start(s.pass,
-		s.controller+"."+name, trace.WithAttributes(s.node...))
+	_, passSteps.current = trace.SpanFromContext(passSteps.pass).
+		TracerProvider().
+		Tracer(tracerName).
+		Start(passSteps.pass, passSteps.controller+"."+name, trace.WithAttributes(passSteps.node...))
 
-	return trace.ContextWithSpan(ctx, s.current)
+	return trace.ContextWithSpan(ctx, passSteps.current)
 }
 
 // EndStep ends the step that runs in the pass of ctx with err, for a pass that goes on after a failed step.
 func EndStep(ctx context.Context, err error) {
-	if s, found := ctx.Value(stepsKey{}).(*steps); found {
-		s.ended = err
-		s.end(err)
+	if passSteps, found := ctx.Value(stepsKey{}).(*steps); found {
+		passSteps.ended = err
+		passSteps.end(err)
 	}
 }
 
 // EndSteps ends the step that runs with err, the error of the pass, unless err holds the error of EndStep.
 func EndSteps(ctx context.Context, err error) {
-	if s, found := ctx.Value(stepsKey{}).(*steps); found {
-		if errors.Is(err, s.ended) {
+	if passSteps, found := ctx.Value(stepsKey{}).(*steps); found {
+		if errors.Is(err, passSteps.ended) {
 			err = nil
 		}
 
-		s.end(err)
+		passSteps.end(err)
 	}
 }
 
@@ -107,11 +109,14 @@ func (s *steps) end(err error) {
 // Start starts the span name as a child of the span of ctx, with the node of the pass of ctx and the attributes.
 func Start(ctx context.Context, name string, attributes ...attribute.KeyValue) (context.Context, trace.Span) {
 	options := []trace.SpanStartOption{trace.WithAttributes(attributes...)}
-	if s, found := ctx.Value(stepsKey{}).(*steps); found {
-		options = []trace.SpanStartOption{trace.WithAttributes(s.node...), options[0]}
+	if passSteps, found := ctx.Value(stepsKey{}).(*steps); found {
+		options = []trace.SpanStartOption{trace.WithAttributes(passSteps.node...), options[0]}
 	}
 
-	return trace.SpanFromContext(ctx).TracerProvider().Tracer(tracerName).Start(ctx, name, options...)
+	return trace.SpanFromContext(ctx).
+		TracerProvider().
+		Tracer(tracerName).
+		Start(ctx, name, options...)
 }
 
 // End ends span, with the error status of the error at err when it is not nil.

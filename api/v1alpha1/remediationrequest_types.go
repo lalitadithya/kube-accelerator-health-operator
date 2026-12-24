@@ -14,11 +14,11 @@ const (
 
 // The condition of a RemediationRequest that the remediation controller sets, and its reasons.
 const (
-	// ConditionCoolOff is True when the failure resolved in the cool-down after the request succeeded, else False.
+	// ConditionCoolOff is True when the impacts of the entity resolved in the cool-down after its success, else False.
 	ConditionCoolOff = "CoolOff"
-	// ReasonCoolOffSuccess is the reason of CoolOff when it is True: the failure resolved in the cool-down.
+	// ReasonCoolOffSuccess is the reason of CoolOff when it is True: the impacts of the entity resolved in the cool-down.
 	ReasonCoolOffSuccess = "CoolOffSuccess"
-	// ReasonCoolOffFailure is the reason of CoolOff when it is False: the failure stayed open after the cool-down.
+	// ReasonCoolOffFailure is the reason of CoolOff when it is False: an impact stayed open after the cool-down.
 	ReasonCoolOffFailure = "CoolOffFailure"
 )
 

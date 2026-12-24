@@ -27,17 +27,20 @@ func (o CompletedOptions) Validate() []error {
 	}
 
 	if o.UseServiceAccountCredentials && o.ServiceAccountNamespace == "" {
-		errs = append(errs, errors.New("--service-account-namespace is required outside a pod, unless "+
-			"--use-service-account-credentials=false"))
+		errs = append(errs, errors.New("--service-account-namespace is required outside a pod with "+
+			"--use-service-account-credentials"))
 	}
 
 	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
 	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 
-	for _, controllerErrs := range [][]error{o.Quarantine.Validate(), o.Drainer.Validate(), o.LogCollector.Validate(),
-		o.Remediation.Validate(), o.Lifecycle.Validate(), o.Preflight.Validate(), o.Incident.Validate()} {
-		errs = append(errs, controllerErrs...)
-	}
+	errs = append(errs, o.Quarantine.Validate()...)
+	errs = append(errs, o.Drainer.Validate()...)
+	errs = append(errs, o.LogCollector.Validate()...)
+	errs = append(errs, o.Remediation.Validate()...)
+	errs = append(errs, o.Lifecycle.Validate()...)
+	errs = append(errs, o.Preflight.Validate()...)
+	errs = append(errs, o.Incident.Validate()...)
 
 	if o.IsControllerEnabled(Drainer) {
 		errs = append(errs, validateNamespace("--drain-request-namespace", o.Drainer.Namespace)...)
@@ -58,15 +61,17 @@ func (o CompletedOptions) Validate() []error {
 	return append(errs, o.validateLeaderElection()...)
 }
 
-// validateControllers checks that each entry of --controllers names a controller, and that one controller runs.
+// validateControllers checks that each item of --controllers names a controller, and that one controller runs.
 // Kubernetes: k8s.io/controller-manager/options/generic.go: GenericControllerManagerConfigurationOptions.Validate
 func (o CompletedOptions) validateControllers() []error {
 	var errs []error
 
 	for _, controller := range o.Controllers {
-		if name := strings.TrimPrefix(controller, "-"); controller != "*" && !slices.Contains(ControllerNames, name) {
-			errs = append(errs, fmt.Errorf("--controllers: %q is not a controller: use one of %s", name,
-				strings.Join(ControllerNames, ", ")))
+		name := strings.TrimPrefix(controller, "-")
+
+		unknownName := controller != "*" && !slices.Contains(ControllerNames, name)
+		if unknownName {
+			errs = append(errs, fmt.Errorf("--controllers: %q is not a controller", name))
 		}
 	}
 
@@ -100,19 +105,24 @@ func (o CompletedOptions) validateLeaderElection() []error {
 
 	leaderElection := o.LeaderElection
 	if leaderElection.ResourceNamespace == "" {
-		errs = append(errs, errors.New("--leader-elect-resource-namespace is required outside a pod, "+
-			"unless --leader-elect=false"))
+		errs = append(errs, errors.New("--leader-elect-resource-namespace is required outside a pod with --leader-elect"))
 		leaderElection.ResourceNamespace = "reported"
 	}
 
-	for _, err := range componentbasevalidation.ValidateLeaderElectionConfiguration(&leaderElection,
-		field.NewPath("leaderElection")) {
+	fieldErrs := componentbasevalidation.ValidateLeaderElectionConfiguration(
+		&leaderElection,
+		field.NewPath("leaderElection"),
+	)
+	for _, err := range fieldErrs {
 		errs = append(errs, err)
 	}
 
 	if leaderElection.ResourceLock != resourcelock.LeasesResourceLock {
-		errs = append(errs, fmt.Errorf("--leader-elect-resource-lock must be %s, got %q",
-			resourcelock.LeasesResourceLock, leaderElection.ResourceLock))
+		errs = append(errs, fmt.Errorf(
+			"--leader-elect-resource-lock must be %s, got %q",
+			resourcelock.LeasesResourceLock,
+			leaderElection.ResourceLock,
+		))
 	}
 
 	return errs

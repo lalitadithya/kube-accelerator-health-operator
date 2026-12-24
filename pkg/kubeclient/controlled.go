@@ -42,8 +42,16 @@ type Object[T any] interface {
 // ApplyControlled creates obj as fieldOwner with opts, or adopts the object of owner by its name, and reports a create.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: checkExistingMaintenanceCR
-func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live client.Reader, owner client.Object,
-	obj T, fieldOwner string, opts ...client.CreateOption) (bool, error) {
+func ApplyControlled[T Object[T]](
+	ctx context.Context,
+	kubeClient client.Client,
+	live client.Reader,
+	owner client.Object,
+	obj T,
+	fieldOwner string,
+	opts ...client.CreateOption,
+) (bool, error) {
+	logger := klog.FromContext(ctx)
 	kind := kindOf(obj)
 
 	for range createAttempts {
@@ -64,7 +72,7 @@ func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live cli
 			return false, fmt.Errorf("%w: failed to read %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
 		}
 
-		created, err := create(ctx, c, obj, fieldOwner, opts)
+		created, err := create(ctx, kubeClient, obj, fieldOwner, opts)
 		if err == nil {
 			return created, nil
 		}
@@ -73,12 +81,15 @@ func ApplyControlled[T Object[T]](ctx context.Context, c client.Client, live cli
 			return created, fmt.Errorf("failed to apply %s %s: %w", kind, obj.GetName(), err)
 		}
 
-		klog.FromContext(ctx).V(4).Info("The object exists, but the read did not find it", "kind", kind, "name",
-			obj.GetName())
+		logger.V(4).Info("The object exists, but the read did not find it", "kind", kind, "name", obj.GetName())
 	}
 
-	return false, fmt.Errorf("%w: %s %s exists at each create, and is gone at each read", ErrUnverified, kind,
-		obj.GetName())
+	return false, fmt.Errorf(
+		"%w: %s %s exists at each create, and is gone at each read",
+		ErrUnverified,
+		kind,
+		obj.GetName(),
+	)
 }
 
 // OwnerError returns the error for obj, which owner does not control: also ErrOtherOwner for an owner of its kind.
@@ -86,29 +97,53 @@ func OwnerError(obj, owner client.Object) error {
 	ownerKind := kindOf(owner)
 
 	controller := metav1.GetControllerOf(obj)
-	if controller != nil && controller.Kind == ownerKind && controller.Name != owner.GetName() {
-		return fmt.Errorf("%w: %w: %s %s is controlled by %s %s", ErrOwnerMismatch, ErrOtherOwner, kindOf(obj),
-			obj.GetName(), ownerKind, controller.Name)
+
+	otherOwnerOfKind := controller != nil && controller.Kind == ownerKind && controller.Name != owner.GetName()
+	if otherOwnerOfKind {
+		return fmt.Errorf(
+			"%w: %w: %s %s is controlled by %s %s",
+			ErrOwnerMismatch,
+			ErrOtherOwner,
+			kindOf(obj),
+			obj.GetName(),
+			ownerKind,
+			controller.Name,
+		)
 	}
 
-	return fmt.Errorf("%w: %s %s is not controlled by %s %s", ErrOwnerMismatch, kindOf(obj), obj.GetName(),
-		ownerKind, owner.GetName())
+	return fmt.Errorf(
+		"%w: %s %s is not controlled by %s %s",
+		ErrOwnerMismatch,
+		kindOf(obj),
+		obj.GetName(),
+		ownerKind,
+		owner.GetName(),
+	)
 }
 
 // create creates obj as fieldOwner with opts in its span, with no creation time, no status and the trace context.
-func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner string,
-	opts []client.CreateOption) (_ bool, err error) {
+func create(
+	ctx context.Context,
+	kubeClient client.Client,
+	obj client.Object,
+	fieldOwner string,
+	opts []client.CreateOption,
+) (_ bool, err error) {
 	kind := kindOf(obj)
 
-	ctx, span := tracing.Start(ctx, "kubeclient.create", attribute.String("k8s.object.kind", kind),
-		attribute.String("k8s.object.name", obj.GetName()))
+	ctx, span := tracing.Start(
+		ctx,
+		"kubeclient.create",
+		attribute.String("k8s.object.kind", kind),
+		attribute.String("k8s.object.name", obj.GetName()),
+	)
 	defer tracing.End(span, &err)
 
 	if span.SpanContext().IsValid() {
 		tracing.SetAnnotation(ctx, obj)
 	}
 
-	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
+	gvk, err := apiutil.GVKForObject(obj, kubeClient.Scheme())
 	if err != nil {
 		return false, fmt.Errorf("failed to find the kind of the object: %w", err)
 	}
@@ -123,11 +158,13 @@ func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner 
 	unstructured.RemoveNestedField(apply.Object, "metadata", "creationTimestamp")
 	unstructured.RemoveNestedField(apply.Object, "status")
 
-	if err := c.Create(ctx, apply, append([]client.CreateOption{client.FieldOwner(fieldOwner)}, opts...)...); err != nil {
+	createOptions := append([]client.CreateOption{client.FieldOwner(fieldOwner)}, opts...)
+	if err := kubeClient.Create(ctx, apply, createOptions...); err != nil {
 		return false, fmt.Errorf("failed to create the object: %w", err)
 	}
 
-	klog.FromContext(ctx).V(4).Info("Created the object", "kind", kind, "name", obj.GetName())
+	logger := klog.FromContext(ctx)
+	logger.V(4).Info("Created the object", "kind", kind, "name", obj.GetName())
 
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(apply.Object, obj); err != nil {
 		return true, fmt.Errorf("failed to read the created object: %w", err)
@@ -137,8 +174,13 @@ func create(ctx context.Context, c client.Client, obj client.Object, fieldOwner 
 }
 
 // GetCachedOrLive reads the object of key into obj from cache, else from live, and reports whether the object exists.
-func GetCachedOrLive(ctx context.Context, cache, live client.Reader, key client.ObjectKey,
-	obj client.Object) (bool, error) {
+func GetCachedOrLive(
+	ctx context.Context,
+	cache client.Reader,
+	live client.Reader,
+	key client.ObjectKey,
+	obj client.Object,
+) (bool, error) {
 	err := cache.Get(ctx, key, obj)
 	if apierrors.IsNotFound(err) {
 		err = live.Get(ctx, key, obj)
@@ -169,5 +211,7 @@ func kindOf(obj client.Object) string {
 		return kind
 	}
 
-	return reflect.TypeOf(obj).Elem().Name()
+	goType := reflect.TypeOf(obj).Elem()
+
+	return goType.Name()
 }

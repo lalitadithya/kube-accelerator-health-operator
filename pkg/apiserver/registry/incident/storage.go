@@ -17,38 +17,49 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // Resource is the group and the resource of the Incidents of the apiserver.
-var Resource = schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incidents"}
+var Resource = schema.GroupResource{Group: incidentv1alpha1.APIGroupName, Resource: "incidents"}
 
 // NewREST returns the storage of the incidents and of incidents/status, with the agent of the incident controller.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go: NewStorage
-func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, incidentController string) (
-	*genericregistry.Store, *StatusREST, error) {
+func NewREST(
+	typer runtime.ObjectTyper,
+	optsGetter generic.RESTOptionsGetter,
+	incidentController string,
+) (*genericregistry.Store, *StatusREST, error) {
 	table, err := tableconvertor.New([]apiextensionsv1.CustomResourceColumnDefinition{
-		{Name: "Age", Type: "date", JSONPath: ".metadata.creationTimestamp"},
+		{
+			Name:     "Age",
+			Type:     "date",
+			JSONPath: ".metadata.creationTimestamp",
+		},
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the table convertor: %w", err)
 	}
 
-	strategy := strategy{ObjectTyper: typer, NameGenerator: names.SimpleNameGenerator,
-		incidentController: incidentController}
+	incidentStrategy := strategy{
+		ObjectTyper:        typer,
+		NameGenerator:      names.SimpleNameGenerator,
+		incidentController: incidentController,
+	}
+
 	if namespace, name, found := strings.Cut(incidentController, "/"); found {
-		strategy.username = serviceaccount.MakeUsername(namespace, name)
+		incidentStrategy.username = serviceaccount.MakeUsername(namespace, name)
 	}
 
 	store := &genericregistry.Store{
-		NewFunc:                   func() runtime.Object { return &v1alpha1.Incident{} },
-		NewListFunc:               func() runtime.Object { return &v1alpha1.IncidentList{} },
+		NewFunc:                   func() runtime.Object { return &incidentv1alpha1.Incident{} },
+		NewListFunc:               func() runtime.Object { return &incidentv1alpha1.IncidentList{} },
 		DefaultQualifiedResource:  Resource,
-		SingularQualifiedResource: schema.GroupResource{Group: v1alpha1.APIGroupName, Resource: "incident"},
-		CreateStrategy:            strategy,
-		UpdateStrategy:            strategy,
-		DeleteStrategy:            strategy,
-		ResetFieldsStrategy:       strategy,
+		SingularQualifiedResource: schema.GroupResource{Group: incidentv1alpha1.APIGroupName, Resource: "incident"},
+		CreateStrategy:            incidentStrategy,
+		UpdateStrategy:            incidentStrategy,
+		DeleteStrategy:            incidentStrategy,
+		ResetFieldsStrategy:       incidentStrategy,
 		TableConvertor:            table,
 	}
 
@@ -57,8 +68,8 @@ func NewREST(typer runtime.ObjectTyper, optsGetter generic.RESTOptionsGetter, in
 	}
 
 	statusStore := *store
-	statusStore.UpdateStrategy = statusStrategy{strategy}
-	statusStore.ResetFieldsStrategy = statusStrategy{strategy}
+	statusStore.UpdateStrategy = statusStrategy{incidentStrategy}
+	statusStore.ResetFieldsStrategy = statusStrategy{incidentStrategy}
 
 	return store, &StatusREST{store: &statusStore}, nil
 }
@@ -91,9 +102,15 @@ func (r *StatusREST) Get(ctx context.Context, name string, options *metav1.GetOp
 
 // Update implements rest.Updater. An update of a subresource never creates an Incident.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go: StatusREST.Update
-func (r *StatusREST) Update(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo,
-	createValidation rest.ValidateObjectFunc, updateValidation rest.ValidateObjectUpdateFunc, _ bool,
-	options *metav1.UpdateOptions) (runtime.Object, bool, error) {
+func (r *StatusREST) Update(
+	ctx context.Context,
+	name string,
+	objInfo rest.UpdatedObjectInfo,
+	createValidation rest.ValidateObjectFunc,
+	updateValidation rest.ValidateObjectUpdateFunc,
+	_ bool,
+	options *metav1.UpdateOptions,
+) (runtime.Object, bool, error) {
 	return r.store.Update(ctx, name, objInfo, createValidation, updateValidation, false, options)
 }
 
@@ -103,7 +120,10 @@ func (r *StatusREST) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 }
 
 // ConvertToTable implements rest.TableConvertor, with the table of the resource.
-func (r *StatusREST) ConvertToTable(ctx context.Context, object runtime.Object, tableOptions runtime.Object) (
-	*metav1.Table, error) {
+func (r *StatusREST) ConvertToTable(
+	ctx context.Context,
+	object runtime.Object,
+	tableOptions runtime.Object,
+) (*metav1.Table, error) {
 	return r.store.ConvertToTable(ctx, object, tableOptions)
 }

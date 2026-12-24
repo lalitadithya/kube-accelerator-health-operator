@@ -48,8 +48,11 @@ var (
 	// env is the API server of the replicas.
 	env *testenv.Environment
 
-	// binary is the built controller-manager, and kubeconfig is the kubeconfig of its user in system:masters.
-	binary, kubeconfig string
+	// binary is the built controller-manager.
+	binary string
+
+	// kubeconfig is the kubeconfig file of the user of the suite, in system:masters.
+	kubeconfig string
 )
 
 var _ = BeforeSuite(func() {
@@ -65,14 +68,16 @@ var _ = BeforeSuite(func() {
 	user, err := env.AddUser("controller-manager", "system:masters")
 	Expect(err).NotTo(HaveOccurred())
 
-	config, err := user.KubeConfig()
+	kubeconfigData, err := user.KubeConfig()
 	Expect(err).NotTo(HaveOccurred())
 
 	kubeconfig = filepath.Join(GinkgoT().TempDir(), "kubeconfig")
-	Expect(os.WriteFile(kubeconfig, config, 0o600)).To(Succeed())
+	Expect(os.WriteFile(kubeconfig, kubeconfigData, 0o600)).To(Succeed())
 
-	binary, err = gexec.Build(controllerManagerPackage, "-ldflags", "-X "+versionPackage+".version="+testVersion+
-		" -X k8s.io/component-base/version.gitCommit="+testCommit)
+	ldflags := "-X " + versionPackage + ".version=" + testVersion +
+		" -X k8s.io/component-base/version.gitCommit=" + testCommit
+
+	binary, err = gexec.Build(controllerManagerPackage, "-ldflags", ldflags)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(gexec.CleanupBuildArtifacts)
 })
@@ -94,28 +99,39 @@ func startReplica(args ...string) *replica {
 	return startReplicaAs(kubeconfig, args...)
 }
 
-// startReplicaAs runs the controller-manager as startReplica does, with the credentials of the kubeconfig file config.
-func startReplicaAs(config string, args ...string) *replica {
+// startReplicaAs runs the controller-manager as startReplica does, with the credentials of kubeconfigFile.
+func startReplicaAs(kubeconfigFile string, args ...string) *replica {
 	GinkgoHelper()
 
-	r := &replica{metricsPort: freePort(), healthPort: freePort()}
-	flags := append([]string{"--kubeconfig=" + config, "--metrics-secure=false",
-		"--use-service-account-credentials=false",
-		fmt.Sprintf("--metrics-bind-address=127.0.0.1:%d", r.metricsPort),
-		fmt.Sprintf("--health-probe-bind-address=127.0.0.1:%d", r.healthPort)}, args...)
+	started := &replica{metricsPort: freePort(), healthPort: freePort()}
+	flags := append(
+		[]string{
+			"--kubeconfig=" + kubeconfigFile,
+			"--metrics-secure=false",
+			"--use-service-account-credentials=false",
+			fmt.Sprintf("--metrics-bind-address=127.0.0.1:%d", started.metricsPort),
+			fmt.Sprintf("--health-probe-bind-address=127.0.0.1:%d", started.healthPort),
+		},
+		args...,
+	)
 
 	session, err := gexec.Start(exec.Command(binary, flags...), GinkgoWriter, GinkgoWriter)
 	Expect(err).NotTo(HaveOccurred())
 
-	r.session = session
+	started.session = session
+
 	DeferCleanup(func() {
 		session.Kill()
-		Eventually(session).WithTimeout(time.Minute).Should(gexec.Exit())
+		Eventually(session).
+			WithTimeout(time.Minute).
+			Should(gexec.Exit())
 	})
 
-	Eventually(r.ready).WithTimeout(time.Minute).Should(Succeed())
+	Eventually(started.ready).
+		WithTimeout(time.Minute).
+		Should(Succeed())
 
-	return r
+	return started
 }
 
 // stop sends SIGTERM to the replica, as the kubelet does, and waits until the process ends with the exit code 0.
@@ -123,14 +139,16 @@ func (r *replica) stop() {
 	GinkgoHelper()
 
 	r.session.Terminate()
-	Eventually(r.session).WithTimeout(time.Minute).Should(gexec.Exit(0))
+	Eventually(r.session).
+		WithTimeout(time.Minute).
+		Should(gexec.Exit(0))
 }
 
 // ready returns an error until the readiness check of the replica passes.
 func (r *replica) ready() error {
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/readyz", r.healthPort))
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to get the readiness check: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -145,13 +163,13 @@ func (r *replica) ready() error {
 func (r *replica) metric(name, label string) (float64, error) {
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/metrics", r.metricsPort))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("failed to get the metrics: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("failed to read the metrics: %w", err)
 	}
 
 	sum, found := 0.0, false
@@ -165,7 +183,7 @@ func (r *replica) metric(name, label string) (float64, error) {
 
 		value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
 		if err != nil {
-			return 0, fmt.Errorf("the sample %q has no value: %w", line, err)
+			return 0, fmt.Errorf("failed to parse the value of the sample %q: %w", line, err)
 		}
 
 		sum, found = sum+value, true

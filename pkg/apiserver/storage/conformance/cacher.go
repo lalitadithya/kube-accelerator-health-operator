@@ -21,7 +21,7 @@ import (
 	"k8s.io/apiserver/pkg/storage/cacher/consistency"
 	storagetesting "k8s.io/apiserver/pkg/storage/testing"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
-	"k8s.io/client-go/tools/cache"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/component-base/featuregate"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 
@@ -40,9 +40,9 @@ const (
 	checkPeriod = 100 * time.Millisecond
 )
 
-// cacheEnv is the storage of one test through the watch cache: a cacher and its delegator over the store of an env.
+// cacheEnv is the storage of one test through the watch cache: a cacher and its delegator over the store of a testEnv.
 type cacheEnv struct {
-	*env
+	*testEnv
 
 	// cacher is the watch cache of the test.
 	cacher *cacherstorage.Cacher
@@ -51,7 +51,7 @@ type cacheEnv struct {
 	delegator *cacherstorage.CacheDelegator
 }
 
-// cacheSetup holds the options of the cacher of a test, as the tests of the cacher have them.
+// cacheSetup holds the options of the cacher of a test.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go: setupOptions
 type cacheSetup struct {
 	// keyFunc returns the key of an object.
@@ -61,7 +61,7 @@ type cacheSetup struct {
 	indexerFuncs storage.IndexerFuncs
 
 	// indexers are the indexes of the cacher.
-	indexers cache.Indexers
+	indexers toolscache.Indexers
 }
 
 // cacheOption changes the options of the cacher of a test.
@@ -88,7 +88,7 @@ func nodeNameAndNamespaceIndex(setup *cacheSetup) {
 			return pod.Spec.NodeName
 		},
 	}
-	setup.indexers = cache.Indexers{
+	setup.indexers = toolscache.Indexers{
 		"f:spec.nodeName": func(obj any) ([]string, error) {
 			pod, ok := obj.(*example.Pod)
 			if !ok {
@@ -113,17 +113,19 @@ func nodeNameAndNamespaceIndex(setup *cacheSetup) {
 func newCacheEnv(t *testing.T, options Options, cacheOptions ...cacheOption) *cacheEnv {
 	t.Helper()
 
-	setup := &cacheSetup{keyFunc: func(obj runtime.Object) (string, error) {
-		return storage.NamespaceKeyFunc(resourcePrefix, obj)
-	}}
+	setup := &cacheSetup{
+		keyFunc: func(obj runtime.Object) (string, error) {
+			return storage.NamespaceKeyFunc(resourcePrefix, obj)
+		},
+	}
 	for _, option := range cacheOptions {
 		option(setup)
 	}
 
-	c := &cacheEnv{env: newEnv(t, options)}
+	env := &cacheEnv{testEnv: newEnv(t, options)}
 
 	cacher, err := cacherstorage.NewCacherFromConfig(cacherstorage.Config{
-		Storage:             c.store,
+		Storage:             env.store,
 		Versioner:           storage.APIObjectVersioner{},
 		GroupResource:       pods,
 		EventsHistoryWindow: cacherstorage.DefaultEventFreshDuration,
@@ -140,11 +142,12 @@ func newCacheEnv(t *testing.T, options Options, cacheOptions ...cacheOption) *ca
 		t.Fatalf("failed to create the cacher: %v", err)
 	}
 
-	c.cacher, c.delegator = cacher, cacherstorage.NewCacheDelegator(cacher, c.store)
+	env.cacher = cacher
+	env.delegator = cacherstorage.NewCacheDelegator(cacher, env.store)
 
 	t.Cleanup(func() {
-		c.delegator.Stop()
-		c.cacher.Stop()
+		env.delegator.Stop()
+		env.cacher.Stop()
 	})
 
 	ctx, cancel := context.WithTimeout(t.Context(), readyTimeout)
@@ -156,7 +159,7 @@ func newCacheEnv(t *testing.T, options Options, cacheOptions ...cacheOption) *ca
 
 	time.Sleep(dispatcherStart)
 
-	return c
+	return env
 }
 
 // noCalls is a CallsValidation that checks nothing: the cacher sends the pages of a list to the store.
@@ -180,8 +183,8 @@ func getPodAttrs(obj runtime.Object) (labels.Set, fields.Set, error) {
 	}, nil
 }
 
-// cacheEntry is a conformance test of k8s.io/apiserver through the watch cache.
-type cacheEntry struct {
+// cacheTest is a conformance test of k8s.io/apiserver through the watch cache.
+type cacheTest struct {
 	// name is the name of the function of the test, and of its variant.
 	name string
 
@@ -198,15 +201,15 @@ type cacheEntry struct {
 	noCheck string
 
 	// run runs the test against the cache env.
-	run func(ctx context.Context, t *testing.T, c *cacheEnv)
+	run func(ctx context.Context, t *testing.T, env *cacheEnv)
 }
 
 // describeCacher adds a table: each entry runs one conformance test through the watch cache, as a subtest.
 func describeCacher(options Options) {
-	tableEntries := make([]ginkgo.TableEntry, 0, len(cacheEntries))
+	tableEntries := make([]ginkgo.TableEntry, 0, len(cacheTests))
 
-	for _, e := range cacheEntries {
-		tableEntries = append(tableEntries, ginkgo.Entry(e.name, e))
+	for _, test := range cacheTests {
+		tableEntries = append(tableEntries, ginkgo.Entry(test.name, test))
 	}
 
 	ginkgo.Describe("with the feature checker of the apiserver", ginkgo.Ordered, ginkgo.ContinueOnFailure, func() {
@@ -215,33 +218,41 @@ func describeCacher(options Options) {
 		})
 
 		ginkgo.DescribeTable("passes the conformance tests of the storage of k8s.io/apiserver through the watch cache",
-			func(e cacheEntry) {
+			func(test cacheTest) {
 				skipped := false
 
-				test := func(t *testing.T) {
+				subtest := func(t *testing.T) {
 					t.Cleanup(func() { skipped = t.Skipped() })
 
-					featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate,
-						features.DetectCacheInconsistency, true)
+					featuregatetesting.SetFeatureGateDuringTest(
+						t,
+						utilfeature.DefaultFeatureGate,
+						features.DetectCacheInconsistency,
+						true,
+					)
 
-					if e.noCheck == "" {
+					if test.noCheck == "" {
 						t.Cleanup(CheckCaches(checkPeriod))
 					}
 
-					for gate, enabled := range e.gates {
+					for gate, enabled := range test.gates {
 						featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, gate, enabled)
 					}
 
-					e.run(t.Context(), t, newCacheEnv(t, options, e.options...))
+					test.run(t.Context(), t, newCacheEnv(t, options, test.options...))
 				}
 
-				passed := options.Suite().Run(options.Name, func(t *testing.T) { t.Run(e.name, test) })
+				passed := options.Suite().Run(options.Name, func(t *testing.T) { t.Run(test.name, subtest) })
 
-				gomega.Expect(passed).To(gomega.BeTrue(), "the conformance test %q failed: see the log of the subtest",
-					e.name)
-				checkSkip(e.name, skipped, e.skip)
+				gomega.Expect(passed).To(
+					gomega.BeTrue(),
+					"the conformance test %q failed: see the log of the subtest",
+					test.name,
+				)
+				checkSkip(test.name, skipped, test.skip)
 			},
-			tableEntries)
+			tableEntries,
+		)
 	})
 }
 
@@ -257,7 +268,11 @@ func (c cacheCreate) Create(ctx context.Context, key string, obj, out runtime.Ob
 		return err
 	}
 
-	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, wait.ForeverTestTimeout, true,
+	err := wait.PollUntilContextTimeout(
+		ctx,
+		100*time.Millisecond,
+		wait.ForeverTestTimeout,
+		true,
 		func(ctx context.Context) (bool, error) {
 			current := &example.Pod{}
 
@@ -271,7 +286,8 @@ func (c cacheCreate) Create(ctx context.Context, key string, obj, out runtime.Ob
 			default:
 				return apiequality.Semantic.DeepEqual(current, out), nil
 			}
-		})
+		},
+	)
 	if err != nil {
 		return fmt.Errorf("failed to wait for the object %s in the watch cache: %w", key, err)
 	}
@@ -281,26 +297,44 @@ func (c cacheCreate) Create(ctx context.Context, key string, obj, out runtime.Ob
 
 // checkDigests compares the cache with the store after writes.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/consistency/checker.go: Checker.check
-func checkDigests(ctx context.Context, t *testing.T, c *cacheEnv) {
+func checkDigests(ctx context.Context, t *testing.T, env *cacheEnv) {
 	t.Helper()
 
-	last := writePods(ctx, t, c)
+	last := writePods(ctx, t, env)
 
-	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, wait.ForeverTestTimeout, true,
+	options := storage.ListOptions{
+		ResourceVersion: "0",
+		Recursive:       true,
+		Predicate:       storage.Everything,
+	}
+
+	err := wait.PollUntilContextTimeout(
+		ctx,
+		100*time.Millisecond,
+		wait.ForeverTestTimeout,
+		true,
 		func(ctx context.Context) (bool, error) {
 			list := &example.PodList{}
-			if err := c.cacher.GetList(ctx, resourcePrefix, storage.ListOptions{ResourceVersion: "0", Recursive: true,
-				Predicate: storage.Everything}, list); err != nil {
+			if err := env.cacher.GetList(ctx, resourcePrefix, options, list); err != nil {
 				return false, fmt.Errorf("failed to list the watch cache: %w", err)
 			}
 
 			return list.ResourceVersion == last, nil
-		}); err != nil {
+		},
+	)
+	if err != nil {
 		t.Fatalf("the cache did not get the revision %s: %v", last, err)
 	}
 
-	digests, err := consistency.NewChecker(resourcePrefix, pods, func() runtime.Object { return &example.PodList{} },
-		c.cacher, c.store).CalculateDigests(ctx)
+	checker := consistency.NewChecker(
+		resourcePrefix,
+		pods,
+		func() runtime.Object { return &example.PodList{} },
+		env.cacher,
+		env.store,
+	)
+
+	digests, err := checker.CalculateDigests(ctx)
 	if err != nil {
 		t.Fatalf("CalculateDigests failed: %v", err)
 	}
@@ -311,33 +345,44 @@ func checkDigests(ctx context.Context, t *testing.T, c *cacheEnv) {
 }
 
 // writePods creates five Pods through the watch cache, updates one, deletes one, and returns the last resourceVersion.
-func writePods(ctx context.Context, t *testing.T, c *cacheEnv) string {
+func writePods(ctx context.Context, t *testing.T, env *cacheEnv) string {
 	t.Helper()
 
 	for i := range 5 {
 		pod := &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: fmt.Sprintf("pod-%d", i)}}
-		if err := c.delegator.Create(ctx, "/pods/ns/"+pod.Name, pod, &example.Pod{}, 0); err != nil {
+		if err := env.delegator.Create(ctx, "/pods/ns/"+pod.Name, pod, &example.Pod{}, 0); err != nil {
 			t.Fatalf("Create failed: %v", err)
 		}
 	}
 
-	if err := c.delegator.GuaranteedUpdate(ctx, "/pods/ns/pod-0", &example.Pod{}, false, nil,
-		storage.SimpleUpdate(func(obj runtime.Object) (runtime.Object, error) {
-			pod, ok := obj.(*example.Pod)
-			if !ok {
-				return nil, fmt.Errorf("not a Pod: %T", obj)
-			}
+	addLabel := storage.SimpleUpdate(func(obj runtime.Object) (runtime.Object, error) {
+		pod, ok := obj.(*example.Pod)
+		if !ok {
+			return nil, fmt.Errorf("not a Pod: %T", obj)
+		}
 
-			pod.Labels = map[string]string{"updated": labelTrue}
+		pod.Labels = map[string]string{"updated": labelTrue}
 
-			return pod, nil
-		}), nil); err != nil {
+		return pod, nil
+	})
+
+	err := env.delegator.GuaranteedUpdate(ctx, "/pods/ns/pod-0", &example.Pod{}, false, nil, addLabel, nil)
+	if err != nil {
 		t.Fatalf("GuaranteedUpdate failed: %v", err)
 	}
 
 	deleted := &example.Pod{}
-	if err := c.delegator.Delete(ctx, "/pods/ns/pod-1", deleted, nil, storage.ValidateAllObjectFunc, nil,
-		storage.DeleteOptions{}); err != nil {
+
+	err = env.delegator.Delete(
+		ctx,
+		"/pods/ns/pod-1",
+		deleted,
+		nil,
+		storage.ValidateAllObjectFunc,
+		nil,
+		storage.DeleteOptions{},
+	)
+	if err != nil {
 		t.Fatalf("Delete failed: %v", err)
 	}
 
@@ -355,140 +400,262 @@ const keyOfOtherName = "the test writes an object at a key that is not the key o
 // skipWatchFromZero is the reason why RunTestWatchFromZero skips its second half, which checks only the watch cache.
 const skipWatchFromZero = "no compaction of the history of the watch cache: it needs the unexported state of the cacher"
 
-// cacheEntries are the conformance tests that the tests of the cacher run, with their arguments.
+// cacheTests are the conformance tests that the tests of the cacher run, with their arguments.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
-var cacheEntries = []cacheEntry{
-	{name: "RunTestGet", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestGet(ctx, t, noTTL{Interface: c.delegator})
-	}},
-	{name: "RunTestUnconditionalDelete", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestUnconditionalDelete(ctx, t, c.delegator)
-	}},
-	{name: "RunTestConditionalDelete", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestConditionalDelete(ctx, t, c.delegator)
-	}},
-	{name: "RunTestDeleteWithSuggestion", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestDeleteWithSuggestion(ctx, t, c.delegator)
-	}},
-	{name: "RunTestDeleteWithSuggestionAndConflict", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestDeleteWithSuggestionAndConflict(ctx, t, c.delegator)
-	}},
-	{name: "RunTestDeleteWithSuggestionOfDeletedObject", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestDeleteWithSuggestionOfDeletedObject(ctx, t, c.delegator)
-	}},
-	{name: "RunTestValidateDeletionWithSuggestion", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestValidateDeletionWithSuggestion(ctx, t, c.delegator)
-	}},
-	{name: "RunTestValidateDeletionWithOnlySuggestionValid", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestValidateDeletionWithOnlySuggestionValid(ctx, t, c.delegator)
-	}},
-	{name: "RunTestDeleteWithConflict", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestDeleteWithConflict(ctx, t, c.delegator)
-	}},
-	{name: "RunTestPreconditionalDeleteWithSuggestion", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestPreconditionalDeleteWithSuggestion(ctx, t, c.delegator)
-	}},
-	{name: "RunTestPreconditionalDeleteWithOnlySuggestionPass", run: func(ctx context.Context, t *testing.T,
-		c *cacheEnv) {
-		storagetesting.RunTestPreconditionalDeleteWithOnlySuggestionPass(ctx, t, c.delegator)
-	}},
-	{name: "RunTestConsistentList with ListFromCacheSnapshot", gates: snapshots(true),
-		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-			storagetesting.RunTestConsistentList(ctx, t, c.delegator, c.increaseRV("increase-rv"), true, false, true)
-		}},
-	{name: "RunTestConsistentList without ListFromCacheSnapshot", gates: snapshots(false),
-		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-			storagetesting.RunTestConsistentList(ctx, t, c.delegator, c.increaseRV("increase-rv"), true, false, false)
-		}},
-	{name: "RunTestGetListNonRecursive with ListFromCacheSnapshot", gates: snapshots(true),
-		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-			storagetesting.RunTestGetListNonRecursive(ctx, t, c.increaseRV("increase-rv"), c.delegator)
-		}},
-	{name: "RunTestGetListNonRecursive without ListFromCacheSnapshot", gates: snapshots(false),
-		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-			storagetesting.RunTestGetListNonRecursive(ctx, t, c.increaseRV("increase-rv"), c.delegator)
-		}},
-	{name: "RunTestGetListRecursivePrefix", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestGetListRecursivePrefix(ctx, t, c.delegator)
-	}},
-	{name: "RunTestListPaging", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestListPaging(ctx, t, c.delegator)
-	}},
-	{name: "RunTestListContinuation", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestListContinuation(ctx, t, c.delegator, noCalls)
-	}},
-	{name: "RunTestListPaginationRareObject", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestListPaginationRareObject(ctx, t, c.delegator, noCalls)
-	}},
-	{name: "RunTestListContinuationWithFilter", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestListContinuationWithFilter(ctx, t, c.delegator, noCalls)
-	}},
-	{name: "RunTestNamespaceScopedList", options: []cacheOption{nodeNameAndNamespaceIndex},
-		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-			storagetesting.RunTestNamespaceScopedList(ctx, t, c.delegator)
-		}},
-	{name: "RunTestGuaranteedUpdate", noCheck: keyOfOtherName, run: func(ctx context.Context, t *testing.T,
-		c *cacheEnv) {
-		storagetesting.RunTestGuaranteedUpdate(ctx, t, transformerStore{Interface: c.delegator, driver: c.driver},
-			c.keyValidation())
-	}},
-	{name: "RunTestGuaranteedUpdateWithConflict", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestGuaranteedUpdateWithConflict(ctx, t, c.delegator)
-	}},
-	{name: "RunTestGuaranteedUpdateWithSuggestionAndConflict", run: func(ctx context.Context, t *testing.T,
-		c *cacheEnv) {
-		storagetesting.RunTestGuaranteedUpdateWithSuggestionAndConflict(ctx, t, c.delegator)
-	}},
-	{name: "RunTestKeySchema", noCheck: keyOfOtherName, run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestKeySchema(ctx, t, c.delegator)
-	}},
-	{name: "RunTestWatch", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestWatch(ctx, t, c.delegator)
-	}},
-	{name: "RunTestWatchFromZero", skip: skipWatchFromZero, run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestWatchFromZero(ctx, t, c.delegator, nil)
-	}},
-	{name: "RunTestDeleteTriggerWatch", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestDeleteTriggerWatch(ctx, t, c.delegator)
-	}},
-	{name: "RunTestWatchFromNonZero", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestWatchFromNonZero(ctx, t, c.delegator)
-	}},
-	{name: "RunTestDelayedWatchDelivery", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestDelayedWatchDelivery(ctx, t, c.delegator)
-	}},
-	{name: "RunTestWatcherTimeout", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestWatcherTimeout(ctx, t, c.delegator)
-	}},
-	{name: "RunTestWatchDeleteEventObjectHaveLatestRV", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestWatchDeleteEventObjectHaveLatestRV(ctx, t, c.delegator)
-	}},
-	{name: "RunTestClusterScopedWatch", options: []cacheOption{clusterScoped, nodeNameAndNamespaceIndex},
-		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-			storagetesting.RunTestClusterScopedWatch(ctx, t, c.delegator)
-		}},
-	{name: "RunTestNamespaceScopedWatch", options: []cacheOption{nodeNameAndNamespaceIndex},
-		run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-			storagetesting.RunTestNamespaceScopedWatch(ctx, t, c.delegator)
-		}},
-	{name: "RunTestWatchDispatchBookmarkEvents", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunTestWatchDispatchBookmarkEvents(ctx, t, c.delegator, true)
-	}},
-	{name: "RunTestOptionalWatchBookmarksWithCorrectResourceVersion", run: func(ctx context.Context, t *testing.T,
-		c *cacheEnv) {
-		storagetesting.RunTestOptionalWatchBookmarksWithCorrectResourceVersion(ctx, t, c.delegator)
-	}},
-	{name: "RunSendInitialEventsBackwardCompatibility", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunSendInitialEventsBackwardCompatibility(ctx, t, c.delegator)
-	}},
-	{name: "RunWatchSemantics", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunWatchSemantics(ctx, t, cacheCreate{c.delegator})
-	}},
-	{name: "RunWatchSemanticInitialEventsExtended", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunWatchSemanticInitialEventsExtended(ctx, t, cacheCreate{c.delegator})
-	}},
-	{name: "RunWatchListMatchSingle", run: func(ctx context.Context, t *testing.T, c *cacheEnv) {
-		storagetesting.RunWatchListMatchSingle(ctx, t, cacheCreate{c.delegator})
-	}},
-	{name: "consistency.Checker", run: checkDigests},
+var cacheTests = []cacheTest{
+	{
+		name: "RunTestGet",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestGet(ctx, t, noTTL{Interface: env.delegator})
+		},
+	},
+	{
+		name: "RunTestUnconditionalDelete",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestUnconditionalDelete(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestConditionalDelete",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestConditionalDelete(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestDeleteWithSuggestion",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestDeleteWithSuggestion(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestDeleteWithSuggestionAndConflict",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestDeleteWithSuggestionAndConflict(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestDeleteWithSuggestionOfDeletedObject",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestDeleteWithSuggestionOfDeletedObject(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestValidateDeletionWithSuggestion",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestValidateDeletionWithSuggestion(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestValidateDeletionWithOnlySuggestionValid",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestValidateDeletionWithOnlySuggestionValid(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestDeleteWithConflict",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestDeleteWithConflict(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestPreconditionalDeleteWithSuggestion",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestPreconditionalDeleteWithSuggestion(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestPreconditionalDeleteWithOnlySuggestionPass",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestPreconditionalDeleteWithOnlySuggestionPass(ctx, t, env.delegator)
+		},
+	},
+	{
+		name:  "RunTestConsistentList with ListFromCacheSnapshot",
+		gates: snapshots(true),
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestConsistentList(ctx, t, env.delegator, env.increaseRV("increase-rv"), true, false, true)
+		},
+	},
+	{
+		name:  "RunTestConsistentList without ListFromCacheSnapshot",
+		gates: snapshots(false),
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestConsistentList(ctx, t, env.delegator, env.increaseRV("increase-rv"), true, false, false)
+		},
+	},
+	{
+		name:  "RunTestGetListNonRecursive with ListFromCacheSnapshot",
+		gates: snapshots(true),
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestGetListNonRecursive(ctx, t, env.increaseRV("increase-rv"), env.delegator)
+		},
+	},
+	{
+		name:  "RunTestGetListNonRecursive without ListFromCacheSnapshot",
+		gates: snapshots(false),
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestGetListNonRecursive(ctx, t, env.increaseRV("increase-rv"), env.delegator)
+		},
+	},
+	{
+		name: "RunTestGetListRecursivePrefix",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestGetListRecursivePrefix(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestListPaging",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestListPaging(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestListContinuation",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestListContinuation(ctx, t, env.delegator, noCalls)
+		},
+	},
+	{
+		name: "RunTestListPaginationRareObject",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestListPaginationRareObject(ctx, t, env.delegator, noCalls)
+		},
+	},
+	{
+		name: "RunTestListContinuationWithFilter",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestListContinuationWithFilter(ctx, t, env.delegator, noCalls)
+		},
+	},
+	{
+		name:    "RunTestNamespaceScopedList",
+		options: []cacheOption{nodeNameAndNamespaceIndex},
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestNamespaceScopedList(ctx, t, env.delegator)
+		},
+	},
+	{
+		name:    "RunTestGuaranteedUpdate",
+		noCheck: keyOfOtherName,
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			store := transformerStore{Interface: env.delegator, driver: env.driver}
+			storagetesting.RunTestGuaranteedUpdate(ctx, t, store, env.keyValidation())
+		},
+	},
+	{
+		name: "RunTestGuaranteedUpdateWithConflict",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestGuaranteedUpdateWithConflict(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestGuaranteedUpdateWithSuggestionAndConflict",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestGuaranteedUpdateWithSuggestionAndConflict(ctx, t, env.delegator)
+		},
+	},
+	{
+		name:    "RunTestKeySchema",
+		noCheck: keyOfOtherName,
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestKeySchema(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestWatch",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestWatch(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestWatchFromZero",
+		skip: skipWatchFromZero,
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestWatchFromZero(ctx, t, env.delegator, nil)
+		},
+	},
+	{
+		name: "RunTestDeleteTriggerWatch",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestDeleteTriggerWatch(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestWatchFromNonZero",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestWatchFromNonZero(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestDelayedWatchDelivery",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestDelayedWatchDelivery(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestWatcherTimeout",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestWatcherTimeout(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestWatchDeleteEventObjectHaveLatestRV",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestWatchDeleteEventObjectHaveLatestRV(ctx, t, env.delegator)
+		},
+	},
+	{
+		name:    "RunTestClusterScopedWatch",
+		options: []cacheOption{clusterScoped, nodeNameAndNamespaceIndex},
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestClusterScopedWatch(ctx, t, env.delegator)
+		},
+	},
+	{
+		name:    "RunTestNamespaceScopedWatch",
+		options: []cacheOption{nodeNameAndNamespaceIndex},
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestNamespaceScopedWatch(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunTestWatchDispatchBookmarkEvents",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestWatchDispatchBookmarkEvents(ctx, t, env.delegator, true)
+		},
+	},
+	{
+		name: "RunTestOptionalWatchBookmarksWithCorrectResourceVersion",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunTestOptionalWatchBookmarksWithCorrectResourceVersion(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunSendInitialEventsBackwardCompatibility",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunSendInitialEventsBackwardCompatibility(ctx, t, env.delegator)
+		},
+	},
+	{
+		name: "RunWatchSemantics",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunWatchSemantics(ctx, t, cacheCreate{env.delegator})
+		},
+	},
+	{
+		name: "RunWatchSemanticInitialEventsExtended",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunWatchSemanticInitialEventsExtended(ctx, t, cacheCreate{env.delegator})
+		},
+	},
+	{
+		name: "RunWatchListMatchSingle",
+		run: func(ctx context.Context, t *testing.T, env *cacheEnv) {
+			storagetesting.RunWatchListMatchSingle(ctx, t, cacheCreate{env.delegator})
+		},
+	},
+	{
+		name: "consistency.Checker",
+		run:  checkDigests,
+	},
 }

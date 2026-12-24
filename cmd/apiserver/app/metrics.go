@@ -9,6 +9,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
@@ -23,6 +24,7 @@ func registerMetrics() {
 		legacyregistry.RawMustRegister(productversion.BuildInfo())
 		grpcratelimit.RegisterMetrics()
 		mongodb.RegisterMetrics()
+		postgresql.RegisterMetrics()
 		mvcc.RegisterMetrics()
 	})
 }

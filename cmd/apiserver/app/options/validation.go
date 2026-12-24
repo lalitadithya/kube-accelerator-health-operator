@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
 )
 
 // Validate checks the options and returns every error that it finds.
@@ -25,10 +27,12 @@ func (s CompletedOptions) Validate() []error {
 	errs = append(errs, s.validateLimits()...)
 	errs = append(errs, s.validateAudit()...)
 
-	if socket := s.IncidentRelaySocket; !filepath.IsAbs(socket) || filepath.Clean(socket) != socket ||
-		filepath.Dir(socket) == socket {
-		errs = append(errs, fmt.Errorf("--incident-relay-socket must be the absolute path of a file, the socket of "+
-			"the incident relay for the preflight checks, got %q", s.IncidentRelaySocket))
+	socket := s.IncidentRelaySocket
+	cleanAbsolutePath := filepath.IsAbs(socket) && filepath.Clean(socket) == socket
+	rootPath := filepath.Dir(socket) == socket
+
+	if !cleanAbsolutePath || rootPath {
+		errs = append(errs, fmt.Errorf("--incident-relay-socket must be the absolute path of a file, got %q", socket))
 	}
 
 	if s.KubeAPIQPS <= 0 {
@@ -42,22 +46,41 @@ func (s CompletedOptions) Validate() []error {
 	return errs
 }
 
-// validateStorages checks the flags of MongoDB: they need --mongodb-uri-file, but the timeout has a default.
+// validateStorages checks the flags of the databases: one database mode at most, and each flag with its mode.
 func (s CompletedOptions) validateStorages() []error {
-	if s.MongoDB() {
-		return s.validateMongoDB()
+	var errs []error
+
+	if s.MongoDB() && s.PostgreSQL() {
+		errs = append(errs, errors.New("--mongodb-uri-file and --postgresql-uri-file exclude each other"))
 	}
 
+	if s.MongoDB() {
+		errs = append(errs, s.validateMongoDB()...)
+	} else {
+		errs = append(errs, s.unusedMongoDBFlags()...)
+	}
+
+	if s.PostgreSQL() {
+		errs = append(errs, s.validatePostgreSQL()...)
+	} else {
+		errs = append(errs, s.unusedPostgreSQLFlags()...)
+	}
+
+	return errs
+}
+
+// unusedMongoDBFlags returns the errors of the flags of MongoDB with no --mongodb-uri-file. The timeout has a default.
+func (s CompletedOptions) unusedMongoDBFlags() []error {
 	var errs []error
 
 	if s.MongoDBDatabase != "" {
-		errs = append(errs, errors.New("--mongodb-database needs --mongodb-uri-file: with no file, the apiserver "+
-			"keeps nothing in MongoDB"))
+		errs = append(errs, errors.New("--mongodb-database needs --mongodb-uri-file"))
 	}
 
 	if s.MongoDBCAFile != "" || s.MongoDBCertFile != "" || s.MongoDBKeyFile != "" {
-		errs = append(errs, errors.New("--mongodb-ca-file, --mongodb-cert-file and --mongodb-key-file need "+
-			"--mongodb-uri-file: with no file, the apiserver connects to no MongoDB"))
+		errs = append(errs, errors.New(
+			"--mongodb-ca-file, --mongodb-cert-file and --mongodb-key-file need --mongodb-uri-file",
+		))
 	}
 
 	return errs
@@ -67,25 +90,99 @@ func (s CompletedOptions) validateStorages() []error {
 func (s CompletedOptions) validateMongoDB() []error {
 	var errs []error
 
+	forbiddenCharacter := strings.ContainsAny(s.MongoDBDatabase, "/\\. \"$\x00")
+	tooLong := len(s.MongoDBDatabase) > maxDatabaseName
+
 	switch {
 	case s.MongoDBDatabase == "":
 		errs = append(errs, errors.New("--mongodb-database is necessary with --mongodb-uri-file"))
-	case strings.ContainsAny(s.MongoDBDatabase, "/\\. \"$\x00") || len(s.MongoDBDatabase) > maxDatabaseName:
-		errs = append(errs, fmt.Errorf("--mongodb-database %q is not a database name of MongoDB: it must have at "+
-			"most %d bytes, and no character of /\\. \"$", s.MongoDBDatabase, maxDatabaseName))
+	case forbiddenCharacter || tooLong:
+		errs = append(errs, fmt.Errorf("--mongodb-database %q is not a database name of MongoDB", s.MongoDBDatabase))
 	}
 
 	if s.MongoDBTimeout <= 0 {
-		errs = append(errs, fmt.Errorf("--mongodb-timeout must be more than 0, got %s", s.MongoDBTimeout))
+		errs = append(errs, fmt.Errorf("--mongodb-timeout must be positive, got %s", s.MongoDBTimeout))
 	}
 
 	switch {
 	case s.MongoDBCertFile != "" && s.MongoDBKeyFile == "":
-		errs = append(errs, errors.New("--mongodb-cert-file needs --mongodb-key-file: the key of the client "+
-			"certificate"))
+		errs = append(errs, errors.New("--mongodb-cert-file needs --mongodb-key-file"))
 	case s.MongoDBCertFile == "" && s.MongoDBKeyFile != "":
-		errs = append(errs, errors.New("--mongodb-key-file needs --mongodb-cert-file: the client certificate of "+
-			"the key"))
+		errs = append(errs, errors.New("--mongodb-key-file needs --mongodb-cert-file"))
+	}
+
+	return errs
+}
+
+// validatePostgreSQL checks the options of the PostgreSQL mode: the schema, the sslmode, the timeout and the TLS files.
+func (s CompletedOptions) validatePostgreSQL() []error {
+	var errs []error
+
+	reservedSchema := strings.HasPrefix(s.PostgreSQLSchema, "pg_")
+	invalidSchema := len(s.PostgreSQLSchema) > maxSchemaName || strings.ContainsRune(s.PostgreSQLSchema, 0)
+
+	switch {
+	case s.PostgreSQLSchema == "":
+		errs = append(errs, errors.New("--postgresql-schema is necessary with --postgresql-uri-file"))
+	case reservedSchema || invalidSchema:
+		errs = append(errs, fmt.Errorf("--postgresql-schema %q is not a schema name of PostgreSQL", s.PostgreSQLSchema))
+	}
+
+	switch {
+	case s.PostgreSQLSSLMode == "":
+		errs = append(errs, errors.New("--postgresql-sslmode is necessary with --postgresql-uri-file"))
+	case !slices.Contains(postgresql.SSLModes, s.PostgreSQLSSLMode):
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-sslmode %q is not one of %s",
+			s.PostgreSQLSSLMode,
+			strings.Join(postgresql.SSLModes, ", "),
+		))
+	}
+
+	if s.PostgreSQLTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("--postgresql-timeout must be positive, got %s", s.PostgreSQLTimeout))
+	}
+
+	return append(errs, s.validatePostgreSQLTLS()...)
+}
+
+// validatePostgreSQLTLS checks that a client certificate has its key, and that the TLS files have an sslmode with TLS.
+func (s CompletedOptions) validatePostgreSQLTLS() []error {
+	var errs []error
+
+	switch {
+	case s.PostgreSQLCertFile != "" && s.PostgreSQLKeyFile == "":
+		errs = append(errs, errors.New("--postgresql-cert-file needs --postgresql-key-file"))
+	case s.PostgreSQLCertFile == "" && s.PostgreSQLKeyFile != "":
+		errs = append(errs, errors.New("--postgresql-key-file needs --postgresql-cert-file"))
+	}
+
+	tlsFiles := s.PostgreSQLCAFile != "" || s.PostgreSQLCertFile != "" || s.PostgreSQLKeyFile != ""
+	if tlsFiles && s.PostgreSQLSSLMode == postgresql.SSLModeDisable {
+		errs = append(errs, errors.New(
+			"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need an sslmode with TLS",
+		))
+	}
+
+	return errs
+}
+
+// unusedPostgreSQLFlags returns the errors of the flags of PostgreSQL with no --postgresql-uri-file.
+func (s CompletedOptions) unusedPostgreSQLFlags() []error {
+	var errs []error
+
+	if s.PostgreSQLSchema != "" {
+		errs = append(errs, errors.New("--postgresql-schema needs --postgresql-uri-file"))
+	}
+
+	if s.PostgreSQLSSLMode != "" {
+		errs = append(errs, errors.New("--postgresql-sslmode needs --postgresql-uri-file"))
+	}
+
+	if s.PostgreSQLCAFile != "" || s.PostgreSQLCertFile != "" || s.PostgreSQLKeyFile != "" {
+		errs = append(errs, errors.New(
+			"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need --postgresql-uri-file",
+		))
 	}
 
 	return errs
@@ -97,11 +194,9 @@ func (s CompletedOptions) validateAudit() []error {
 
 	switch {
 	case s.Audit.PolicyFile != "" && s.Audit.LogOptions.Path == "":
-		errs = append(errs, errors.New("--audit-policy-file needs --audit-log-path: with no log, the apiserver "+
-			"writes no audit event"))
+		errs = append(errs, errors.New("--audit-policy-file needs --audit-log-path"))
 	case s.Audit.PolicyFile == "" && s.Audit.LogOptions.Path != "":
-		errs = append(errs, errors.New("--audit-log-path needs --audit-policy-file: with no policy, the apiserver "+
-			"writes no audit event"))
+		errs = append(errs, errors.New("--audit-log-path needs --audit-policy-file"))
 	}
 
 	return errs
@@ -110,18 +205,23 @@ func (s CompletedOptions) validateAudit() []error {
 // maxDatabaseName is the longest name of a database of MongoDB, in bytes.
 const maxDatabaseName = 63
 
+// maxSchemaName is the longest name of a schema of PostgreSQL, in bytes.
+const maxSchemaName = 63
+
 // validateAuth checks the options of the authentication and of the authorization of the incident gRPC API.
 func (s CompletedOptions) validateAuth() []error {
 	var errs []error
 
 	if s.TokenAudience == "" {
-		errs = append(errs, errors.New("--grpc-token-audience must not be empty: a TokenReview with no audience "+
-			"accepts the token of the kube-apiserver that each pod has"))
+		errs = append(errs, errors.New("--grpc-token-audience must not be empty"))
 	}
 
 	if problems := validation.IsDNS1123Label(s.AuthorizationNamespace); len(problems) > 0 {
-		errs = append(errs, fmt.Errorf("--grpc-authorization-namespace must be the name of a namespace, got %q: %s",
-			s.AuthorizationNamespace, strings.Join(problems, ", ")))
+		errs = append(errs, fmt.Errorf(
+			"--grpc-authorization-namespace must be the name of a namespace, got %q: %s",
+			s.AuthorizationNamespace,
+			strings.Join(problems, ", "),
+		))
 	}
 
 	if s.IncidentControllerServiceAccount != "" {
@@ -176,8 +276,10 @@ func (s CompletedOptions) validateLimits() []error {
 	}
 
 	if s.SecondaryLimits.Window <= 0 {
-		errs = append(errs, fmt.Errorf("--grpc-secondary-rate-limit-window must be positive, got %s",
-			s.SecondaryLimits.Window))
+		errs = append(errs, fmt.Errorf(
+			"--grpc-secondary-rate-limit-window must be positive, got %s",
+			s.SecondaryLimits.Window,
+		))
 	}
 
 	return errs

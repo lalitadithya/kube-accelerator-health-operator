@@ -78,7 +78,7 @@ type IncidentReportSpec struct {
 	// +optional
 	DryRun bool `json:"dryRun,omitempty"`
 
-	// RecoveryLadder is the remediation steps that the agent suggests, the preferred step first.
+	// RecoveryLadder is the recovery steps that the agent suggests, the preferred step first.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional

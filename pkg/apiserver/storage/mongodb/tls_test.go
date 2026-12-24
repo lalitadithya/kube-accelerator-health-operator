@@ -48,9 +48,15 @@ func newIssuer(dir string) *issuer {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	Expect(err).NotTo(HaveOccurred())
 
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test-ca"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true,
-		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
 
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	Expect(err).NotTo(HaveOccurred())
@@ -70,10 +76,16 @@ func (c *issuer) issue(serial int64, subject pkix.Name, usages ...x509.ExtKeyUsa
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	Expect(err).NotTo(HaveOccurred())
 
-	template := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: subject,
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: usages,
-		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(serial),
+		Subject:      subject,
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  usages,
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
 
 	der, err := x509.CreateCertificate(rand.Reader, template, c.certificate, &key.PublicKey, c.key)
 	Expect(err).NotTo(HaveOccurred())
@@ -114,19 +126,20 @@ var _ = Describe("A client with the TLS files of the apiserver", Ordered, func()
 
 		ca := newIssuer(dir)
 
-		serverCert, serverKey := ca.issue(2, pkix.Name{CommonName: "localhost", Organization: []string{"server"}},
-			x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+		serverSubject := pkix.Name{CommonName: "localhost", Organization: []string{"server"}}
+		serverCert, serverKey := ca.issue(2, serverSubject, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
 		writePEM(filepath.Join(dir, mongodbtest.TLSServerFile), serverCert, serverKey)
 
-		adminCert, adminKey := ca.issue(3, pkix.Name{CommonName: "admin", Organization: []string{"tests"}},
-			x509.ExtKeyUsageClientAuth)
+		adminSubject := pkix.Name{CommonName: "admin", Organization: []string{"tests"}}
+		adminCert, adminKey := ca.issue(3, adminSubject, x509.ExtKeyUsageClientAuth)
 		writePEM(filepath.Join(dir, mongodbtest.TLSClientFile), adminCert, adminKey)
 
-		subject := pkix.Name{CommonName: "apiserver", Organization: []string{"tests"}}
-		clientCert, clientKey := ca.issue(4, subject, x509.ExtKeyUsageClientAuth)
+		clientSubject := pkix.Name{CommonName: "apiserver", Organization: []string{"tests"}}
+		clientCert, clientKey := ca.issue(4, clientSubject, x509.ExtKeyUsageClientAuth)
 		writePEM(filepath.Join(dir, clientCertFile), clientCert)
 		writePEM(filepath.Join(dir, clientKeyFile), clientKey)
-		user = subject.String()
+
+		user = clientSubject.String()
 
 		tlsServer, err := mongodbtest.Start(ctx, mongodbtest.Options{TLSDir: dir})
 		Expect(err).NotTo(HaveOccurred())
@@ -134,21 +147,31 @@ var _ = Describe("A client with the TLS files of the apiserver", Ordered, func()
 
 		parsed, err := url.Parse(tlsServer.URI)
 		Expect(err).NotTo(HaveOccurred())
+
 		address = parsed.Host
 
-		Expect(tlsServer.Admin().Database(authSourceX509).RunCommand(ctx, bson.D{{Key: "createUser", Value: user},
-			{Key: "roles", Value: bson.A{}}}).Err()).To(Succeed())
+		createUser := bson.D{{Key: "createUser", Value: user}, {Key: "roles", Value: bson.A{}}}
+
+		err = tlsServer.Admin().
+			Database(authSourceX509).
+			RunCommand(ctx, createUser).
+			Err()
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("checks the server with the CA file, and authenticates with the client certificate in $external",
 		func(ctx SpecContext) {
-			config, err := NewTLSConfig(ctx, filepath.Join(dir, mongodbtest.TLSCAFile),
-				filepath.Join(dir, clientCertFile), filepath.Join(dir, clientKeyFile))
+			config, err := NewTLSConfig(
+				ctx,
+				filepath.Join(dir, mongodbtest.TLSCAFile),
+				filepath.Join(dir, clientCertFile),
+				filepath.Join(dir, clientKeyFile),
+			)
 			Expect(err).NotTo(HaveOccurred())
 
-			c, err := Connect(ctx, "mongodb://"+address+"/?directConnection=true", tlsTimeout, WithTLS(config))
+			tlsClient, err := Connect(ctx, "mongodb://"+address+"/?directConnection=true", tlsTimeout, WithTLS(config))
 			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(func() { Expect(Disconnect(c)).To(Succeed()) })
+			DeferCleanup(func() { Expect(Disconnect(tlsClient)).To(Succeed()) })
 
 			var status struct {
 				AuthInfo struct {
@@ -159,35 +182,44 @@ var _ = Describe("A client with the TLS files of the apiserver", Ordered, func()
 				} `bson:"authInfo"`
 			}
 
-			Expect(c.Database("admin").RunCommand(ctx, bson.D{{Key: "connectionStatus", Value: 1}}).Decode(&status)).
-				To(Succeed())
-			Expect(status.AuthInfo.AuthenticatedUsers).To(ConsistOf(And(HaveField("User", user),
-				HaveField("DB", authSourceX509))))
-		})
-
-	It("refuses the server certificate with no CA file, which leaves only the CAs of the system",
-		func(ctx SpecContext) {
-			config, err := NewTLSConfig(ctx, "", filepath.Join(dir, clientCertFile), filepath.Join(dir, clientKeyFile))
+			err = tlsClient.Database("admin").
+				RunCommand(ctx, bson.D{{Key: "connectionStatus", Value: 1}}).
+				Decode(&status)
 			Expect(err).NotTo(HaveOccurred())
-
-			_, err = Connect(ctx, "mongodb://"+address+"/?directConnection=true", tlsTimeout, WithTLS(config))
-			Expect(err).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
+			Expect(status.AuthInfo.AuthenticatedUsers).To(ConsistOf(And(
+				HaveField("User", user),
+				HaveField("DB", authSourceX509),
+			)))
 		})
+
+	It("refuses the server certificate with no CA file, which leaves only the CAs of the system", func(ctx SpecContext) {
+		config, err := NewTLSConfig(ctx, "", filepath.Join(dir, clientCertFile), filepath.Join(dir, clientKeyFile))
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = Connect(ctx, "mongodb://"+address+"/?directConnection=true", tlsTimeout, WithTLS(config))
+		Expect(err).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
+	})
 
 	It("refuses a connection string with a user beside a client certificate", func(ctx SpecContext) {
-		config := &tls.Config{MinVersion: tls.VersionTLS12,
+		config := &tls.Config{
+			MinVersion: tls.VersionTLS12,
 			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 				return &tls.Certificate{}, nil
-			}}
+			},
+		}
+		uri := "mongodb://user:password@" + address + "/?directConnection=true"
 
-		_, err := Connect(ctx, "mongodb://user:password@"+address+"/?directConnection=true", tlsTimeout,
-			WithTLS(config))
+		_, err := Connect(ctx, uri, tlsTimeout, WithTLS(config))
 		Expect(err).To(MatchError(ContainSubstring("the connection string has a user")))
 	})
 
 	It("stops at a client certificate with no key", func(ctx SpecContext) {
-		_, err := NewTLSConfig(ctx, filepath.Join(dir, mongodbtest.TLSCAFile), filepath.Join(dir, clientCertFile),
-			filepath.Join(dir, "absent.key"))
+		_, err := NewTLSConfig(
+			ctx,
+			filepath.Join(dir, mongodbtest.TLSCAFile),
+			filepath.Join(dir, clientCertFile),
+			filepath.Join(dir, "absent.key"),
+		)
 		Expect(err).To(MatchError(ContainSubstring("failed to load the client certificate")))
 	})
 })

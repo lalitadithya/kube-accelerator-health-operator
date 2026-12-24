@@ -16,7 +16,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -34,14 +34,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
 
-// maxPasses bounds the passes of a spec that runs a request to its end, as maxReconcileIterations does in NVSentinel.
+// maxPasses bounds the passes of a spec that runs a request to its end.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: maxReconcileIterations
 const maxPasses = 30
 
 // The check periods of the specs.
@@ -52,8 +53,12 @@ const (
 	managerCheckPeriod = 1500 * time.Millisecond
 )
 
-// testRunGVK is the kind of the custom resource of the test runner of the suite, in place of the TestJob of NVSentinel.
-var testRunGVK = schema.GroupVersionKind{Group: "tests.example.com", Version: "v1alpha1", Kind: "TestRun"}
+// testRunGVK is the kind of the custom resource of the test runner of the suite.
+var testRunGVK = schema.GroupVersionKind{
+	Group:   "tests.example.com",
+	Version: "v1alpha1",
+	Kind:    "TestRun",
+}
 
 // The test runner of the suite reports the outcome of a run with these conditions.
 const (
@@ -63,7 +68,7 @@ const (
 	conditionFailed = "Failed"
 )
 
-// testObjectKinds are the kinds of the test resources of the specs.
+// testObjectKinds are the kinds of the test objects of the specs.
 var testObjectKinds = []schema.GroupVersionKind{jobGVK, podGVK, testRunGVK}
 
 // quotaJobs is the object count quota of the Jobs of a namespace.
@@ -72,8 +77,14 @@ const quotaJobs corev1.ResourceName = "count/jobs.batch"
 // testRunCRD returns the CRD of the test runner of the suite, with only the spec fields of the templates of the specs.
 func testRunCRD() *apiextensionsv1.CustomResourceDefinition {
 	preserveUnknownFields := ptr.To(true)
-	strings := apiextensionsv1.JSONSchemaProps{Type: "array",
-		Items: &apiextensionsv1.JSONSchemaPropsOrArray{Schema: &apiextensionsv1.JSONSchemaProps{Type: "string"}}}
+	stringArray := apiextensionsv1.JSONSchemaProps{
+		Type:  "array",
+		Items: &apiextensionsv1.JSONSchemaPropsOrArray{Schema: &apiextensionsv1.JSONSchemaProps{Type: "string"}},
+	}
+	anyObject := apiextensionsv1.JSONSchemaProps{
+		Type:                   "object",
+		XPreserveUnknownFields: preserveUnknownFields,
+	}
 
 	return &apiextensionsv1.CustomResourceDefinition{
 		ObjectMeta: metav1.ObjectMeta{Name: "testruns.tests.example.com"},
@@ -97,18 +108,24 @@ func testRunCRD() *apiextensionsv1.CustomResourceDefinition {
 					OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
 						Type: "object",
 						Properties: map[string]apiextensionsv1.JSONSchemaProps{
-							"spec": {Type: "object", Properties: map[string]apiextensionsv1.JSONSchemaProps{
-								"image":   {Type: "string"},
-								"command": strings,
-								"env": {Type: "array", Items: &apiextensionsv1.JSONSchemaPropsOrArray{
-									Schema: &apiextensionsv1.JSONSchemaProps{Type: "object",
-										XPreserveUnknownFields: preserveUnknownFields}}},
-								"thresholds": {Type: "object", XPreserveUnknownFields: preserveUnknownFields},
-								"target": {Type: "object", Properties: map[string]apiextensionsv1.JSONSchemaProps{
-									"nodeNames": strings}},
-								"nodes": strings,
-							}},
-							"status": {Type: "object", XPreserveUnknownFields: preserveUnknownFields},
+							"spec": {
+								Type: "object",
+								Properties: map[string]apiextensionsv1.JSONSchemaProps{
+									"image":   {Type: "string"},
+									"command": stringArray,
+									"env": {
+										Type:  "array",
+										Items: &apiextensionsv1.JSONSchemaPropsOrArray{Schema: &anyObject},
+									},
+									"thresholds": anyObject,
+									"target": {
+										Type:       "object",
+										Properties: map[string]apiextensionsv1.JSONSchemaProps{"nodeNames": stringArray},
+									},
+									"nodes": stringArray,
+								},
+							},
+							"status": anyObject,
 						},
 					},
 				},
@@ -118,21 +135,21 @@ func testRunCRD() *apiextensionsv1.CustomResourceDefinition {
 }
 
 // testOption sets a field of a ValidationTest.
-type testOption func(*v1alpha1.ValidationTestSpec)
+type testOption func(*incidentv1alpha1.ValidationTestSpec)
 
 // withRetries sets the retries of a test.
 func withRetries(retries int32) testOption {
-	return func(spec *v1alpha1.ValidationTestSpec) { spec.Retries = retries }
+	return func(spec *incidentv1alpha1.ValidationTestSpec) { spec.Retries = retries }
 }
 
 // withTimeout sets the timeout of an attempt.
 func withTimeout(timeout time.Duration) testOption {
-	return func(spec *v1alpha1.ValidationTestSpec) { spec.Timeout = &metav1.Duration{Duration: timeout} }
+	return func(spec *incidentv1alpha1.ValidationTestSpec) { spec.Timeout = &metav1.Duration{Duration: timeout} }
 }
 
 // withBatchMinimum sets the batch minimum of a test that supports batches, and the policy for a batch below it.
-func withBatchMinimum(minimum int32, policy v1alpha1.BatchFailurePolicy) testOption {
-	return func(spec *v1alpha1.ValidationTestSpec) {
+func withBatchMinimum(minimum int32, policy incidentv1alpha1.BatchFailurePolicy) testOption {
+	return func(spec *incidentv1alpha1.ValidationTestSpec) {
 		spec.SupportsBatchingNodes = true
 		spec.MinimumNodesPerBatch = minimum
 		spec.BatchFailurePolicy = policy
@@ -140,70 +157,88 @@ func withBatchMinimum(minimum int32, policy v1alpha1.BatchFailurePolicy) testOpt
 }
 
 // withBatchFailurePolicy sets the policy for a batch below the minimum number of nodes of a test.
-func withBatchFailurePolicy(policy v1alpha1.BatchFailurePolicy) testOption {
-	return func(spec *v1alpha1.ValidationTestSpec) { spec.BatchFailurePolicy = policy }
+func withBatchFailurePolicy(policy incidentv1alpha1.BatchFailurePolicy) testOption {
+	return func(spec *incidentv1alpha1.ValidationTestSpec) { spec.BatchFailurePolicy = policy }
 }
 
 // withPassIf sets the passIf expression of a test.
 func withPassIf(expression string) testOption {
-	return func(spec *v1alpha1.ValidationTestSpec) { spec.PassIf = expression }
+	return func(spec *incidentv1alpha1.ValidationTestSpec) { spec.PassIf = expression }
 }
 
 // jobTest returns a ValidationTest with a Job template.
-func jobTest(name string, opts ...testOption) *v1alpha1.ValidationTest {
-	return validationTest(name, map[string]any{
-		"apiVersion": "batch/v1",
-		"kind":       "Job",
-		"spec": map[string]any{
-			"template": map[string]any{
-				"spec": map[string]any{
-					"containers": []any{map[string]any{"name": "test", "image": "test-image:latest"}},
+func jobTest(name string, opts ...testOption) *incidentv1alpha1.ValidationTest {
+	return newValidationTest(
+		name,
+		map[string]any{
+			"apiVersion": "batch/v1",
+			"kind":       "Job",
+			"spec": map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
+						"containers": []any{map[string]any{"name": "test", "image": "test-image:latest"}},
+					},
 				},
 			},
 		},
-	}, opts...)
+		opts...,
+	)
 }
 
 // podTest returns a ValidationTest with a Pod template.
-func podTest(name string, opts ...testOption) *v1alpha1.ValidationTest {
-	return validationTest(name, map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Pod",
-		"spec": map[string]any{
-			"containers": []any{map[string]any{"name": "test", "image": "test-image:latest"}},
+func podTest(name string, opts ...testOption) *incidentv1alpha1.ValidationTest {
+	return newValidationTest(
+		name,
+		map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Pod",
+			"spec": map[string]any{
+				"containers": []any{map[string]any{"name": "test", "image": "test-image:latest"}},
+			},
 		},
-	}, opts...)
+		opts...,
+	)
 }
 
 // runnerTest returns a ValidationTest whose template is the custom resource of the test runner of the suite.
-func runnerTest(name string, opts ...testOption) *v1alpha1.ValidationTest {
-	vt := validationTest(name, map[string]any{
-		"apiVersion": testRunGVK.GroupVersion().String(),
-		"kind":       testRunGVK.Kind,
-		"spec":       map[string]any{"image": "test-image:latest"},
-	}, opts...)
-	vt.Spec.NodesPath = "spec.nodes"
-	vt.Spec.SuccessCondition = &v1alpha1.ConditionMatch{Type: conditionSucceeded, Status: metav1.ConditionTrue}
-	vt.Spec.FailureCondition = &v1alpha1.ConditionMatch{Type: conditionFailed, Status: metav1.ConditionTrue}
+func runnerTest(name string, opts ...testOption) *incidentv1alpha1.ValidationTest {
+	validationTest := newValidationTest(
+		name,
+		map[string]any{
+			"apiVersion": testRunGVK.GroupVersion().String(),
+			"kind":       testRunGVK.Kind,
+			"spec":       map[string]any{"image": "test-image:latest"},
+		},
+		opts...,
+	)
+	validationTest.Spec.NodesPath = "spec.nodes"
+	validationTest.Spec.SuccessCondition = &incidentv1alpha1.ConditionMatch{
+		Type:   conditionSucceeded,
+		Status: metav1.ConditionTrue,
+	}
+	validationTest.Spec.FailureCondition = &incidentv1alpha1.ConditionMatch{
+		Type:   conditionFailed,
+		Status: metav1.ConditionTrue,
+	}
 
-	return vt
+	return validationTest
 }
 
-// validationTest returns the ValidationTest name with template and the options opts.
-func validationTest(name string, template map[string]any, opts ...testOption) *v1alpha1.ValidationTest {
+// newValidationTest returns the ValidationTest name with template and the options opts.
+func newValidationTest(name string, template map[string]any, opts ...testOption) *incidentv1alpha1.ValidationTest {
 	raw, err := json.Marshal(template)
 	Expect(err).NotTo(HaveOccurred())
 
-	vt := &v1alpha1.ValidationTest{
+	validationTest := &incidentv1alpha1.ValidationTest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.ValidationTestSpec{Template: &runtime.RawExtension{Raw: raw}},
+		Spec:       incidentv1alpha1.ValidationTestSpec{Template: &runtime.RawExtension{Raw: raw}},
 	}
 
 	for _, opt := range opts {
-		opt(&vt.Spec)
+		opt(&validationTest.Spec)
 	}
 
-	return vt
+	return validationTest
 }
 
 // report is what a run of a test reports: the exit code and the termination message of its test container.
@@ -225,49 +260,49 @@ var (
 type harness struct {
 	// suffix makes the names of the spec unique.
 	suffix string
-	// namespace is the namespace of the test resources.
+	// namespace is the namespace of the test objects.
 	namespace string
 	// tests are the ValidationTests of the spec.
 	tests *Tests
-	// r is the reconciler of the passes.
-	r *Reconciler
-	// holdDeletions keeps the deleted test resources in their foreground deletion, as a slow garbage collector does.
+	// reconciler is the reconciler of the passes.
+	reconciler *Reconciler
+	// holdDeletions keeps the deleted test objects in their foreground deletion, as a slow garbage collector does.
 	holdDeletions bool
 }
 
 // newHarness creates a test namespace, and loads the ValidationTests tests as the controller-manager does.
-func newHarness(ctx context.Context, tests ...*v1alpha1.ValidationTest) *harness {
+func newHarness(ctx context.Context, tests ...*incidentv1alpha1.ValidationTest) *harness {
 	GinkgoHelper()
 
-	h := &harness{suffix: utilrand.String(6)}
-	h.namespace = h.name("validation")
+	harness := &harness{suffix: utilrand.String(6)}
+	harness.namespace = harness.name("validation")
 
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: h.namespace}}
-	Expect(env.Client.Create(ctx, ns)).To(Succeed())
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: harness.namespace}}
+	Expect(env.Client.Create(ctx, namespace)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
-		h.deleteTestObjects(ctx)
-		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, ns))).To(Succeed())
+		harness.deleteTestObjects(ctx)
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, namespace))).To(Succeed())
 	})
 
-	h.tests = loadTests(ctx, tests...)
-	h.r = NewReconciler(cached, env.Client, h.tests, h.namespace, passCheckPeriod, nil)
+	harness.tests = loadTests(ctx, tests...)
+	harness.reconciler = NewReconciler(cached, env.Client, harness.tests, harness.namespace, passCheckPeriod, nil)
 
-	return h
+	return harness
 }
 
 // loadTests writes each test to a file of a folder, and loads the folder as the controller-manager does at its start.
-func loadTests(ctx context.Context, tests ...*v1alpha1.ValidationTest) *Tests {
+func loadTests(ctx context.Context, tests ...*incidentv1alpha1.ValidationTest) *Tests {
 	GinkgoHelper()
 
 	dir := GinkgoT().TempDir()
 
-	for _, vt := range tests {
-		file := vt.DeepCopy()
-		file.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("ValidationTest"))
+	for _, validationTest := range tests {
+		file := validationTest.DeepCopy()
+		file.SetGroupVersionKind(incidentv1alpha1.GroupVersion.WithKind("ValidationTest"))
 
 		data, err := json.Marshal(file)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(os.WriteFile(filepath.Join(dir, vt.Name+".json"), data, 0o600)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, validationTest.Name+".json"), data, 0o600)).To(Succeed())
 	}
 
 	return loadFolder(ctx, dir)
@@ -291,30 +326,30 @@ func (h *harness) name(prefix string) string {
 	return prefix + "-" + h.suffix
 }
 
-// createNodes creates the Nodes names.
-func (h *harness) createNodes(ctx context.Context, names ...string) {
+// createNodes creates the Nodes nodeNames.
+func (h *harness) createNodes(ctx context.Context, nodeNames ...string) {
 	GinkgoHelper()
 
-	for _, name := range names {
-		createNode(ctx, name, nil)
+	for _, nodeName := range nodeNames {
+		createNode(ctx, nodeName, nil)
 	}
 }
 
-// createNode creates the Node name with labels.
-func createNode(ctx context.Context, name string, labels map[string]string) {
+// createNode creates the Node nodeName with labels.
+func createNode(ctx context.Context, nodeName string, labels map[string]string) {
 	GinkgoHelper()
 
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: labels}}
 	Expect(env.Client.Create(ctx, node)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
 	})
 }
 
-// setNodeLabel sets the label key of the Node name to value, or removes it for an empty value.
+// setNodeLabel sets the label key of the Node nodeName to value, or removes it for an empty value.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: patchNodeLabel
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: removeNodeLabel
-func setNodeLabel(ctx context.Context, name, key, value string) {
+func setNodeLabel(ctx context.Context, nodeName, key, value string) {
 	GinkgoHelper()
 
 	label := any(value)
@@ -324,21 +359,22 @@ func setNodeLabel(ctx context.Context, name, key, value string) {
 
 	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"labels": map[string]any{key: label}}})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(env.Client.Patch(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}},
-		client.RawPatch(types.MergePatchType, patch))).To(Succeed())
+
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+	Expect(env.Client.Patch(ctx, node, client.RawPatch(types.MergePatchType, patch))).To(Succeed())
 }
 
-// createGPUResourceSlice creates a ResourceSlice of the GPU driver of NVSentinel with one device on the Node name.
+// createGPUResourceSlice creates a ResourceSlice of a GPU driver with one device on the Node nodeName.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: createGPUResourceSlice
-func createGPUResourceSlice(ctx context.Context, name string) {
+func createGPUResourceSlice(ctx context.Context, nodeName string) {
 	GinkgoHelper()
 
 	resourceSlice := &resourcev1.ResourceSlice{
-		ObjectMeta: metav1.ObjectMeta{Name: "slice-" + name},
+		ObjectMeta: metav1.ObjectMeta{Name: "slice-" + nodeName},
 		Spec: resourcev1.ResourceSliceSpec{
 			Driver:   "gpu.nvidia.com",
-			NodeName: &name,
-			Pool:     resourcev1.ResourcePool{Name: name, ResourceSliceCount: 1},
+			NodeName: &nodeName,
+			Pool:     resourcev1.ResourcePool{Name: nodeName, ResourceSliceCount: 1},
 			Devices:  []resourcev1.Device{{Name: "gpu-0"}},
 		},
 	}
@@ -348,12 +384,14 @@ func createGPUResourceSlice(ctx context.Context, name string) {
 	})
 }
 
-// loadCriteria writes the criteria to the file of a ReadinessConfiguration, and loads it as the controller-manager does.
-func loadCriteria(criteria ...v1alpha1.ReadinessCriterion) *readiness.Criteria {
+// loadCriteria writes the criteria to a ReadinessConfiguration file, and loads it as the controller-manager does.
+func loadCriteria(criteria ...incidentv1alpha1.ReadinessCriterion) *readiness.Criteria {
 	GinkgoHelper()
 
-	config := &v1alpha1.ReadinessConfiguration{Spec: v1alpha1.ReadinessConfigurationSpec{Criteria: criteria}}
-	config.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("ReadinessConfiguration"))
+	config := &incidentv1alpha1.ReadinessConfiguration{
+		Spec: incidentv1alpha1.ReadinessConfigurationSpec{Criteria: criteria},
+	}
+	config.SetGroupVersionKind(incidentv1alpha1.GroupVersion.WithKind("ReadinessConfiguration"))
 
 	data, err := yaml.Marshal(config)
 	Expect(err).NotTo(HaveOccurred())
@@ -388,7 +426,7 @@ func createPriorityClass(ctx context.Context, name string) string {
 }
 
 // exampleTest returns the test name of the ConfigMap of examples/validationtest.yaml, loaded as at the start.
-func exampleTest(ctx context.Context, name string) *v1alpha1.ValidationTest {
+func exampleTest(ctx context.Context, name string) *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "validationtest.yaml"))
@@ -420,68 +458,86 @@ func toleratesTaint(tolerations []corev1.Toleration, taint corev1.Taint) bool {
 	return false
 }
 
-// deleteNode deletes the Node name.
-func deleteNode(ctx context.Context, name string) {
+// deleteNode deletes the Node nodeName.
+func deleteNode(ctx context.Context, nodeName string) {
 	GinkgoHelper()
 
-	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}))).
-		To(Succeed())
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
 }
 
 // createRequest creates the ValidationRequest name, which runs tests on nodes.
-func (h *harness) createRequest(ctx context.Context, name string, nodes []string, tests ...string) {
+func (h *harness) createRequest(ctx context.Context, name string, nodeNames []string, tests ...string) {
 	GinkgoHelper()
 
-	h.createRequestWith(ctx, name, nodes, "", tests...)
+	h.createRequestWith(ctx, name, nodeNames, "", tests...)
 }
 
 // createRequestWith creates the ValidationRequest name, which runs tests on nodes with the priority class.
-func (h *harness) createRequestWith(ctx context.Context, name string, nodes []string, priorityClassName string,
-	tests ...string) {
+func (h *harness) createRequestWith(
+	ctx context.Context,
+	name string,
+	nodeNames []string,
+	priorityClassName string,
+	tests ...string,
+) {
 	GinkgoHelper()
 
-	createRequestOf(ctx, name, nodes, v1alpha1.ValidationRequestSpec{Tests: tests,
-		PriorityClassName: priorityClassName})
+	createRequestOf(ctx, name, nodeNames, incidentv1alpha1.ValidationRequestSpec{
+		Tests:             tests,
+		PriorityClassName: priorityClassName,
+	})
 }
 
 // createRequestFor creates the ValidationRequest name with the trigger, which runs tests on nodes.
-func (h *harness) createRequestFor(ctx context.Context, name string, trigger v1alpha1.ValidationTrigger,
-	nodes []string, tests ...string) {
+func (h *harness) createRequestFor(
+	ctx context.Context,
+	name string,
+	trigger incidentv1alpha1.ValidationTrigger,
+	nodeNames []string,
+	tests ...string,
+) {
 	GinkgoHelper()
 
-	createRequestOf(ctx, name, nodes, v1alpha1.ValidationRequestSpec{Tests: tests, Trigger: trigger})
+	createRequestOf(ctx, name, nodeNames, incidentv1alpha1.ValidationRequestSpec{Tests: tests, Trigger: trigger})
 }
 
-// createRequestOf creates the ValidationRequest name with spec and a target for each of nodes.
-func createRequestOf(ctx context.Context, name string, nodes []string, spec v1alpha1.ValidationRequestSpec) {
+// createRequestOf creates the ValidationRequest name with spec and a target for each of nodeNames.
+func createRequestOf(
+	ctx context.Context,
+	name string,
+	nodeNames []string,
+	spec incidentv1alpha1.ValidationRequestSpec,
+) {
 	GinkgoHelper()
 
-	vr := &v1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
+	validationRequest := &incidentv1alpha1.ValidationRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
 
-	for _, node := range nodes {
-		vr.Spec.Targets = append(vr.Spec.Targets, v1alpha1.ValidationTarget{Name: node})
+	for _, nodeName := range nodeNames {
+		target := incidentv1alpha1.ValidationTarget{Name: nodeName}
+		validationRequest.Spec.Targets = append(validationRequest.Spec.Targets, target)
 	}
 
-	Expect(env.Client.Create(ctx, vr)).To(Succeed())
+	Expect(env.Client.Create(ctx, validationRequest)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
-		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, vr))).To(Succeed())
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, validationRequest))).To(Succeed())
 	})
 }
 
 // get reads the ValidationRequest name from the API server. It returns an empty request when the request is gone.
-func get(ctx context.Context, name string) *v1alpha1.ValidationRequest {
+func get(ctx context.Context, name string) *incidentv1alpha1.ValidationRequest {
 	GinkgoHelper()
 
-	vr := &v1alpha1.ValidationRequest{}
+	validationRequest := &incidentv1alpha1.ValidationRequest{}
 
-	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, vr)
+	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, validationRequest)
 	if apierrors.IsNotFound(err) {
-		return &v1alpha1.ValidationRequest{}
+		return &incidentv1alpha1.ValidationRequest{}
 	}
 
 	Expect(err).NotTo(HaveOccurred())
 
-	return vr
+	return validationRequest
 }
 
 // pass runs one pass on the ValidationRequest name once the cache is in sync, and then collects the garbage.
@@ -490,69 +546,82 @@ func (h *harness) pass(ctx context.Context, name string) error {
 
 	h.sync(ctx)
 
-	_, err := h.r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+	_, err := h.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 
 	h.collectGarbage(ctx)
 
 	return err
 }
 
-// passes runs n passes, which all succeed, and returns the ValidationRequest that they leave.
-func (h *harness) passes(ctx context.Context, name string, n int) *v1alpha1.ValidationRequest {
+// passes runs count passes, which all succeed, and returns the ValidationRequest that they leave.
+func (h *harness) passes(ctx context.Context, name string, count int) *incidentv1alpha1.ValidationRequest {
 	GinkgoHelper()
 
-	for range n {
+	for range count {
 		Expect(h.pass(ctx, name)).To(Succeed())
 	}
 
 	return get(ctx, name)
 }
 
-// passUntil runs passes until the request is in phase and a pass writes nothing, as reconcileUntilPhase does.
-func (h *harness) passUntil(ctx context.Context, name string, phase v1alpha1.ValidationPhase,
-	maxN int) *v1alpha1.ValidationRequest {
+// passUntil runs passes until the request is in phase and a pass writes nothing.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: reconcileUntilPhase
+func (h *harness) passUntil(
+	ctx context.Context,
+	name string,
+	phase incidentv1alpha1.ValidationPhase,
+	passLimit int,
+) *incidentv1alpha1.ValidationRequest {
 	GinkgoHelper()
 
-	for range maxN {
+	for range passLimit {
 		before := get(ctx, name).ResourceVersion
 
 		Expect(h.pass(ctx, name)).To(Succeed())
 
-		if vr := get(ctx, name); vr.Status.Phase == phase && vr.ResourceVersion == before {
-			return vr
+		validationRequest := get(ctx, name)
+
+		inPhase := validationRequest.Status.Phase == phase
+		unchanged := validationRequest.ResourceVersion == before
+
+		if inPhase && unchanged {
+			return validationRequest
 		}
 	}
 
-	Fail(fmt.Sprintf("ValidationRequest %s did not reach the phase %s in %d passes", name, phase, maxN))
+	Fail(fmt.Sprintf("ValidationRequest %s did not reach the phase %s in %d passes", name, phase, passLimit))
 
 	return nil
 }
 
-// passOn runs the steps of Reconcile after the read of the request on vr, which can be older than the cache.
-func (h *harness) passOn(ctx context.Context, vr *v1alpha1.ValidationRequest) (reconcile.Result, error) {
+// passOn runs the steps of Reconcile on validationRequest, which can be older than the cache.
+func (h *harness) passOn(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+) (reconcile.Result, error) {
 	GinkgoHelper()
 
-	proceed, err := h.r.checkPreconditions(ctx, vr)
+	proceed, err := h.reconciler.checkPreconditions(ctx, validationRequest)
 	if err != nil || !proceed {
 		return reconcile.Result{}, err
 	}
 
-	decision, err := h.r.decide(ctx, vr)
+	decision, err := h.reconciler.decide(ctx, validationRequest)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	if !equality.Semantic.DeepEqual(decision.request.Status, vr.Status) {
-		return reconcile.Result{}, h.r.persistDecision(ctx, vr, decision)
+	if !apiequality.Semantic.DeepEqual(decision.request.Status, validationRequest.Status) {
+		return reconcile.Result{}, h.reconciler.persistDecision(ctx, validationRequest, decision)
 	}
 
-	status, requeueAfter, err := h.r.execute(ctx, decision)
+	status, requeueAfter, err := h.reconciler.execute(ctx, decision)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	if !equality.Semantic.DeepEqual(status, &vr.Status) {
-		if err := h.r.persistCondition(ctx, vr, status); err != nil {
+	if !apiequality.Semantic.DeepEqual(status, &validationRequest.Status) {
+		if err := h.reconciler.persistCondition(ctx, validationRequest, status); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
@@ -560,11 +629,13 @@ func (h *harness) passOn(ctx context.Context, vr *v1alpha1.ValidationRequest) (r
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// hasRunningAttempt reports whether a test group of vr runs an attempt with a test resource.
-func hasRunningAttempt(vr *v1alpha1.ValidationRequest) bool {
-	for _, g := range vr.Status.TestGroups {
-		if g.Phase == v1alpha1.ValidationPhaseRunning && len(g.Attempts) > 0 &&
-			g.Attempts[len(g.Attempts)-1].ObjectName != "" {
+// hasRunningAttempt reports whether a test group of validationRequest runs an attempt with a test object.
+func hasRunningAttempt(validationRequest *incidentv1alpha1.ValidationRequest) bool {
+	for _, testGroup := range validationRequest.Status.TestGroups {
+		isRunning := testGroup.Phase == incidentv1alpha1.ValidationPhaseRunning
+		_, hasTestObject := lastAttempt(&testGroup)
+
+		if isRunning && hasTestObject {
 			return true
 		}
 	}
@@ -572,32 +643,36 @@ func hasRunningAttempt(vr *v1alpha1.ValidationRequest) bool {
 	return false
 }
 
-// run runs passes until the request name ends, as runValidationRequestTest does, and calls hooks between them.
-func (h *harness) run(ctx context.Context, name string,
-	hooks ...func(context.Context, *v1alpha1.ValidationRequest)) *v1alpha1.ValidationRequest {
+// run runs passes until the request name ends, and calls hooks between them.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: runValidationRequestTest
+func (h *harness) run(
+	ctx context.Context,
+	name string,
+	hooks ...func(context.Context, *incidentv1alpha1.ValidationRequest),
+) *incidentv1alpha1.ValidationRequest {
 	GinkgoHelper()
 
-	hook := 0
+	hooksCalled := 0
 
 	for range maxPasses {
 		Expect(h.pass(ctx, name)).To(Succeed())
 
-		vr := get(ctx, name)
-		if vr.Name == "" {
-			return vr
+		validationRequest := get(ctx, name)
+		if validationRequest.Name == "" {
+			return validationRequest
 		}
 
-		switch vr.Status.Phase {
-		case v1alpha1.ValidationPhaseSucceeded, v1alpha1.ValidationPhaseFailed:
-			vr.Status = normalized(vr.Status)
+		switch validationRequest.Status.Phase {
+		case incidentv1alpha1.ValidationPhaseSucceeded, incidentv1alpha1.ValidationPhaseFailed:
+			validationRequest.Status = normalized(validationRequest.Status)
 
-			return vr
-		case v1alpha1.ValidationPhaseRunning:
-			if len(hooks) > 0 && hasRunningAttempt(vr) {
-				hooks[min(hook, len(hooks)-1)](ctx, vr)
-				hook++
+			return validationRequest
+		case incidentv1alpha1.ValidationPhaseRunning:
+			if len(hooks) > 0 && hasRunningAttempt(validationRequest) {
+				hooks[min(hooksCalled, len(hooks)-1)](ctx, validationRequest)
+				hooksCalled++
 			}
-		case "", v1alpha1.ValidationPhasePending:
+		case "", incidentv1alpha1.ValidationPhasePending:
 		}
 	}
 
@@ -606,75 +681,91 @@ func (h *harness) run(ctx context.Context, name string,
 	return nil
 }
 
-// finishing returns a hook of run that ends the running attempts of the request with r.
-func (h *harness) finishing(r report) func(context.Context, *v1alpha1.ValidationRequest) {
-	return func(ctx context.Context, vr *v1alpha1.ValidationRequest) {
-		h.finishRunning(ctx, vr, r)
+// finishing returns a hook of run that ends the running attempts of the request with runReport.
+func (h *harness) finishing(runReport report) func(context.Context, *incidentv1alpha1.ValidationRequest) {
+	return func(ctx context.Context, validationRequest *incidentv1alpha1.ValidationRequest) {
+		h.finishRunning(ctx, validationRequest, runReport)
 	}
 }
 
-// attempt returns the status of an attempt of test with its test resource objectName, the phase and the reason.
-func (h *harness) attempt(test, objectName string, phase v1alpha1.ValidationPhase,
-	reason v1alpha1.ValidationFailureReason) v1alpha1.AttemptStatus {
-	gvk := h.testOf(test).gvk
+// attempt returns the status of an attempt of testName with its test object objectName, the phase and the reason.
+func (h *harness) attempt(
+	testName string,
+	objectName string,
+	phase incidentv1alpha1.ValidationPhase,
+	reason incidentv1alpha1.ValidationFailureReason,
+) incidentv1alpha1.AttemptStatus {
+	gvk := h.testOf(testName).gvk
 
-	return v1alpha1.AttemptStatus{ObjectName: objectName, ObjectAPIVersion: gvk.GroupVersion().String(),
-		ObjectKind: gvk.Kind, Phase: phase, FailureReason: reason}
+	return incidentv1alpha1.AttemptStatus{
+		ObjectName:       objectName,
+		ObjectAPIVersion: gvk.GroupVersion().String(),
+		ObjectKind:       gvk.Kind,
+		Phase:            phase,
+		FailureReason:    reason,
+	}
 }
 
 // withFailedNodes returns attempt with the failed nodes.
-func withFailedNodes(attempt v1alpha1.AttemptStatus, nodes ...string) v1alpha1.AttemptStatus {
-	attempt.FailedNodes = nodes
+func withFailedNodes(attempt incidentv1alpha1.AttemptStatus, nodeNames ...string) incidentv1alpha1.AttemptStatus {
+	attempt.FailedNodes = nodeNames
 
 	return attempt
 }
 
 // normalized returns status without its times, which differ in each run.
-func normalized(status v1alpha1.ValidationRequestStatus) v1alpha1.ValidationRequestStatus {
-	s := *status.DeepCopy()
-	s.StartTime = nil
-	s.CompletionTime = nil
+func normalized(status incidentv1alpha1.ValidationRequestStatus) incidentv1alpha1.ValidationRequestStatus {
+	withoutTimes := *status.DeepCopy()
+	withoutTimes.StartTime = nil
+	withoutTimes.CompletionTime = nil
 
-	for i := range s.TestGroups {
-		for j := range s.TestGroups[i].Attempts {
-			s.TestGroups[i].Attempts[j].StartTime = nil
-			s.TestGroups[i].Attempts[j].EndTime = nil
+	for i := range withoutTimes.TestGroups {
+		attempts := withoutTimes.TestGroups[i].Attempts
+		for j := range attempts {
+			attempts[j].StartTime = nil
+			attempts[j].EndTime = nil
 		}
 	}
 
-	return s
+	return withoutTimes
 }
 
-// group returns the test group of vr that tests test on node.
-func group(vr *v1alpha1.ValidationRequest, test, node string) *v1alpha1.TestGroupStatus {
+// group returns the test group of validationRequest that tests testName on nodeName.
+func group(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	testName string,
+	nodeName string,
+) *incidentv1alpha1.TestGroupStatus {
 	GinkgoHelper()
 
-	for i := range vr.Status.TestGroups {
-		g := &vr.Status.TestGroups[i]
-		if len(g.Tests) == 1 && g.Tests[0] == test && g.Target == node {
-			return g
+	for i := range validationRequest.Status.TestGroups {
+		testGroup := &validationRequest.Status.TestGroups[i]
+
+		testsOnlyTestName := len(testGroup.Tests) == 1 && testGroup.Tests[0] == testName
+		if testsOnlyTestName && testGroup.Target == nodeName {
+			return testGroup
 		}
 	}
 
-	Fail(fmt.Sprintf("ValidationRequest %s has no test group of %s on %s", vr.Name, test, node))
+	Fail(fmt.Sprintf("ValidationRequest %s has no test group of %s on %s", validationRequest.Name, testName, nodeName))
 
 	return nil
 }
 
-// lastObject returns the name of the test resource of the last attempt of g.
-func lastObject(g *v1alpha1.TestGroupStatus) string {
+// lastObject returns the name of the test object of the last attempt of testGroup.
+func lastObject(testGroup *incidentv1alpha1.TestGroupStatus) string {
 	GinkgoHelper()
 
-	Expect(g.Attempts).NotTo(BeEmpty())
+	Expect(testGroup.Attempts).NotTo(BeEmpty())
 
-	return g.Attempts[len(g.Attempts)-1].ObjectName
+	return testGroup.Attempts[len(testGroup.Attempts)-1].ObjectName
 }
 
-// countPhases counts the test groups of vr in each phase.
-func countPhases(vr *v1alpha1.ValidationRequest) map[v1alpha1.ValidationPhase]int {
-	counts := map[v1alpha1.ValidationPhase]int{}
-	for _, g := range vr.Status.TestGroups {
-		counts[g.Phase]++
+// countPhases counts the test groups of validationRequest in each phase.
+func countPhases(validationRequest *incidentv1alpha1.ValidationRequest) map[incidentv1alpha1.ValidationPhase]int {
+	counts := map[incidentv1alpha1.ValidationPhase]int{}
+	for _, testGroup := range validationRequest.Status.TestGroups {
+		counts[testGroup.Phase]++
 	}
 
 	return counts
@@ -685,27 +776,31 @@ func (h *harness) sync(ctx context.Context) {
 	GinkgoHelper()
 
 	Eventually(func(g Gomega) {
-		g.Expect(versions(ctx, g, informers, &v1alpha1.ValidationRequestList{})).
-			To(Equal(versions(ctx, g, env.Client, &v1alpha1.ValidationRequestList{})))
-		g.Expect(versions(ctx, g, informers, &corev1.NodeList{})).
-			To(Equal(versions(ctx, g, env.Client, &corev1.NodeList{})))
+		g.Expect(versions(ctx, g, informers, &incidentv1alpha1.ValidationRequestList{})).
+			To(Equal(versions(ctx, g, env.Client, &incidentv1alpha1.ValidationRequestList{})))
+		g.Expect(versions(ctx, g, informers, &corev1.NodeList{})).To(Equal(versions(ctx, g, env.Client, &corev1.NodeList{})))
 	}).Should(Succeed())
 }
 
 // versions lists the objects of list with reader, and returns the resource version of each.
-func versions(ctx context.Context, g Gomega, reader client.Reader, list client.ObjectList,
-	opts ...client.ListOption) map[string]string {
+func versions(
+	ctx context.Context,
+	g Gomega,
+	reader client.Reader,
+	list client.ObjectList,
+	opts ...client.ListOption,
+) map[string]string {
 	g.Expect(reader.List(ctx, list, opts...)).To(Succeed())
 
 	found := map[string]string{}
 
-	g.Expect(meta.EachListItem(list, func(obj runtime.Object) error {
-		o, ok := obj.(client.Object)
+	g.Expect(meta.EachListItem(list, func(item runtime.Object) error {
+		object, ok := item.(client.Object)
 		if !ok {
-			return fmt.Errorf("%T is not a client.Object", obj)
+			return fmt.Errorf("%T is not a client.Object", item)
 		}
 
-		found[o.GetNamespace()+"/"+o.GetName()] = o.GetResourceVersion()
+		found[object.GetNamespace()+"/"+object.GetName()] = object.GetResourceVersion()
 
 		return nil
 	})).To(Succeed())
@@ -721,7 +816,7 @@ func listOf(gvk schema.GroupVersionKind) *unstructured.UnstructuredList {
 	return list
 }
 
-// collectGarbage ends the test resources that the controller deleted, unless the spec holds the deletions.
+// collectGarbage ends the test objects that the controller deleted, unless the spec holds the deletions.
 func (h *harness) collectGarbage(ctx context.Context) {
 	GinkgoHelper()
 
@@ -730,41 +825,17 @@ func (h *harness) collectGarbage(ctx context.Context) {
 	}
 }
 
-// finishDeletions ends the deleted test resources of namespace, as the garbage collector and the kubelet do.
+// finishDeletions ends the deleted test objects of namespace, as the garbage collector and the kubelet do.
 func finishDeletions(ctx context.Context, namespace string) error {
 	for _, gvk := range testObjectKinds {
 		list := listOf(gvk)
 		if err := env.Client.List(ctx, list, client.InNamespace(namespace)); err != nil {
-			return err
+			return fmt.Errorf("failed to list the %s objects: %w", gvk.Kind, err)
 		}
 
-		for i := range list.Items {
-			obj := &list.Items[i]
-			if obj.GetDeletionTimestamp() == nil {
-				continue
-			}
-
-			if gvk == jobGVK {
-				if err := env.Client.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(namespace),
-					client.MatchingLabels{batchv1.ControllerUidLabel: string(obj.GetUID())},
-					client.GracePeriodSeconds(0)); err != nil {
-					return err
-				}
-			}
-
-			if len(obj.GetFinalizers()) > 0 {
-				patch := client.MergeFrom(obj.DeepCopy())
-				obj.SetFinalizers(nil)
-
-				if err := client.IgnoreNotFound(env.Client.Patch(ctx, obj, patch)); err != nil {
-					return err
-				}
-			}
-
-			if gvk == podGVK {
-				if err := client.IgnoreNotFound(env.Client.Delete(ctx, obj, client.GracePeriodSeconds(0))); err != nil {
-					return err
-				}
+		for _, testObject := range list.Items {
+			if err := finishDeletion(ctx, gvk, &testObject); err != nil {
+				return fmt.Errorf("failed to end the deletion of %s %s: %w", gvk.Kind, testObject.GetName(), err)
 			}
 		}
 	}
@@ -772,9 +843,46 @@ func finishDeletions(ctx context.Context, namespace string) error {
 	return nil
 }
 
-// deleteTestObjects deletes the test resources of the spec, until no stale admission policy denies the deletion.
+// finishDeletion ends the deletion of testObject of the kind gvk, as the garbage collector and the kubelet do.
+func finishDeletion(ctx context.Context, gvk schema.GroupVersionKind, testObject *unstructured.Unstructured) error {
+	if testObject.GetDeletionTimestamp() == nil {
+		return nil
+	}
+
+	if gvk == jobGVK {
+		namespace := client.InNamespace(testObject.GetNamespace())
+		jobPods := client.MatchingLabels{batchv1.ControllerUidLabel: string(testObject.GetUID())}
+
+		err := env.Client.DeleteAllOf(ctx, &corev1.Pod{}, namespace, jobPods, client.GracePeriodSeconds(0))
+		if err != nil {
+			return fmt.Errorf("failed to delete the pods of the Job: %w", err)
+		}
+	}
+
+	if len(testObject.GetFinalizers()) > 0 {
+		patch := client.MergeFrom(testObject.DeepCopy())
+		testObject.SetFinalizers(nil)
+
+		if err := client.IgnoreNotFound(env.Client.Patch(ctx, testObject, patch)); err != nil {
+			return fmt.Errorf("failed to remove the finalizers: %w", err)
+		}
+	}
+
+	if gvk == podGVK {
+		err := env.Client.Delete(ctx, testObject, client.GracePeriodSeconds(0))
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("failed to delete the Pod: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// deleteTestObjects deletes the test objects of the spec, until no stale admission policy denies the deletion.
 func (h *harness) deleteTestObjects(ctx context.Context) {
 	GinkgoHelper()
+
+	background := client.PropagationPolicy(metav1.DeletePropagationBackground)
 
 	Eventually(func(g Gomega) {
 		for _, gvk := range testObjectKinds {
@@ -782,8 +890,8 @@ func (h *harness) deleteTestObjects(ctx context.Context) {
 			g.Expect(env.Client.List(ctx, list, client.InNamespace(h.namespace))).To(Succeed())
 
 			for i := range list.Items {
-				g.Expect(client.IgnoreNotFound(env.Client.Delete(ctx, &list.Items[i], client.GracePeriodSeconds(0),
-					client.PropagationPolicy(metav1.DeletePropagationBackground)))).To(Succeed())
+				err := env.Client.Delete(ctx, &list.Items[i], client.GracePeriodSeconds(0), background)
+				g.Expect(client.IgnoreNotFound(err)).To(Succeed())
 			}
 		}
 
@@ -795,65 +903,73 @@ func (h *harness) deleteTestObjects(ctx context.Context) {
 func (h *harness) testOf(name string) *test {
 	GinkgoHelper()
 
-	t, unsupported := h.tests.get(name)
+	validationTest, unsupported := h.tests.get(name)
 	Expect(unsupported).To(BeEmpty())
 
-	return t
+	return validationTest
 }
 
-// object reads the test resource objectName of test from the API server, and reports whether it exists.
-func (h *harness) object(ctx context.Context, test, objectName string) (*unstructured.Unstructured, bool) {
+// object reads the test object objectName of testName from the API server, and reports whether it exists.
+func (h *harness) object(ctx context.Context, testName, objectName string) (*unstructured.Unstructured, bool) {
 	GinkgoHelper()
 
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(h.testOf(test).gvk)
+	testObject := &unstructured.Unstructured{}
+	testObject.SetGroupVersionKind(h.testOf(testName).gvk)
 
-	err := env.Client.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: objectName}, u)
+	err := env.Client.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: objectName}, testObject)
 	if apierrors.IsNotFound(err) {
 		return nil, false
 	}
 
 	Expect(err).NotTo(HaveOccurred())
 
-	return u, true
+	return testObject, true
 }
 
-// finishRunning ends the running attempts of vr with r, as updateObjectStatusForAllTestGroups does in NVSentinel.
-func (h *harness) finishRunning(ctx context.Context, vr *v1alpha1.ValidationRequest, r report) {
+// finishRunning ends the running attempts of validationRequest with runReport.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: updateObjectStatusForAllTestGroups
+func (h *harness) finishRunning(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	runReport report,
+) {
 	GinkgoHelper()
 
-	for _, g := range vr.Status.TestGroups {
-		if g.Phase != v1alpha1.ValidationPhaseRunning || len(g.Attempts) == 0 {
+	for _, testGroup := range validationRequest.Status.TestGroups {
+		runningWithAttempt := testGroup.Phase == incidentv1alpha1.ValidationPhaseRunning && len(testGroup.Attempts) > 0
+		if !runningWithAttempt {
 			continue
 		}
 
-		attempt := g.Attempts[len(g.Attempts)-1]
-		if attempt.Phase != v1alpha1.ValidationPhaseRunning || attempt.ObjectName == "" {
+		attempt := testGroup.Attempts[len(testGroup.Attempts)-1]
+
+		runningWithObject := attempt.Phase == incidentv1alpha1.ValidationPhaseRunning && attempt.ObjectName != ""
+		if !runningWithObject {
 			continue
 		}
 
-		h.finish(ctx, g.Tests[0], attempt.ObjectName, r)
+		h.finish(ctx, testGroup.Tests[0], attempt.ObjectName, runReport)
 	}
 }
 
-// finish ends the run of the test resource objectName of test with r, unless the run already ended.
-func (h *harness) finish(ctx context.Context, test, objectName string, r report) {
+// finish ends the run of the test object objectName of testName with runReport, unless the run already ended.
+func (h *harness) finish(ctx context.Context, testName, objectName string, runReport report) {
 	GinkgoHelper()
 
 	key := types.NamespacedName{Namespace: h.namespace, Name: objectName}
 
-	switch h.testOf(test).kind {
+	switch h.testOf(testName).kind {
 	case kindJob:
-		finishJob(ctx, key, r)
+		finishJob(ctx, key, runReport)
 	case kindPod:
-		finishPod(ctx, key, r)
+		finishPod(ctx, key, runReport)
 	case kindRunner:
-		finishTestRun(ctx, key, r)
+		finishTestRun(ctx, key, runReport)
 	}
 }
 
-// finishJob creates the pod of the Job and ends it with r, and ends the Job, as the Job controller and the kubelet do.
-func finishJob(ctx context.Context, key types.NamespacedName, r report) {
+// finishJob runs the pod of the Job with runReport and ends the Job, as the Job controller and the kubelet do.
+func finishJob(ctx context.Context, key types.NamespacedName, runReport report) {
 	GinkgoHelper()
 
 	job := &batchv1.Job{}
@@ -879,25 +995,42 @@ func finishJob(ctx context.Context, key types.NamespacedName, r report) {
 		Spec: *job.Spec.Template.Spec.DeepCopy(),
 	}
 	Expect(env.Client.Create(ctx, pod)).To(Succeed())
-	endPod(ctx, pod, r)
+	endPod(ctx, pod, runReport)
 
 	now := metav1.Now()
 	job.Status.StartTime = &now
 
-	if r.exitCode == exitCodePassed {
+	if runReport.exitCode == exitCodePassed {
 		job.Status.CompletionTime = &now
 		job.Status.Succeeded = 1
 		job.Status.Conditions = []batchv1.JobCondition{
-			{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: now},
-			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now},
+			{
+				Type:               batchv1.JobSuccessCriteriaMet,
+				Status:             corev1.ConditionTrue,
+				LastTransitionTime: now,
+			},
+			{
+				Type:               batchv1.JobComplete,
+				Status:             corev1.ConditionTrue,
+				LastTransitionTime: now,
+			},
 		}
 	} else {
 		job.Status.Failed = 1
 		job.Status.Conditions = []batchv1.JobCondition{
-			{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, LastTransitionTime: now,
-				Reason: batchv1.JobReasonBackoffLimitExceeded},
-			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: now,
-				Reason: batchv1.JobReasonBackoffLimitExceeded, Message: "Job has reached the specified backoff limit"},
+			{
+				Type:               batchv1.JobFailureTarget,
+				Status:             corev1.ConditionTrue,
+				LastTransitionTime: now,
+				Reason:             batchv1.JobReasonBackoffLimitExceeded,
+			},
+			{
+				Type:               batchv1.JobFailed,
+				Status:             corev1.ConditionTrue,
+				LastTransitionTime: now,
+				Reason:             batchv1.JobReasonBackoffLimitExceeded,
+				Message:            "Job has reached the specified backoff limit",
+			},
 		}
 	}
 
@@ -905,7 +1038,7 @@ func finishJob(ctx context.Context, key types.NamespacedName, r report) {
 }
 
 // finishPod does what the kubelet does for a test Pod: it runs the pod and reports the exit of its test container.
-func finishPod(ctx context.Context, key types.NamespacedName, r report) {
+func finishPod(ctx context.Context, key types.NamespacedName, runReport report) {
 	GinkgoHelper()
 
 	pod := &corev1.Pod{}
@@ -921,15 +1054,15 @@ func finishPod(ctx context.Context, key types.NamespacedName, r report) {
 		return
 	}
 
-	endPod(ctx, pod, r)
+	endPod(ctx, pod, runReport)
 }
 
-// endPod ends the containers of pod as the kubelet does: the first exits with r, and the others with 0.
-func endPod(ctx context.Context, pod *corev1.Pod, r report) {
+// endPod ends the containers of pod as the kubelet does: the first exits with runReport, and the others with 0.
+func endPod(ctx context.Context, pod *corev1.Pod, runReport report) {
 	GinkgoHelper()
 
 	pod.Status.Phase = corev1.PodSucceeded
-	if r.exitCode != exitCodePassed {
+	if runReport.exitCode != exitCodePassed {
 		pod.Status.Phase = corev1.PodFailed
 	}
 
@@ -938,10 +1071,10 @@ func endPod(ctx context.Context, pod *corev1.Pod, r report) {
 	for i, container := range pod.Spec.Containers {
 		terminated := &corev1.ContainerStateTerminated{ExitCode: exitCodePassed, Reason: "Completed"}
 		if i == 0 {
-			terminated.ExitCode = r.exitCode
-			terminated.Message = r.message
+			terminated.ExitCode = runReport.exitCode
+			terminated.Message = runReport.message
 
-			if r.exitCode != exitCodePassed {
+			if runReport.exitCode != exitCodePassed {
 				terminated.Reason = "Error"
 			}
 		}
@@ -956,44 +1089,49 @@ func endPod(ctx context.Context, pod *corev1.Pod, r report) {
 	Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
 }
 
-// finishTestRun reports r with a condition of the run, as updateObjectStatus does for the TestJob in NVSentinel.
-func finishTestRun(ctx context.Context, key types.NamespacedName, r report) {
+// finishTestRun reports runReport with a condition of the run.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: updateObjectStatus
+func finishTestRun(ctx context.Context, key types.NamespacedName, runReport report) {
 	GinkgoHelper()
 
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(testRunGVK)
+	testRun := &unstructured.Unstructured{}
+	testRun.SetGroupVersionKind(testRunGVK)
 
-	err := env.Client.Get(ctx, key, u)
+	err := env.Client.Get(ctx, key, testRun)
 	if apierrors.IsNotFound(err) {
 		return
 	}
 
 	Expect(err).NotTo(HaveOccurred())
 
-	if conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions"); len(conditions) > 0 {
+	conditions, _, _ := unstructured.NestedSlice(testRun.Object, "status", "conditions")
+	if len(conditions) > 0 {
 		return
 	}
 
 	conditionType := conditionSucceeded
-	if r.exitCode != exitCodePassed {
+	if runReport.exitCode != exitCodePassed {
 		conditionType = conditionFailed
 	}
 
-	Expect(unstructured.SetNestedSlice(u.Object, []any{map[string]any{
+	now := metav1.Now()
+	condition := map[string]any{
 		"type":               conditionType,
 		"status":             string(metav1.ConditionTrue),
 		"reason":             "TestFinished",
-		"message":            r.message,
-		"lastTransitionTime": metav1.Now().UTC().Format(time.RFC3339),
-	}}, "status", "conditions")).To(Succeed())
-	Expect(env.Client.Status().Update(ctx, u)).To(Succeed())
+		"message":            runReport.message,
+		"lastTransitionTime": now.UTC().Format(time.RFC3339),
+	}
+
+	Expect(unstructured.SetNestedSlice(testRun.Object, []any{condition}, "status", "conditions")).To(Succeed())
+	Expect(env.Client.Status().Update(ctx, testRun)).To(Succeed())
 }
 
-// denyDeletion makes the API server deny the deletion of objectName of test, until the returned function runs.
-func (h *harness) denyDeletion(ctx context.Context, test, objectName string) func(context.Context) {
+// denyDeletion makes the API server deny the deletion of objectName of testName, until the returned function runs.
+func (h *harness) denyDeletion(ctx context.Context, testName, objectName string) func(context.Context) {
 	GinkgoHelper()
 
-	gvk := h.testOf(test).gvk
+	gvk := h.testOf(testName).gvk
 
 	mapping, err := cached.RESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
 	Expect(err).NotTo(HaveOccurred())
@@ -1017,8 +1155,11 @@ func (h *harness) denyDeletion(ctx context.Context, test, objectName string) fun
 			},
 			MatchConditions: []admissionregistrationv1.MatchCondition{{
 				Name: "attempt",
-				Expression: fmt.Sprintf("oldObject.metadata.namespace == '%s' && oldObject.metadata.name == '%s'",
-					h.namespace, objectName),
+				Expression: fmt.Sprintf(
+					"oldObject.metadata.namespace == '%s' && oldObject.metadata.name == '%s'",
+					h.namespace,
+					objectName,
+				),
 			}},
 			Validations: []admissionregistrationv1.Validation{{
 				Expression: "false",
@@ -1074,10 +1215,14 @@ func (h *harness) limitJobs(ctx context.Context) {
 
 	probe := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "quota-probe", Namespace: h.namespace},
-		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyNever,
-			Containers:    []corev1.Container{{Name: "test", Image: "test-image:latest"}},
-		}}},
+		Spec: batchv1.JobSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					RestartPolicy: corev1.RestartPolicyNever,
+					Containers:    []corev1.Container{{Name: "test", Image: "test-image:latest"}},
+				},
+			},
+		},
 	}
 
 	h.setJobsUsed(ctx, 1)
@@ -1095,16 +1240,22 @@ func (h *harness) limitJobs(ctx context.Context) {
 func (h *harness) setJobsUsed(ctx context.Context, used int64) {
 	GinkgoHelper()
 
+	key := types.NamespacedName{Namespace: h.namespace, Name: "jobs"}
+
 	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		quota := &corev1.ResourceQuota{}
-		if err := env.Client.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: "jobs"}, quota); err != nil {
-			return err
+		if err := env.Client.Get(ctx, key, quota); err != nil {
+			return fmt.Errorf("failed to read the quota: %w", err)
 		}
 
 		quota.Status.Hard = corev1.ResourceList{quotaJobs: resource.MustParse("1")}
 		quota.Status.Used = corev1.ResourceList{quotaJobs: *resource.NewQuantity(used, resource.DecimalSI)}
 
-		return env.Client.Status().Update(ctx, quota)
+		if err := env.Client.Status().Update(ctx, quota); err != nil {
+			return fmt.Errorf("failed to update the status of the quota: %w", err)
+		}
+
+		return nil
 	})).To(Succeed())
 }
 
@@ -1124,8 +1275,8 @@ func (h *harness) startController(ctx context.Context, criteria *readiness.Crite
 
 	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), nil, criteria)).To(Succeed())
 
-	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), h.tests, h.namespace, managerCheckPeriod, criteria)
-	Expect(r.SetupWithManager(ctx, mgr)).To(Succeed())
+	reconciler := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), h.tests, h.namespace, managerCheckPeriod, criteria)
+	Expect(reconciler.SetupWithManager(ctx, mgr)).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	managerDone := make(chan struct{})
@@ -1141,11 +1292,15 @@ func (h *harness) startController(ctx context.Context, criteria *readiness.Crite
 	go func() {
 		defer close(collectorDone)
 
-		wait.UntilWithContext(runCtx, func(ctx context.Context) {
-			if err := finishDeletions(ctx, h.namespace); err != nil && ctx.Err() == nil {
-				GinkgoLogr.Error(err, "Failed to end the deleted test resources")
-			}
-		}, 50*time.Millisecond)
+		wait.UntilWithContext(
+			runCtx,
+			func(ctx context.Context) {
+				if err := finishDeletions(ctx, h.namespace); err != nil && ctx.Err() == nil {
+					GinkgoLogr.Error(err, "Failed to end the deleted test objects")
+				}
+			},
+			50*time.Millisecond,
+		)
 	}()
 
 	DeferCleanup(func() {

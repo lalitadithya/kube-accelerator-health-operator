@@ -10,8 +10,8 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	"k8s.io/utils/clock"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // strategy is the create strategy of the IncidentReports, and the delete strategy that the generic registry needs.
@@ -36,12 +36,12 @@ func (strategy) NamespaceScoped() bool {
 
 // PrepareForCreate implements rest.RESTCreateStrategy: it sets the creation time from the clock.
 func (s strategy) PrepareForCreate(_ context.Context, obj runtime.Object) {
-	obj.(*v1alpha1.IncidentReport).CreationTimestamp = metav1.NewTime(s.clock.Now())
+	obj.(*incidentv1alpha1.IncidentReport).CreationTimestamp = metav1.NewTime(s.clock.Now())
 }
 
 // Validate implements rest.RESTCreateStrategy.
 func (strategy) Validate(_ context.Context, obj runtime.Object) field.ErrorList {
-	return validation.ValidateIncidentReport(obj.(*v1alpha1.IncidentReport))
+	return incidentvalidation.ValidateIncidentReport(obj.(*incidentv1alpha1.IncidentReport))
 }
 
 // WarningsOnCreate implements rest.RESTCreateStrategy: a new report gets no warnings.

@@ -16,7 +16,7 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app"
 )
 
@@ -33,14 +33,20 @@ func create(ctx context.Context, object client.Object) {
 
 // watches returns the number of the watches of resource that the API server serves now.
 func watches(ctx context.Context, g Gomega, resource string) int {
-	body, err := env.Clientset.CoreV1().RESTClient().Get().AbsPath("/metrics").DoRaw(ctx)
+	body, err := env.Clientset.CoreV1().
+		RESTClient().
+		Get().
+		AbsPath("/metrics").
+		DoRaw(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	count := 0
 
 	for line := range strings.SplitSeq(string(body), "\n") {
-		if !strings.HasPrefix(line, "apiserver_longrunning_requests{") || !strings.Contains(line, `verb="WATCH"`) ||
-			!strings.Contains(line, `resource="`+resource+`"`) {
+		watchSample := strings.HasPrefix(line, "apiserver_longrunning_requests{") && strings.Contains(line, `verb="WATCH"`)
+		ofResource := strings.Contains(line, `resource="`+resource+`"`)
+
+		if !watchSample || !ofResource {
 			continue
 		}
 
@@ -58,7 +64,7 @@ func watches(ctx context.Context, g Gomega, resource string) int {
 // sharedKinds are the kinds of the shared cache of the controllers.
 var sharedKinds = []string{"nodes", "pods", "incidents", "validationrequests", "remediationrequests", "drainrequests"}
 
-// One process runs each controller, as kube-controller-manager does. The controllers share one informer of each kind.
+// One process runs each controller. The controllers share one informer of each kind.
 var _ = Describe("The controller-manager", func() {
 	It("runs each controller by default, with one watch of each kind for all the controllers", func(ctx SpecContext) {
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tests-" + utilrand.String(6)}}
@@ -69,13 +75,28 @@ var _ = Describe("The controller-manager", func() {
 			before[kind] = watches(ctx, Default, kind)
 		}
 
-		r := startReplica("--leader-elect=false", "--test-namespace="+namespace.Name,
+		controllerManager := startReplica(
+			"--leader-elect=false",
+			"--test-namespace="+namespace.Name,
 			"--log-collector-pod-file="+writePodFile("apiVersion: v1\nkind: Pod\nspec:\n  containers: []\n"),
-			"--log-collector-namespace="+namespace.Name, "--drain-request-namespace="+namespace.Name)
+			"--log-collector-namespace="+namespace.Name,
+			"--drain-request-namespace="+namespace.Name,
+		)
 
-		for _, name := range []string{"quarantine", "drainer", "logcollector", "remediation", "validation", "newnode",
-			"preflight", "incident-controller"} {
-			Eventually(r.metric).WithArguments(workerMetric, `controller="`+name+`"`).Should(Equal(1.0), name)
+		controllerNames := []string{
+			"quarantine",
+			"drainer",
+			"logcollector",
+			"remediation",
+			"validation",
+			"newnode",
+			"preflight",
+			"incident-controller",
+		}
+		for _, name := range controllerNames {
+			Eventually(controllerManager.metric).
+				WithArguments(workerMetric, `controller="`+name+`"`).
+				Should(Equal(1.0), name)
 		}
 
 		Eventually(func(g Gomega) {
@@ -86,11 +107,17 @@ var _ = Describe("The controller-manager", func() {
 	})
 
 	It("runs only the controllers of --controllers", func() {
-		r := startReplica("--leader-elect=false",
-			"--controllers=*,-quarantine,-drainer,-logcollector,-remediation,-lifecycle")
+		controllerManager := startReplica(
+			"--leader-elect=false",
+			"--controllers=*,-quarantine,-drainer,-logcollector,-remediation,-lifecycle",
+		)
 
-		Eventually(r.metric).WithArguments(workerMetric, incidentController).Should(Equal(1.0))
-		Consistently(r.metric).WithArguments(workerMetric, `controller="quarantine"`).Should(Equal(-1.0))
+		Eventually(controllerManager.metric).
+			WithArguments(workerMetric, incidentController).
+			Should(Equal(1.0))
+		Consistently(controllerManager.metric).
+			WithArguments(workerMetric, `controller="quarantine"`).
+			Should(Equal(-1.0))
 	})
 })
 
@@ -110,43 +137,96 @@ func managerKubeconfig(ctx context.Context, user, serviceAccount string) string 
 	authenticated, err := env.AddUser(user)
 	Expect(err).NotTo(HaveOccurred())
 
-	config, err := authenticated.KubeConfig()
+	kubeconfigData, err := authenticated.KubeConfig()
 	Expect(err).NotTo(HaveOccurred())
 
-	path := filepath.Join(GinkgoT().TempDir(), "kubeconfig")
-	Expect(os.WriteFile(path, config, 0o600)).To(Succeed())
+	kubeconfigFile := filepath.Join(GinkgoT().TempDir(), "kubeconfig")
+	Expect(os.WriteFile(kubeconfigFile, kubeconfigData, 0o600)).To(Succeed())
 
-	subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}
-	createAll(ctx,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents", "validationrequests"},
-				Verbs: []string{"list", "watch"}},
-			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"pipelinepolicies",
-				"lifecyclepolicies"}, Verbs: []string{"list"}},
-			{APIGroups: []string{""}, Resources: []string{"nodes", "pods"}, Verbs: []string{"list", "watch"}},
-			{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"},
-				Verbs: []string{"list", "watch"}},
-		}},
-		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user},
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user}, Subjects: subjects},
-		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: metav1.NamespaceDefault},
+	subjects := []rbacv1.Subject{{
+		APIGroup: rbacv1.GroupName,
+		Kind:     rbacv1.UserKind,
+		Name:     user,
+	}}
+	createAll(
+		ctx,
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: user},
 			Rules: []rbacv1.PolicyRule{
-				{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, Verbs: []string{"get"},
-					ResourceNames: []string{serviceAccount}},
-				{APIGroups: []string{""}, Resources: []string{"serviceaccounts/token"}, Verbs: []string{"create"},
-					ResourceNames: []string{serviceAccount}},
-			}},
-		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: metav1.NamespaceDefault},
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: user}, Subjects: subjects})
+				{
+					APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+					Resources: []string{"incidents", "validationrequests"},
+					Verbs:     []string{"list", "watch"},
+				},
+				{
+					APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+					Resources: []string{"pipelinepolicies", "lifecyclepolicies"},
+					Verbs:     []string{"list"},
+				},
+				{
+					APIGroups: []string{""},
+					Resources: []string{"nodes", "pods"},
+					Verbs:     []string{"list", "watch"},
+				},
+				{
+					APIGroups: []string{"resource.k8s.io"},
+					Resources: []string{"resourceslices"},
+					Verbs:     []string{"list", "watch"},
+				},
+			},
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: user},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "ClusterRole",
+				Name:     user,
+			},
+			Subjects: subjects,
+		},
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: metav1.NamespaceDefault},
+			Rules: []rbacv1.PolicyRule{
+				{
+					APIGroups:     []string{""},
+					Resources:     []string{"serviceaccounts"},
+					Verbs:         []string{"get"},
+					ResourceNames: []string{serviceAccount},
+				},
+				{
+					APIGroups:     []string{""},
+					Resources:     []string{"serviceaccounts/token"},
+					Verbs:         []string{"create"},
+					ResourceNames: []string{serviceAccount},
+				},
+			},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: metav1.NamespaceDefault},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "Role",
+				Name:     user,
+			},
+			Subjects: subjects,
+		},
+	)
 
-	return path
+	return kubeconfigFile
 }
 
 // allowed reports whether the user may delete the Incidents.
 func allowed(ctx context.Context, g Gomega, user string) bool {
-	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: user,
-		ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "delete", Group: v1alpha1.GroupVersion.Group,
-			Resource: "incidents"}}}
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: user,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Verb:     "delete",
+				Group:    incidentv1alpha1.GroupVersion.Group,
+				Resource: "incidents",
+			},
+		},
+	}
 	g.Expect(env.Client.Create(ctx, review)).To(Succeed())
 
 	return review.Status.Allowed
@@ -157,28 +237,49 @@ var _ = Describe("The client of a controller", func() {
 	It("sends the requests of the controller with the token of its ServiceAccount", func(ctx SpecContext) {
 		user := "manager-" + utilrand.String(6)
 		serviceAccount := app.ServiceAccountName("incident")
-		config := managerKubeconfig(ctx, user, serviceAccount)
+		kubeconfigFile := managerKubeconfig(ctx, user, serviceAccount)
 
-		subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: serviceAccount,
-			Namespace: metav1.NamespaceDefault}}
-		createAll(ctx,
-			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: serviceAccount,
-				Namespace: metav1.NamespaceDefault}},
-			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user + "-incident"}, Rules: []rbacv1.PolicyRule{
-				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"incidents"},
-					Verbs: []string{"get", "delete"}},
-			}},
-			&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user + "-incident"},
-				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user + "-incident"},
-				Subjects: subjects})
+		subjects := []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      serviceAccount,
+			Namespace: metav1.NamespaceDefault,
+		}}
+		createAll(
+			ctx,
+			&corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{Name: serviceAccount, Namespace: metav1.NamespaceDefault},
+			},
+			&rbacv1.ClusterRole{
+				ObjectMeta: metav1.ObjectMeta{Name: user + "-incident"},
+				Rules: []rbacv1.PolicyRule{{
+					APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+					Resources: []string{"incidents"},
+					Verbs:     []string{"get", "delete"},
+				}},
+			},
+			&rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: user + "-incident"},
+				RoleRef: rbacv1.RoleRef{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "ClusterRole",
+					Name:     user + "-incident",
+				},
+				Subjects: subjects,
+			},
+		)
 
 		Eventually(func(g Gomega) {
 			g.Expect(allowed(ctx, g, "system:serviceaccount:default:"+serviceAccount)).To(BeTrue())
 		}).Should(Succeed())
 		Expect(allowed(ctx, Default, user)).To(BeFalse(), "the manager may not delete an Incident")
 
-		startReplicaAs(config, "--controllers=incident", "--leader-elect=false", "--use-service-account-credentials=true",
-			"--service-account-namespace="+metav1.NamespaceDefault)
+		startReplicaAs(
+			kubeconfigFile,
+			"--controllers=incident",
+			"--leader-elect=false",
+			"--use-service-account-credentials=true",
+			"--service-account-namespace="+metav1.NamespaceDefault,
+		)
 
 		expectDeletedByTTL(ctx, "credentials-released-node")
 	})

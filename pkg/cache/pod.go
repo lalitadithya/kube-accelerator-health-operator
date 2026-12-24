@@ -7,7 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
 
@@ -16,8 +16,11 @@ import (
 const GangConfigVolumeName = "accelerator-health-gang-config"
 
 // gangRecords are the annotations of the records that the webhook writes on a gang pod.
-var gangRecords = []string{v1alpha1.PreflightRuleAnnotation, v1alpha1.PreflightPodGroupAnnotation,
-	v1alpha1.PreflightChecksAnnotation}
+var gangRecords = []string{
+	incidentv1alpha1.PreflightRuleAnnotation,
+	incidentv1alpha1.PreflightPodGroupAnnotation,
+	incidentv1alpha1.PreflightChecksAnnotation,
+}
 
 // IsDaemonSetOwned reports whether a DaemonSet owns the pod of ownerReferences.
 // NVSentinel: node-drainer/pkg/informers/informers.go: isDaemonSetOwned
@@ -45,8 +48,8 @@ func IsIncidentOwned(ownerReferences []metav1.OwnerReference) bool {
 // HasGangConfigVolume reports whether the webhook added the gang volume to the pod.
 // NVSentinel: preflight/pkg/controller/gang_controller.go: hasGangConfigVolume
 func HasGangConfigVolume(pod *corev1.Pod) bool {
-	for _, vol := range pod.Spec.Volumes {
-		if vol.Name == GangConfigVolumeName {
+	for _, volume := range pod.Spec.Volumes {
+		if volume.Name == GangConfigVolumeName {
 			return true
 		}
 	}
@@ -57,9 +60,9 @@ func HasGangConfigVolume(pod *corev1.Pod) bool {
 // GangConfigMap returns the name of the ConfigMap of the gang volume of the pod, or "" when the pod has none.
 // NVSentinel: preflight/pkg/controller/gang_controller.go: webhookConfigMapName
 func GangConfigMap(pod *corev1.Pod) string {
-	for _, vol := range pod.Spec.Volumes {
-		if vol.Name == GangConfigVolumeName && vol.ConfigMap != nil {
-			return vol.ConfigMap.Name
+	for _, volume := range pod.Spec.Volumes {
+		if volume.Name == GangConfigVolumeName && volume.ConfigMap != nil {
+			return volume.ConfigMap.Name
 		}
 	}
 
@@ -69,7 +72,7 @@ func GangConfigMap(pod *corev1.Pod) string {
 // podTransform returns the transform that keeps of a Pod what any controller reads, for podLabelKeys and kinds.
 // NVSentinel: node-drainer/pkg/informers/informers.go: excludedPodTransform
 // NVSentinel: preflight/pkg/controller/cache.go: podTransformForCache
-func podTransform(podLabelKeys []string, kinds v1alpha1.DeviceKinds) toolscache.TransformFunc {
+func podTransform(podLabelKeys []string, kinds incidentv1alpha1.DeviceKinds) toolscache.TransformFunc {
 	resourceNames := kinds.AllDevices().ResourceNames()
 
 	return func(obj any) (any, error) {
@@ -78,22 +81,30 @@ func podTransform(podLabelKeys []string, kinds v1alpha1.DeviceKinds) toolscache.
 			return nil, fmt.Errorf("expected a Pod, got %T", obj)
 		}
 
-		var grace *int64
+		var gracePeriod *int64
 		if pod.Spec.TerminationGracePeriodSeconds != nil {
-			grace = new(*pod.Spec.TerminationGracePeriodSeconds)
+			gracePeriod = new(*pod.Spec.TerminationGracePeriodSeconds)
 		}
 
 		// needed by drainer, logcollector and preflight: the identity, the node, the phase and the deletion
-		kept := &corev1.Pod{TypeMeta: pod.TypeMeta,
-			ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace, UID: pod.UID,
-				ResourceVersion: pod.ResourceVersion, DeletionTimestamp: pod.DeletionTimestamp.DeepCopy()},
-			Spec: corev1.PodSpec{NodeName: pod.Spec.NodeName}, Status: corev1.PodStatus{Phase: pod.Status.Phase}}
+		kept := &corev1.Pod{
+			TypeMeta: pod.TypeMeta,
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              pod.Name,
+				Namespace:         pod.Namespace,
+				UID:               pod.UID,
+				ResourceVersion:   pod.ResourceVersion,
+				DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
+			},
+			Spec:   corev1.PodSpec{NodeName: pod.Spec.NodeName},
+			Status: corev1.PodStatus{Phase: pod.Status.Phase},
+		}
 
 		// needed by drainer: the pod selectors, the devices, the owner kinds, the grace period and the readiness
 		kept.Labels = podLabels(pod.Labels, podLabelKeys)
 		kept.Annotations = deviceAnnotation(pod.Annotations)
 		kept.OwnerReferences = ownerKinds(pod.OwnerReferences)
-		kept.Spec.TerminationGracePeriodSeconds = grace
+		kept.Spec.TerminationGracePeriodSeconds = gracePeriod
 		kept.Status.Conditions = trimPodReadyConditions(pod.Status.Conditions)
 
 		// needed by drainer: the device limits of the containers, and the claims
@@ -104,12 +115,12 @@ func podTransform(podLabelKeys []string, kinds v1alpha1.DeviceKinds) toolscache.
 		kept.Status.ExtendedResourceClaimStatus = pod.Status.ExtendedResourceClaimStatus
 
 		// needed by logcollector: the label and the creation time of a log collector pod
-		if value, found := pod.Labels[v1alpha1.LogCollectorLabel]; found {
+		if value, found := pod.Labels[incidentv1alpha1.LogCollectorLabel]; found {
 			if kept.Labels == nil {
 				kept.Labels = map[string]string{}
 			}
 
-			kept.Labels[v1alpha1.LogCollectorLabel] = value
+			kept.Labels[incidentv1alpha1.LogCollectorLabel] = value
 			kept.CreationTimestamp = pod.CreationTimestamp
 		}
 
@@ -117,7 +128,7 @@ func podTransform(podLabelKeys []string, kinds v1alpha1.DeviceKinds) toolscache.
 		if volumes := gangVolume(pod.Spec.Volumes); len(volumes) > 0 {
 			kept.Spec.Volumes = volumes
 			kept.Status.PodIP = pod.Status.PodIP
-			kept.Labels = withLabel(kept.Labels, pod.Labels, v1alpha1.PreflightLabel)
+			kept.Labels = withLabel(kept.Labels, pod.Labels, incidentv1alpha1.PreflightLabel)
 			kept.Annotations = withGangRecords(kept.Annotations, pod.Annotations)
 		}
 
@@ -202,7 +213,7 @@ func ownerKinds(owners []metav1.OwnerReference) []metav1.OwnerReference {
 	return kept
 }
 
-// trimContainers keeps the name and the limits of resourceNames of each container with such a limit, unlike NVSentinel.
+// trimContainers keeps the name and the limits of resourceNames of each container with such a limit.
 // NVSentinel: node-drainer/pkg/informers/informers.go: trimContainers
 func trimContainers(containers []corev1.Container, resourceNames []string) []corev1.Container {
 	var cached []corev1.Container
@@ -224,8 +235,10 @@ func trimContainers(containers []corev1.Container, resourceNames []string) []cor
 		}
 
 		if limits != nil {
-			cached = append(cached, corev1.Container{Name: container.Name,
-				Resources: corev1.ResourceRequirements{Limits: limits}})
+			cached = append(cached, corev1.Container{
+				Name:      container.Name,
+				Resources: corev1.ResourceRequirements{Limits: limits},
+			})
 		}
 	}
 

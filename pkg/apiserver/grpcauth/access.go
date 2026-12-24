@@ -15,7 +15,7 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // Subresource is a subresource of incidents that a Role of the callers allows with the verb report.
@@ -35,7 +35,7 @@ const (
 const (
 	// allowedAnswerTTL is the time that the cache keeps an allowed answer, as it keeps an accepted token.
 	allowedAnswerTTL = 2 * time.Minute
-	// deniedAnswerTTL is the time that the cache keeps a denied answer, as the webhook authorizer of Kubernetes does.
+	// deniedAnswerTTL is the time that the cache keeps a denied answer.
 	// Kubernetes: pkg/kubeapiserver/options/authorization.go: NewBuiltInAuthorizationOptions
 	deniedAnswerTTL = 30 * time.Second
 )
@@ -50,8 +50,8 @@ const (
 
 // AccessReviewer sends the SubjectAccessReviews of the callers, and keeps their answers. Concurrent use is safe.
 type AccessReviewer struct {
-	// client sends the SubjectAccessReviews.
-	client kubernetes.Interface
+	// clientset sends the SubjectAccessReviews.
+	clientset kubernetes.Interface
 	// namespace is the namespace of the Roles and the RoleBindings of the callers.
 	namespace string
 	// answers keeps the answers, allowed and denied, by accessKey.
@@ -68,36 +68,64 @@ type accessKey struct {
 	subresource Subresource
 }
 
-// NewAccessReviewer returns an AccessReviewer for the Roles of the namespace, with the clock c of its cache.
-func NewAccessReviewer(client kubernetes.Interface, namespace string, c clock.PassiveClock) *AccessReviewer {
-	if c == nil {
-		c = clock.RealClock{}
+// NewAccessReviewer returns an AccessReviewer for the Roles of the namespace, with cacheClock for its cache.
+func NewAccessReviewer(
+	clientset kubernetes.Interface,
+	namespace string,
+	cacheClock clock.PassiveClock,
+) *AccessReviewer {
+	if cacheClock == nil {
+		cacheClock = clock.RealClock{}
 	}
 
-	return &AccessReviewer{client: client, namespace: namespace,
-		answers: cache.NewLRUExpireCacheWithClock(cacheMaxEntries, c)}
+	return &AccessReviewer{
+		clientset: clientset,
+		namespace: namespace,
+		answers:   cache.NewLRUExpireCacheWithClock(cacheMaxEntries, cacheClock),
+	}
 }
 
 // allowed reports whether the Roles of the namespace allow the identity the verb report on the subresource.
 func (r *AccessReviewer) allowed(ctx context.Context, identity *Identity, subresource Subresource) (bool, error) {
-	key := accessKey{user: identity.Username, groups: fmt.Sprintf("%q", identity.Groups), subresource: subresource}
+	key := accessKey{
+		user:        identity.Username,
+		groups:      fmt.Sprintf("%q", identity.Groups),
+		subresource: subresource,
+	}
+
 	if answer, ok := r.answers.Get(key); ok {
 		allowed, _ := answer.(bool)
 
 		return allowed, nil
 	}
 
-	review, err := r.client.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
-		Spec: authorizationv1.SubjectAccessReviewSpec{User: identity.Username, Groups: identity.Groups,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: r.namespace, Verb: reportVerb,
-				Group: v1alpha1.GroupVersion.Group, Resource: incidentsResource, Subresource: string(subresource)}},
-	}, metav1.CreateOptions{})
+	accessReview := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   identity.Username,
+			Groups: identity.Groups,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace:   r.namespace,
+				Verb:        reportVerb,
+				Group:       incidentv1alpha1.GroupVersion.Group,
+				Resource:    incidentsResource,
+				Subresource: string(subresource),
+			},
+		},
+	}
+
+	review, err := r.clientset.AuthorizationV1().
+		SubjectAccessReviews().
+		Create(ctx, accessReview, metav1.CreateOptions{})
 	if err != nil {
 		return false, accessReviewError(ctx, err)
 	}
 
-	klog.FromContext(ctx).V(4).Info("Access reviewed", "user", identity.Username, "subresource", subresource,
-		"allowed", review.Status.Allowed, "reason", review.Status.Reason,
+	logger := klog.FromContext(ctx)
+	logger.V(4).Info("Access reviewed",
+		"user", identity.Username,
+		"subresource", subresource,
+		"allowed", review.Status.Allowed,
+		"reason", review.Status.Reason,
 		"evaluationError", review.Status.EvaluationError)
 
 	ttl := deniedAnswerTTL
@@ -111,6 +139,7 @@ func (r *AccessReviewer) allowed(ctx context.Context, identity *Identity, subres
 }
 
 // accessReviewError returns Unavailable, Internal or the end of the call for a failed SubjectAccessReview.
+// NVSentinel: commons/pkg/grpcauth/tokenreview.go: tokenReviewError
 func accessReviewError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return status.FromContextError(ctxErr).Err()
@@ -124,8 +153,7 @@ func accessReviewError(ctx context.Context, err error) error {
 
 		return withAuthUnavailableDetail(status.Newf(codes.Unavailable, "the authorization is unavailable: %v", err))
 	case apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err):
-		logger.Error(err, "The apiserver cannot create SubjectAccessReviews: its ClusterRole must give create on "+
-			"authorization.k8s.io/subjectaccessreviews, as system:auth-delegator does")
+		logger.Error(err, "The apiserver has no permission to create SubjectAccessReviews")
 	default:
 		logger.Error(err, "The SubjectAccessReview failed permanently")
 	}

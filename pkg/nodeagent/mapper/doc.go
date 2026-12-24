@@ -1,5 +1,5 @@
-// Package mapper writes the annotation accelerator-health.node.x-k8s.io/devices on each pod of its node. It ports the
-// pod device mapper of NVSentinel to a controller of controller-runtime that watches no API object.
+// Package mapper writes the annotation accelerator-health.node.x-k8s.io/devices on each pod of its node. It is a
+// controller of controller-runtime that watches no API object.
 //
 // Each period, the Source lists the pods from the /pods endpoint of the kubelet, and queues each as a KubeletPod: its
 // name, UID, phase and annotation. The API server gets no watch of pods. The source does no other work, and shares no

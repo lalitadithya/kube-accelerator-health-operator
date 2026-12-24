@@ -11,9 +11,9 @@ import (
 var _ = Describe("SlidingWindowBreaker", func() {
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/maxNodes above the fleet size is clamped to it
 	It("clamps a window bound above the number of nodes to the number of nodes", func() {
-		b := &SlidingWindowBreaker{cfg: Config{MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1000))}}
+		breaker := &SlidingWindowBreaker{cfg: Config{MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1000))}}
 
-		threshold, err := b.tripThreshold(288)
+		threshold, err := breaker.tripThreshold(288)
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(threshold).To(Equal(288))

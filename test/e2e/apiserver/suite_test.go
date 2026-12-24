@@ -28,7 +28,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred(), framework.EnvironmentHint)
 	DeferCleanup(f.Incidents.Close)
 
-	_, err = f.Clientset.AppsV1().Deployments(framework.Namespace).Get(ctx, apiserverDeployment, getOptions)
+	_, err = f.Clientset.AppsV1().
+		Deployments(framework.Namespace).
+		Get(ctx, apiserverDeployment, getOptions)
 	Expect(err).NotTo(HaveOccurred(), framework.EnvironmentHint)
 
 	if f.IncidentsFromAPIServer {

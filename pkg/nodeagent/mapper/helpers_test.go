@@ -18,23 +18,30 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
 
 // testPeriod is the period of the mappers of the specs.
 const testPeriod = 250 * time.Millisecond
 
-// gpuDriver is the DRA driver of the GPUs of NVSentinel.
+// gpuDriver is the DRA driver of the GPUs of the specs.
 const gpuDriver = "gpu.nvidia.com"
 
 var (
 	// patchPods is the rule of the chart that lets the node-agent write the device annotation.
-	patchPods = rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"patch"}}
+	patchPods = rbacv1.PolicyRule{
+		APIGroups: []string{""},
+		Resources: []string{"pods"},
+		Verbs:     []string{"patch"},
+	}
 
 	// listResourceSlices is the rule of the chart that lets the node-agent read the values of the DRA devices.
-	listResourceSlices = rbacv1.PolicyRule{APIGroups: []string{resourcev1.GroupName},
-		Resources: []string{"resourceslices"}, Verbs: []string{"list"}}
+	listResourceSlices = rbacv1.PolicyRule{
+		APIGroups: []string{resourcev1.GroupName},
+		Resources: []string{"resourceslices"},
+		Verbs:     []string{"list"},
+	}
 
 	// names makes the names of the specs unique.
 	names atomic.Int64
@@ -45,13 +52,21 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, names.Add(1))
 }
 
-// gpuKinds returns the GPU kind of the chart of NVSentinel: three device-plugin resources and the DRA driver.
+// gpuKinds returns a GPU kind with three device-plugin resources and the DRA driver.
 // NVSentinel: data-models/pkg/model/modeltest/partial_remediation.go: GPUEntityTypes
-func gpuKinds() v1alpha1.DeviceKinds {
-	return v1alpha1.DeviceKinds{"gpu": {Devices: []v1alpha1.DeviceSource{
-		{ResourceNames: []string{"nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"}, ReplicaSeparator: "::"},
-		{Driver: gpuDriver, DeviceClasses: []string{gpuDriver}, EntityValueAttribute: "uuid"},
-	}}}
+func gpuKinds() incidentv1alpha1.DeviceKinds {
+	return incidentv1alpha1.DeviceKinds{
+		"gpu": {
+			Devices: []incidentv1alpha1.DeviceSource{
+				{ResourceNames: []string{"nvidia.com/gpu", "nvidia.com/pgpu", "nvidia.com/gpu.shared"}, ReplicaSeparator: "::"},
+				{
+					Driver:               gpuDriver,
+					DeviceClasses:        []string{gpuDriver},
+					EntityValueAttribute: "uuid",
+				},
+			},
+		},
+	}
 }
 
 // plugin returns the device-plugin devices of the resource with the IDs.
@@ -65,10 +80,14 @@ func plugin(resourceName string, ids ...string) []deviceInfo {
 }
 
 // dra returns the DRA devices of the driver with the names, in the pool of the node.
-func dra(driver, node string, names ...string) []deviceInfo {
+func dra(driver, nodeName string, names ...string) []deviceInfo {
 	infos := make([]deviceInfo, 0, len(names))
 	for _, name := range names {
-		infos = append(infos, deviceInfo{resourceName: node, id: name, driverName: driver})
+		infos = append(infos, deviceInfo{
+			resourceName: nodeName,
+			id:           name,
+			driverName:   driver,
+		})
 	}
 
 	return infos
@@ -85,13 +104,19 @@ func createNamespace(ctx context.Context) string {
 }
 
 // createPod creates the pod on the node, with the annotations.
-func createPod(ctx context.Context, namespace, node, name string, annotations map[string]string) *corev1.Pod {
+func createPod(ctx context.Context, namespace, nodeName, name string, annotations map[string]string) *corev1.Pod {
 	GinkgoHelper()
 
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: annotations},
-		Spec: corev1.PodSpec{NodeName: node,
-			Containers: []corev1.Container{{Name: "workload", Image: "test.invalid/workload"}}},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        name,
+			Namespace:   namespace,
+			Annotations: annotations,
+		},
+		Spec: corev1.PodSpec{
+			NodeName:   nodeName,
+			Containers: []corev1.Container{{Name: "workload", Image: "test.invalid/workload"}},
+		},
 	}
 	Expect(env.Client.Create(ctx, pod)).To(Succeed())
 
@@ -100,7 +125,9 @@ func createPod(ctx context.Context, namespace, node, name string, annotations ma
 
 // annotationsOf returns the annotations of the pod in envtest.
 func annotationsOf(ctx context.Context, namespace, name string) (map[string]string, error) {
-	pod, err := env.Clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	pod, err := env.Clientset.CoreV1().
+		Pods(namespace).
+		Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pod %s/%s: %w", namespace, name, err)
 	}
@@ -110,7 +137,9 @@ func annotationsOf(ctx context.Context, namespace, name string) (map[string]stri
 
 // resourceVersionOf returns the resourceVersion of the pod in envtest.
 func resourceVersionOf(ctx context.Context, namespace, name string) (string, error) {
-	pod, err := env.Clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	pod, err := env.Clientset.CoreV1().
+		Pods(namespace).
+		Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to get pod %s/%s: %w", namespace, name, err)
 	}
@@ -124,16 +153,25 @@ func haveDevices(devicesJSON string) OmegaMatcher {
 }
 
 // createResourceSlice creates a ResourceSlice of the driver on the node, with the devices and their attributes.
-func createResourceSlice(ctx context.Context, node, driver string, generation int64,
-	attributes map[string]map[resourcev1.QualifiedName]resourcev1.DeviceAttribute) {
+func createResourceSlice(
+	ctx context.Context,
+	nodeName string,
+	driver string,
+	generation int64,
+	attributes map[string]map[resourcev1.QualifiedName]resourcev1.DeviceAttribute,
+) {
 	GinkgoHelper()
 
 	slice := &resourcev1.ResourceSlice{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("slice")},
 		Spec: resourcev1.ResourceSliceSpec{
 			Driver:   driver,
-			NodeName: ptr.To(node),
-			Pool:     resourcev1.ResourcePool{Name: node, Generation: generation, ResourceSliceCount: 1},
+			NodeName: ptr.To(nodeName),
+			Pool: resourcev1.ResourcePool{
+				Name:               nodeName,
+				Generation:         generation,
+				ResourceSliceCount: 1,
+			},
 		},
 	}
 
@@ -176,24 +214,44 @@ func grant(ctx context.Context, user string, rules ...rbacv1.PolicyRule) {
 	GinkgoHelper()
 
 	name := uniqueName(user)
-	Expect(env.Client.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name},
-		Rules: rules})).To(Succeed())
-	Expect(env.Client.Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
-		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
-		Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}})).To(Succeed())
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Rules:      rules,
+	}
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     name,
+		},
+		Subjects: []rbacv1.Subject{{
+			APIGroup: rbacv1.GroupName,
+			Kind:     rbacv1.UserKind,
+			Name:     user,
+		}},
+	}
+
+	Expect(env.Client.Create(ctx, role)).To(Succeed())
+	Expect(env.Client.Create(ctx, binding)).To(Succeed())
 }
 
-// startMapper runs the controller of kinds on the node of k as the user of config, and returns its source.
-func startMapper(kinds v1alpha1.DeviceKinds, k *testKubelet, config *rest.Config, period time.Duration) *Source {
+// startMapper runs the controller of kinds on the node of kubelet as the user of config, and returns its source.
+func startMapper(
+	kinds incidentv1alpha1.DeviceKinds,
+	kubelet *testKubelet,
+	config *rest.Config,
+	period time.Duration,
+) *Source {
 	GinkgoHelper()
 
 	clientset, err := kubernetes.NewForConfig(config)
 	Expect(err).NotTo(HaveOccurred())
 
-	podDeviceMapper, err := NewPodDeviceMapper(kinds, clientset, k.node, k.socket)
+	podDeviceMapper, err := NewPodDeviceMapper(kinds, clientset, kubelet.nodeName, kubelet.socket)
 	Expect(err).NotTo(HaveOccurred())
 
-	source := NewSource(k.server.URL, k.tokenFile, period)
+	source := NewSource(kubelet.server.URL, kubelet.tokenFile, period)
 
 	options := env.ManagerOptions()
 	options.BaseContext = func() context.Context {

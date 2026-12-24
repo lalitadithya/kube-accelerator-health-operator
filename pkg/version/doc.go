@@ -8,5 +8,5 @@
 // The build never sets the gitVersion of component-base, because the generic apiserver reads it as its Kubernetes
 // version.
 //
-// Each binary exports BuildInfo, the gauge accelerator_health_build_info, as Kubernetes exports kubernetes_build_info.
+// Each binary exports BuildInfo, the gauge accelerator_health_build_info.
 package version

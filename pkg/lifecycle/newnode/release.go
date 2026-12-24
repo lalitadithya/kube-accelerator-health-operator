@@ -9,12 +9,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
@@ -25,22 +24,36 @@ import (
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: removeConfiguredTaints
 func (r *GateReconciler) planGateRemoval(node *corev1.Node) *corev1.Node {
 	released := node.DeepCopy()
-	released.Spec.Taints = slices.DeleteFunc(released.Spec.Taints, func(taint corev1.Taint) bool {
-		return r.gate != nil && taintMatches(taint, r.gate)
-	})
+	if r.gate == nil {
+		return released
+	}
+
+	var keptTaints []corev1.Taint
+
+	for _, taint := range released.Spec.Taints {
+		if !taintMatches(taint, r.gate) {
+			keptTaints = append(keptTaints, taint)
+		}
+	}
+
+	released.Spec.Taints = keptTaints
 
 	return released
 }
 
 // applyGateRemoval waits for the end of the request and the readiness criteria, then patches the Node to released.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.releaseNodesOnCompletion
-func (r *GateReconciler) applyGateRemoval(ctx context.Context, node *corev1.Node, requestName string,
-	released *corev1.Node) (*corev1.NodeCondition, time.Duration, error) {
+func (r *GateReconciler) applyGateRemoval(
+	ctx context.Context,
+	node *corev1.Node,
+	validationRequestName string,
+	released *corev1.Node,
+) (*corev1.NodeCondition, time.Duration, error) {
 	logger := klog.FromContext(ctx)
-	validationRequest := &v1alpha1.ValidationRequest{}
+	validationRequest := &incidentv1alpha1.ValidationRequest{}
+	key := client.ObjectKey{Name: validationRequestName}
 
-	exists, err := kubeclient.GetCachedOrLive(ctx, r.client, r.reader, client.ObjectKey{Name: requestName},
-		validationRequest)
+	exists, err := kubeclient.GetCachedOrLive(ctx, r.client, r.apiReader, key, validationRequest)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to read the ValidationRequest: %w", err)
 	}
@@ -49,37 +62,71 @@ func (r *GateReconciler) applyGateRemoval(ctx context.Context, node *corev1.Node
 	case !exists:
 		logger.Info("The ValidationRequest of the Node is gone, so the Node keeps its gate taint")
 
-		return result(corev1.ConditionFalse, v1alpha1.ReasonFailed, requestName, "the ValidationRequest is gone"), 0, nil
-	case !slices.ContainsFunc(validationRequest.OwnerReferences, func(owner metav1.OwnerReference) bool {
-		return owner.UID == node.UID
-	}):
+		gone := resultCondition(
+			corev1.ConditionFalse,
+			incidentv1alpha1.ReasonFailed,
+			validationRequestName,
+			"the ValidationRequest is gone",
+		)
+
+		return gone, 0, nil
+	case !hasOwner(validationRequest, node.UID):
 		logger.Info("The ValidationRequest is of an earlier Node with this name, so the Node keeps its gate taint")
 
-		return result(corev1.ConditionFalse, v1alpha1.ReasonFailed, requestName,
-			"the ValidationRequest is of an earlier Node with this name"), 0, nil
-	case validationRequest.Status.Phase == v1alpha1.ValidationPhaseFailed:
+		earlierNode := resultCondition(
+			corev1.ConditionFalse,
+			incidentv1alpha1.ReasonFailed,
+			validationRequestName,
+			"the ValidationRequest is of an earlier Node with this name",
+		)
+
+		return earlierNode, 0, nil
+	case validationRequest.Status.Phase == incidentv1alpha1.ValidationPhaseFailed:
 		logger.Info("The ValidationRequest of the Node failed, so the Node keeps its gate taint")
 
-		return failedResult(validationRequest, node.Name), 0, nil
-	case validationRequest.Status.Phase != v1alpha1.ValidationPhaseSucceeded:
+		return failedCondition(validationRequest, node.Name), 0, nil
+	case validationRequest.Status.Phase != incidentv1alpha1.ValidationPhaseSucceeded:
 		logger.V(4).Info("The ValidationRequest of the Node runs", "phase", validationRequest.Status.Phase)
 
 		return nil, 0, nil
 	}
 
-	return r.releaseNode(ctx, node, requestName, released)
+	return r.releaseNode(ctx, node, validationRequestName, released)
+}
+
+// hasOwner reports whether the ValidationRequest has an owner reference with the UID.
+func hasOwner(validationRequest *incidentv1alpha1.ValidationRequest, uid types.UID) bool {
+	for _, owner := range validationRequest.OwnerReferences {
+		if owner.UID == uid {
+			return true
+		}
+	}
+
+	return false
 }
 
 // releaseNode patches the Node of a succeeded request to released, when the cached Node meets the readiness criteria.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.checkNodesReadyForRelease
-func (r *GateReconciler) releaseNode(ctx context.Context, node *corev1.Node, requestName string,
-	released *corev1.Node) (*corev1.NodeCondition, time.Duration, error) {
-	if uncached := r.criteria.Uncached(); uncached != nil {
-		klog.FromContext(ctx).Info("The Node keeps its gate taint: a readiness criterion reads a field outside the "+
-			"cache", "criterion", uncached.Name, "field", uncached.Uncached)
+func (r *GateReconciler) releaseNode(
+	ctx context.Context,
+	node *corev1.Node,
+	validationRequestName string,
+	released *corev1.Node,
+) (*corev1.NodeCondition, time.Duration, error) {
+	logger := klog.FromContext(ctx)
 
-		return result(corev1.ConditionFalse, v1alpha1.ReasonFailed, requestName, fmt.Sprintf(
-			"the readiness criterion %s reads %s, a field outside the cache", uncached.Name, uncached.Uncached)), 0, nil
+	if uncached := r.criteria.Uncached(); uncached != nil {
+		logger.Info("The Node keeps its gate taint: a readiness criterion reads a field outside the cache",
+			"criterion", uncached.Name,
+			"field", uncached.Uncached)
+
+		message := fmt.Sprintf(
+			"the readiness criterion %s reads %s, a field outside the cache",
+			uncached.Name,
+			uncached.Uncached,
+		)
+
+		return resultCondition(corev1.ConditionFalse, incidentv1alpha1.ReasonFailed, validationRequestName, message), 0, nil
 	}
 
 	failedCriterion, err := r.evaluateCriteria(ctx, node)
@@ -88,18 +135,30 @@ func (r *GateReconciler) releaseNode(ctx context.Context, node *corev1.Node, req
 	}
 
 	if failedCriterion != "" {
-		klog.FromContext(ctx).Info("Node not ready, waiting", "criterion", failedCriterion)
+		logger.Info("Node not ready, waiting", "criterion", failedCriterion)
 
-		return result(corev1.ConditionUnknown, v1alpha1.ReasonInProgress, requestName,
-			"the tests passed; waiting for the readiness criterion "+failedCriterion), readiness.RecheckPeriod, nil
+		waiting := resultCondition(
+			corev1.ConditionUnknown,
+			incidentv1alpha1.ReasonInProgress,
+			validationRequestName,
+			"the tests passed; waiting for the readiness criterion "+failedCriterion,
+		)
+
+		return waiting, readiness.RecheckPeriod, nil
 	}
 
 	if err := r.patchNode(ctx, node, released); err != nil {
 		return nil, 0, err
 	}
 
-	return result(corev1.ConditionTrue, v1alpha1.ReasonSucceeded, requestName,
-		"the tests passed, and the gate taint is removed"), 0, nil
+	succeeded := resultCondition(
+		corev1.ConditionTrue,
+		incidentv1alpha1.ReasonSucceeded,
+		validationRequestName,
+		"the tests passed, and the gate taint is removed",
+	)
+
+	return succeeded, 0, nil
 }
 
 // evaluateCriteria returns the first readiness criterion that the Node and its ResourceSlices do not meet, or none.
@@ -132,45 +191,67 @@ func (r *GateReconciler) patchNode(ctx context.Context, cached, released *corev1
 		return fmt.Errorf("failed to build the patch of the Node: %w", err)
 	}
 
+	logger := klog.FromContext(ctx)
+
 	if patch == nil {
-		klog.FromContext(ctx).V(2).Info("The Node has no gate taint to remove")
+		logger.V(2).Info("The Node has no gate taint to remove")
 
 		return nil
 	}
 
-	if err := r.client.Patch(ctx, released, client.RawPatch(types.MergePatchType, patch),
-		client.FieldOwner(Name)); err != nil {
+	rawPatch := client.RawPatch(types.MergePatchType, patch)
+
+	err = r.client.Patch(ctx, released, rawPatch, client.FieldOwner(Name))
+	if err != nil {
 		return fmt.Errorf("failed to remove the gate taint of the Node: %w", err)
 	}
 
-	klog.FromContext(ctx).Info("Removed the gate taint of the Node", "taint", r.gate.ToString())
+	logger.Info("Removed the gate taint of the Node", "taint", r.gate.ToString())
 
 	return nil
 }
 
-// failedResult returns NewNodeValidated False for a failed request: the tests that the node did not pass, if any.
-func failedResult(validationRequest *v1alpha1.ValidationRequest, node string) *corev1.NodeCondition {
-	var tests []string
+// failedCondition returns NewNodeValidated False for a failed request: the tests that the node did not pass, if any.
+func failedCondition(validationRequest *incidentv1alpha1.ValidationRequest, nodeName string) *corev1.NodeCondition {
+	var failedTests []string
 
 	for _, testResult := range validationRequest.Status.Results {
-		if testResult.Target == node && testResult.Outcome != v1alpha1.ValidationOutcomePassed {
-			tests = append(tests, testResult.Test)
+		failedOnNode := testResult.Target == nodeName && testResult.Outcome != incidentv1alpha1.ValidationOutcomePassed
+		if failedOnNode {
+			failedTests = append(failedTests, testResult.Test)
 		}
 	}
 
-	if len(tests) == 0 {
-		return result(corev1.ConditionFalse, v1alpha1.ReasonFailed, validationRequest.Name,
-			"the ValidationRequest failed on other nodes")
+	if len(failedTests) == 0 {
+		return resultCondition(
+			corev1.ConditionFalse,
+			incidentv1alpha1.ReasonFailed,
+			validationRequest.Name,
+			"the ValidationRequest failed on other nodes",
+		)
 	}
 
-	slices.Sort(tests)
+	slices.Sort(failedTests)
 
-	return result(corev1.ConditionFalse, v1alpha1.ReasonFailed, validationRequest.Name,
-		"failed tests: "+strings.Join(slices.Compact(tests), ", "))
+	return resultCondition(
+		corev1.ConditionFalse,
+		incidentv1alpha1.ReasonFailed,
+		validationRequest.Name,
+		"failed tests: "+strings.Join(slices.Compact(failedTests), ", "),
+	)
 }
 
-// result returns NewNodeValidated with the status, the reason, and a message of the ValidationRequest name and detail.
-func result(status corev1.ConditionStatus, reason, name, detail string) *corev1.NodeCondition {
-	return &corev1.NodeCondition{Type: v1alpha1.NodeConditionNewNodeValidated, Status: status, Reason: reason,
-		Message: conditionMessage(name, detail)}
+// resultCondition returns NewNodeValidated with status and reason, and a message of the ValidationRequest and detail.
+func resultCondition(
+	status corev1.ConditionStatus,
+	reason string,
+	validationRequestName string,
+	detail string,
+) *corev1.NodeCondition {
+	return &corev1.NodeCondition{
+		Type:    incidentv1alpha1.NodeConditionNewNodeValidated,
+		Status:  status,
+		Reason:  reason,
+		Message: conditionMessage(validationRequestName, detail),
+	}
 }

@@ -11,6 +11,18 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 )
 
+// The namespace, the subsystem and the labels of the metrics of the storage.
+const (
+	// metricsNamespace is the namespace of the metrics.
+	metricsNamespace = "accelerator_health"
+
+	// subsystemStorage is the subsystem of the metrics of the storage.
+	subsystemStorage = "storage"
+
+	// labelResource is the label of the resource.
+	labelResource = "resource"
+)
+
 // The operations of a driver, in the labels of the metrics.
 const (
 	// operationGet is the label of a get.
@@ -31,25 +43,88 @@ var requestBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 
 
 var (
 	// requestDuration is the duration of each request of a driver, by resource and operation.
-	requestDuration = metrics.NewHistogramVec(&metrics.HistogramOpts{
-		Namespace: "accelerator_health",
-		Subsystem: "storage",
-		Name:      "request_duration_seconds",
-		Help: "The duration of the requests of the storage of the apiserver, by resource and operation: get, range, " +
-			"revision or write.",
-		Buckets:        requestBuckets,
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"resource", "operation"})
+	requestDuration = metrics.NewHistogramVec(
+		&metrics.HistogramOpts{
+			Namespace: metricsNamespace,
+			Subsystem: subsystemStorage,
+			Name:      "request_duration_seconds",
+			Help: "The duration of the requests of the storage of the apiserver, by resource and operation: get, " +
+				"range, revision or write.",
+			Buckets:        requestBuckets,
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource, "operation"},
+	)
 
 	// requestErrors counts the requests of a driver that failed, by resource, operation and error.
-	requestErrors = metrics.NewCounterVec(&metrics.CounterOpts{
-		Namespace: "accelerator_health",
-		Subsystem: "storage",
-		Name:      "request_errors_total",
-		Help: "The requests of the storage of the apiserver that failed, by resource, operation and error: " +
-			"conflict, too_old, future_revision or other.",
-		StabilityLevel: metrics.ALPHA,
-	}, []string{"resource", "operation", "error"})
+	requestErrors = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace: metricsNamespace,
+			Subsystem: subsystemStorage,
+			Name:      "request_errors_total",
+			Help: "The requests of the storage of the apiserver that failed, by resource, operation and error: " +
+				"conflict, too_old, future_revision or other.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource, "operation", "error"},
+	)
+
+	// writeLockWait is the wait of a write for the lock that orders the writes of its resource.
+	writeLockWait = metrics.NewHistogramVec(
+		&metrics.HistogramOpts{
+			Namespace: metricsNamespace,
+			Subsystem: subsystemStorage,
+			Name:      "write_lock_wait_seconds",
+			Help: "The wait of a write for the lock that orders the writes of its resource: the lock of the replica " +
+				"for MongoDB, the row lock of the revision counter for PostgreSQL. The lock sets the limit of the writes.",
+			Buckets:        requestBuckets,
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource},
+	)
+
+	// lastRevision is the last revision that the storage of a resource wrote or read.
+	lastRevision = metrics.NewGaugeVec(
+		&metrics.GaugeOpts{
+			Namespace:      metricsNamespace,
+			Subsystem:      subsystemStorage,
+			Name:           "revision",
+			Help:           "The last revision that the storage wrote or read, by resource.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource},
+	)
+
+	// watchEnds counts the watches of a driver that ended with an error, by reason.
+	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: resumeTokenRecoveries
+	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: changeStreamReopens
+	watchEnds = metrics.NewCounterVec(
+		&metrics.CounterOpts{
+			Namespace: metricsNamespace,
+			Subsystem: subsystemStorage,
+			Name:      "watch_ends_total",
+			Help: "The watches of the storage that ended with an error, by resource and reason. MongoDB: too_old, " +
+				"open_failed, closed_cursor, new_cursor or stream_error. PostgreSQL: too_old, open_failed, " +
+				"connection_lost or read_failed. The watch cache then lists again.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource, "reason"},
+	)
+
+	// watchProofTime is the time of the last proof that a watch of a resource was caught up.
+	// NVSentinel: store-client/pkg/client/lagreporter.go: lagCollector
+	watchProofTime = metrics.NewGaugeVec(
+		&metrics.GaugeOpts{
+			Namespace: metricsNamespace,
+			Subsystem: subsystemStorage,
+			Name:      "watch_proof_time_seconds",
+			Help: "The Unix time of the last proof that a watch of the resource was caught up: a read with no later " +
+				"event, the commit time of its last event, or a ping of an idle LISTEN connection of PostgreSQL. 0 " +
+				"before the first proof of a watch.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource},
+	)
 
 	// registerMetrics runs the registration of the metrics once.
 	registerMetrics sync.Once
@@ -58,8 +133,42 @@ var (
 // RegisterMetrics adds the metrics of the storage to the registry of /metrics. A second call does nothing.
 func RegisterMetrics() {
 	registerMetrics.Do(func() {
-		legacyregistry.MustRegister(requestDuration, requestErrors)
+		legacyregistry.MustRegister(
+			requestDuration,
+			requestErrors,
+			writeLockWait,
+			lastRevision,
+			watchEnds,
+			watchProofTime,
+		)
 	})
+}
+
+// ObserveWriteLockWait records the wait of a write of the resource for the lock that orders its writes, from start.
+func ObserveWriteLockWait(resource string, start time.Time) {
+	writeLockWait.WithLabelValues(resource).Observe(time.Since(start).Seconds())
+}
+
+// RecordRevision records the last revision that the storage of the resource wrote or read.
+func RecordRevision(resource string, revision int64) {
+	lastRevision.WithLabelValues(resource).Set(float64(revision))
+}
+
+// RegisterWatchEnds adds the series of the watch ends of the resource at 0, one series for each reason.
+func RegisterWatchEnds(resource string, reasons ...string) {
+	for _, reason := range reasons {
+		watchEnds.WithLabelValues(resource, reason)
+	}
+}
+
+// CountWatchEnd counts a watch of the resource that ended with an error, by reason.
+func CountWatchEnd(resource, reason string) {
+	watchEnds.WithLabelValues(resource, reason).Inc()
+}
+
+// WatchProof returns the gauge of the time of the last proof that a watch of the resource was caught up.
+func WatchProof(resource string) metrics.GaugeMetric {
+	return watchProofTime.WithLabelValues(resource)
 }
 
 // errorKind returns the label of the error of a request of a driver.
@@ -128,8 +237,13 @@ func (d *instrumented) Revision(ctx context.Context) (int64, error) {
 }
 
 // Write implements Driver.
-func (d *instrumented) Write(ctx context.Context, key string, value []byte, expected int64,
-	previous Previous) (int64, error) {
+func (d *instrumented) Write(
+	ctx context.Context,
+	key string,
+	value []byte,
+	expected int64,
+	previous Previous,
+) (int64, error) {
 	start := time.Now()
 	revision, err := d.Driver.Write(ctx, key, value, expected, previous)
 	d.observe(operationWrite, start, err)

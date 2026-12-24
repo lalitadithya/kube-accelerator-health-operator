@@ -13,8 +13,11 @@ type versions struct {
 
 // version is one version of a key: its mod revision and its create revision.
 type version struct {
-	// mod is the mod revision of the version, and create is its create revision.
-	mod, create int64
+	// mod is the mod revision of the version.
+	mod int64
+
+	// create is the create revision of the version.
+	create int64
 }
 
 // record keeps the version of key at mod with its known create revision, unless the store knows a later version.
@@ -53,7 +56,10 @@ func (v *versions) prune(revision int64, seen map[string]struct{}, start, end st
 	defer v.mu.Unlock()
 
 	for key, known := range v.keys {
-		if _, ok := seen[key]; !ok && known.mod <= revision && key >= start && key < end {
+		_, listed := seen[key]
+		inRange := key >= start && key < end
+
+		if !listed && known.mod <= revision && inRange {
 			delete(v.keys, key)
 		}
 	}

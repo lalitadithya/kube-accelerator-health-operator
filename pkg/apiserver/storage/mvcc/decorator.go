@@ -10,19 +10,25 @@ import (
 	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
-	"k8s.io/client-go/tools/cache"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 )
 
-// NewDecorator returns a generic.StorageDecorator that keeps each resource in a Store over a new driver of open.
+// NewDecorator returns a generic.StorageDecorator of a Store of storageName for each resource, over a driver of open.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go: newETCD3Storage
-func NewDecorator(open func() (Driver, error)) generic.StorageDecorator {
-	return func(config *storagebackend.ConfigForResource, resourcePrefix string, _ func(runtime.Object) (string, error),
-		_, _ func() runtime.Object, _ storage.AttrFunc, _ storage.IndexerFuncs, _ *cache.Indexers) (
-		storage.Interface, factory.DestroyFunc, error) {
+func NewDecorator(storageName string, open func() (Driver, error)) generic.StorageDecorator {
+	return func(
+		config *storagebackend.ConfigForResource,
+		resourcePrefix string,
+		_ func(runtime.Object) (string, error),
+		_ func() runtime.Object,
+		_ func() runtime.Object,
+		_ storage.AttrFunc,
+		_ storage.IndexerFuncs,
+		_ *toolscache.Indexers,
+	) (storage.Interface, factory.DestroyFunc, error) {
 		if config.Transformer != nil {
-			return nil, nil, fmt.Errorf("the storage of %s has a value transformer, but it keeps the values as the "+
-				"codec encodes them: use the encryption at rest of the database or of the volume", config.GroupResource)
+			return nil, nil, fmt.Errorf("the storage of %s does not support a value transformer", config.GroupResource)
 		}
 
 		opened, err := open()
@@ -32,11 +38,16 @@ func NewDecorator(open func() (Driver, error)) generic.StorageDecorator {
 
 		driver := instrument(opened, config.GroupResource)
 
-		store, err := New(driver, Config{Codec: config.Codec, ResourcePrefix: resourcePrefix,
-			GroupResource: config.GroupResource})
+		store, err := New(driver, Config{
+			Codec:          config.Codec,
+			ResourcePrefix: resourcePrefix,
+			GroupResource:  config.GroupResource,
+			Storage:        storageName,
+		})
 		if err != nil {
-			return nil, nil, errors.Join(fmt.Errorf("failed to create the store of %s: %w", config.GroupResource, err),
-				driver.Close())
+			createErr := fmt.Errorf("failed to create the store of %s: %w", config.GroupResource, err)
+
+			return nil, nil, errors.Join(createErr, driver.Close())
 		}
 
 		var once sync.Once

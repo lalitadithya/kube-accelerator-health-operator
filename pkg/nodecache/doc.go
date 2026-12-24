@@ -1,5 +1,4 @@
-// Package nodecache decides which fields of a Node a cache keeps, and gives the Node keys of the rules. It ports the
-// nodecache package of NVSentinel.
+// Package nodecache decides which fields of a Node a cache keeps, and gives the Node keys of the rules.
 //
 // A Node has about a hundred labels, and on a large cluster the labels are most of the memory of an informer. The Node
 // rules are configuration, so a component knows the keys that they read before the cache gets the first Node. The

@@ -38,9 +38,11 @@ type jsonFactory struct {
 }
 
 // Create returns the logger of the JSON format, with the values of Set.
-func (f jsonFactory) Create(c logsapi.LoggingConfiguration, o logsapi.LoggingOptions) (logr.Logger,
-	logsapi.RuntimeControl) {
-	logger, control := f.Factory.Create(c, o)
+func (f jsonFactory) Create(
+	config logsapi.LoggingConfiguration,
+	options logsapi.LoggingOptions,
+) (logr.Logger, logsapi.RuntimeControl) {
+	logger, control := f.Factory.Create(config, options)
 
 	inLogger.Store(true)
 

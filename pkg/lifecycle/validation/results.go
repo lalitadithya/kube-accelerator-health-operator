@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The exit codes of a test container.
@@ -33,7 +33,7 @@ const maxMessageLength = 1024
 // testReport is the result of an attempt: its outcome, and what the test reported.
 type testReport struct {
 	// outcome is the outcome of the attempt.
-	outcome v1alpha1.ValidationOutcome
+	outcome incidentv1alpha1.ValidationOutcome
 	// errorCode is the error code that the test reported.
 	errorCode string
 	// metrics are the metrics that the test reported.
@@ -43,7 +43,11 @@ type testReport struct {
 }
 
 // recordResults sets report as the result of each test of group on its target, or on each node when it has no target.
-func recordResults(validationRequest *v1alpha1.ValidationRequest, group *v1alpha1.TestGroupStatus, report testReport) {
+func recordResults(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	group *incidentv1alpha1.TestGroupStatus,
+	report testReport,
+) {
 	targets := group.Nodes
 	if group.Target != "" {
 		targets = []string{group.Target}
@@ -51,32 +55,39 @@ func recordResults(validationRequest *v1alpha1.ValidationRequest, group *v1alpha
 
 	for _, testName := range group.Tests {
 		for _, target := range targets {
-			result := v1alpha1.ValidationResult{
+			setResult(validationRequest, incidentv1alpha1.ValidationResult{
 				Target:    target,
 				Test:      testName,
 				Outcome:   report.outcome,
 				ErrorCode: report.errorCode,
 				Metrics:   report.metrics,
 				Message:   report.message,
-			}
-
-			i := slices.IndexFunc(validationRequest.Status.Results, func(r v1alpha1.ValidationResult) bool {
-				return r.Target == result.Target && r.Test == result.Test
 			})
-			if i < 0 {
-				validationRequest.Status.Results = append(validationRequest.Status.Results, result)
-			} else {
-				validationRequest.Status.Results[i] = result
-			}
 		}
 	}
 }
 
+// setResult replaces the result of the same target and test with result, or adds result.
+func setResult(validationRequest *incidentv1alpha1.ValidationRequest, result incidentv1alpha1.ValidationResult) {
+	for i := range validationRequest.Status.Results {
+		existing := &validationRequest.Status.Results[i]
+		if existing.Target == result.Target && existing.Test == result.Test {
+			*existing = result
+
+			return
+		}
+	}
+
+	validationRequest.Status.Results = append(validationRequest.Status.Results, result)
+}
+
 // jobReport reads the outcome of a finished Job from its last pod, and reports false while the Job runs.
-func (r *Reconciler) jobReport(ctx context.Context, u *unstructured.Unstructured) (bool, testReport, error) {
+func (r *Reconciler) jobReport(ctx context.Context, testObject *unstructured.Unstructured) (bool, testReport, error) {
 	job := &batchv1.Job{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, job); err != nil {
-		return false, testReport{}, fmt.Errorf("failed to decode the Job %s: %w", u.GetName(), err)
+
+	err := runtime.DefaultUnstructuredConverter.FromUnstructured(testObject.Object, job)
+	if err != nil {
+		return false, testReport{}, fmt.Errorf("failed to decode the Job %s: %w", testObject.GetName(), err)
 	}
 
 	finished, condition := jobFinished(job)
@@ -85,13 +96,14 @@ func (r *Reconciler) jobReport(ctx context.Context, u *unstructured.Unstructured
 	}
 
 	pods := &corev1.PodList{}
-	if err := r.APIReader.List(ctx, pods, client.InNamespace(job.Namespace),
-		client.MatchingLabels{batchv1.ControllerUidLabel: string(job.UID)}); err != nil {
+	jobPods := client.MatchingLabels{batchv1.ControllerUidLabel: string(job.UID)}
+
+	if err := r.APIReader.List(ctx, pods, client.InNamespace(job.Namespace), jobPods); err != nil {
 		return false, testReport{}, fmt.Errorf("failed to list the pods of the Job %s: %w", job.Name, err)
 	}
 
-	slices.SortFunc(pods.Items, func(a, b corev1.Pod) int {
-		return a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
+	slices.SortFunc(pods.Items, func(pod, otherPod corev1.Pod) int {
+		return pod.CreationTimestamp.Compare(otherPod.CreationTimestamp.Time)
 	})
 
 	if len(pods.Items) > 0 {
@@ -101,18 +113,20 @@ func (r *Reconciler) jobReport(ctx context.Context, u *unstructured.Unstructured
 	}
 
 	if condition.Type == batchv1.JobComplete {
-		return true, testReport{outcome: v1alpha1.ValidationOutcomePassed}, nil
+		return true, testReport{outcome: incidentv1alpha1.ValidationOutcomePassed}, nil
 	}
 
-	return true, testReport{outcome: v1alpha1.ValidationOutcomeUnknown, message: truncateMessage(
-		fmt.Sprintf("%s: %s", condition.Reason, condition.Message))}, nil
+	return true, testReport{
+		outcome: incidentv1alpha1.ValidationOutcomeUnknown,
+		message: truncateMessage(fmt.Sprintf("%s: %s", condition.Reason, condition.Message)),
+	}, nil
 }
 
 // jobFinished reports whether the Job finished, with the condition that says so: Complete or Failed.
 func jobFinished(job *batchv1.Job) (bool, batchv1.JobCondition) {
 	for _, condition := range job.Status.Conditions {
-		if (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) &&
-			condition.Status == corev1.ConditionTrue {
+		isFinishType := condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed
+		if isFinishType && condition.Status == corev1.ConditionTrue {
 			return true, condition
 		}
 	}
@@ -121,10 +135,12 @@ func jobFinished(job *batchv1.Job) (bool, batchv1.JobCondition) {
 }
 
 // podObjectReport reads the outcome of a Pod test from the Pod. It reports false while the Pod runs.
-func podObjectReport(u *unstructured.Unstructured) (bool, testReport, error) {
+func podObjectReport(testObject *unstructured.Unstructured) (bool, testReport, error) {
 	pod := &corev1.Pod{}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, pod); err != nil {
-		return false, testReport{}, fmt.Errorf("failed to decode the Pod %s: %w", u.GetName(), err)
+
+	err := runtime.DefaultUnstructuredConverter.FromUnstructured(testObject.Object, pod)
+	if err != nil {
+		return false, testReport{}, fmt.Errorf("failed to decode the Pod %s: %w", testObject.GetName(), err)
 	}
 
 	if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
@@ -135,8 +151,10 @@ func podObjectReport(u *unstructured.Unstructured) (bool, testReport, error) {
 		return true, report, nil
 	}
 
-	return true, testReport{outcome: v1alpha1.ValidationOutcomeUnknown, message: truncateMessage(
-		fmt.Sprintf("%s: %s", pod.Status.Reason, pod.Status.Message))}, nil
+	return true, testReport{
+		outcome: incidentv1alpha1.ValidationOutcomeUnknown,
+		message: truncateMessage(fmt.Sprintf("%s: %s", pod.Status.Reason, pod.Status.Message)),
+	}, nil
 }
 
 // podReport reads the outcome of a test pod from the exit code and the termination message of decidingContainer.
@@ -150,16 +168,15 @@ func podReport(pod *corev1.Pod) (testReport, bool) {
 
 	switch deciding.ExitCode {
 	case exitCodePassed:
-		report.outcome = v1alpha1.ValidationOutcomePassed
+		report.outcome = incidentv1alpha1.ValidationOutcomePassed
 	case exitCodeUnknown:
-		report.outcome = v1alpha1.ValidationOutcomeUnknown
+		report.outcome = incidentv1alpha1.ValidationOutcomeUnknown
 	default:
-		report.outcome = v1alpha1.ValidationOutcomeFailed
+		report.outcome = incidentv1alpha1.ValidationOutcomeFailed
 	}
 
 	if report.message == "" && deciding.ExitCode != exitCodePassed {
-		report.message = fmt.Sprintf("the test container exited with code %d (%s)", deciding.ExitCode,
-			deciding.Reason)
+		report.message = fmt.Sprintf("the test container exited with code %d (%s)", deciding.ExitCode, deciding.Reason)
 	}
 
 	return report, true
@@ -241,8 +258,11 @@ func parseTerminationMessage(message string) testReport {
 }
 
 // applyPassIf fails a passed report when the passIf expression of the test is false, or makes it Unknown on an error.
-func applyPassIf(ctx context.Context, testCfg *test, report testReport) testReport {
-	if testCfg.passIf == nil || report.outcome != v1alpha1.ValidationOutcomePassed {
+func applyPassIf(ctx context.Context, validationTest *test, report testReport) testReport {
+	noPassIf := validationTest.passIf == nil
+	notPassed := report.outcome != incidentv1alpha1.ValidationOutcomePassed
+
+	if noPassIf || notPassed {
 		return report
 	}
 
@@ -251,7 +271,7 @@ func applyPassIf(ctx context.Context, testCfg *test, report testReport) testRepo
 		metrics[name] = value
 	}
 
-	passed, err := testCfg.passIf.Evaluate(ctx, map[string]any{
+	passed, err := validationTest.passIf.Evaluate(ctx, map[string]any{
 		"errorCode": report.errorCode,
 		"metrics":   metrics,
 		"message":   report.message,
@@ -259,10 +279,10 @@ func applyPassIf(ctx context.Context, testCfg *test, report testReport) testRepo
 
 	switch {
 	case err != nil:
-		report.outcome = v1alpha1.ValidationOutcomeUnknown
+		report.outcome = incidentv1alpha1.ValidationOutcomeUnknown
 		report.message = truncateMessage(fmt.Sprintf("passIf: %v", err))
 	case !passed:
-		report.outcome = v1alpha1.ValidationOutcomeFailed
+		report.outcome = incidentv1alpha1.ValidationOutcomeFailed
 
 		if report.message == "" {
 			report.message = "the result does not match passIf"

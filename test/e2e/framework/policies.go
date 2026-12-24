@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,7 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // The label of the policies of the tests.
@@ -46,11 +44,11 @@ func (f *Framework) UsePolicies(ctx context.Context, policies ...client.Object) 
 
 	var (
 		applied []client.Object
-		tests   []*v1alpha1.ValidationTest
+		tests   []*incidentv1alpha1.ValidationTest
 	)
 
 	for _, policy := range policies {
-		if test, ok := policy.(*v1alpha1.ValidationTest); ok {
+		if test, ok := policy.(*incidentv1alpha1.ValidationTest); ok {
 			tests = append(tests, test)
 
 			continue
@@ -67,15 +65,19 @@ func (f *Framework) UsePolicies(ctx context.Context, policies ...client.Object) 
 		gomega.Expect(f.DeleteTests(ctx, tests...)).To(gomega.Succeed())
 	})
 
-	deployments := []string{ControllerManager}
-	if slices.ContainsFunc(policies, func(policy client.Object) bool {
-		switch policy.(type) {
-		case *v1alpha1.PipelinePolicy, *v1alpha1.LifecyclePolicy:
-			return true
-		default:
-			return false
+	restartAPIServer := false
+
+	for _, policy := range policies {
+		_, isPipelinePolicy := policy.(*incidentv1alpha1.PipelinePolicy)
+		_, isLifecyclePolicy := policy.(*incidentv1alpha1.LifecyclePolicy)
+
+		if isPipelinePolicy || isLifecyclePolicy {
+			restartAPIServer = true
 		}
-	}) {
+	}
+
+	deployments := []string{ControllerManager}
+	if restartAPIServer {
 		deployments = append(deployments, APIServer)
 	}
 
@@ -108,8 +110,9 @@ func (f *Framework) ApplyPolicies(ctx context.Context, policies ...client.Object
 		obj.SetLabels(labels)
 		obj.SetAnnotations(policy.GetAnnotations())
 
-		err = f.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(FieldOwner),
-			client.ForceOwnership)
+		applyConfiguration := client.ApplyConfigurationFromUnstructured(obj)
+
+		err = f.Client.Apply(ctx, applyConfiguration, client.FieldOwner(FieldOwner), client.ForceOwnership)
 		if err != nil {
 			return fmt.Errorf("failed to apply the %s %s: %w", gvk.Kind, policy.GetName(), err)
 		}
@@ -119,12 +122,12 @@ func (f *Framework) ApplyPolicies(ctx context.Context, policies ...client.Object
 }
 
 // ApplyTests writes each ValidationTest to a key of its own in the ConfigMap of the tests.
-func (f *Framework) ApplyTests(ctx context.Context, tests ...*v1alpha1.ValidationTest) error {
+func (f *Framework) ApplyTests(ctx context.Context, tests ...*incidentv1alpha1.ValidationTest) error {
 	files := map[string]string{}
 
 	for _, test := range tests {
 		file := test.DeepCopy()
-		file.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("ValidationTest"))
+		file.SetGroupVersionKind(incidentv1alpha1.GroupVersion.WithKind("ValidationTest"))
 
 		content, err := yaml.Marshal(file)
 		if err != nil {
@@ -138,7 +141,7 @@ func (f *Framework) ApplyTests(ctx context.Context, tests ...*v1alpha1.Validatio
 }
 
 // DeleteTests removes the keys of the ValidationTests from the ConfigMap of the tests.
-func (f *Framework) DeleteTests(ctx context.Context, tests ...*v1alpha1.ValidationTest) error {
+func (f *Framework) DeleteTests(ctx context.Context, tests ...*incidentv1alpha1.ValidationTest) error {
 	return f.updateTests(ctx, func(data map[string]string) {
 		for _, test := range tests {
 			delete(data, test.Name+".yaml")
@@ -148,10 +151,10 @@ func (f *Framework) DeleteTests(ctx context.Context, tests ...*v1alpha1.Validati
 
 // updateTests changes the data of the ConfigMap of the tests with change, and changes it again after a conflict.
 func (f *Framework) updateTests(ctx context.Context, change func(data map[string]string)) error {
-	configMaps := f.Clientset.CoreV1().ConfigMaps(Namespace)
+	configMapClient := f.Clientset.CoreV1().ConfigMaps(Namespace)
 
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		configMap, err := configMaps.Get(ctx, TestsConfigMap, getOptions)
+		configMap, err := configMapClient.Get(ctx, TestsConfigMap, getOptions)
 		if err != nil {
 			return err
 		}
@@ -162,7 +165,7 @@ func (f *Framework) updateTests(ctx context.Context, change func(data map[string
 
 		change(configMap.Data)
 
-		_, err = configMaps.Update(ctx, configMap, metav1.UpdateOptions{FieldManager: FieldOwner})
+		_, err = configMapClient.Update(ctx, configMap, metav1.UpdateOptions{FieldManager: FieldOwner})
 
 		return err
 	})
@@ -192,7 +195,7 @@ func (f *Framework) DeletePolicies(ctx context.Context, policies ...client.Objec
 
 // otherPolicies returns the policies in the cluster that are not of the tests, as kind/name.
 func (f *Framework) otherPolicies(ctx context.Context) ([]string, error) {
-	lists := []client.ObjectList{&v1alpha1.PipelinePolicyList{}, &v1alpha1.LifecyclePolicyList{}}
+	lists := []client.ObjectList{&incidentv1alpha1.PipelinePolicyList{}, &incidentv1alpha1.LifecyclePolicyList{}}
 
 	var found []string
 
@@ -226,7 +229,7 @@ func (f *Framework) otherPolicies(ctx context.Context) ([]string, error) {
 func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 	selector := client.MatchingLabels{PolicyLabel: PolicyLabelValue}
 
-	for _, obj := range []client.Object{&v1alpha1.PipelinePolicy{}, &v1alpha1.LifecyclePolicy{}} {
+	for _, obj := range []client.Object{&incidentv1alpha1.PipelinePolicy{}, &incidentv1alpha1.LifecyclePolicy{}} {
 		if err := f.Client.DeleteAllOf(ctx, obj, selector); err != nil {
 			return fmt.Errorf("failed to delete the policies of the tests: %w", err)
 		}
@@ -239,16 +242,17 @@ func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 	return nil
 }
 
-// RestartControllers restarts the Deployments in names, ControllerManager or APIServer, and waits for them.
+// RestartControllers restarts the Deployments, ControllerManager or APIServer, and waits for them.
 // NVSentinel: tests/helpers/kube.go: RestartDeployment
 func (f *Framework) RestartControllers(ctx context.Context, deployments ...string) error {
+	deploymentClient := f.Clientset.AppsV1().Deployments(Namespace)
+	patchOptions := metav1.PatchOptions{FieldManager: FieldOwner}
 	now := time.Now().Format(time.RFC3339Nano)
 
 	for _, name := range deployments {
 		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, restartAnnotation, now)
 
-		_, err := f.Clientset.AppsV1().Deployments(Namespace).Patch(ctx, name, types.StrategicMergePatchType,
-			[]byte(patch), metav1.PatchOptions{FieldManager: FieldOwner})
+		_, err := deploymentClient.Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), patchOptions)
 		if err != nil {
 			return fmt.Errorf("failed to restart the Deployment %s: %w", name, err)
 		}
@@ -281,44 +285,61 @@ func (f *Framework) RestartControllers(ctx context.Context, deployments ...strin
 
 // WaitForLeader waits until a ready pod of the Deployment holds the leader Lease of the Deployment and renewed it once.
 func (f *Framework) WaitForLeader(ctx context.Context, name string) error {
-	deployment, err := f.Clientset.AppsV1().Deployments(Namespace).Get(ctx, name, getOptions)
+	deployment, err := f.Clientset.AppsV1().
+		Deployments(Namespace).
+		Get(ctx, name, getOptions)
 	if err != nil {
 		return fmt.Errorf("failed to read the Deployment %s: %w", name, err)
 	}
 
-	pods := metav1.ListOptions{LabelSelector: metav1.FormatLabelSelector(deployment.Spec.Selector)}
+	listOptions := metav1.ListOptions{LabelSelector: metav1.FormatLabelSelector(deployment.Spec.Selector)}
 
-	return poll(ctx, func(ctx context.Context) (bool, error) {
-		lease, err := f.Clientset.CoordinationV1().Leases(Namespace).Get(ctx, name, getOptions)
-		if apierrors.IsNotFound(err) {
+	return poll(
+		ctx,
+		func(ctx context.Context) (bool, error) {
+			lease, err := f.Clientset.CoordinationV1().
+				Leases(Namespace).
+				Get(ctx, name, getOptions)
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+
+			if err != nil {
+				return false, fmt.Errorf("failed to read the Lease %s: %w", name, err)
+			}
+
+			holder := renewedHolder(lease)
+			if holder == "" {
+				return false, nil
+			}
+
+			pods, err := f.Clientset.CoreV1().
+				Pods(Namespace).
+				List(ctx, listOptions)
+			if err != nil {
+				return false, fmt.Errorf("failed to list the pods of the Deployment %s: %w", name, err)
+			}
+
+			for _, pod := range pods.Items {
+				readyHolder := pod.Name == holder && pod.DeletionTimestamp == nil && podReady(&pod)
+				if readyHolder {
+					return true, nil
+				}
+			}
+
 			return false, nil
-		}
-
-		if err != nil {
-			return false, err
-		}
-
-		holder := renewedHolder(lease)
-		if holder == "" {
-			return false, nil
-		}
-
-		list, err := f.Clientset.CoreV1().Pods(Namespace).List(ctx, pods)
-		if err != nil {
-			return false, err
-		}
-
-		return slices.ContainsFunc(list.Items, func(pod corev1.Pod) bool {
-			return pod.Name == holder && pod.DeletionTimestamp == nil && podReady(&pod)
-		}), nil
-	}, "wait until a ready pod of the Deployment %s leads", name)
+		},
+		"wait until a ready pod of the Deployment %s leads",
+		name,
+	)
 }
 
 // renewedHolder returns the pod that holds the Lease, or "" when the holder did not renew the Lease since it got it.
 func renewedHolder(lease *coordinationv1.Lease) string {
 	spec := lease.Spec
-	if spec.HolderIdentity == nil || spec.AcquireTime == nil || spec.RenewTime == nil ||
-		!spec.RenewTime.After(spec.AcquireTime.Time) {
+
+	isHeld := spec.HolderIdentity != nil && spec.AcquireTime != nil && spec.RenewTime != nil
+	if !isHeld || !spec.RenewTime.After(spec.AcquireTime.Time) {
 		return ""
 	}
 
@@ -330,14 +351,21 @@ func renewedHolder(lease *coordinationv1.Lease) string {
 // WaitForRollout waits until the Deployment runs only ready pods of its latest template.
 // NVSentinel: tests/helpers/kube.go: WaitForDeploymentRollout
 func (f *Framework) WaitForRollout(ctx context.Context, name string) error {
-	return poll(ctx, func(ctx context.Context) (bool, error) {
-		deployment, err := f.Clientset.AppsV1().Deployments(Namespace).Get(ctx, name, getOptions)
-		if err != nil {
-			return false, err
-		}
+	return poll(
+		ctx,
+		func(ctx context.Context) (bool, error) {
+			deployment, err := f.Clientset.AppsV1().
+				Deployments(Namespace).
+				Get(ctx, name, getOptions)
+			if err != nil {
+				return false, fmt.Errorf("failed to read the Deployment %s: %w", name, err)
+			}
 
-		return rolledOut(deployment), nil
-	}, "wait for the rollout of the Deployment %s", name)
+			return rolledOut(deployment), nil
+		},
+		"wait for the rollout of the Deployment %s",
+		name,
+	)
 }
 
 // rolledOut reports whether each replica of the Deployment is updated, available, and of the latest generation.
@@ -348,8 +376,8 @@ func rolledOut(deployment *appsv1.Deployment) bool {
 		replicas = *deployment.Spec.Replicas
 	}
 
-	s := deployment.Status
+	status := deployment.Status
 
-	return s.ObservedGeneration >= deployment.Generation && s.UpdatedReplicas == replicas && s.Replicas == replicas &&
-		s.AvailableReplicas == replicas
+	return status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas == replicas &&
+		status.Replicas == replicas && status.AvailableReplicas == replicas
 }

@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"k8s.io/klog/v2"
-	v1 "k8s.io/kubelet/pkg/apis/podresources/v1"
+	podresourcesv1 "k8s.io/kubelet/pkg/apis/podresources/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
@@ -24,7 +24,7 @@ type kubeletGRPClient struct {
 	// connection is the connection to the socket of the PodResources API.
 	connection *grpc.ClientConn
 	// podResourcesClient calls the PodResources API.
-	podResourcesClient v1.PodResourcesListerClient
+	podResourcesClient podresourcesv1.PodResourcesListerClient
 	// limiter keeps the calls at podResourcesQPS, one at a time.
 	limiter *rate.Limiter
 }
@@ -43,20 +43,25 @@ func newKubeletGRPClient(socket string) (*kubeletGRPClient, error) {
 
 	return &kubeletGRPClient{
 		connection:         connection,
-		podResourcesClient: v1.NewPodResourcesListerClient(connection),
+		podResourcesClient: podresourcesv1.NewPodResourcesListerClient(connection),
 		limiter:            rate.NewLimiter(podResourcesQPS, 1),
 	}, nil
 }
 
 // GetPodResources returns the containers of the pod with their devices, from Get of the PodResources API.
 // NVSentinel: pod-device-mapper/pkg/mapper/grpcclient.go: kubeletGRPClient.ListPodResources
-func (client *kubeletGRPClient) GetPodResources(ctx context.Context, pod KubeletPod) (*v1.PodResources, error) {
+func (client *kubeletGRPClient) GetPodResources(
+	ctx context.Context,
+	pod KubeletPod,
+) (*podresourcesv1.PodResources, error) {
 	if err := client.limiter.Wait(ctx); err != nil {
 		return nil, fmt.Errorf("failed to wait for the rate limit of the PodResources API: %w", err)
 	}
 
-	response, err := client.podResourcesClient.Get(ctx, &v1.GetPodResourcesRequest{PodName: pod.Name,
-		PodNamespace: pod.Namespace})
+	response, err := client.podResourcesClient.Get(ctx, &podresourcesv1.GetPodResourcesRequest{
+		PodName:      pod.Name,
+		PodNamespace: pod.Namespace,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Get of the PodResources API: %w", err)
 	}
@@ -83,19 +88,24 @@ func (allocation *podAllocation) addDevicePluginIDs(filter deviceFilter, resourc
 
 // annotation returns the device annotation of the pod, or nil for no device of a kind or a DRA device with no value.
 // NVSentinel: pod-device-mapper/pkg/mapper/grpcclient.go: podAllocation.annotation
-func (allocation *podAllocation) annotation(ctx context.Context,
-	resolved map[draDevice]string) *devices.DeviceAnnotation {
+func (allocation *podAllocation) annotation(
+	ctx context.Context,
+	resolved map[draDevice]string,
+) *devices.DeviceAnnotation {
 	if len(allocation.devices) == 0 && len(allocation.draDevices) == 0 {
 		return nil
 	}
 
+	logger := klog.FromContext(ctx)
 	annotation := &devices.DeviceAnnotation{Devices: allocation.devices}
 
 	for _, device := range allocation.draDevices {
 		value, ok := resolved[device]
 		if !ok {
-			klog.FromContext(ctx).V(2).Info("DRA device has no value yet; the pod gets no device annotation until "+
-				"it resolves", "driver", device.driver, "pool", device.pool, "device", device.name)
+			logger.V(2).Info("DRA device has no value yet; the pod gets no device annotation until it resolves",
+				"driver", device.driver,
+				"pool", device.pool,
+				"device", device.name)
 
 			return nil
 		}

@@ -10,7 +10,7 @@ spec:
     when: "report.reason == 'SysLogsXIDError' && 'xid' in report.measurements && report.measurements.xid.value == '109'"
     override:
       status: INFO
-  # An NVLink failure gets a reset of the GPU, then a reboot of the node. A change of this rule can give a fault of an Incident another ladder: then the apiserver refuses its reports, as for an agent.
+  # An NVLink failure gets a reset of the GPU, then a reboot of the node. A change of this rule can give an impact of an Incident another ladder: then the apiserver refuses its reports, as for an agent.
   - name: nvlink-reset-then-reboot
     when: "report.reason == 'GpuNvlinkWatch' && report.status == 'CRITICAL'"
     override:

@@ -4,8 +4,8 @@ The robustness run checks the history of each run with the revision witness (`hi
 the commits, the watches, the lists, the consistent reads, and the real-time order of the operations.
 
 The porcupine check is not in the suite, so that the module does not depend on porcupine. The check looks for a
-linearization of the writes and the consistent gets of each key. The robustness tests of etcd do the same check. It is
-a second check of these operations, with a model that does not share code with the witness:
+linearization of the writes and the consistent gets of each key. It is a second check of these operations, with a model
+that does not share code with the witness:
 
 - When porcupine finds no linearization, the run fails. When the witness finds no error, the error tells that the two
   checks disagree.
@@ -17,7 +17,8 @@ a second check of these operations, with a model that does not share code with t
 
 ## How to run the check
 
-Do these steps in the root of the repository. Docker must run: the robustness run starts three containers of MongoDB.
+Do these steps in the root of the repository. Docker must run: the robustness run starts three containers of MongoDB
+and one container of PostgreSQL.
 
 1. Add porcupine to go.mod and go.sum:
 
@@ -28,7 +29,7 @@ Do these steps in the root of the repository. Docker must run: the robustness ru
 2. Save the Go code of the next section as `pkg/apiserver/storage/robustness/porcupine_test.go`. Its `init` function
    adds the check to `extraChecks` (`suite_test.go`). The robustness run calls each check of `extraChecks` after the
    witness.
-3. Run the robustness run. The file also adds two specs that need no MongoDB: one checks the model on two histories,
+3. Run the robustness run. The file also adds two specs that need no database: one checks the model on two histories,
    and one compares the two checks on random histories:
 
    ```sh
@@ -70,7 +71,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// porcupineTimeout is the longest time of one check of porcupine. A check that does not end in it fails, as in etcd.
+// porcupineTimeout is the longest time of one check of porcupine. A check that does not end in it fails.
 const porcupineTimeout = 5 * time.Minute
 
 // beforeRun is the time of the creates of the initial state: before each operation of the run.

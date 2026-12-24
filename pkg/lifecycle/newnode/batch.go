@@ -100,8 +100,8 @@ func (r *Reconciler) addNodeToPendingBatch(ctx context.Context, node *corev1.Nod
 
 		batch.nodes[nodeName] = node.UID
 
-		logger.V(2).Info("Added the Node to a batch of new nodes", append(r.groupValues(key), "batchSize",
-			len(batch.nodes))...)
+		logger.V(2).Info("Added the Node to a batch of new nodes",
+			append(r.groupValues(key), "batchSize", len(batch.nodes))...)
 
 		if len(batch.nodes) == maxBatchNodes {
 			batch.endTime = r.newBatchEndTime(0)
@@ -187,8 +187,8 @@ func (r *Reconciler) removeNodeFromBatch(ctx context.Context, key batchKey, node
 		delete(r.batches, key)
 	}
 
-	klog.FromContext(ctx).V(2).Info("Removed the Node from a batch of new nodes", append(r.groupValues(key), "node",
-		nodeName, "deleted", isDeleted)...)
+	logger := klog.FromContext(ctx).WithValues(r.groupValues(key)...)
+	logger.V(2).Info("Removed the Node from a batch of new nodes", "node", nodeName, "deleted", isDeleted)
 }
 
 // batchKeyForNode returns the key of the batch of the node for its rule: the rule, and the value of its groupBy label.
@@ -203,7 +203,11 @@ func (r *Reconciler) batchKeyForNode(node *corev1.Node, rule lifecyclepolicy.Rul
 		return batchKey{rule: rule.Name}
 	}
 
-	return batchKey{rule: rule.Name, labeled: true, value: value}
+	return batchKey{
+		rule:    rule.Name,
+		labeled: true,
+		value:   value,
+	}
 }
 
 // groupValues returns the values of the logs for the batch of key: its rule, and its group with a groupBy label.

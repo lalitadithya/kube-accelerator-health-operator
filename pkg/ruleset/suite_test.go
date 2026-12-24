@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	g "github.com/onsi/ginkgo/v2"
+	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
@@ -13,21 +13,21 @@ import (
 
 // TestRuleSet runs the specs of the package on an API server with the CRDs of the chart.
 func TestRuleSet(t *testing.T) {
-	RegisterFailHandler(g.Fail)
-	g.RunSpecs(t, "Rule Set Suite")
+	RegisterFailHandler(ginkgo.Fail)
+	ginkgo.RunSpecs(t, "Rule Set Suite")
 }
 
 // env is the API server of the suite.
 var env *testenv.Environment
 
-var _ = g.BeforeSuite(func() {
+var _ = ginkgo.BeforeSuite(func() {
 	var err error
 
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 })
 
-var _ = g.AfterSuite(func() {
+var _ = ginkgo.AfterSuite(func() {
 	if env != nil {
 		Expect(env.Stop()).To(Succeed())
 	}

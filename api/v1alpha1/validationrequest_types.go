@@ -236,7 +236,7 @@ type ValidationRequestStatus struct {
 
 // TestGroupStatus is one run of tests on a group of nodes: a node, a batch, a node group, or a sub-group of it.
 type TestGroupStatus struct {
-	// Name identifies the group in the request, and names the resources of its attempts.
+	// Name identifies the group in the request, and names the test objects of its attempts.
 	// +required
 	Name string `json:"name"`
 
@@ -279,16 +279,16 @@ type TestGroupStatus struct {
 
 // AttemptStatus is one attempt of a test group.
 type AttemptStatus struct {
-	// ObjectName is the name of the resource of the attempt: a Job, a Pod, or the custom resource of a test runner.
+	// ObjectName is the name of the test object of the attempt: a Job, a Pod, or the custom resource of a test runner.
 	// +optional
 	ObjectName string `json:"objectName,omitempty"`
 
-	// ObjectAPIVersion is the API version of the resource of the attempt.
+	// ObjectAPIVersion is the API version of the test object of the attempt.
 	// +kubebuilder:validation:MaxLength=317
 	// +optional
 	ObjectAPIVersion string `json:"objectAPIVersion,omitempty"`
 
-	// ObjectKind is the kind of the resource of the attempt.
+	// ObjectKind is the kind of the test object of the attempt.
 	// +kubebuilder:validation:MaxLength=63
 	// +optional
 	ObjectKind string `json:"objectKind,omitempty"`

@@ -1,0 +1,120 @@
+# ValidationTest Configuration
+
+## Overview
+
+A `ValidationTest` is an active test: a Job, a Pod, or the custom resource of a test runner that checks a node. It is a
+YAML file of the API, not a custom resource. The `ValidationRequest`s, the revalidation sections and the
+`LifecyclePolicy`s name the tests.
+
+## Put the Tests in ConfigMaps
+
+Each key of a ConfigMap holds one test. List the ConfigMaps in the chart value `validationTests.configMaps`:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: validation-tests
+  namespace: kube-accelerator-health-operator
+data:
+  dcgm-diag-test.yaml: |
+    apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+    kind: ValidationTest
+    metadata:
+      name: dcgm-diag-test
+    spec:
+      template:
+        apiVersion: batch/v1
+        kind: Job
+        spec:
+          template:
+            spec:
+              containers:
+              - name: test
+                image: registry.example.com/diagnostics:1.0
+      timeout: 30m
+      retries: 2
+```
+
+```yaml
+validationTests:
+  configMaps: [validation-tests]
+```
+
+The chart mounts each ConfigMap as a folder, with the flag `--validation-test-dirs` of the apiserver and of the
+controller-manager. Both start only after each ConfigMap exists. They read the tests once, at their start. After a
+change of a test, restart both:
+
+```bash
+kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver deployment/controller-manager
+```
+
+[`examples/validationtest.yaml`](../../examples/validationtest.yaml) has a test of each kind.
+
+## Fields
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `template` | | The object of each run: a `batch/v1` `Job`, a `v1` `Pod`, or the custom resource of a runner. |
+| `timeout` | `30m` | The longest time of one attempt. At least `1s`. |
+| `retries` | `0` | The attempts after a failed attempt, before the run fails: from 0 to 10. |
+| `passIf` | | A CEL expression on the variable `status`: the result of the test. A false result fails a passed test. |
+| `supportsBatchingNodes` | `false` | True: one run tests all the nodes of a request. Only for a runner. |
+| `minimumNodesPerBatch` | `1` | The smallest number of nodes in one run. |
+| `batchFailurePolicy` | `Fail` | `Fail` fails the request when it has too few nodes. `Ignore` skips the test, and records it in `status.skipped.tests`. |
+| `nodesPath` | | The list field under `spec` of a runner that gets the node names. Only for a runner. |
+| `successCondition` | | The condition of a runner that tells that the run passed. Only for a runner. |
+| `failureCondition` | | The condition of a runner that tells that the run failed. Only for a runner. |
+| `envPatterns` | | The glob patterns of the variables of a workload that a preflight check copies. |
+| `volumeMountPatterns` | | The glob patterns of the volume mounts of a workload that a preflight check copies. |
+| `plugin` | | The plugin of a test that is not Kubernetes native. The lifecycle controller calls no plugin yet, so the test fails. |
+
+### Job and Pod Tests
+
+The core sets these fields over the template of a Job or a Pod:
+
+- The name `<request>-<group>-<attempt>`, and the namespace of the release.
+- The node of the run in `spec.nodeName`, and `restartPolicy: Never`.
+- `activeDeadlineSeconds` from the timeout.
+- A toleration of each taint with the effect `NoExecute`.
+- For a Job: `backoffLimit: 0`, and no TTL after the end.
+- The `PriorityClass` of the `ValidationRequest`, when it has one.
+
+A Job or a Pod runs on one node, so it takes no `supportsBatchingNodes`. The test reports its outcome with an exit
+code and a termination message. See
+[Validation](../validation.md#test-outcomes).
+
+### Runner Tests
+
+A runner template needs `nodesPath`, `successCondition` and `failureCondition`. See
+[Write a Test Runner](../validation-runner.md).
+
+### The passIf Expression
+
+The variable `status` has the result of the test:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `status.errorCode` | string | The error code of the result. |
+| `status.metrics` | map of strings | The metrics of the result. |
+| `status.message` | string | The message of the result. |
+
+```yaml
+passIf: double(status.metrics.busbw_gbps) >= 400.0
+```
+
+An error of the expression gives the outcome `Unknown`.
+
+## Rules of the Files
+
+The apiserver and the controller-manager check each file at their start. Each error stops the start:
+
+- A field that the API does not have, or a second YAML document in a file.
+- A template that is not a valid object.
+- A Job or a Pod with a field that the API does not have.
+- Two tests with one name.
+- A timeout under 1 second, more than 10 retries, or a glob pattern that does not parse.
+- A rule that names a test of no file. A revalidation section or a `NewNode` rule stops the controller-manager. A
+  `Preflight` rule stops the apiserver.
+
+The loader skips the files whose names start with `..`. The kubelet adds such files to the folder of a ConfigMap.

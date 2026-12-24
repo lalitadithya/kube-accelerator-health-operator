@@ -13,7 +13,7 @@ const (
 	// NVSentinel: commons/pkg/grpcauth/cache.go: cacheMaxEntries
 	cacheMaxEntries = 4096
 
-	// cacheTTL is the time that the cache keeps a verdict, as in the webhook authenticator of the kube-apiserver.
+	// cacheTTL is the time that the cache keeps a verdict.
 	// NVSentinel: commons/pkg/grpcauth/cache.go: cacheTTL
 	cacheTTL = 2 * time.Minute
 )
@@ -27,8 +27,8 @@ type verdictCache struct {
 
 // newVerdictCache returns a cache of at most maxEntries verdicts, with the LRU cache of apimachinery.
 // NVSentinel: commons/pkg/grpcauth/cache.go: newVerdictCache
-func newVerdictCache(maxEntries int, c clock.PassiveClock) *verdictCache {
-	return &verdictCache{entries: cache.NewLRUExpireCacheWithClock(maxEntries, c)}
+func newVerdictCache(maxEntries int, cacheClock clock.PassiveClock) *verdictCache {
+	return &verdictCache{entries: cache.NewLRUExpireCacheWithClock(maxEntries, cacheClock)}
 }
 
 // get returns a copy of the identity of the token, when the cache has a verdict of it that did not expire.

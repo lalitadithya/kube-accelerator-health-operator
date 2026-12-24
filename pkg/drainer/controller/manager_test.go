@@ -11,16 +11,21 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 )
 
 // withGangVolume gives the pod the gang volume that the preflight webhook adds to the pods of a gang.
 func withGangVolume() podOption {
 	return func(pod *corev1.Pod) {
-		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: healthcache.GangConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"}}}})
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+			Name: healthcache.GangConfigVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "gang-config"},
+				},
+			},
+		})
 	}
 }
 
@@ -32,11 +37,12 @@ var _ = Describe("The drainer in a manager", func() {
 	// NVSentinel: tests/cold_start_test.go: TestNodeDrainerColdStart: ND processes missed event via cold-start query
 	It("decides nothing until the Node of the Incident comes, and then drains it", func(ctx SpecContext) {
 		evictPolicy(ctx)
+
 		name := uniqueName("node")
 		namespace := createNamespace(ctx)
 		createPod(ctx, namespace, "app", name)
-		createIncident(ctx, name, nodeFailure(name))
-		recordQuarantine(ctx, name, cordonSection.DeepCopy(), metav1.ConditionTrue, v1alpha1.ReasonSucceeded)
+		createIncident(ctx, name, nodeEntry(name))
+		recordQuarantine(ctx, name, cordonSection.DeepCopy(), metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
 
 		startManager(ctx, nil)
 
@@ -44,53 +50,83 @@ var _ = Describe("The drainer in a manager", func() {
 			g.Expect(drainSection(ctx, name)).To(BeNil())
 			g.Expect(drainedOf(ctx, name)).To(BeNil())
 			g.Expect(evicted(ctx, namespace, "app")).To(BeFalse())
-		}).WithContext(ctx).WithTimeout(time.Second).Should(Succeed(), "the drainer must not decide with no Node")
+		}).
+			WithContext(ctx).
+			WithTimeout(time.Second).
+			Should(Succeed(), "the drainer must not decide with no Node")
 
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name,
-			Labels: map[string]string{corev1.LabelHostname: name}}}
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   name,
+				Labels: map[string]string{corev1.LabelHostname: name},
+			},
+		}
 		Expect(env.Client.Create(ctx, node)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) {
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, node))).To(Succeed())
 		})
 
 		Eventually(func(g Gomega) {
-			g.Expect(drainedOf(ctx, name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
+			g.Expect(drainedOf(ctx, name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, ""))
 			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
-		}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed(),
-			"the drainer must decide and drain when the Node comes")
+		}).
+			WithContext(ctx).
+			WithTimeout(eventuallyTimeout).
+			WithPolling(pollingInterval).
+			Should(Succeed(), "the drainer must decide and drain when the Node comes")
 	})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_RequeueMechanism
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestInformerTransformsIntegrateWithIndexes
 	It("drains a quarantined node but not its DaemonSet pods, and records the end when the last pod goes, with no "+
-		"other write of the Incident", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "app", node.Name)
-		createPod(ctx, namespace, "gang-agent", node.Name, ownedBy("apps/v1", "DaemonSet"), withGangVolume())
-		createPod(ctx, namespace, "agent", node.Name, ownedBy("apps/v1", "DaemonSet"),
-			withLabels(map[string]string{extensionsv1beta1.DaemonSetTemplateGenerationKey: "1"}))
-		createIncident(ctx, node.Name, nodeFailure(node.Name))
+		"other write of the Incident",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "app", node.Name)
+			createPod(ctx, namespace, "gang-agent", node.Name, ownedBy("apps/v1", "DaemonSet"), withGangVolume())
+			createPod(
+				ctx,
+				namespace,
+				"agent",
+				node.Name,
+				ownedBy("apps/v1", "DaemonSet"),
+				withLabels(map[string]string{extensionsv1beta1.DaemonSetTemplateGenerationKey: "1"}),
+			)
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
 
-		startManager(ctx, nil)
-		quarantine(ctx, node)
+			startManager(ctx, nil)
+			quarantine(ctx, node)
 
-		Eventually(func(g Gomega) {
-			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-				"Draining the node"))
-			g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
-		}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+					metav1.ConditionFalse,
+					incidentv1alpha1.ReasonInProgress,
+					"Draining the node",
+				))
+				g.Expect(evicted(ctx, namespace, "app")).To(BeTrue())
+			}).
+				WithContext(ctx).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Succeed())
 
-		endPod(ctx, namespace, "app")
+			endPod(ctx, namespace, "app")
 
-		Eventually(func(g Gomega) {
-			g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-				"Drained the node"))
-		}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the pods queues the pass")
-		Expect(evicted(ctx, namespace, "gang-agent")).To(BeFalse(), "the drain leaves a pod of a DaemonSet with no label")
-		Expect(evicted(ctx, namespace, "agent")).To(BeFalse(), "the drain leaves a pod with the label of a DaemonSet")
-	})
+			Eventually(func(g Gomega) {
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+					metav1.ConditionTrue,
+					incidentv1alpha1.ReasonSucceeded,
+					"Drained the node",
+				))
+			}).
+				WithContext(ctx).
+				WithTimeout(10*time.Second).
+				Should(Succeed(), "the watch of the pods queues the pass")
+			Expect(evicted(ctx, namespace, "gang-agent")).To(BeFalse(), "the drain leaves a pod of a DaemonSet with no label")
+			Expect(evicted(ctx, namespace, "agent")).To(BeFalse(), "the drain leaves a pod with the label of a DaemonSet")
+		})
 
 	// NVSentinel: tests/node_drainer_custom_drain_test.go: TestNodeDrainerCustomDrain: custom drain completes when the DrainRequest is marked done
 	It("records the end of a drain when the drain plugin completes its DrainRequest, with no other change",
@@ -99,28 +135,41 @@ var _ = Describe("The drainer in a manager", func() {
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
 			createPod(ctx, namespace, "slurm-worker", node.Name)
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
 			quarantine(ctx, node)
 
 			startManager(ctx, nil)
 
-			var request *v1alpha1.DrainRequest
+			var drainRequest *incidentv1alpha1.DrainRequest
 
 			Eventually(func(g Gomega) {
-				requests := drainRequestsOf(ctx, node.Name)
-				g.Expect(requests).To(HaveLen(1))
+				drainRequests := drainRequestsOf(ctx, node.Name)
+				g.Expect(drainRequests).To(HaveLen(1))
 
-				request = &requests[0]
-				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress,
-					waitingFor(request)))
-			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
+				drainRequest = &drainRequests[0]
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+					metav1.ConditionFalse,
+					incidentv1alpha1.ReasonInProgress,
+					waitingFor(drainRequest),
+				))
+			}).
+				WithContext(ctx).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Succeed())
 
-			setDrainComplete(ctx, request, metav1.ConditionTrue)
+			setDrainComplete(ctx, drainRequest, metav1.ConditionTrue)
 
 			Eventually(func(g Gomega) {
-				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded,
-					"Drained the node"))
-			}).WithContext(ctx).WithTimeout(10*time.Second).Should(Succeed(), "the watch of the DrainRequests queues the pass")
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+					metav1.ConditionTrue,
+					incidentv1alpha1.ReasonSucceeded,
+					"Drained the node",
+				))
+			}).
+				WithContext(ctx).
+				WithTimeout(10*time.Second).
+				Should(Succeed(), "the watch of the DrainRequests queues the pass")
 			Expect(evicted(ctx, namespace, "slurm-worker")).To(BeFalse())
 		})
 
@@ -130,19 +179,24 @@ var _ = Describe("The drainer in a manager", func() {
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
 			createPod(ctx, namespace, "batch", node.Name)
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
 			quarantine(ctx, node)
-			seedDrain(ctx, node.Name, timeoutPlan(time.Minute), metav1.ConditionFalse, v1alpha1.ReasonInProgress)
+			seedDrain(ctx, node.Name, timeoutPlan(time.Minute), metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
 
 			startAgedManager(ctx, nil, 55*time.Second)
 
-			Consistently(func() bool { return gone(ctx, namespace, "batch") }).WithContext(ctx).
-				WithTimeout(time.Second).Should(BeFalse(), "the pod waits for its timeout")
+			Consistently(func() bool { return gone(ctx, namespace, "batch") }).
+				WithContext(ctx).
+				WithTimeout(time.Second).
+				Should(BeFalse(), "the pod waits for its timeout")
 
 			Eventually(func(g Gomega) {
 				g.Expect(gone(ctx, namespace, "batch")).To(BeTrue())
-				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, v1alpha1.ReasonSucceeded, ""))
-			}).WithContext(ctx).WithTimeout(20*time.Second).Should(Succeed(), "the requeue at the timeout deletes the pod")
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, ""))
+			}).
+				WithContext(ctx).
+				WithTimeout(20*time.Second).
+				Should(Succeed(), "the requeue at the timeout deletes the pod")
 		})
 
 	It("runs the pass of a refused eviction again after its error, and evicts the pod when the budget allows it",
@@ -153,20 +207,28 @@ var _ = Describe("The drainer in a manager", func() {
 			pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
 			runPod(ctx, pod)
 			unblock := blockEvictions(ctx, namespace, "app", "app")
-			createIncident(ctx, node.Name, nodeFailure(node.Name))
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
 
 			startManager(ctx, nil)
 			quarantine(ctx, node)
 
 			Eventually(func(g Gomega) {
-				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, v1alpha1.ReasonInProgress, ""))
-			}).WithContext(ctx).WithTimeout(eventuallyTimeout).WithPolling(pollingInterval).Should(Succeed())
-			Consistently(func() bool { return evicted(ctx, namespace, "app") }).WithContext(ctx).
-				WithTimeout(time.Second).Should(BeFalse(), "the budget refuses the eviction")
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, ""))
+			}).
+				WithContext(ctx).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Succeed())
+			Consistently(func() bool { return evicted(ctx, namespace, "app") }).
+				WithContext(ctx).
+				WithTimeout(time.Second).
+				Should(BeFalse(), "the budget refuses the eviction")
 
 			unblock()
 
-			Eventually(func() bool { return evicted(ctx, namespace, "app") }).WithContext(ctx).
-				WithTimeout(20*time.Second).Should(BeTrue(), "the rate limiter runs the failed pass again")
+			Eventually(func() bool { return evicted(ctx, namespace, "app") }).
+				WithContext(ctx).
+				WithTimeout(20*time.Second).
+				Should(BeTrue(), "the rate limiter runs the failed pass again")
 		})
 })

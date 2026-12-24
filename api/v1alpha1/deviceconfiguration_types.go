@@ -46,7 +46,7 @@ type DeviceKind struct {
 
 // DeviceSource is one way that a pod gets a device: a device plugin with ResourceNames, or a DRA driver.
 type DeviceSource struct {
-	// ResourceNames are the exact resource names that pods request, such as nvidia.com/gpu.
+	// ResourceNames are the exact resource names that pods request, such as example.com/gpu.
 	// +optional
 	ResourceNames []string `json:"resourceNames,omitempty"`
 
@@ -70,8 +70,13 @@ type DeviceSource struct {
 // AddConfigurationToScheme adds the configuration kinds, which are files and no API resources, to scheme.
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: init
 func AddConfigurationToScheme(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &DeviceConfiguration{}, &ValidationTest{}, &ReadinessConfiguration{},
-		&OverrideConfiguration{})
+	scheme.AddKnownTypes(
+		GroupVersion,
+		&DeviceConfiguration{},
+		&ValidationTest{},
+		&ReadinessConfiguration{},
+		&OverrideConfiguration{},
+	)
 
 	return nil
 }

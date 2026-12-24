@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
@@ -19,15 +19,18 @@ import (
 const maxRequeueInterval = time.Hour
 
 // expired is the check of case 2: the quarantine released a resolved Incident, or it had no activity for the TTL.
-func (r *Reconciler) expired(ctx context.Context, incident *v1alpha1.Incident) bool {
-	logger := klog.FromContext(ctx).WithValues("node", v1alpha1.NodeName(&incident.Spec))
+func (r *Reconciler) expired(ctx context.Context, incident *incidentv1alpha1.Incident) bool {
+	logger := klog.FromContext(ctx).WithValues("node", incidentv1alpha1.NodeName(&incident.Spec))
+
+	resolved := incidentv1alpha1.IncidentResolved(&incident.Spec)
+	released := stage.Reports(incident, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonUnquarantined)
+	inactive := !incident.Spec.ResponsePaused && !r.clock.Now().Before(r.expiry(incident))
 
 	switch {
-	case v1alpha1.IncidentResolved(&incident.Spec) &&
-		stage.Reports(incident, v1alpha1.ConditionQuarantined, v1alpha1.ReasonUnquarantined):
-		logger.V(2).Info("Decided to delete the Incident: the failures are resolved, and the quarantine stage lifted " +
-			"its quarantine")
-	case !incident.Spec.ResponsePaused && !r.clock.Now().Before(r.expiry(incident)):
+	case resolved && released:
+		logger.V(2).Info("Decided to delete the Incident: the impacts are resolved, and the quarantine stage released " +
+			"the node")
+	case inactive:
 		logger.V(2).Info("Decided to delete the Incident: it had no activity for the TTL")
 	default:
 		return false
@@ -38,13 +41,15 @@ func (r *Reconciler) expired(ctx context.Context, incident *v1alpha1.Incident) b
 
 // deleteExpired is case 2: it deletes the version of the Incident that the pass read, or else waits for the TTL rule.
 // NVSentinel: janitor/pkg/ttl/reconciler.go: Reconciler.Reconcile
-func (r *Reconciler) deleteExpired(ctx context.Context, cached *v1alpha1.Incident) (reconcile.Result, error) {
-	uid, resourceVersion := cached.UID, cached.ResourceVersion
+func (r *Reconciler) deleteExpired(ctx context.Context, cached *incidentv1alpha1.Incident) (reconcile.Result, error) {
+	logger := klog.FromContext(ctx)
+	uid := cached.UID
+	resourceVersion := cached.ResourceVersion
 
 	err := r.client.Delete(ctx, cached, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
 	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-		klog.FromContext(ctx).V(4).Info("Did not delete the Incident: it changed or went after the read", "node",
-			cached.Name)
+		logger.V(4).Info("Did not delete the Incident: it changed or went after the read",
+			"node", cached.Name)
 
 		return reconcile.Result{RequeueAfter: r.ttlWait(cached)}, nil
 	}
@@ -54,13 +59,15 @@ func (r *Reconciler) deleteExpired(ctx context.Context, cached *v1alpha1.Inciden
 	}
 
 	deletions.Inc()
-	klog.FromContext(ctx).V(2).Info("Deleted the Incident", "node", cached.Name, "uid", uid)
+	logger.V(2).Info("Deleted the Incident",
+		"node", cached.Name,
+		"uid", uid)
 
 	return reconcile.Result{}, nil
 }
 
 // expiry returns the time of the TTL rule: the newest transition of a stage condition, or else the creation, plus ttl.
-func (r *Reconciler) expiry(incident *v1alpha1.Incident) time.Time {
+func (r *Reconciler) expiry(incident *incidentv1alpha1.Incident) time.Time {
 	last := incident.CreationTimestamp.Time
 
 	for _, condition := range incident.Status.Conditions {
@@ -74,6 +81,6 @@ func (r *Reconciler) expiry(incident *v1alpha1.Incident) time.Time {
 
 // ttlWait returns the wait until the TTL rule can match, at most maxRequeueInterval, and 0 after the expiry.
 // NVSentinel: janitor/pkg/ttl/ttl.go: Process
-func (r *Reconciler) ttlWait(incident *v1alpha1.Incident) time.Duration {
+func (r *Reconciler) ttlWait(incident *incidentv1alpha1.Incident) time.Duration {
 	return min(max(r.expiry(incident).Sub(r.clock.Now()), 0), maxRequeueInterval)
 }

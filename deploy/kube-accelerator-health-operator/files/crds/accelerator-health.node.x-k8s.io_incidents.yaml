@@ -38,39 +38,39 @@ spec:
           metadata:
             type: object
           spec:
-            description: Spec is the failures of the entity.
+            description: Spec is the entries of the entity.
             properties:
               incidents:
-                description: Incidents are the failures of the entity, one for each
+                description: Incidents are the entries of the entity, one for each
                   type.
                 items:
-                  description: 'IncidentEntry is one failure of the entity of an Incident:
-                    the failures of one type.'
+                  description: 'IncidentEntry is one entry of an Incident: the impacts
+                    of one type on the entity.'
                   properties:
                     impact:
-                      description: Impact are the faults of the failure, one for each
+                      description: Impact are the impacts of the entry, one for each
                         entity, reason and agent; the list only grows.
                       items:
-                        description: 'Impact is one fault of a failure: one entity,
-                          one reason of one agent, the recovery that the agent suggests,
-                          its end.'
+                        description: Impact is one entity, reason and agent of an
+                          entry, with the recovery that the agent suggests and its
+                          end.
                         properties:
                           agent:
                             description: Agent is the service account of the agent
-                              of the fault as namespace/name, or of the incident controller
-                              in a copy.
+                              of the impact as namespace/name, or of the incident
+                              controller in a copy.
                             maxLength: 128
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
                             type: string
                           entity:
-                            description: Entity is the faulty device as kind/match,
-                              such as gpu/GPU-0, in a device failure or a copy, or
-                              else empty.
+                            description: Entity is the impacted device as kind/match,
+                              such as gpu/GPU-0, in a device entry or a copy, or else
+                              empty.
                             maxLength: 446
                             pattern: ^([a-z]+/.+)?$
                             type: string
                           reason:
-                            description: Reason is the reason of the fault in PascalCase,
+                            description: Reason is the reason of the impact in PascalCase,
                               such as GpuXidError.
                             maxLength: 32
                             pattern: ^[A-Z][A-Za-z0-9]*$
@@ -85,7 +85,7 @@ spec:
                               properties:
                                 action:
                                   description: Action is the recovery action that
-                                    the reporters suggest, such as RESET or REBOOT.
+                                    the agents suggest, such as RESET or REBOOT.
                                   maxLength: 64
                                   type: string
                                 scope:
@@ -101,13 +101,13 @@ spec:
                             type: array
                             x-kubernetes-list-type: atomic
                           resolved:
-                            description: Resolved is true after the end of the fault,
-                              and false again when the fault opens again; an apply
+                            description: Resolved is true after the end of the impact,
+                              and false again when the impact opens again; an apply
                               always sets it.
                             type: boolean
                           validationTests:
                             description: ValidationTests are the names of the ValidationTests
-                              that the agent asks for; their pass resolves the fault.
+                              that the agent asks for; their pass resolves the impact.
                             items:
                               maxLength: 253
                               minLength: 1
@@ -130,8 +130,7 @@ spec:
                       x-kubernetes-list-type: map
                     selector:
                       description: Selector selects the node or the node group of
-                        a node or a node-group failure, and is empty for a device
-                        failure.
+                        a node or a node-group entry, and is empty for a device entry.
                       properties:
                         kind:
                           description: 'Kind is the kind of the entity: a device kind
@@ -147,7 +146,7 @@ spec:
                       - kind
                       type: object
                     type:
-                      description: Type is the kind of the failure.
+                      description: Type is the type of the entry.
                       enum:
                       - DeviceFailed
                       - DeviceDegraded
@@ -180,7 +179,7 @@ spec:
                 type: object
               responsePaused:
                 description: ResponsePaused is true while the pipeline stops its response
-                  to the failures of the Incident.
+                  to the entries of the Incident.
                 type: boolean
             type: object
           status:
@@ -257,7 +256,7 @@ spec:
                     type: integer
                   plan:
                     description: Plan is the drain plan of the generation, or empty
-                      when no failure is open after an older plan.
+                      when no entry is open after an older plan.
                     properties:
                       devices:
                         description: Devices are the devices of a partial drain, or
@@ -384,8 +383,8 @@ spec:
                         type: array
                         x-kubernetes-list-type: atomic
                       type:
-                        description: Type is the type of the failure of the plan,
-                          which a stage compares in the precedence order of the types.
+                        description: Type is the type of the entry of the plan, which
+                          a stage compares in the precedence order of the types.
                         enum:
                         - DeviceFailed
                         - DeviceDegraded
@@ -458,7 +457,7 @@ spec:
                       or empty when no rule turns the log collection on.
                     properties:
                       type:
-                        description: Type is the type of the failure of the plan.
+                        description: Type is the type of the entry of the plan.
                         enum:
                         - DeviceFailed
                         - DeviceDegraded
@@ -509,8 +508,8 @@ spec:
                         type: array
                         x-kubernetes-list-type: atomic
                       operation:
-                        description: Operation is Quarantine for an open failure,
-                          or Unquarantine for the release of a resolved Incident.
+                        description: Operation is Quarantine for an open entry, or
+                          Unquarantine for the release of a resolved Incident.
                         enum:
                         - Quarantine
                         - Unquarantine
@@ -539,8 +538,8 @@ spec:
                         type: array
                         x-kubernetes-list-type: atomic
                       type:
-                        description: Type is the type of the failure of the plan,
-                          which a stage compares in the precedence order of the types.
+                        description: Type is the type of the entry of the plan, which
+                          a stage compares in the precedence order of the types.
                         enum:
                         - DeviceFailed
                         - DeviceDegraded
@@ -623,7 +622,7 @@ spec:
                         maxProperties: 32
                         type: object
                       targets:
-                        description: Targets are the entities of the failure of the
+                        description: Targets are the entities of the entry of the
                           plan, resolved or not, each with its merged recovery ladder.
                         items:
                           description: RemediationTarget is one entity of a remediation
@@ -632,8 +631,8 @@ spec:
                           properties:
                             entity:
                               description: 'Entity selects the entity: the node or
-                                the node group of the failure, or a device of a device
-                                failure.'
+                                the node group of the entry, or a device of a device
+                                entry.'
                               properties:
                                 kind:
                                   description: 'Kind is the kind of the entity: a
@@ -650,17 +649,17 @@ spec:
                               required:
                               - kind
                               type: object
-                            ladder:
-                              description: Ladder is the steps of the impacts of the
-                                entity, each action once, in the order of the priority
-                                list of actions.
+                            recoveryLadder:
+                              description: RecoveryLadder is the steps of the impacts
+                                of the entity, each action once, in the order of the
+                                action priority.
                               items:
                                 description: RecoveryStep is one step of a recovery
                                   ladder.
                                 properties:
                                   action:
                                     description: Action is the recovery action that
-                                      the reporters suggest, such as RESET or REBOOT.
+                                      the agents suggest, such as RESET or REBOOT.
                                     maxLength: 64
                                     type: string
                                   scope:
@@ -699,8 +698,8 @@ spec:
                         type: array
                         x-kubernetes-list-type: atomic
                       type:
-                        description: Type is the type of the failure of the plan,
-                          which a stage compares in the precedence order of the types.
+                        description: Type is the type of the entry of the plan, which
+                          a stage compares in the precedence order of the types.
                         enum:
                         - DeviceFailed
                         - DeviceDegraded

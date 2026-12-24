@@ -20,11 +20,11 @@ func (o CompletedOptions) Validate() []error {
 	}
 
 	if o.DeviceConfig == "" {
-		errs = append(errs, errors.New("--device-config is required: the node-agent records the devices of its kinds"))
+		errs = append(errs, errors.New("--device-config is required"))
 	}
 
 	if o.KubeletHost == "" {
-		errs = append(errs, errors.New("--kubelet-host is required, such as the IP address of the node"))
+		errs = append(errs, errors.New("--kubelet-host is required"))
 	}
 
 	errs = append(errs, o.validateNodeName()...)
@@ -38,8 +38,7 @@ func (o CompletedOptions) Validate() []error {
 // NVSentinel: pod-device-mapper/pkg/mapper/devices.go: CheckNodeName
 func (o CompletedOptions) validateNodeName() []error {
 	if o.NodeName == "" && len(o.DeviceKinds.AllDevices().Drivers()) > 0 {
-		return []error{errors.New("--node-name is required: a device kind has a DRA entry, and the node-agent reads " +
-			"the ResourceSlices of its node")}
+		return []error{errors.New("--node-name is required: a device kind has a DRA entry")}
 	}
 
 	return nil
@@ -49,7 +48,7 @@ func (o CompletedOptions) validateNodeName() []error {
 func (o CompletedOptions) validateRelay() []error {
 	var errs []error
 
-	for _, flag := range []struct {
+	requiredFlags := []struct {
 		name  string
 		value string
 	}{
@@ -57,15 +56,19 @@ func (o CompletedOptions) validateRelay() []error {
 		{"--incident-relay-socket", o.IncidentRelaySocket},
 		{"--incident-service-ca-file", o.IncidentServiceCAFile},
 		{"--incident-service-token-file", o.IncidentServiceTokenFile},
-	} {
+	}
+
+	for _, flag := range requiredFlags {
 		if flag.value == "" {
-			errs = append(errs, fmt.Errorf("%s is required: the incident relay needs it", flag.name))
+			errs = append(errs, fmt.Errorf("%s is required", flag.name))
 		}
 	}
 
-	if host, port, err := net.SplitHostPort(o.IncidentServiceAddress); err != nil || host == "" || port == "" {
-		errs = append(errs, fmt.Errorf("--incident-service-address must be host:port, the address of the incident "+
-			"gRPC API, got %q", o.IncidentServiceAddress))
+	host, port, err := net.SplitHostPort(o.IncidentServiceAddress)
+	isHostPort := err == nil && host != "" && port != ""
+
+	if !isHostPort {
+		errs = append(errs, fmt.Errorf("--incident-service-address must be host:port, got %q", o.IncidentServiceAddress))
 	}
 
 	return errs

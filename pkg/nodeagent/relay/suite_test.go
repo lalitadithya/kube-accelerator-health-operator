@@ -10,7 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
@@ -44,15 +44,32 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	kubeconfig, err := apiservertesting.AddServerUser(ctx, env, certDir)
 	Expect(err).NotTo(HaveOccurred())
 
-	policy := &v1alpha1.PipelinePolicy{ObjectMeta: metav1.ObjectMeta{Name: "relay-specs"},
-		Spec: v1alpha1.PipelinePolicySpec{Rules: []v1alpha1.PipelineRule{{Name: "node-failures",
-			Match: v1alpha1.Match{All: []v1alpha1.Rule{{Kind: v1alpha1.RuleKindIncident,
-				Expression: "incident.type == 'NodeFailed'"}}},
-			Quarantine: &v1alpha1.QuarantineSection{Enabled: false}}}}}
+	policy := &incidentv1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "relay-specs"},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{{
+				Name: "node-failures",
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: "incident.type == 'NodeFailed'",
+					}},
+				},
+				Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: false},
+			}},
+		},
+	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 
-	server, err = apiservertesting.StartTestServer(ctx, kubeconfig, certDir, apiservertesting.Options{Full: true},
-		"--history-enabled", "--grpc-primary-rate-limit-enabled=false", "--grpc-secondary-rate-limit-enabled=false")
+	server, err = apiservertesting.StartTestServer(
+		ctx,
+		kubeconfig,
+		certDir,
+		apiservertesting.Options{Full: true},
+		"--history-enabled",
+		"--grpc-primary-rate-limit-enabled=false",
+		"--grpc-secondary-rate-limit-enabled=false",
+	)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(server.Stop)
 

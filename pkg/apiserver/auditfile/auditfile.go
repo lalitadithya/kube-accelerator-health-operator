@@ -13,7 +13,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// backupName is the name of a compressed backup of the rotation: <name>-<time>.log.gz, as lumberjack writes it.
+// backupName is the name of a compressed backup of the rotation: <name>-<time>.log.gz.
 var backupName = regexp.MustCompile(`^.+-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}\.log\.gz$`)
 
 // Own gives the folder at path to the user uid and the group gid, and fails when path is not a folder.
@@ -45,13 +45,13 @@ func Prune(path string, maxAgeDays int) error {
 	folder := filepath.Dir(path)
 
 	if maxAgeDays <= 0 {
-		klog.V(2).InfoS("The audit files have no max age, so the apiserver keeps each old audit file", "folder",
-			folder)
+		klog.V(2).InfoS("The audit files have no max age, so the apiserver keeps each old audit file",
+			"folder", folder)
 
 		return nil
 	}
 
-	entries, err := os.ReadDir(folder)
+	dirEntries, err := os.ReadDir(folder)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -62,8 +62,8 @@ func Prune(path string, maxAgeDays int) error {
 
 	oldest := time.Now().AddDate(0, 0, -maxAgeDays)
 
-	for _, entry := range entries {
-		if err := removeOld(folder, entry, oldest); err != nil {
+	for _, dirEntry := range dirEntries {
+		if err := removeOld(folder, dirEntry, oldest); err != nil {
 			return fmt.Errorf("failed to prune the audit folder %s: %w", folder, err)
 		}
 	}
@@ -71,14 +71,17 @@ func Prune(path string, maxAgeDays int) error {
 	return nil
 }
 
-// removeOld removes the audit file of entry in folder when it changed last before oldest, and keeps each other file.
-func removeOld(folder string, entry fs.DirEntry, oldest time.Time) error {
-	name := entry.Name()
-	if !entry.Type().IsRegular() || (!strings.HasSuffix(name, ".log") && !backupName.MatchString(name)) {
+// removeOld removes the audit file of dirEntry in folder when it changed last before oldest, and keeps each other file.
+func removeOld(folder string, dirEntry fs.DirEntry, oldest time.Time) error {
+	name := dirEntry.Name()
+	regularFile := dirEntry.Type().IsRegular()
+	auditFile := strings.HasSuffix(name, ".log") || backupName.MatchString(name)
+
+	if !regularFile || !auditFile {
 		return nil
 	}
 
-	info, err := entry.Info()
+	info, err := dirEntry.Info()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

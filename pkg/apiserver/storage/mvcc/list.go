@@ -21,10 +21,7 @@ import (
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: maxLimit
 const maxLimit = 10000
 
-// listStorage is the storage label of the list metrics. MongoDB is the only driver.
-const listStorage = "mongodb"
-
-// The messages of the error Expired, as etcd3 words them.
+// The messages of the error Expired.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go
 const (
 	// listTooOld is the message of a list at a revision that is too old.
@@ -59,8 +56,11 @@ type listing struct {
 	// seen holds the keys that a list of the whole resource read, or nil for another list.
 	seen map[string]struct{}
 
-	// fetched counts the entries that the list read, and evaluated the entries that decoded, for the list metrics.
-	fetched, evaluated int
+	// fetched counts the entries that the list read, for the list metrics.
+	fetched int
+
+	// evaluated counts the entries of the list that decoded, for the list metrics.
+	evaluated int
 }
 
 // GetList implements storage.Interface. It reads the driver in pages at one revision.
@@ -76,13 +76,13 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 		return fmt.Errorf("failed to get the items of the list: %w", err)
 	}
 
-	v, err := conversion.EnforcePtr(listPtr)
+	items, err := conversion.EnforcePtr(listPtr)
 	if err != nil {
 		return fmt.Errorf("failed to get the pointer of the items: %w", err)
 	}
 
-	if v.Kind() != reflect.Slice {
-		return fmt.Errorf("the items of the list are a %s, not a slice", v.Kind())
+	if items.Kind() != reflect.Slice {
+		return fmt.Errorf("the items of the list are a %s, not a slice", items.Kind())
 	}
 
 	withRev, continueKey, err := storage.ValidateListOptions(keyPrefix, s.versioner, opts)
@@ -90,32 +90,39 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 		return err
 	}
 
-	l := s.newListing(keyPrefix, withRev, continueKey, opts)
-	l.items, l.newItem = v, newItemFunc(v)
+	list := s.newListing(keyPrefix, withRev, continueKey, opts)
+	list.items = items
+	list.newItem = newItemFunc(items)
 	request := listRequest(keyPrefix, continueKey, withRev, opts)
 	start := request.Start
 
 	startTime := time.Now()
 	defer func() {
 		etcd3metrics.RecordListLatency(s.groupResource, false, startTime)
-		storagemetrics.RecordStorageListMetrics(s.groupResource, listStorage, "", l.fetched, l.evaluated, v.Len())
+		storagemetrics.RecordStorageListMetrics(s.groupResource, s.storage, "", list.fetched, list.evaluated, items.Len())
 	}()
 
-	lastKey, hasMore, count, err := s.readPages(ctx, l, &request, opts.ResourceVersion)
+	lastKey, hasMore, count, err := s.readPages(ctx, list, &request, opts.ResourceVersion)
 	if err != nil {
 		return s.listError(ctx, err, withRev, len(opts.Predicate.Continue) > 0)
 	}
 
-	s.pruneVersions(l, request.Revision, start, readEnd(request, lastKey, hasMore))
+	s.pruneVersions(list, request.Revision, start, readEnd(request, lastKey, hasMore))
 
-	continueValue, remainingItemCount, err := storage.PrepareContinueToken(lastKey, keyPrefix, request.Revision, count,
-		hasMore, opts)
+	continueValue, remainingItemCount, err := storage.PrepareContinueToken(
+		lastKey,
+		keyPrefix,
+		request.Revision,
+		count,
+		hasMore,
+		opts,
+	)
 	if err != nil {
 		return fmt.Errorf("failed to prepare the continue token: %w", err)
 	}
 
-	if v.IsNil() {
-		v.Set(reflect.MakeSlice(v.Type(), 0, 0))
+	if items.IsNil() {
+		items.Set(reflect.MakeSlice(items.Type(), 0, 0))
 	}
 
 	err = s.versioner.UpdateList(listObj, resourceVersion(request.Revision), continueValue, remainingItemCount)
@@ -128,13 +135,20 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 
 // newListing returns the state of a list with no items.
 func (s *Store) newListing(keyPrefix string, withRev int64, continueKey string, opts storage.ListOptions) *listing {
-	l := &listing{pred: opts.Predicate, paging: opts.Predicate.Limit > 0, current: withRev == 0 && continueKey == ""}
-
-	if opts.Recursive && strings.TrimSuffix(keyPrefix, "/") == strings.TrimSuffix(s.resourcePrefix, "/") {
-		l.seen = map[string]struct{}{}
+	list := &listing{
+		pred:    opts.Predicate,
+		paging:  opts.Predicate.Limit > 0,
+		current: withRev == 0 && continueKey == "",
 	}
 
-	return l
+	samePrefix := strings.TrimSuffix(keyPrefix, "/") == strings.TrimSuffix(s.resourcePrefix, "/")
+	listsWholeResource := opts.Recursive && samePrefix
+
+	if listsWholeResource {
+		list.seen = map[string]struct{}{}
+	}
+
+	return list
 }
 
 // readEnd returns the end of the keys that a list read: the end of its range, or the key after its last key.
@@ -147,16 +161,21 @@ func readEnd(request RangeRequest, lastKey string, hasMore bool) string {
 }
 
 // pruneVersions removes the versions of the keys from start to end that a list of the whole resource does not have.
-func (s *Store) pruneVersions(l *listing, revision int64, start, end string) {
-	if l.seen != nil {
-		s.versions.prune(revision, l.seen, start, end)
+func (s *Store) pruneVersions(list *listing, revision int64, start, end string) {
+	if list.seen != nil {
+		s.versions.prune(revision, list.seen, start, end)
 	}
 }
 
 // listRequest returns the request of the first page of a list: the keys with the prefix, or one key, from continueKey.
 func listRequest(keyPrefix, continueKey string, withRev int64, opts storage.ListOptions) RangeRequest {
-	request := RangeRequest{Start: keyPrefix, End: prefixEnd(keyPrefix), Revision: withRev,
-		Limit: opts.Predicate.Limit, Count: opts.Predicate.Limit > 0 && opts.Predicate.Empty()}
+	request := RangeRequest{
+		Start:    keyPrefix,
+		End:      prefixEnd(keyPrefix),
+		Revision: withRev,
+		Limit:    opts.Predicate.Limit,
+		Count:    opts.Predicate.Limit > 0 && opts.Predicate.Empty(),
+	}
 
 	if !opts.Recursive {
 		request.End = keyPrefix + "\x00"
@@ -171,12 +190,16 @@ func listRequest(keyPrefix, continueKey string, withRev int64, opts storage.List
 
 // readPages reads larger pages until the list has its limit, and returns the last key, More and Count.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.pagedChunks
-func (s *Store) readPages(ctx context.Context, l *listing, request *RangeRequest, minimum string) (string, bool, int64,
-	error) {
+func (s *Store) readPages(
+	ctx context.Context,
+	list *listing,
+	request *RangeRequest,
+	minimum string,
+) (string, bool, int64, error) {
 	var lastKey string
 
 	for {
-		response, pageLastKey, limitReached, err := s.readPage(ctx, l, request, minimum)
+		response, pageLastKey, limitReached, err := s.readPage(ctx, list, request, minimum)
 		if err != nil {
 			return "", false, 0, err
 		}
@@ -186,7 +209,9 @@ func (s *Store) readPages(ctx context.Context, l *listing, request *RangeRequest
 		}
 
 		hasMore := response.More || limitReached
-		if limitReached || !response.More || (l.paging && int64(l.items.Len()) >= l.pred.Limit) {
+		listFull := list.paging && int64(list.items.Len()) >= list.pred.Limit
+
+		if limitReached || !response.More || listFull {
 			return lastKey, hasMore, response.Count, nil
 		}
 
@@ -199,8 +224,12 @@ func (s *Store) readPages(ctx context.Context, l *listing, request *RangeRequest
 
 // readPage reads one page into the list, and sets the revision of the request at the first page.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.GetList
-func (s *Store) readPage(ctx context.Context, l *listing, request *RangeRequest, minimum string) (*RangeResponse,
-	string, bool, error) {
+func (s *Store) readPage(
+	ctx context.Context,
+	list *listing,
+	request *RangeRequest,
+	minimum string,
+) (*RangeResponse, string, bool, error) {
 	response, err := s.driver.Range(ctx, *request)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("failed to read a page of the list: %w", err)
@@ -218,25 +247,26 @@ func (s *Store) readPage(ctx context.Context, l *listing, request *RangeRequest,
 		return nil, "", false, errors.New("no results were found, but the storage indicated more values remaining")
 	}
 
-	lastKey, limitReached, err := s.appendEntries(ctx, l, response.Entries)
+	lastKey, limitReached, err := s.appendEntries(ctx, list, response.Entries)
 
 	return response, lastKey, limitReached, err
 }
 
 // appendEntries appends the selected objects of a page, and returns its last key and whether the list got its limit.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.appendChunk
-func (s *Store) appendEntries(ctx context.Context, l *listing, entries []Entry) (string, bool, error) {
+func (s *Store) appendEntries(ctx context.Context, list *listing, entries []Entry) (string, bool, error) {
 	var lastKey string
 
 	for i := range entries {
-		if l.paging && int64(l.items.Len()) >= l.pred.Limit {
+		listFull := list.paging && int64(list.items.Len()) >= list.pred.Limit
+		if listFull {
 			return lastKey, true, nil
 		}
 
 		entry := &entries[i]
 		lastKey = entry.Key
 
-		if err := s.appendEntry(ctx, l, entry); err != nil {
+		if err := s.appendEntry(ctx, list, entry); err != nil {
 			return lastKey, false, err
 		}
 	}
@@ -246,32 +276,32 @@ func (s *Store) appendEntries(ctx context.Context, l *listing, entries []Entry) 
 
 // appendEntry decodes an entry, and appends its object to the items when the predicate selects it.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.processListItem
-func (s *Store) appendEntry(ctx context.Context, l *listing, entry *Entry) error {
+func (s *Store) appendEntry(ctx context.Context, list *listing, entry *Entry) error {
 	if ctx.Err() != nil {
 		return storage.NewTimeoutError(entry.Key, "request did not complete within requested timeout")
 	}
 
-	if l.current {
+	if list.current {
 		s.versions.record(entry.Key, entry.ModRevision, entry.CreateRevision)
 	}
 
-	if l.seen != nil {
-		l.seen[entry.Key] = struct{}{}
+	if list.seen != nil {
+		list.seen[entry.Key] = struct{}{}
 	}
 
-	l.fetched++
+	list.fetched++
 
-	obj, err := s.decoder.DecodeListItem(ctx, entry.Value, resourceVersion(entry.ModRevision), l.newItem)
+	obj, err := s.decoder.DecodeListItem(ctx, entry.Value, resourceVersion(entry.ModRevision), list.newItem)
 	if err != nil {
 		etcd3metrics.RecordDecodeError(s.groupResource)
 
 		return storage.NewCorruptObjError(entry.Key, err)
 	}
 
-	l.evaluated++
+	list.evaluated++
 
-	if matched, err := l.pred.Matches(obj); err == nil && matched {
-		l.items.Set(reflect.Append(l.items, reflect.ValueOf(obj).Elem()))
+	if matched, err := list.pred.Matches(obj); err == nil && matched {
+		list.items.Set(reflect.Append(list.items, reflect.ValueOf(obj).Elem()))
 	}
 
 	return nil
@@ -298,10 +328,10 @@ func (s *Store) listError(ctx context.Context, err error, revision int64, paging
 	}
 }
 
-// newItemFunc returns a function that returns a new item of the list of items v.
+// newItemFunc returns a function that returns a new item of the list of items.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: getNewItemFunc
-func newItemFunc(v reflect.Value) func() runtime.Object {
-	elem := v.Type().Elem()
+func newItemFunc(items reflect.Value) func() runtime.Object {
+	elem := items.Type().Elem()
 
 	return func() runtime.Object {
 		obj, _ := reflect.New(elem).Interface().(runtime.Object)

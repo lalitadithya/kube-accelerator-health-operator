@@ -12,16 +12,21 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
-// gpuKinds are the device kinds of the specs of the pods: the GPUs of the device plugin of NVIDIA.
-var gpuKinds = v1alpha1.DeviceKinds{"gpu": {Devices: []v1alpha1.DeviceSource{
-	{ResourceNames: []string{"nvidia.com/gpu"}}}}}
+// gpuKinds are the device kinds of the specs of the pods: the GPUs of a device plugin.
+var gpuKinds = incidentv1alpha1.DeviceKinds{
+	"gpu": {
+		Devices: []incidentv1alpha1.DeviceSource{
+			{ResourceNames: []string{"nvidia.com/gpu"}},
+		},
+	},
+}
 
-// gpuLimit is a limit of one GPU of the device plugin of NVIDIA.
+// gpuLimit is a limit of one GPU of the device plugin.
 func gpuLimit() corev1.ResourceList {
 	return corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
 }
@@ -31,7 +36,8 @@ func cpuLimit() corev1.ResourceList {
 	return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
 }
 
-// richPod returns a pod with each field that the pod transform keeps or drops: richDrainEligiblePod of NVSentinel.
+// richPod returns a pod with each field that the pod transform keeps or drops.
+// NVSentinel: node-drainer/pkg/informers/informers_test.go: richDrainEligiblePod
 func richPod(namespace, name, nodeName string) *corev1.Pod {
 	deletionTimestamp := metav1.NewTime(time.Now().Add(-time.Minute))
 	gpuAndCPU := gpuLimit()
@@ -64,7 +70,11 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
 					},
 				},
-				{Name: "setup", Image: "setup:latest", Resources: corev1.ResourceRequirements{Limits: cpuLimit()}},
+				{
+					Name:      "setup",
+					Image:     "setup:latest",
+					Resources: corev1.ResourceRequirements{Limits: cpuLimit()},
+				},
 			},
 			Containers: []corev1.Container{
 				{
@@ -75,17 +85,25 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
 					},
 				},
-				{Name: "sidecar", Image: "sidecar:latest", Resources: corev1.ResourceRequirements{Limits: cpuLimit()}},
+				{
+					Name:      "sidecar",
+					Image:     "sidecar:latest",
+					Resources: corev1.ResourceRequirements{Limits: cpuLimit()},
+				},
 			},
 			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: new("gpu-template")}},
 		},
 		Status: corev1.PodStatus{
 			Phase: corev1.PodRunning,
-			ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{Name: "gpu",
-				ResourceClaimName: new("eligible-gpu")}},
+			ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{
+				Name:              "gpu",
+				ResourceClaimName: new("eligible-gpu"),
+			}},
 			ExtendedResourceClaimStatus: &corev1.PodExtendedResourceClaimStatus{
 				RequestMappings: []corev1.ContainerExtendedResourceRequest{{
-					ContainerName: "workload", ResourceName: "nvidia.com/gpu", RequestName: "container-0-request-0",
+					ContainerName: "workload",
+					ResourceName:  "nvidia.com/gpu",
+					RequestName:   "container-0-request-0",
 				}},
 				ResourceClaimName: "eligible-extended-resources-abc12",
 			},
@@ -127,8 +145,10 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 				Name:      "init",
 				Resources: corev1.ResourceRequirements{Limits: gpuLimit()},
 			}},
-			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu",
-				ResourceClaimTemplateName: new("gpu-template")}},
+			ResourceClaims: []corev1.PodResourceClaim{{
+				Name:                      "gpu",
+				ResourceClaimTemplateName: new("gpu-template"),
+			}},
 		},
 		Status: corev1.PodStatus{
 			Phase: corev1.PodRunning,
@@ -137,7 +157,9 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 			},
 			ExtendedResourceClaimStatus: &corev1.PodExtendedResourceClaimStatus{
 				RequestMappings: []corev1.ContainerExtendedResourceRequest{{
-					ContainerName: "workload", ResourceName: "nvidia.com/gpu", RequestName: "container-0-request-0",
+					ContainerName: "workload",
+					ResourceName:  "nvidia.com/gpu",
+					RequestName:   "container-0-request-0",
 				}},
 				ResourceClaimName: "eligible-extended-resources-abc12",
 			},
@@ -180,48 +202,61 @@ var _ = Describe("The transform of the pods, which the drains read", func() {
 
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCacheRetainsRequiredFields
 	It("keeps of a pod of a gang its gang volume, its IP, the label and the records of the webhook, with what the "+
-		"drains read", func() {
-		records := map[string]string{
-			v1alpha1.PreflightRuleAnnotation:     "gpu-nodes/gangs",
-			v1alpha1.PreflightPodGroupAnnotation: "train",
-			v1alpha1.PreflightChecksAnnotation:   "nccl-allreduce",
-		}
+		"drains read",
+		func() {
+			records := map[string]string{
+				incidentv1alpha1.PreflightRuleAnnotation:     "gpu-nodes/gangs",
+				incidentv1alpha1.PreflightPodGroupAnnotation: "train",
+				incidentv1alpha1.PreflightChecksAnnotation:   "nccl-allreduce",
+			}
 
-		pod := richPod("team-a", "worker-0", "node-a")
-		pod.Status.PodIP = "10.0.0.1"
-		pod.Spec.Volumes = []corev1.Volume{
-			{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-			{Name: GangConfigVolumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"},
-				Optional:             new(true)}}},
-		}
+			pod := richPod("team-a", "worker-0", "node-a")
+			pod.Status.PodIP = "10.0.0.1"
+			pod.Spec.Volumes = []corev1.Volume{
+				{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				{
+					Name: GangConfigVolumeName,
+					VolumeSource: corev1.VolumeSource{
+						ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"},
+							Optional:             new(true),
+						},
+					},
+				},
+			}
 
-		for key, value := range records {
-			pod.Annotations[key] = value
-		}
+			for key, value := range records {
+				pod.Annotations[key] = value
+			}
 
-		pod.Labels[v1alpha1.PreflightLabel] = "true"
+			pod.Labels[incidentv1alpha1.PreflightLabel] = "true"
 
-		kept := keptRichPod(pod)
-		kept.Labels = map[string]string{v1alpha1.PreflightLabel: "true"}
+			kept := keptRichPod(pod)
+			kept.Labels = map[string]string{incidentv1alpha1.PreflightLabel: "true"}
 
-		for key, value := range records {
-			kept.Annotations[key] = value
-		}
+			for key, value := range records {
+				kept.Annotations[key] = value
+			}
 
-		kept.Spec.Volumes = []corev1.Volume{{Name: GangConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"}}}}}
-		kept.Status.PodIP = "10.0.0.1"
+			kept.Spec.Volumes = []corev1.Volume{{
+				Name: GangConfigVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "preflight-gang"},
+					},
+				},
+			}}
+			kept.Status.PodIP = "10.0.0.1"
 
-		Expect(transformPod(pod)).To(Equal(kept))
-	})
+			Expect(transformPod(pod)).To(Equal(kept))
+		})
 
 	It("selects no pod with the label pod-template-generation, which Kubernetes sets on each DaemonSet pod", func() {
 		selector := byObjectOf(OptionsFor(nodecache.NewPruningKeys(), nil, nil), &corev1.Pod{}).Label
 
-		Expect(selector.Matches(labels.Set{extensionsv1beta1.DaemonSetTemplateGenerationKey: "3", "app": "agent"})).
-			To(BeFalse(), "a DaemonSet pod")
+		daemonSetPodLabels := labels.Set{extensionsv1beta1.DaemonSetTemplateGenerationKey: "3", "app": "agent"}
+
+		Expect(selector.Matches(daemonSetPodLabels)).To(BeFalse(), "a DaemonSet pod")
 		Expect(selector.Matches(labels.Set{"app": "trainer"})).To(BeTrue(), "a pod of another owner")
 	})
 })

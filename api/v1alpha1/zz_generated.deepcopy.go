@@ -1626,8 +1626,8 @@ func (in *RemediationStatus) DeepCopy() *RemediationStatus {
 func (in *RemediationTarget) DeepCopyInto(out *RemediationTarget) {
 	*out = *in
 	out.Entity = in.Entity
-	if in.Ladder != nil {
-		in, out := &in.Ladder, &out.Ladder
+	if in.RecoveryLadder != nil {
+		in, out := &in.RecoveryLadder, &out.RecoveryLadder
 		*out = make([]RecoveryStep, len(*in))
 		copy(*out, *in)
 	}
