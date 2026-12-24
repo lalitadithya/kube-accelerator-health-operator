@@ -6,12 +6,11 @@
 // and the Incident goes. A user stops the response to the failures of a node with spec.responsePaused of its Incident.
 //
 // The apiserver drops a failure that no rule selects. Then the node gets no Incident, but the failure gets its
-// IncidentReport, which the specs read. Only the quarantine stage reads the circuit breakers. The specs write the state
-// of a breaker to its ConfigMap before they restart the quarantine controller. A reset writes CLOSED and restarts the
-// quarantine controller.
+// IncidentReport, which the specs read.
 //
 // The breaker spec reports failures on more nodes than the limit of the breaker, and checks that the breaker trips at
-// the limit.
+// the limit. A reset writes CLOSED to the ConfigMap of the policy, and restarts the controller-manager. The restart
+// keeps the state, but each window starts empty, so the blocked nodes go into quarantine at once.
 //
 // Known gaps: the stage has no cursor CREATE and no force override. The breaker spec that ports the test of the cursor
 // CREATE checks other results.

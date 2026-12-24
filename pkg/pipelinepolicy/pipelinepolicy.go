@@ -54,6 +54,8 @@ var (
 type Rule[S any] struct {
 	// Name is the name of the policy and of the rule, such as gpu-nodes/default.
 	Name string
+	// Policy is the name of the policy of the rule, such as gpu-nodes.
+	Policy string
 	// Priority is the priority of the rule.
 	Priority int32
 	// Match is the match of the rule.
@@ -198,6 +200,7 @@ func Rules[S any](policies *Policies, stage Stage[S]) []Rule[S] {
 func ruleOf[S any](item policyRule, stage Stage[S]) Rule[S] {
 	return Rule[S]{
 		Name:     item.name,
+		Policy:   item.policy,
 		Priority: item.rule.Priority,
 		Match:    item.rule.Match,
 		Section:  stage(item.rule),

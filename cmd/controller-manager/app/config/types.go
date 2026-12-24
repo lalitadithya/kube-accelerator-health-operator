@@ -18,6 +18,8 @@ type ClientConfiguration struct {
 type QuarantineControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
+	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	ConcurrentReconciles int
 }
 
 // DrainerControllerConfiguration is the configuration of the drainer.

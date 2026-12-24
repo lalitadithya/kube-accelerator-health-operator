@@ -14,6 +14,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
@@ -79,26 +80,28 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 	}
 }
 
-// newQuarantineController returns the quarantine stage, with the PipelinePolicies that the manager read at the start.
+// newQuarantineController returns the quarantine stage and the load of the circuit breakers at the leader start.
 func newQuarantineController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
 	policies := controllerContext.Policies
 
 	return &Controller{
-		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
-			breakers, err := quarantinecontroller.LoadCircuitBreakers(
-				ctx,
-				policies,
-				mgr.GetCache(),
-				controllerContext.Clientset,
-				controllerContext.Options.LeaderElection.ResourceNamespace,
-			)
-			if err != nil {
-				return fmt.Errorf("failed to load the circuit breakers: %w", err)
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+			clientset := controllerContext.Clientset
+			namespace := controllerContext.Options.LeaderElection.ResourceNamespace
+
+			loader := &breaker.Loader{
+				Config: breaker.Config{
+					Policies:   policies,
+					ConfigMaps: clientset.CoreV1().ConfigMaps(namespace),
+					APIReader:  mgr.GetAPIReader(),
+					Cache:      mgr.GetCache(),
+				},
+			}
+			if err := mgr.Add(loader); err != nil {
+				return fmt.Errorf("failed to add the load of the circuit breakers: %w", err)
 			}
 
-			nodes := controllerContext.Clientset.CoreV1().Nodes()
-
-			reconciler := quarantinecontroller.NewReconciler(mgr.GetClient(), nodes, policies, breakers)
+			reconciler := quarantinecontroller.NewReconciler(mgr.GetClient(), clientset.CoreV1().Nodes(), policies)
 			if err := reconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}

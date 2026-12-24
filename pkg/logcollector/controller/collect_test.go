@@ -59,7 +59,8 @@ var _ = Describe("The log collection", func() {
 	It("makes the pod of the entry on the node from the pod file, with the name, the namespace, the owner, the label, "+
 		"the node and the deadline of the stage over the values of the file",
 		func(ctx SpecContext) {
-			reconciler, _ := newCollector(loadPolicies(ctx, collectRule(true)), podFile)
+			policies := loadPolicies(ctx, collectRule(true))
+			reconciler, _ := newCollector(policies, podFile)
 			name := drainedNode(ctx, nodeEntries)
 
 			Expect(mustPass(ctx, reconciler, name)).To(Equal(reconcile.Result{RequeueAfter: podTimeout}))
@@ -85,6 +86,7 @@ var _ = Describe("The log collection", func() {
 			Expect(incident.Status.LogCollection).To(Equal(&incidentv1alpha1.LogCollectionStatus{
 				Plan:               &incidentv1alpha1.LogCollectionPlan{Type: incidentv1alpha1.IncidentTypeNodeFailed},
 				ObservedGeneration: incident.Generation,
+				Policy:             policies.Items()[0].Name,
 			}))
 			Expect(logCollectedOf(incident)).To(beCondition(
 				metav1.ConditionFalse,

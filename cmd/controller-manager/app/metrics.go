@@ -3,7 +3,7 @@ package app
 import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )

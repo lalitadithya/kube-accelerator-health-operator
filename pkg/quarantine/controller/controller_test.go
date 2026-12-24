@@ -43,7 +43,7 @@ var _ = Describe("The controller", func() {
 			createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
 			config := configWithChartRules(ctx)
 
-			stop := runController(config)
+			stop := runController(config, 1)
 
 			eventuallyQuarantined(ctx, name)
 			node := getNode(ctx, name)
@@ -53,7 +53,7 @@ var _ = Describe("The controller", func() {
 
 			before := objectVersions(ctx, name)
 
-			runController(config)
+			runController(config, 1)
 
 			Consistently(func() string { return objectVersions(ctx, name) }).
 				WithTimeout(2 * time.Second).

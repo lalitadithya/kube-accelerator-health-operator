@@ -14,10 +14,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -37,47 +36,17 @@ func withBreaker(
 	return policy
 }
 
-// useBreakerState writes the state to the ConfigMap of a breaker before the controller reads it, and deletes it after.
-func useBreakerState(ctx context.Context, configMapName string, state breaker.State) {
-	GinkgoHelper()
-
-	Expect(setBreakerState(ctx, configMapName, state)).To(Succeed())
-
-	DeferCleanup(func(ctx context.Context) {
-		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: framework.Namespace, Name: configMapName}}
-		Expect(client.IgnoreNotFound(f.Client.Delete(ctx, configMap))).To(Succeed())
-	})
-}
-
-// setBreakerState writes the state and the cursor RESUME to the ConfigMap of a breaker, which it creates when absent.
+// setBreakerState writes the state of the breaker to the ConfigMap of its policy, as an operator does at a reset.
 func setBreakerState(ctx context.Context, configMapName string, state breaker.State) error {
 	key := types.NamespacedName{Namespace: framework.Namespace, Name: configMapName}
 
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		configMap := &corev1.ConfigMap{}
-
-		err := f.Client.Get(ctx, key, configMap)
-		if apierrors.IsNotFound(err) {
-			configMap = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: framework.Namespace, Name: configMapName}}
-			configMap.Data = map[string]string{"status": string(state), "cursor": string(breaker.CursorModeResume)}
-
-			if err := f.Client.Create(ctx, configMap); err != nil {
-				return fmt.Errorf("failed to create the ConfigMap: %w", err)
-			}
-
-			return nil
-		}
-
-		if err != nil {
+		if err := f.Client.Get(ctx, key, configMap); err != nil {
 			return fmt.Errorf("failed to read the ConfigMap: %w", err)
 		}
 
-		if configMap.Data == nil {
-			configMap.Data = map[string]string{}
-		}
-
-		configMap.Data["status"] = string(state)
-		configMap.Data["cursor"] = string(breaker.CursorModeResume)
+		configMap.Data[breaker.StateKey(breakerName)] = string(state)
 
 		if err := f.Client.Update(ctx, configMap); err != nil {
 			return fmt.Errorf("failed to update the ConfigMap: %w", err)
@@ -92,7 +61,7 @@ func setBreakerState(ctx context.Context, configMapName string, state breaker.St
 	return nil
 }
 
-// breakerState returns the state in the ConfigMap of a breaker.
+// breakerState returns the state of the breaker in the ConfigMap of its policy.
 // NVSentinel: tests/helpers/fault_quarantine.go: GetCircuitBreakerState
 func breakerState(ctx context.Context, configMapName string) (string, error) {
 	configMap := &corev1.ConfigMap{}
@@ -102,7 +71,7 @@ func breakerState(ctx context.Context, configMapName string) (string, error) {
 		return "", fmt.Errorf("failed to read the ConfigMap %s: %w", configMapName, err)
 	}
 
-	return configMap.Data["status"], nil
+	return configMap.Data[breaker.StateKey(breakerName)], nil
 }
 
 // expectQuarantined checks that the quarantine of basicMatchPolicy holds the node, with its cordon and its taint.

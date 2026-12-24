@@ -20,6 +20,8 @@ controller. The controllers are `quarantine`, `drainer`, `logcollector`, `remedi
 
 Keep the controllers together:
 
+- The `drainer`, `logcollector` and `remediation` controllers need the `quarantine` controller in the same process,
+  because it keeps the circuit breakers. Without it, the start stops with an error.
 - The remediation starts only after the log collection, so it needs the `logcollector` controller.
 - The `incident` controller removes the records of the deleted `Incident`s from the memory of the other controllers.
 - The `lifecycle` controller runs the tests of the remediation.
@@ -63,7 +65,7 @@ controller keeps up with 100 nodes a second:
 | Controller | QPS value | Burst value | Default QPS | Default burst | Concurrent passes |
 | --- | --- | --- | --- | --- | --- |
 | Shared client | `kubeAPIQPS` | `kubeAPIBurst` | `20` | `40` | |
-| `quarantine` | `quarantine.qps` | `quarantine.burst` | `300` | `600` | 1, no flag |
+| `quarantine` | `quarantine.qps` | `quarantine.burst` | `300` | `600` | `quarantine.concurrentReconciles` |
 | `drainer` | `drainer.qps` | `drainer.burst` | `500` | `1000` | `drainer.concurrentReconciles` |
 | `logcollector` | `logCollector.qps` | `logCollector.burst` | `300` | `600` | `logCollector.concurrentReconciles` |
 | `remediation` | `remediation.qps` | `remediation.burst` | `500` | `1000` | `remediation.concurrentReconciles` |
@@ -72,8 +74,8 @@ controller keeps up with 100 nodes a second:
 | `incident` | `incident.qps` | `incident.burst` | `200` | `400` | `incident.concurrentReconciles` |
 
 The values are under `controllerManager`. The shared client serves the informers, the leader election and the token
-requests. The passes of the quarantine and the lifecycle controllers are not safe at the same time. Thus they have
-no flag of concurrent passes.
+requests. The passes of the lifecycle controller are not safe at the same time. Thus it has no flag of concurrent
+passes.
 
 ### API Priority and Fairness
 

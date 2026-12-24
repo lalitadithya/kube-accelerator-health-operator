@@ -16,7 +16,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -34,7 +34,7 @@ func scalePolicy() *incidentv1alpha1.PipelinePolicy {
 var _ = Describe("Quarantine circuit breaker", Ordered, func() {
 	var (
 		policy        = scalePolicy()
-		configMapName = breaker.ConfigMapName(policy.Name, breakerName)
+		configMapName = policy.Name
 
 		nodeNames       []string
 		quarantineLimit int
@@ -42,8 +42,6 @@ var _ = Describe("Quarantine circuit breaker", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		useBreakerState(ctx, configMapName, breaker.StateClosed)
-
 		nodes, err := f.Clientset.CoreV1().
 			Nodes().
 			List(ctx, metav1.ListOptions{})
@@ -83,7 +81,6 @@ var _ = Describe("Quarantine circuit breaker", Ordered, func() {
 	})
 
 	// NVSentinel: tests/scale_test.go: TestScaleHealthEvents: Remaining nodes blocked from cordoning by circuit breaker
-	// NVSentinel: tests/fault_quarantine_test.go: TestCircuitBreakerCursorCreateSkipsAccumulatedEvents: reset CB with cursor=CREATE and verify accumulated event skipped
 	It("keeps the other nodes out of quarantine", func(ctx SpecContext) {
 		quarantined, err := cordonedNodeNames(ctx, nodeNames)
 		Expect(err).NotTo(HaveOccurred())
@@ -105,25 +102,24 @@ var _ = Describe("Quarantine circuit breaker", Ordered, func() {
 		}
 	})
 
-	// NVSentinel: tests/scale_test.go: TestScaleHealthEvents: Reset circuit breaker and validate blocked nodes are not cordoned
-	// NVSentinel: tests/fault_quarantine_test.go: TestCircuitBreakerCursorCreateSkipsAccumulatedEvents: verify new events ARE processed after cursor=CREATE reset
-	It("quarantines the blocked nodes after a reset of the breaker", func(ctx SpecContext) {
-		Expect(setBreakerState(ctx, configMapName, breaker.StateClosed)).To(Succeed())
-		Expect(f.RestartControllers(ctx, framework.ControllerManager)).To(Succeed())
+	It("quarantines the blocked nodes at once after a reset of the breaker: each window starts empty at the restart",
+		func(ctx SpecContext) {
+			Expect(setBreakerState(ctx, configMapName, breaker.StateClosed)).To(Succeed())
+			Expect(f.RestartControllers(ctx, framework.ControllerManager)).To(Succeed())
 
-		for _, nodeName := range blocked {
-			f.WaitForCondition(
-				ctx,
-				nodeName,
-				incidentv1alpha1.ConditionQuarantined,
-				metav1.ConditionTrue,
-				incidentv1alpha1.ReasonSucceeded,
-			)
-			expectQuarantined(ctx, Default, nodeName)
-		}
+			for _, nodeName := range blocked {
+				f.WaitForCondition(
+					ctx,
+					nodeName,
+					incidentv1alpha1.ConditionQuarantined,
+					metav1.ConditionTrue,
+					incidentv1alpha1.ReasonSucceeded,
+				)
+				expectQuarantined(ctx, Default, nodeName)
+			}
 
-		Expect(breakerState(ctx, configMapName)).To(Equal(string(breaker.StateClosed)))
-	})
+			Expect(breakerState(ctx, configMapName)).To(Equal(string(breaker.StateClosed)))
+		})
 
 	// NVSentinel: tests/scale_test.go: TestScaleHealthEvents: Send healthy events and validate cordoned nodes are uncordoned
 	It("lifts the quarantine of each node when its failure ends, and its Incident goes", func(ctx SpecContext) {

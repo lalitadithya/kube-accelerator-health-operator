@@ -136,6 +136,7 @@ var _ = Describe("The quarantine of a node", func() {
 					Labels: []incidentv1alpha1.QuarantineLabel{{Key: quarantineLabelKey, Value: "active"}},
 				},
 				ObservedGeneration: incident.Generation,
+				Policy:             policy,
 			}))
 
 			setEntries(ctx, name, resolvedEntry(entry))

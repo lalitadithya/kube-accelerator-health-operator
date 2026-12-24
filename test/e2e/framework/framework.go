@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
@@ -52,9 +53,6 @@ const (
 
 	// DefaultKWOKNodes is the default number of KWOK nodes.
 	DefaultKWOKNodes = 10
-
-	// breakerConfigMapPrefix is the prefix of the names of the ConfigMaps of the circuit breakers.
-	breakerConfigMapPrefix = "circuit-breaker-"
 
 	// IncidentsEnv is the variable of the Tiltfile with the storage of the Incidents: crd, mongodb or postgresql.
 	IncidentsEnv = "INCIDENTS_STORAGE"
@@ -246,16 +244,14 @@ func (f *Framework) ControllerManagerFlag(ctx context.Context, flag string) (str
 func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 	configMapClient := f.Clientset.CoreV1().ConfigMaps(Namespace)
 
-	configMaps, err := configMapClient.List(ctx, metav1.ListOptions{})
+	listOptions := metav1.ListOptions{LabelSelector: breaker.ConfigMapLabel + "=" + breaker.ConfigMapLabelValue}
+
+	configMaps, err := configMapClient.List(ctx, listOptions)
 	if err != nil {
 		return fmt.Errorf("failed to list the ConfigMaps of the circuit breakers: %w", err)
 	}
 
 	for _, configMap := range configMaps.Items {
-		if !strings.HasPrefix(configMap.Name, breakerConfigMapPrefix) {
-			continue
-		}
-
 		err := configMapClient.Delete(ctx, configMap.Name, metav1.DeleteOptions{})
 		if client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("failed to delete the ConfigMap %s: %w", configMap.Name, err)

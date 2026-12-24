@@ -299,6 +299,11 @@ type RemediationStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// Policy is the PipelinePolicy of the rule of the plan.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Policy string `json:"policy,omitempty"`
+
 	// Requests are the requests of the stage for work outside the stage; the list only grows.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
@@ -391,6 +396,11 @@ type DrainStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// Policy is the PipelinePolicy of the rule of the plan.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Policy string `json:"policy,omitempty"`
+
 	// Requests are the requests of the stage for work outside the stage; the list only grows.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
@@ -426,6 +436,11 @@ type LogCollectionStatus struct {
 	// ObservedGeneration is the generation of the Incident of the plan and of the condition LogCollected.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Policy is the PipelinePolicy of the rule of the plan.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Policy string `json:"policy,omitempty"`
 }
 
 // LogCollectionPlan is the log collection that the stage planned from one entry and the log collection section.
@@ -444,6 +459,11 @@ type QuarantineStatus struct {
 	// ObservedGeneration is the generation of the Incident of the plan and of the condition Quarantined.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Policy is the PipelinePolicy whose circuit breakers count the quarantine.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Policy string `json:"policy,omitempty"`
 
 	// Requests are the requests of the stage for work outside the stage; the list only grows.
 	// +kubebuilder:validation:MaxItems=8

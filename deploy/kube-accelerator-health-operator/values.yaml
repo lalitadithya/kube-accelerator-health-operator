@@ -114,6 +114,8 @@ controllerManager:
     qps: 300
     # The burst of the client of the controller (--quarantine-burst).
     burst: 600
+    # The number of passes that the controller runs at the same time (--quarantine-concurrent-reconciles).
+    concurrentReconciles: 1
   # The drainer.
   drainer:
     # The QPS of the client of the controller (--drainer-qps).

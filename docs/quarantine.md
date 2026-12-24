@@ -31,7 +31,7 @@ Then the controller applies the plan to the `Node` with one merge patch:
 
 - It adds the parts of the plan that the `Node` does not have.
 - It lifts the parts of an older plan that the new plan does not have.
-- Before a new quarantine, it checks the [circuit breakers](circuit-breaker.md).
+- Before a new quarantine, it asks the [circuit breakers](circuit-breaker.md) of the policy of the rule.
 - It writes the plan to `status.quarantine`, and the condition `Quarantined`.
 
 **When the stage quarantines a node:**
@@ -132,6 +132,21 @@ labels of each node:
 'example.com/pool' in node.metadata.labels                        # keeps one key
 node.metadata.labels.exists(k, k.startsWith('example.com/'))      # keeps all the labels
 ```
+
+### Circuit Breakers
+
+Before each new quarantine, the stage asks the [circuit breakers](circuit-breaker.md) of the policy of its rule. This
+includes a node that already has the parts of the plan, such as the cordon of an operator. The `Incident` keeps the
+policy of the quarantine in `status.quarantine.policy` until the release.
+
+While a breaker of the policy is `TRIPPED`, the stage pauses all the work of the policy:
+
+- A new quarantine waits. `Quarantined` is `False` with the reason `InProgress` and the message
+  `Waiting for a circuit breaker`.
+- A quarantine that holds stays as it is. The stage does not repair, grow or release it, and it writes no status. Thus
+  `Quarantined` stays `True`.
+
+The work goes on after the reset of the breaker and a restart.
 
 ### No Finalizer
 

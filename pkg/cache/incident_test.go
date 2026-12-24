@@ -139,6 +139,7 @@ func richIncident() *incidentv1alpha1.Incident {
 					Labels: []incidentv1alpha1.QuarantineLabel{{Key: "example.com/quarantined", Value: "true"}},
 				},
 				ObservedGeneration: 7,
+				Policy:             "gpu-nodes",
 				Requests:           stageRequests(),
 			},
 			Drain: &incidentv1alpha1.DrainStatus{
@@ -161,6 +162,7 @@ func richIncident() *incidentv1alpha1.Incident {
 					}},
 				},
 				ObservedGeneration: 7,
+				Policy:             "gpu-nodes",
 				Requests:           stageRequests(),
 			},
 			LogCollection: &incidentv1alpha1.LogCollectionStatus{
@@ -168,6 +170,7 @@ func richIncident() *incidentv1alpha1.Incident {
 					Type: incidentv1alpha1.IncidentTypeDeviceFailed,
 				},
 				ObservedGeneration: 7,
+				Policy:             "gpu-nodes",
 			},
 			Remediation: &incidentv1alpha1.RemediationStatus{
 				Plan: &incidentv1alpha1.RemediationPlan{
@@ -181,6 +184,7 @@ func richIncident() *incidentv1alpha1.Incident {
 					Tests:      []string{"nccl-allreduce"},
 				},
 				ObservedGeneration: 7,
+				Policy:             "gpu-nodes",
 				Requests:           stageRequests(),
 			},
 		},

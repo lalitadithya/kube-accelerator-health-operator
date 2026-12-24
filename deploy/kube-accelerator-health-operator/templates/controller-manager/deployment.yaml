@@ -69,6 +69,7 @@ spec:
             - --use-service-account-credentials={{ .useServiceAccountCredentials }}
             - --quarantine-qps={{ .quarantine.qps }}
             - --quarantine-burst={{ .quarantine.burst | int }}
+            - --quarantine-concurrent-reconciles={{ .quarantine.concurrentReconciles | int }}
             - --drainer-qps={{ .drainer.qps }}
             - --drainer-burst={{ .drainer.burst | int }}
             - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}

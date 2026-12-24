@@ -182,6 +182,9 @@ Each stage writes one section and one condition:
 | `status.logCollection` | `LogCollected` | Log collection |
 | `status.remediation` | `Remediated` | Remediation and validation |
 
+Each section keeps the plan of the stage and its generation. Its `policy` is the `PipelinePolicy` of the rule of the
+plan, whose [circuit breakers](circuit-breaker.md) can pause the stage.
+
 The reasons of the conditions:
 
 | Reason | Status | Description |

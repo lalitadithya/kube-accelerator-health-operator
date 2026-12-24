@@ -5,13 +5,17 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The quarantine controller covers the breaker; these specs keep the two cases that it cannot reach easily.
-var _ = Describe("SlidingWindowBreaker", func() {
+// The quarantine controller covers the breakers; these specs keep the two cases that it cannot reach easily.
+var _ = Describe("A circuit breaker", func() {
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/maxNodes above the fleet size is clamped to it
 	It("clamps a window bound above the number of nodes to the number of nodes", func() {
-		breaker := &SlidingWindowBreaker{cfg: Config{MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1000))}}
+		breaker := &slidingWindowBreaker{
+			circuitBreaker: incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1000))},
+		}
 
 		threshold, err := breaker.tripThreshold(288)
 

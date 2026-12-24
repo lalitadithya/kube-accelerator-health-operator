@@ -564,7 +564,8 @@ subjects:
     name: {{ ternary "incident-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The ConfigMaps of the circuit breakers of the quarantine controller: one for each breaker.
+# The ConfigMaps of the circuit breakers: one with the name of each PipelinePolicy with circuit breakers. The quarantine
+# controller reads them and creates the absent ones when it becomes the leader, and writes each trip.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -580,7 +581,7 @@ rules:
     verbs:
       - get
       - create
-      - patch
+      - update
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

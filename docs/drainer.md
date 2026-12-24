@@ -146,6 +146,14 @@ drain never deletes a new pod with the same name.
 An eviction cannot be undone. When the plan changes, the drain runs the new plan. It does not move the pods of the old
 plan back.
 
+### Circuit Breakers
+
+The drain checks the [circuit breakers](circuit-breaker.md) of the policy of its rule before each step. While a breaker
+of the policy is `TRIPPED`, the drain moves no pod. A drain that runs, or a drain of a changed `Incident`, waits:
+`Drained` becomes `False` with the reason `InProgress` and the message `Waiting for a circuit breaker`. A drain that
+ended keeps its condition. The drain goes on after the reset of the breaker and a restart. The `Incident` keeps the
+policy of the drain in `status.drain.policy`.
+
 ## Known Limits
 
 - The mode `EvictionRequest` stops the start of the controller-manager.

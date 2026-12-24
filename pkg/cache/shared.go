@@ -115,20 +115,18 @@ func shareIncident(incident *incidentv1alpha1.Incident) {
 	shareQuarantine(incident.Status.Quarantine)
 	shareDrain(incident.Status.Drain)
 
-	logCollection := incident.Status.LogCollection
-	if logCollection != nil && logCollection.Plan != nil {
-		logCollection.Plan.Type = share(logCollection.Plan.Type)
-	}
+	shareLogCollection(incident.Status.LogCollection)
 
 	shareRemediation(incident.Status.Remediation)
 }
 
-// shareQuarantine shares the plan and the requests of the quarantine section, with the taints and the labels.
+// shareQuarantine shares the plan, the policy and the requests of the quarantine section, with the taints and labels.
 func shareQuarantine(quarantine *incidentv1alpha1.QuarantineStatus) {
 	if quarantine == nil {
 		return
 	}
 
+	quarantine.Policy = share(quarantine.Policy)
 	shareRequests(quarantine.Requests)
 
 	plan := quarantine.Plan
@@ -157,6 +155,7 @@ func shareDrain(drain *incidentv1alpha1.DrainStatus) {
 		return
 	}
 
+	drain.Policy = share(drain.Policy)
 	shareRequests(drain.Requests)
 
 	plan := drain.Plan
@@ -195,12 +194,26 @@ func shareLabelSelector(selector *metav1.LabelSelector) {
 	}
 }
 
+// shareLogCollection shares the policy and the plan of the log collection section.
+func shareLogCollection(logCollection *incidentv1alpha1.LogCollectionStatus) {
+	if logCollection == nil {
+		return
+	}
+
+	logCollection.Policy = share(logCollection.Policy)
+
+	if logCollection.Plan != nil {
+		logCollection.Plan.Type = share(logCollection.Plan.Type)
+	}
+}
+
 // shareRemediation shares the plan and the requests of the remediation section, but no target match.
 func shareRemediation(remediation *incidentv1alpha1.RemediationStatus) {
 	if remediation == nil {
 		return
 	}
 
+	remediation.Policy = share(remediation.Policy)
 	shareRequests(remediation.Requests)
 
 	plan := remediation.Plan

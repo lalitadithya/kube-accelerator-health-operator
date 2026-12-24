@@ -34,32 +34,32 @@ func NewNodeDrainEvaluator(
 	}
 }
 
-// PlanSection returns the drain section of the rule that decides the drain of entry on node, or nil when none is on.
+// PlanSection returns the drain section and the policy of the rule that decides the drain of entry on node, or nil.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateFault
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.evaluateStop
 func (e *NodeDrainEvaluator) PlanSection(
 	ctx context.Context,
 	entry *incidentv1alpha1.IncidentEntry,
 	node *corev1.Node,
-) (*incidentv1alpha1.DrainSection, error) {
+) (*incidentv1alpha1.DrainSection, string, error) {
 	logger := klog.FromContext(ctx)
 
 	winner, err := pipelinepolicy.Decide(ctx, e.policies, pipelinepolicy.Drain, entry, node)
 	if err != nil {
-		return nil, fmt.Errorf("failed to evaluate the drain rules: %w", err)
+		return nil, "", fmt.Errorf("failed to evaluate the drain rules: %w", err)
 	}
 
 	switch {
 	case winner.Section == nil:
 		logger.V(2).Info("No rule matched, drain will not run", "node", node.Name, "entryType", entry.Type)
 
-		return nil, nil
+		return nil, "", nil
 	case !winner.Section.Enabled:
 		logger.V(2).Info("Stop rule matched, drain will not run", "node", node.Name, "rule", winner.Name)
 
-		return nil, nil
+		return nil, "", nil
 	default:
-		return winner.Section, nil
+		return winner.Section, winner.Policy, nil
 	}
 }
 

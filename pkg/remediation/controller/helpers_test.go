@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
@@ -118,7 +120,7 @@ func withTests(rule incidentv1alpha1.PipelineRule, tests ...string) incidentv1al
 	return rule
 }
 
-// loadPolicies creates a PipelinePolicy with rules, loads the policies, and deletes the PipelinePolicy.
+// loadPolicies creates a PipelinePolicy with rules, loads the policies and their breakers, and deletes the policy.
 func loadPolicies(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) *pipelinepolicy.Policies {
 	policy := &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("policy")},
@@ -130,7 +132,84 @@ func loadPolicies(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) *
 	Expect(env.Client.Delete(ctx, policy)).To(Succeed())
 	Expect(err).NotTo(HaveOccurred())
 
+	loadBreakers(ctx, policies)
+
 	return policies
+}
+
+// loadBreakers loads the circuit breakers of policies, as the leader of the controller-manager does at its start.
+func loadBreakers(ctx context.Context, policies *pipelinepolicy.Policies) {
+	GinkgoHelper()
+
+	breaker.Reset()
+	Expect(breaker.Load(ctx, breakerConfig(policies, suiteCache))).To(Succeed())
+}
+
+// breakerConfig returns the input of the load of the circuit breakers of policies, which counts the Nodes of cache.
+func breakerConfig(policies *pipelinepolicy.Policies, cache client.Reader) breaker.Config {
+	return breaker.Config{
+		Policies:   policies,
+		ConfigMaps: env.Clientset.CoreV1().ConfigMaps(metav1.NamespaceDefault),
+		APIReader:  env.Client,
+		Cache:      cache,
+	}
+}
+
+// createBreakerPolicy creates a PipelinePolicy with rules and the breaker nodes, deleted with its ConfigMap at the end.
+func createBreakerPolicy(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) *incidentv1alpha1.PipelinePolicy {
+	policy := &incidentv1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("breaker-policy")},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: rules,
+			CircuitBreakers: []incidentv1alpha1.CircuitBreaker{{
+				Name:           "nodes",
+				MaxQuarantined: ptr.To(intstr.FromInt32(1)),
+			}},
+		},
+	}
+	Expect(env.Client.Create(ctx, policy)).To(Succeed())
+
+	DeferCleanup(func(ctx context.Context) {
+		configMap := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      policy.Name,
+				Namespace: metav1.NamespaceDefault,
+			},
+		}
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, configMap))).To(Succeed())
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, policy))).To(Succeed())
+	})
+
+	return policy
+}
+
+// tripBreaker creates the ConfigMap of the policy with the breaker nodes TRIPPED, as an earlier trip left it.
+func tripBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) {
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      policy.Name,
+			Namespace: metav1.NamespaceDefault,
+			Labels:    map[string]string{breaker.ConfigMapLabel: breaker.ConfigMapLabelValue},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: incidentv1alpha1.GroupVersion.String(),
+				Kind:       "PipelinePolicy",
+				Name:       policy.Name,
+				UID:        policy.UID,
+			}},
+		},
+		Data: map[string]string{breaker.StateKey("nodes"): string(breaker.StateTripped)},
+	}
+	Expect(env.Client.Create(ctx, configMap)).To(Succeed())
+}
+
+// setBreakerState sets the breaker nodes of the policy to state in its ConfigMap, as an operator does before a restart.
+func setBreakerState(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy, state breaker.State) {
+	configMap := &corev1.ConfigMap{}
+	key := client.ObjectKey{Namespace: metav1.NamespaceDefault, Name: policy.Name}
+	Expect(env.Client.Get(ctx, key, configMap)).To(Succeed())
+
+	configMap.Data[breaker.StateKey("nodes")] = string(state)
+	Expect(env.Client.Update(ctx, configMap)).To(Succeed())
 }
 
 // cachedClient returns a client that reads the Incidents and the Nodes from the suite cache, the rest from the API.
@@ -186,6 +265,9 @@ func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 		nil,
 		clock.RealClock{},
 	)
+
+	breaker.Reset()
+	Expect(mgr.Add(&breaker.Loader{Config: breakerConfig(policies, mgr.GetCache())})).To(Succeed())
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, cancel := context.WithCancel(context.Background())

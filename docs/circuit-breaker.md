@@ -14,27 +14,53 @@ large part of the cluster. Then the workloads of that part stop.
 
 ## How It Works
 
-The circuit breakers are a part of a `PipelinePolicy`. The quarantine stage checks each breaker of each policy before
-each new quarantine of a node:
+The circuit breakers are a part of a `PipelinePolicy`. The breakers of a policy count only the quarantines of that
+policy. The policy of a quarantine is the policy of the rule of its plan. The `Incident` keeps it in
+`status.quarantine.policy`.
+
+The quarantine stage asks the breakers of the policy before each new quarantine of a node. This includes a node that
+already has the parts of the quarantine, such as the cordon of an operator. Each breaker counts the node once:
 
 1. A breaker counts all the nodes of the cluster.
-2. It counts the cordons in its window. The window moves with the time, and counts each node once.
-3. It counts the Incidents whose condition `Quarantined` is `True`.
-4. It trips when the cordons in the window reach `maxQuarantinedInWindow`.
-5. It also trips when the quarantined Incidents reach `maxQuarantined`. A slow rate can quarantine all the nodes over
+2. It counts the new quarantines in its window. The window moves with the time, and counts each node once.
+3. It counts the nodes whose quarantine holds.
+4. It trips when the new quarantine would pass `maxQuarantinedInWindow`.
+5. It also trips when the new quarantine would pass `maxQuarantined`. A slow rate can quarantine all the nodes over
    many windows, and this bound stops it.
 
-A breaker has two states, `CLOSED` and `TRIPPED`. A `TRIPPED` breaker stops each new quarantine of the stage. The stage
-then sets `Quarantined` to `False` with the reason `InProgress` and the message `Waiting for a circuit breaker`. The
-later stages do not start.
+The breakers count a node before its patch. A patch that fails keeps the count, and the retry of the node does not count
+it again.
 
-A `TRIPPED` breaker does not stop these actions:
+A breaker has two states, `CLOSED` and `TRIPPED`. A policy is `TRIPPED` when one of its breakers is `TRIPPED`. Then
+all the work of the policy pauses:
 
-- A quarantine that the stage already applied stays, and the stage repairs it.
-- The drain, the log collection and the remediation of the quarantined nodes continue.
-- The release of a node continues.
+- Each new quarantine waits. `Quarantined` is `False` with the reason `InProgress` and the message
+  `Waiting for a circuit breaker`.
+- A quarantine that holds stays as it is. The stage does not repair, grow or release it, and `Quarantined` stays
+  `True`. Thus the counts stay true for the reset.
+- The drain, the log collection and the remediation of the policy wait. Each of these stages checks the breakers of
+  the policy of its own rule. When its work runs, or when the `Incident` changed, its condition gets the reason
+  `InProgress` and the message `Waiting for a circuit breaker`.
+- A stage whose work ended keeps its condition. A trip does not change a result.
+
+NVSentinel also stops the quarantines and the releases of its fault-quarantine while its breaker is `TRIPPED`. Its
+drain and its remediation do not check the breaker. Here they pause too.
 
 The breaker keeps its state in a ConfigMap, so a restart keeps it. Only an operator resets a `TRIPPED` breaker.
+
+### The Start of the Leader
+
+The replica that becomes the leader loads the breakers before the stages start their work:
+
+1. It reads the state of each breaker from its ConfigMap. It creates a ConfigMap that does not exist, with each breaker
+   `CLOSED`. It never writes over a stored state.
+2. It lists the `Incidents`, and counts again the nodes whose quarantine holds, for `maxQuarantined`.
+3. Each window starts empty, as in NVSentinel. Only the new quarantines after the start fill it.
+
+Until the load ends, the stages wait. A failed load stops the controller-manager, and its pod starts again.
+
+Thus a restart keeps the states and the count of the quarantines that hold. But after each restart,
+`maxQuarantinedInWindow` allows its full count again. Set `maxQuarantined` to limit the total.
 
 ### Bounds
 
@@ -43,7 +69,7 @@ is an error, never a count under the bound.
 
 | Bound | Counts | Example |
 | --- | --- | --- |
-| `maxQuarantinedInWindow` | The cordons of the stage in the window. | `10%`: at most 10 new quarantines in the window on 100 nodes. |
+| `maxQuarantinedInWindow` | The new quarantines of the policy in the window. | `10%`: at most 10 new quarantines in the window on 100 nodes. |
 | `maxQuarantined` | The nodes in quarantine at the same time. | `20%`: at most 20 quarantined nodes on 100 nodes. |
 
 ### Small Clusters
@@ -70,9 +96,9 @@ spec:
 
 | Field | Description |
 | --- | --- |
-| `name` | The name of the breaker in its ConfigMap, the logs and the metrics. |
+| `name` | The name of the breaker in the ConfigMap of its policy, the logs and the metrics. |
 | `window` | The window of `maxQuarantinedInWindow`: from `1s` to `24h`. The default is `5m`. |
-| `maxQuarantinedInWindow` | The limit of the cordons in the window: a number from 1, or a percentage from `1%` to `100%`. |
+| `maxQuarantinedInWindow` | The limit of the new quarantines in the window: a number from 1, or a percentage from `1%` to `100%`. |
 | `maxQuarantined` | The limit of the nodes in quarantine at the same time, in the same form. |
 | `match` | Not supported yet. A breaker with `match` stops the start of the controller-manager. |
 
@@ -82,18 +108,28 @@ A breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`.
 
 ### Check the State in the ConfigMap
 
-Each breaker has the ConfigMap `circuit-breaker-<policy>-<breaker>` in the namespace of the release. The quarantine
-controller creates it with the state `CLOSED`. The `PipelinePolicy` owns it:
+Each policy with breakers has one ConfigMap with the name of the policy, in the namespace of the release. The ConfigMap
+has the label `accelerator-health.node.x-k8s.io/circuit-breaker: "true"`, and the `PipelinePolicy` owns it. It keeps
+only the state of each breaker of the policy, in the key `<breaker>.state`:
 
 ```bash
-kubectl -n kube-accelerator-health-operator get configmap circuit-breaker-gpu-nodes-fleet -o yaml
+kubectl -n kube-accelerator-health-operator get configmap gpu-nodes -o yaml
 ```
 
 ```yaml
+metadata:
+  labels:
+    accelerator-health.node.x-k8s.io/circuit-breaker: "true"
 data:
-  status: CLOSED
-  cursor: RESUME
+  fleet.state: CLOSED
 ```
+
+The controller writes the ConfigMap only when it creates it, and when a breaker trips. The counts stay in the memory of
+the leader.
+
+A ConfigMap can have the name of a policy, but not the label or not the policy as owner. Then the start of the
+controller-manager stops, and the controller does not write to that ConfigMap. Rename the policy, or move the other
+ConfigMap.
 
 ### Monitor with Prometheus Metrics
 
@@ -101,7 +137,7 @@ data:
 # The breakers that are TRIPPED
 accelerator_health_quarantine_breaker_state{state="TRIPPED"} == 1
 
-# The cordons of the window divided by the threshold, at the last check
+# The new quarantines of the window divided by the threshold, at the last check
 accelerator_health_quarantine_breaker_utilization
 
 # The threshold of each breaker in nodes
@@ -148,30 +184,32 @@ Ask these questions:
 
 The breaker does not reset by itself. To reset it, do these steps:
 
-1. Set the status in the ConfigMap of the breaker to `CLOSED`:
+1. Set the state of the `TRIPPED` breaker in the ConfigMap of its policy to `CLOSED`:
 
    ```bash
-   kubectl -n kube-accelerator-health-operator patch configmap circuit-breaker-gpu-nodes-fleet \
-     --type=merge -p '{"data":{"status":"CLOSED"}}'
+   kubectl -n kube-accelerator-health-operator patch configmap gpu-nodes \
+     --type=merge -p '{"data":{"fleet.state":"CLOSED"}}'
    ```
 
-2. Restart the quarantine controller. In the chart, it runs in the controller-manager:
+2. Restart the controller-manager:
 
    ```bash
    kubectl -n kube-accelerator-health-operator rollout restart deployment/controller-manager
    ```
 
-The quarantine controller reads the state at its start. After the restart, it quarantines each node whose `Incident`
-waits for the breaker. A node whose failure ended during the trip has no open entry, so the stage does not quarantine
-it.
+After the restart, the paused work of the policy goes on. Each window starts empty. Thus the stage quarantines the
+nodes that wait at once, up to `maxQuarantinedInWindow`. The quarantines that hold still count for `maxQuarantined`.
+The next new quarantine above a bound trips the breaker again. A node whose failure ended during the trip has no open
+entry, so the stage does not quarantine it.
 
 These rules apply to the ConfigMap:
 
-- The status must be `CLOSED` or `TRIPPED`. Another value stops the start of the controller-manager. Set it to
-  `CLOSED` or `TRIPPED`.
-- The cursor must be `RESUME`. Another value stops the start of the controller-manager. Set it to `RESUME`.
-- A deleted ConfigMap also resets the breaker: the controller creates it again as `CLOSED` at its start. Prefer the
+- The state must be `CLOSED` or `TRIPPED`. Another value stops the start of the controller-manager.
+- A breaker with no state in the ConfigMap starts `CLOSED`.
+- A deleted ConfigMap also resets the breakers: the leader creates it again with each breaker `CLOSED`. Prefer the
   patch, so that the reset stays visible.
+- Restart the controller-manager after each change of a state. Before the restart, the controller keeps the states
+  that it has in memory, and it does not write over the change.
 
 The reset does not uncordon a node. It only lets the stage quarantine new nodes again.
 
@@ -182,12 +220,16 @@ The reset does not uncordon a node. It only lets the stage quarantine new nodes 
 ## Best Practices
 
 - Set both bounds. `maxQuarantinedInWindow` stops a burst, and `maxQuarantined` stops a slow growth.
+- Set `maxQuarantined` to limit the total. After each restart, a window allows its full count again.
 - Start with low bounds, and raise them as your trust in the agents grows.
 - Alert on `AcceleratorHealthCircuitBreakerTripped`, and page an operator.
-- Keep the breakers in one `PipelinePolicy`. A breaker of each policy stops all the new quarantines.
+- Give breakers to each policy whose rules quarantine nodes. A breaker counts only the quarantines of its policy.
 
 ## Known Limits
 
 - A breaker counts all the nodes of the cluster. It cannot count only the nodes of a pool.
-- A node that someone else cordoned before its quarantine needs no patch, so its quarantine does not check the
-  breakers.
+- Each window starts empty at the start of the leader: a restart, a change of the leader or a reset. Only
+  `maxQuarantined` counts the quarantines from before the start.
+- A crash can come after the patch of a Node and before the write of its `Incident`. Then the next leader does not
+  count the node. The next pass of the node is a new quarantine, and the breakers count it then.
+- A quarantine counts in the policy of its start until its release. A later rule of another policy does not move it.

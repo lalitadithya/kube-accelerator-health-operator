@@ -5,15 +5,19 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
@@ -55,30 +59,26 @@ type Reconciler struct {
 	nodes typedcorev1.NodeInterface
 	// policies are the PipelinePolicies that the controller-manager read at its start.
 	policies *pipelinepolicy.Policies
-	// breakers are the circuit breakers of the policies.
-	breakers CircuitBreakers
 	// nodeKeys are the Node keys that the cache of the manager keeps, for the labels of the plans.
 	nodeKeys nodecache.Keys
 }
 
-// NewReconciler returns a Reconciler with the manager client, the Node client, the policies and the breakers.
+// NewReconciler returns a Reconciler with the manager client, the Node client and the policies.
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: NewReconciler
 func NewReconciler(
 	kubeClient client.Client,
 	nodes typedcorev1.NodeInterface,
 	policies *pipelinepolicy.Policies,
-	breakers CircuitBreakers,
 ) *Reconciler {
 	return &Reconciler{
 		client:   kubeClient,
 		nodes:    nodes,
 		policies: policies,
-		breakers: breakers,
 		nodeKeys: healthcache.NodeKeys(policies),
 	}
 }
 
-// SetupWithManager registers the controller with mgr: it watches the Incidents and their Nodes.
+// SetupWithManager registers the controller with mgr: it watches the Incidents and their Nodes after the breaker load.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
@@ -88,6 +88,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(Name).
 		For(&incidentv1alpha1.Incident{}).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfNode)).
+		WatchesRawSource(breaker.WaitForLoad()).
 		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
@@ -100,8 +101,18 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &incidentv1alpha1.Incident{}
-	if err := r.client.Get(ctx, req.NamespacedName, incident); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
+
+	err := r.client.Get(ctx, req.NamespacedName, incident)
+	if apierrors.IsNotFound(err) {
+		if err := breaker.Forget(ctx, req.Name); err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to forget the quarantine of node %s: %w", req.Name, err)
+		}
+
+		return reconcile.Result{}, nil
+	}
+
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to read the Incident: %w", err)
 	}
 
 	if !incidentlock.TryLock(ctx, incident) {
@@ -117,12 +128,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	oldPlan, observedGeneration := storedPlan(incident)
-	newPlan := oldPlan
+	newPlan, planPolicy := oldPlan, storedPolicy(incident)
 
 	if observedGeneration != incident.Generation {
 		ctx = tracing.Step(ctx, tracing.StepDecide)
 
-		plan, enabled, err := r.plan(ctx, &incident.Spec)
+		plan, policy, enabled, err := r.plan(ctx, &incident.Spec)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf(
 				"failed to plan the quarantine of node %s: %w",
@@ -135,12 +146,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, nil
 		}
 
-		newPlan = plan
+		newPlan, planPolicy = plan, policy
+	}
+
+	paused, err := breakerPauses(ctx, incident)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to check the circuit breakers: %w", err)
+	}
+
+	if paused {
+		return reconcile.Result{}, nil
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
-	condition, previous, err := r.apply(ctx, incident, newPlan)
+	condition, previous, err := r.apply(ctx, incident, newPlan, planPolicy)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to apply the plan: %w", err)
 	}
@@ -152,7 +172,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	reply, err := r.persist(ctx, incident, recorded, generation, condition)
+	reply, err := r.persist(ctx, incident, recorded, planPolicy, generation, condition)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to record the plan: %w", err)
 	}
@@ -162,6 +182,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{}, nil
 }
 
+// breakerPauses reports whether a circuit breaker of the policy of the quarantine that holds is TRIPPED, and logs it.
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.breakerStops
+func breakerPauses(ctx context.Context, incident *incidentv1alpha1.Incident) (bool, error) {
+	quarantineHolds := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
+	if !quarantineHolds {
+		return false, nil
+	}
+
+	policy := storedPolicy(incident)
+
+	tripped, err := breaker.Tripped(policy)
+	if err != nil {
+		return true, fmt.Errorf("failed to read the state of PipelinePolicy %s: %w", policy, err)
+	}
+
+	if tripped {
+		klog.FromContext(ctx).V(2).Info("Paused the pass: a circuit breaker of the policy of the quarantine is TRIPPED",
+			"node", incidentv1alpha1.NodeName(&incident.Spec),
+			"policy", policy)
+	}
+
+	return tripped, nil
+}
+
 // storedPlan returns the plan in the quarantine section of incident and the generation of the section, or nil and 0.
 func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.QuarantinePlan, int64) {
 	if quarantine := incident.Status.Quarantine; quarantine != nil {
@@ -169,6 +213,27 @@ func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.Quaranti
 	}
 
 	return nil, 0
+}
+
+// storedPolicy returns the policy in the quarantine section of incident, or "".
+func storedPolicy(incident *incidentv1alpha1.Incident) string {
+	if quarantine := incident.Status.Quarantine; quarantine != nil {
+		return quarantine.Policy
+	}
+
+	return ""
+}
+
+// quarantinePolicy returns the policy to record: the stored policy while the quarantine holds, else planPolicy.
+func quarantinePolicy(incident *incidentv1alpha1.Incident, planPolicy string, condition metav1.Condition) string {
+	wasQuarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
+
+	quarantineHolds := wasQuarantined && condition.Status == metav1.ConditionTrue
+	if quarantineHolds {
+		return storedPolicy(incident)
+	}
+
+	return planPolicy
 }
 
 // quarantinedCondition returns the condition Quarantined with reason and message: True for success, else False.
@@ -181,19 +246,23 @@ func quarantinedCondition(incident *incidentv1alpha1.Incident, reason, message s
 	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, the condition and generation when one changed, and returns the reply, or nil with no write.
+// persist writes plan, its policy, the condition and generation when one changed, and returns the reply, or nil.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
 func (r *Reconciler) persist(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.QuarantinePlan,
+	planPolicy string,
 	generation int64,
 	condition metav1.Condition,
 ) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
+	policy := quarantinePolicy(incident, planPolicy, condition)
 	condition.ObservedGeneration = generation
 
-	nothingChanged := generation == observedGeneration && !stage.ConditionChanged(incident, condition)
+	sameSection := generation == observedGeneration && policy == storedPolicy(incident)
+
+	nothingChanged := sameSection && !stage.ConditionChanged(incident, condition)
 	if nothingChanged {
 		return nil, nil
 	}
@@ -202,6 +271,7 @@ func (r *Reconciler) persist(
 		Quarantine: &incidentv1alpha1.QuarantineStatus{
 			Plan:               plan,
 			ObservedGeneration: generation,
+			Policy:             policy,
 		},
 	}
 

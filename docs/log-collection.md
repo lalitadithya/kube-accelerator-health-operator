@@ -143,3 +143,11 @@ The pod has a deadline of 5 minutes. A slow pod cannot hold the remediation for 
 
 The default pod reads only `/var/log`, and its ServiceAccount has no API rights. The `Incident` owns the pod, so the
 pod goes with the `Incident`.
+
+### Circuit Breakers
+
+The stage checks the [circuit breakers](circuit-breaker.md) of the policy of its rule before it makes a pod. While a
+breaker of the policy is `TRIPPED`, the stage makes no pod. A collection that runs, or a collection of a changed
+`Incident`, waits: `LogCollected` becomes `False` with the reason `InProgress` and the message
+`Waiting for a circuit breaker`. A collection that ended keeps its condition. The collection goes on after the reset
+of the breaker and a restart. The `Incident` keeps the policy in `status.logCollection.policy`.

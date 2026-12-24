@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -175,7 +176,7 @@ func startStage(ctx context.Context) *quarantineStage {
 	return startStageWith(ctx, nil)
 }
 
-// startStageWith starts the stage that reads the Nodes with nodeInformers; nil is the cache of the stage.
+// startStageWith starts the stage that reads the Nodes with nodeInformers, as a new process does; nil is its cache.
 func startStageWith(ctx context.Context, nodeInformers client.Reader) *quarantineStage {
 	GinkgoHelper()
 
@@ -187,15 +188,25 @@ func startStageWith(ctx context.Context, nodeInformers client.Reader) *quarantin
 		nodeInformers = stageInformers
 	}
 
-	breakers, err := LoadCircuitBreakers(ctx, policies, stageInformers, env.Clientset, breakerNamespace)
-	Expect(err).NotTo(HaveOccurred())
+	breaker.Reset()
+	Expect(breaker.Load(ctx, breakerConfig(policies, stageInformers))).To(Succeed())
 
 	reader := splitReader{incidents: stageInformers, nodes: nodeInformers}
-	reconciler := NewReconciler(cachedClient(reader), env.Clientset.CoreV1().Nodes(), policies, breakers)
+	reconciler := NewReconciler(cachedClient(reader), env.Clientset.CoreV1().Nodes(), policies)
 
 	return &quarantineStage{
 		Reconciler: reconciler,
 		informers:  stageInformers,
+	}
+}
+
+// breakerConfig returns the input of the load of the breakers of policies, which counts the Nodes of cache.
+func breakerConfig(policies *pipelinepolicy.Policies, cache client.Reader) breaker.Config {
+	return breaker.Config{
+		Policies:   policies,
+		ConfigMaps: env.Clientset.CoreV1().ConfigMaps(breakerNamespace),
+		APIReader:  env.Client,
+		Cache:      cache,
 	}
 }
 
@@ -339,8 +350,8 @@ func listVersions(ctx context.Context, g Gomega, reader client.Reader, list clie
 	return versions
 }
 
-// runController runs the controller with the clients of cfg in a manager, until the spec ends or calls stop.
-func runController(config *rest.Config) (stop func()) {
+// runController runs the controller with workers, the clients of config and the load of the breakers in a manager.
+func runController(config *rest.Config, workers int) (stop func()) {
 	GinkgoHelper()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -350,6 +361,7 @@ func runController(config *rest.Config) (stop func()) {
 
 	options := env.ManagerOptions()
 	options.Cache = withScheme(healthcache.Options(policies, nil, nil, nil))
+	options.Controller.MaxConcurrentReconciles = workers
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
@@ -362,13 +374,28 @@ func runController(config *rest.Config) (stop func()) {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
+	apiReader, err := client.New(config, client.Options{
+		Scheme: env.Scheme,
+		Mapper: mgr.GetRESTMapper(),
+	})
+	Expect(err).NotTo(HaveOccurred())
+
 	clientset, err := kubernetes.NewForConfig(config)
 	Expect(err).NotTo(HaveOccurred())
 
-	breakers, err := LoadCircuitBreakers(ctx, policies, mgr.GetCache(), clientset, breakerNamespace)
-	Expect(err).NotTo(HaveOccurred())
+	breaker.Reset()
 
-	reconciler := NewReconciler(kubeClient, clientset.CoreV1().Nodes(), policies, breakers)
+	loader := &breaker.Loader{
+		Config: breaker.Config{
+			Policies:   policies,
+			ConfigMaps: clientset.CoreV1().ConfigMaps(breakerNamespace),
+			APIReader:  apiReader,
+			Cache:      mgr.GetCache(),
+		},
+	}
+	Expect(mgr.Add(loader)).To(Succeed())
+
+	reconciler := NewReconciler(kubeClient, clientset.CoreV1().Nodes(), policies)
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	done := make(chan error, 1)
@@ -419,7 +446,7 @@ var chartRules = []rbacv1.PolicyRule{
 var chartConfigMapRules = []rbacv1.PolicyRule{{
 	APIGroups: []string{""},
 	Resources: []string{"configmaps"},
-	Verbs:     []string{"get", "create", "patch"},
+	Verbs:     []string{"get", "create", "update"},
 }}
 
 // configWithChartRules returns a config of a user with only the rules of the chart, after the authorizer allows them.

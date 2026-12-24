@@ -64,20 +64,20 @@ func Metrics() []prometheus.Collector {
 	return []prometheus.Collector{breakerState, breakerUtilization, breakerThreshold, breakerCheckDuration}
 }
 
-// recordState sets the state gauge of the breaker: 1 for state, and 0 for the other state.
-func (b *SlidingWindowBreaker) recordState(state State) {
+// recordState sets the state gauge of the breaker: 1 for its state, and 0 for the other state.
+func (b *slidingWindowBreaker) recordState() {
 	other := StateTripped
-	if state == StateTripped {
+	if b.state == StateTripped {
 		other = StateClosed
 	}
 
-	breakerState.WithLabelValues(b.cfg.Policy, b.cfg.Breaker, string(state)).Set(1)
-	breakerState.WithLabelValues(b.cfg.Policy, b.cfg.Breaker, string(other)).Set(0)
+	breakerState.WithLabelValues(b.policy, b.circuitBreaker.Name, string(b.state)).Set(1)
+	breakerState.WithLabelValues(b.policy, b.circuitBreaker.Name, string(other)).Set(0)
 }
 
 // recordCheck sets the utilization and the threshold gauges of a check, and observes its duration from start.
-func (b *SlidingWindowBreaker) recordCheck(recentCordonedNodes, threshold int, start time.Time) {
-	labels := prometheus.Labels{labelPolicy: b.cfg.Policy, labelBreaker: b.cfg.Breaker}
+func (b *slidingWindowBreaker) recordCheck(recentCordonedNodes, threshold int, start time.Time) {
+	labels := prometheus.Labels{labelPolicy: b.policy, labelBreaker: b.circuitBreaker.Name}
 
 	breakerCheckDuration.With(labels).Observe(time.Since(start).Seconds())
 

@@ -857,6 +857,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 							Format:      "int64",
 						},
 					},
+					"policy": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Policy is the PipelinePolicy of the rule of the plan.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"requests": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1948,6 +1955,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollec
 							Format:      "int64",
 						},
 					},
+					"policy": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Policy is the PipelinePolicy of the rule of the plan.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 			},
 		},
@@ -2660,6 +2674,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 							Format:      "int64",
 						},
 					},
+					"policy": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Policy is the PipelinePolicy whose circuit breakers count the quarantine.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"requests": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -3170,6 +3191,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							Description: "ObservedGeneration is the generation of the Incident of the plan and of the condition Remediated.",
 							Type:        []string{"integer"},
 							Format:      "int64",
+						},
+					},
+					"policy": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Policy is the PipelinePolicy of the rule of the plan.",
+							Type:        []string{"string"},
+							Format:      "",
 						},
 					},
 					"requests": {

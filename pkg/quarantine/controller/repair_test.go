@@ -44,7 +44,7 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	It("cordons the node again when someone uncordons it", func(ctx context.Context) {
 		name := uniqueName("uncordon")
 		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", fatalCheckMatch("GpuXidError"))))
-		runController(env.Config)
+		runController(env.Config, 1)
 		createNode(ctx, name)
 		createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
 		eventuallyQuarantined(ctx, name)

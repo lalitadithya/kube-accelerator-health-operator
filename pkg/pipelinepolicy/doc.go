@@ -13,5 +13,5 @@
 // A rule that fails to evaluate does not match, but the error names it. Each stage then returns the error, and the
 // pass runs again. The incident service has no Node, so each Node rule matches for it.
 //
-// The circuit breakers stay in each policy, and only the quarantine stage reads them.
+// The circuit breakers stay in each policy, and package breaker reads them.
 package pipelinepolicy

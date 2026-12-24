@@ -73,15 +73,15 @@ spec:
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `name` | | The name of the breaker in its ConfigMap, the logs and the metrics: at most 63 lowercase letters, digits and dashes. |
+| `name` | | The name of the breaker in the ConfigMap of its policy, the logs and the metrics: at most 63 lowercase letters, digits and dashes. |
 | `window` | `5m` | The window of `maxQuarantinedInWindow`: from `1s` to `24h`. |
 | `maxQuarantinedInWindow` | | The limit of the cordons in the window: a number from 1, or a percentage from `1%` to `100%`. |
 | `maxQuarantined` | | The limit of the nodes in quarantine at the same time, in the same form. |
 | `match` | | Not supported yet. A breaker with `match` stops the start of the quarantine controller. |
 
-A breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`. A policy has at most 8 breakers. Each
-breaker has the ConfigMap `circuit-breaker-<policy>-<breaker>` in the namespace of the release. See
-[Circuit Breakers](../circuit-breaker.md).
+A breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`. A policy has at most 8 breakers. The
+ConfigMap of the policy keeps the state of each breaker. The ConfigMap has the name of the policy, in the namespace of
+the release. See [Circuit Breakers](../circuit-breaker.md).
 
 ## Flags
 
@@ -89,8 +89,9 @@ breaker has the ConfigMap `circuit-breaker-<policy>-<breaker>` in the namespace 
 | --- | --- | --- | --- |
 | `--quarantine-qps` | `controllerManager.quarantine.qps` | `300` | The QPS of the client of the controller. |
 | `--quarantine-burst` | `controllerManager.quarantine.burst` | `600` | The burst of the client of the controller. |
+| `--quarantine-concurrent-reconciles` | `controllerManager.quarantine.concurrentReconciles` | `1` | The passes that run at the same time. |
 
-The quarantine controller has no flag of concurrent passes: its passes and its breakers are not safe at the same time.
+The circuit breakers admit the new quarantines one at a time, so the passes are safe at the same time.
 
 ## Metrics
 

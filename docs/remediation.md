@@ -156,6 +156,15 @@ When an entry of a higher type opens, the stage cancels the old steps. It waits 
 started `Remediate` or `Validate` cannot stop. When the new plan has a lower type, or no plan, the stage first finishes
 the old steps.
 
+### Circuit Breakers
+
+The stage checks the [circuit breakers](circuit-breaker.md) of the policy of its rule before each step. While a breaker
+of the policy is `TRIPPED`, the stage creates no request and moves no step. A remediation that runs, or a remediation
+of a changed `Incident`, waits: `Remediated` becomes `False` with the reason `InProgress` and the message
+`Waiting for a circuit breaker`. A remediation that ended keeps its condition. A request that a plugin already runs
+goes on. The stage continues after the reset of the breaker and a restart. The `Incident` keeps the policy in
+`status.remediation.policy`.
+
 ## Related Documentation
 
 - [Write a Remediation Plugin](remediation-plugin.md) shows how to do the actions.

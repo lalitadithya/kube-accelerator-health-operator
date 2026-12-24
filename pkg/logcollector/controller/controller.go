@@ -3,10 +3,12 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -14,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
@@ -74,7 +77,7 @@ func NewReconciler(
 	}
 }
 
-// SetupWithManager registers the controller with mgr: it watches the Incidents and the log collector pods.
+// SetupWithManager registers the controller with mgr: it watches the Incidents and the collector pods after the load.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
 	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
@@ -83,6 +86,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named(Name).
 		For(&incidentv1alpha1.Incident{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(incidentOfPod)).
+		WatchesRawSource(breaker.WaitForLoad()).
 		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
@@ -112,28 +116,50 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	plan, observedGeneration := storedPlan(incident)
+	planPolicy := storedPolicy(incident)
 
 	if observedGeneration != incident.Generation {
 		ctx = tracing.Step(ctx, tracing.StepDecide)
 
-		newPlan, err := r.plan(ctx, &incident.Spec)
+		newPlan, policy, err := r.plan(ctx, &incident.Spec)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to plan the log collection: %w", err)
 		}
 
-		plan = newPlan
+		plan, planPolicy = newPlan, policy
+	}
+
+	tripped, err := breaker.Tripped(planPolicy)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to check the circuit breakers: %w", err)
+	}
+
+	endedWhileTripped := tripped && stage.Reports(incident, conditionType, reasonSucceeded)
+	if endedWhileTripped {
+		klog.FromContext(ctx).V(2).Info(
+			"Paused the pass: the log collection ended, and a circuit breaker of the policy is TRIPPED",
+			"node", incidentv1alpha1.NodeName(&incident.Spec),
+			"policy", planPolicy)
+
+		return reconcile.Result{}, nil
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
-	condition, requeueAfter, err := r.apply(ctx, incident, plan)
-	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to apply the log collection plan: %w", err)
+	condition := logCollectedCondition(incident, reasonRunning, breaker.WaitMessage)
+
+	var requeueAfter time.Duration
+
+	if !tripped {
+		condition, requeueAfter, err = r.apply(ctx, incident, plan)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("failed to apply the log collection plan: %w", err)
+		}
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	reply, err := r.persist(ctx, incident, plan, condition)
+	reply, err := r.persist(ctx, incident, plan, planPolicy, condition)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to persist the log collection: %w", err)
 	}
@@ -152,6 +178,15 @@ func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.LogColle
 	return nil, 0
 }
 
+// storedPolicy returns the policy in the log collection section of incident, or "".
+func storedPolicy(incident *incidentv1alpha1.Incident) string {
+	if logCollection := incident.Status.LogCollection; logCollection != nil {
+		return logCollection.Policy
+	}
+
+	return ""
+}
+
 // logCollectedCondition returns the condition LogCollected with reason and message: True for success, else False.
 func logCollectedCondition(incident *incidentv1alpha1.Incident, reason, message string) metav1.Condition {
 	status := metav1.ConditionFalse
@@ -162,11 +197,12 @@ func logCollectedCondition(incident *incidentv1alpha1.Incident, reason, message 
 	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan and the condition at the generation of incident when one changed, and returns the reply or nil.
+// persist writes plan, its policy and the condition at the generation when one changed, and returns the reply or nil.
 func (r *Reconciler) persist(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.LogCollectionPlan,
+	policy string,
 	condition metav1.Condition,
 ) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
@@ -182,6 +218,7 @@ func (r *Reconciler) persist(
 		LogCollection: &incidentv1alpha1.LogCollectionStatus{
 			Plan:               plan,
 			ObservedGeneration: incident.Generation,
+			Policy:             policy,
 		},
 	}
 

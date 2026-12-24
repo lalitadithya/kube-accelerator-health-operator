@@ -180,7 +180,7 @@ var _ = Describe("A drain that runs", func() {
 	// NVSentinel: commons/pkg/drain/drain_test.go: TestPartialDrainEntity_UsesScopedActions/action that is not scoped drains the full node
 	It("evicts the pods of the node, waits for a change of its pods, records Succeeded, and moves a pod that comes later",
 		func(ctx SpecContext) {
-			evictPolicy(ctx)
+			policy := createPolicy(ctx, drainRule(incidentv1alpha1.PodPolicy{Mode: incidentv1alpha1.DrainModeEvict}))
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
 			createPod(ctx, namespace, "app", node.Name)
@@ -213,6 +213,7 @@ var _ = Describe("A drain that runs", func() {
 				Equal(&incidentv1alpha1.DrainStatus{
 					Plan:               evictPlan(incidentv1alpha1.IncidentTypeNodeFailed),
 					ObservedGeneration: generation,
+					Policy:             policy,
 				}),
 				"the end keeps the plan of the drain",
 			)
@@ -323,7 +324,7 @@ var _ = Describe("A drain that runs", func() {
 	// NVSentinel: commons/pkg/drain/drain_test.go: TestIsNodeDrained_UsesRecordedScope/no record and partial drain on does not cover a full drain
 	It("widens a partial drain to the whole node for a failure of the node, in the pass that plans it",
 		func(ctx SpecContext) {
-			evictPolicy(ctx)
+			policy := createPolicy(ctx, drainRule(incidentv1alpha1.PodPolicy{Mode: incidentv1alpha1.DrainModeEvict}))
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
 			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
@@ -360,6 +361,7 @@ var _ = Describe("A drain that runs", func() {
 			Expect(drainSection(ctx, node.Name)).To(Equal(&incidentv1alpha1.DrainStatus{
 				Plan:               evictPlan(incidentv1alpha1.IncidentTypeNodeFailed),
 				ObservedGeneration: generation,
+				Policy:             policy,
 			}))
 			Expect(drainedOf(ctx, node.Name)).To(And(
 				haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, "Draining the node"),

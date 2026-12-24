@@ -61,7 +61,7 @@ func (o CompletedOptions) Validate() []error {
 	return append(errs, o.validateLeaderElection()...)
 }
 
-// validateControllers checks that each item of --controllers names a controller, and that one controller runs.
+// validateControllers checks that --controllers names controllers, runs one, and runs the quarantine with its stages.
 // Kubernetes: k8s.io/controller-manager/options/generic.go: GenericControllerManagerConfigurationOptions.Validate
 func (o CompletedOptions) validateControllers() []error {
 	var errs []error
@@ -77,6 +77,15 @@ func (o CompletedOptions) validateControllers() []error {
 
 	if len(errs) == 0 && len(o.EnabledControllers()) == 0 {
 		errs = append(errs, fmt.Errorf("--controllers %q runs no controller", strings.Join(o.Controllers, ",")))
+	}
+
+	quarantineOff := !o.IsControllerEnabled(Quarantine)
+
+	for _, name := range []string{Drainer, LogCollector, Remediation} {
+		needsQuarantine := quarantineOff && o.IsControllerEnabled(name)
+		if needsQuarantine {
+			errs = append(errs, fmt.Errorf("--controllers: the %s controller needs the quarantine controller", name))
+		}
 	}
 
 	return errs

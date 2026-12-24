@@ -64,7 +64,7 @@ func writePodFile(content string) string {
 func withLogCollectorPod(content string) func(context.Context) []string {
 	return func(context.Context) []string {
 		return []string{
-			"--controllers=logcollector",
+			"--controllers=quarantine,logcollector",
 			"--log-collector-pod-file=" + writePodFile(content),
 			"--log-collector-namespace=" + metav1.NamespaceDefault,
 		}
@@ -192,7 +192,7 @@ func withDevicePodsPolicy(ctx context.Context) []string {
 		},
 	})
 
-	return []string{"--controllers=drainer", "--drain-request-namespace=" + metav1.NamespaceDefault}
+	return []string{"--controllers=quarantine,drainer", "--drain-request-namespace=" + metav1.NamespaceDefault}
 }
 
 // withBrokenGang creates the LifecyclePolicy start-broken-gang, whose minCountExpr does not compile, for the spec.
@@ -307,6 +307,15 @@ var _ = Describe("The start of the controller-manager", func() {
 			[]string{"--controllers:", "scheduler", "is not a controller"},
 		),
 		Entry("--controllers that runs no controller", withFlags("--controllers=-incident"), []string{"runs no controller"}),
+		Entry(
+			"--controllers that runs the drainer, the log collector or the remediation with no quarantine controller",
+			withFlags("--controllers=*,-quarantine"),
+			[]string{
+				"--controllers: the drainer controller needs the quarantine controller",
+				"--controllers: the logcollector controller needs the quarantine controller",
+				"--controllers: the remediation controller needs the quarantine controller",
+			},
+		),
 		Entry(
 			"an --incident-ttl of less than 1m",
 			withFlags("--controllers=incident", "--incident-ttl=59s"),

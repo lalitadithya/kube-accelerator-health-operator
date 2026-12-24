@@ -100,7 +100,8 @@ var _ = Describe("The plan of the remediation", func() {
 		func(ctx SpecContext) {
 			rule := withTests(remediateRule("gpus", matchType(incidentv1alpha1.IncidentTypeDeviceFailed)), dcgmDiag)
 			rule.Remediation.Parameters = map[string]string{"mode": "warm"}
-			reconciler := newRemediation(loadPolicies(ctx, rule), clock.RealClock{})
+			policies := loadPolicies(ctx, rule)
+			reconciler := newRemediation(policies, clock.RealClock{})
 			name := drainedNode(ctx, func(string) []incidentv1alpha1.IncidentEntry {
 				entry := gpuEntry("GPU-0", "GPU-1")
 				entry.Impact[1].Resolved = true
@@ -122,6 +123,7 @@ var _ = Describe("The plan of the remediation", func() {
 					Tests:      []string{dcgmDiag},
 				},
 				ObservedGeneration: getIncident(ctx, name).Generation,
+				Policy:             policies.Items()[0].Name,
 			}))
 		})
 
@@ -800,7 +802,8 @@ var _ = Describe("The stored plan", func() {
 	It("ends its work first at a lower type: the plan of the lower type waits, and the stored plan and both "+
 		"generations stay",
 		func(ctx SpecContext) {
-			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+			policies := loadPolicies(ctx, remediateRule("all", matchAll()))
+			reconciler := newRemediation(policies, clock.RealClock{})
 			name := drainedNode(ctx, func(nodeName string) []incidentv1alpha1.IncidentEntry {
 				return []incidentv1alpha1.IncidentEntry{gpuEntry("GPU-0"), nodeEntry(nodeName, reboot)}
 			})
@@ -838,6 +841,7 @@ var _ = Describe("The stored plan", func() {
 					}},
 				},
 				ObservedGeneration: incident.Generation,
+				Policy:             policies.Items()[0].Name,
 			}))
 			Expect(remediatedOf(ctx, name)).To(And(
 				beCondition(

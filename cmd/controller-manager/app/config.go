@@ -100,7 +100,7 @@ func settingsOf(opts options.CompletedOptions) map[string]controllerSettings {
 	return map[string]controllerSettings{
 		options.Quarantine: {
 			client:               opts.Quarantine.Client,
-			concurrentReconciles: 1,
+			concurrentReconciles: opts.Quarantine.ConcurrentReconciles,
 			fieldManager:         quarantinecontroller.Name,
 		},
 		options.Drainer: {

@@ -12,7 +12,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/breaker"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 )
 
 var (
@@ -151,8 +151,8 @@ var _ = Describe("An entry of another type", func() {
 	It("lifts at an escalation the parts that only the device plan has, and adds the parts of the node plan, in one "+
 		"Node update, also while Remediated is InProgress",
 		func(ctx context.Context) {
-			name := uniqueName("escalation")
-			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule(), nodeFailedRule()))
+			name, policy := uniqueName("escalation"), uniqueName("gpu")
+			testStage := newStage(ctx, pipelinePolicy(policy, fullRule(), nodeFailedRule()))
 			createNode(ctx, name)
 
 			device := checkEntry("GpuXidError", "gpu-0", true)
@@ -186,6 +186,7 @@ var _ = Describe("An entry of another type", func() {
 					}},
 				},
 				ObservedGeneration: incident.Generation,
+				Policy:             policy,
 			}))
 		})
 

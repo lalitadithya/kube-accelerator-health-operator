@@ -15,17 +15,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodequarantine"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// apply moves from the stored plan to newPlan on the cached Node; true: a de-escalation holds the stored plan.
+// apply moves from the stored plan to newPlan of planPolicy on the cached Node; true: a lower type holds the old plan.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.runSteps2And3
 func (r *Reconciler) apply(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	newPlan *incidentv1alpha1.QuarantinePlan,
+	planPolicy string,
 ) (metav1.Condition, bool, error) {
 	oldPlan, _ := storedPlan(incident)
 
@@ -61,7 +63,7 @@ func (r *Reconciler) apply(
 		return condition, false, nil
 	}
 
-	condition, err := r.quarantine(ctx, incident, node, newPlan)
+	condition, err := r.quarantine(ctx, incident, node, newPlan, planPolicy)
 	if err != nil {
 		return metav1.Condition{}, false, fmt.Errorf("failed to quarantine node %s: %w", name, err)
 	}
@@ -111,14 +113,14 @@ func holdForRemediation(incident *incidentv1alpha1.Incident) (metav1.Condition, 
 	}
 }
 
-// quarantine adds the parts of newPlan that the node lacks, and lifts the parts that only the stored plan has.
+// quarantine admits a first quarantine in policy, adds the parts of newPlan that the node lacks, and lifts old parts.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.startOnNode
-// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.recordCordonEventInCircuitBreaker
 func (r *Reconciler) quarantine(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	node *corev1.Node,
 	newPlan *incidentv1alpha1.QuarantinePlan,
+	policy string,
 ) (metav1.Condition, error) {
 	oldPlan, _ := storedPlan(incident)
 	quarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
@@ -127,26 +129,20 @@ func (r *Reconciler) quarantine(
 	lifted := nodequarantine.Lift(desired, onlyIn(oldPlan, newPlan))
 	missing := nodequarantine.Apply(ctx, desired, newPlan)
 
-	if !quarantined && len(missing) > 0 {
-		stop, err := r.breakerStops(ctx)
+	if !quarantined {
+		admitted, err := breaker.Admit(ctx, policy, node.Name)
 		if err != nil {
-			return metav1.Condition{}, fmt.Errorf("failed to get the state of the circuit breakers: %w", err)
+			return metav1.Condition{}, fmt.Errorf("failed to admit the quarantine in the circuit breakers: %w", err)
 		}
 
-		if stop {
-			return quarantinedCondition(incident, reasonRunning, "Waiting for a circuit breaker"), nil
+		if !admitted {
+			return quarantinedCondition(incident, reasonRunning, breaker.WaitMessage), nil
 		}
 	}
 
 	repair := quarantined && apiequality.Semantic.DeepEqual(oldPlan, newPlan)
 	if err := r.addMissing(ctx, node, desired, missing, lifted, repair); err != nil {
 		return metav1.Condition{}, fmt.Errorf("failed to add the missing parts: %w", err)
-	}
-
-	if !quarantined {
-		for _, breaker := range r.breakers {
-			breaker.AddCordonEvent(node.Name)
-		}
 	}
 
 	return quarantinedCondition(incident, reasonSucceeded, "Quarantined"), nil
@@ -206,15 +202,20 @@ func (r *Reconciler) release(
 		if err := r.checkNodeVersion(ctx, node); err != nil {
 			return metav1.Condition{}, fmt.Errorf("failed to check the version of the Node: %w", err)
 		}
+	} else {
+		if err := r.patchNode(ctx, node, desired); err != nil {
+			return metav1.Condition{}, fmt.Errorf("failed to lift the parts: %w", err)
+		}
 
-		return unquarantined, nil
+		klog.FromContext(ctx).Info("Released node", "node", node.Name, "parts", lifted)
 	}
 
-	if err := r.patchNode(ctx, node, desired); err != nil {
-		return metav1.Condition{}, fmt.Errorf("failed to lift the parts: %w", err)
+	quarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
+	if quarantined {
+		if err := breaker.Release(ctx, storedPolicy(incident), node.Name); err != nil {
+			return metav1.Condition{}, fmt.Errorf("failed to release the quarantine in the circuit breakers: %w", err)
+		}
 	}
-
-	klog.FromContext(ctx).Info("Released node", "node", node.Name, "parts", lifted)
 
 	return unquarantined, nil
 }

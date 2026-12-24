@@ -394,6 +394,10 @@ spec:
                         - NodeGroupDegraded
                         type: string
                     type: object
+                  policy:
+                    description: Policy is the PipelinePolicy of the rule of the plan.
+                    maxLength: 253
+                    type: string
                   requests:
                     description: Requests are the requests of the stage for work outside
                       the stage; the list only grows.
@@ -469,6 +473,10 @@ spec:
                     required:
                     - type
                     type: object
+                  policy:
+                    description: Policy is the PipelinePolicy of the rule of the plan.
+                    maxLength: 253
+                    type: string
                 type: object
               quarantine:
                 description: Quarantine is the quarantine of the node.
@@ -551,6 +559,11 @@ spec:
                     required:
                     - operation
                     type: object
+                  policy:
+                    description: Policy is the PipelinePolicy whose circuit breakers
+                      count the quarantine.
+                    maxLength: 253
+                    type: string
                   requests:
                     description: Requests are the requests of the stage for work outside
                       the stage; the list only grows.
@@ -709,6 +722,10 @@ spec:
                         - NodeGroupDegraded
                         type: string
                     type: object
+                  policy:
+                    description: Policy is the PipelinePolicy of the rule of the plan.
+                    maxLength: 253
+                    type: string
                   requests:
                     description: Requests are the requests of the stage for work outside
                       the stage; the list only grows.

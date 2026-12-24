@@ -179,7 +179,7 @@ func expectRemediation(ctx context.Context, nodeName string, want incidentv1alph
 	Expect(*got).To(Equal(want))
 }
 
-// planOf returns the remediation section of a plan with no test for an entry of the type, with one target: entity.
+// planOf returns the remediation section of the suite policy: a plan with no test for an entry of the type, one target.
 func planOf(
 	entryType incidentv1alpha1.IncidentType,
 	entity incidentv1alpha1.EntitySelector,
@@ -190,5 +190,6 @@ func planOf(
 			Type:    entryType,
 			Targets: []incidentv1alpha1.RemediationTarget{{Entity: entity, RecoveryLadder: ladder}},
 		},
+		Policy: policyName,
 	}
 }

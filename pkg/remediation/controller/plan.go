@@ -16,7 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan returns the plan of apply: nil with no new work, the stored plan at its generation, else a plan from the rule.
+// plan returns the plan of apply, and the policy of the rule of a new plan: nil with no new work, else the stored plan.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidates
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.getTestsForHealthEvent
 func (r *Reconciler) plan(
@@ -25,37 +25,37 @@ func (r *Reconciler) plan(
 	oldPlan *incidentv1alpha1.RemediationPlan,
 	generationChanged bool,
 	newWork bool,
-) (plan *incidentv1alpha1.RemediationPlan, enabled bool, err error) {
+) (plan *incidentv1alpha1.RemediationPlan, policy string, enabled bool, err error) {
 	logger := klog.FromContext(ctx)
 
 	switch {
 	case !newWork:
-		return nil, true, nil
+		return nil, "", true, nil
 	case !generationChanged:
-		return oldPlan, true, nil
+		return oldPlan, "", true, nil
 	}
 
 	entry := stage.SelectedEntry(spec)
 	if entry == nil {
-		return nil, true, nil
+		return nil, "", true, nil
 	}
 
 	nodeName := incidentv1alpha1.NodeName(spec)
 
 	node := &corev1.Node{}
 	if err = r.client.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
-		return nil, false, fmt.Errorf("failed to read node %s from the cache: %w", nodeName, err)
+		return nil, "", false, fmt.Errorf("failed to read node %s from the cache: %w", nodeName, err)
 	}
 
 	rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Remediation, entry, node)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to evaluate the remediation rules: %w", err)
+		return nil, "", false, fmt.Errorf("failed to evaluate the remediation rules: %w", err)
 	}
 
 	if rule.Section == nil || !rule.Section.Enabled {
 		logger.V(2).Info("No rule turns the remediation on", "node", nodeName, "entryType", entry.Type)
 
-		return nil, false, nil
+		return nil, "", false, nil
 	}
 
 	plan = &incidentv1alpha1.RemediationPlan{
@@ -68,11 +68,12 @@ func (r *Reconciler) plan(
 	logger.V(2).Info("Planned the remediation",
 		"node", nodeName,
 		"entryType", entry.Type,
+		"policy", rule.Policy,
 		"targets", len(plan.Targets),
 		"parameters", plan.Parameters,
 		"tests", plan.Tests)
 
-	return plan, true, nil
+	return plan, rule.Policy, true, nil
 }
 
 // plannedTargets returns a target for each entity of entry, resolved or not, in the order of their first impacts.
