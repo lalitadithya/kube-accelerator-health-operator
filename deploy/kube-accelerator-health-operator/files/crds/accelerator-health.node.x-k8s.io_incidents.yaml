@@ -664,8 +664,8 @@ spec:
                               type: object
                             recoveryLadder:
                               description: RecoveryLadder is the steps of the impacts
-                                of the entity, each action once, in the order of the
-                                action priority.
+                                of the entity, each step once, the narrowest scope
+                                first.
                               items:
                                 description: RecoveryStep is one step of a recovery
                                   ladder.
@@ -684,7 +684,7 @@ spec:
                                     - NODE_GROUP
                                     type: string
                                 type: object
-                              maxItems: 16
+                              maxItems: 128
                               type: array
                               x-kubernetes-list-type: atomic
                             tests:

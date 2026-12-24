@@ -36,6 +36,9 @@ type Config struct {
 
 	// Storage names the database of the driver in the list metrics, such as mongodb or postgresql.
 	Storage string
+
+	// Estimator estimates the number of the entries of an immutable resource for Stats, or is nil for a count.
+	Estimator Estimator
 }
 
 // Store is a storage.Interface over a Driver for one resource, with one goroutine for each watch.
@@ -62,7 +65,13 @@ type Store struct {
 	storage string
 
 	// versions gives the create revisions of the suggestions of the watch cache to the writes of the driver.
-	versions versions
+	versions *versions
+
+	// immutable tells that the objects never change after their create: see Immutable.
+	immutable bool
+
+	// estimator estimates the number of the entries of an immutable resource, or is nil.
+	estimator Estimator
 
 	// ctx ends at Close, and ends the goroutines of the store.
 	ctx context.Context
@@ -103,6 +112,8 @@ func New(driver Driver, config Config) (*Store, error) {
 		resourcePrefix: config.ResourcePrefix,
 		groupResource:  config.GroupResource,
 		storage:        config.Storage,
+		versions:       &versions{},
+		estimator:      config.Estimator,
 	}
 	store.ctx, store.cancel = context.WithCancel(context.Background())
 
@@ -693,9 +704,18 @@ func (s *Store) Get(ctx context.Context, key string, opts storage.GetOptions, ou
 	return s.decodeStored(entry, out)
 }
 
-// Stats implements storage.Interface. It counts the objects, with no estimate of their size.
+// Stats implements storage.Interface: the count of the objects, or the estimate of the driver when immutable.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.Stats
 func (s *Store) Stats(ctx context.Context) (storage.Stats, error) {
+	if s.immutable && s.estimator != nil {
+		estimate, err := s.estimator.EstimatedCount(ctx)
+		if err != nil {
+			return storage.Stats{}, fmt.Errorf("failed to estimate the number of the objects: %w", err)
+		}
+
+		return storage.Stats{ObjectCount: estimate}, nil
+	}
+
 	prefix, err := storage.PrepareKey(s.resourcePrefix, s.resourcePrefix, true)
 	if err != nil {
 		return storage.Stats{}, fmt.Errorf("failed to prepare the prefix: %w", err)

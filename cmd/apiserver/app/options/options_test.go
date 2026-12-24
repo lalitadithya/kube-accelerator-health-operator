@@ -41,6 +41,8 @@ const (
 	schema = "--postgresql-schema=accelerator_health"
 	// sslMode is the flag of the sslmode.
 	sslMode = "--postgresql-sslmode=verify-full"
+	// statementsFile is the flag of the statements file.
+	statementsFile = "--postgresql-statements-file=/etc/accelerator-health/postgresql/statements.yaml"
 )
 
 // The flags that the chart always sets.
@@ -71,6 +73,19 @@ var _ = Describe("The options of the apiserver", func() {
 			Expect(parse(uriFile, database).Validate()).To(BeEmpty())
 			Expect(parse(database).Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--mongodb-database needs --mongodb-uri-file")),
+			))
+		},
+	)
+
+	It("take the webhook of the Incidents in the CRD mode, open its path to the kube-apiserver, and refuse it in a "+
+		"database mode",
+		func() {
+			webhook := parse("--incident-webhook-enabled")
+			Expect(webhook.Validate()).To(BeEmpty())
+			Expect(webhook.RecommendedOptions.Authorization.AlwaysAllowPaths).To(ContainElement("/incidents/validate"))
+			Expect(parse().RecommendedOptions.Authorization.AlwaysAllowPaths).NotTo(ContainElement("/incidents/validate"))
+			Expect(parse(uriFile, database, "--incident-webhook-enabled").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring("--incident-webhook-enabled needs the CRD mode")),
 			))
 		},
 	)
@@ -116,40 +131,65 @@ var _ = Describe("The options of the apiserver", func() {
 	It("reject the MongoDB mode and the PostgreSQL mode together, and a flag of PostgreSQL with no file of the "+
 		"connection string",
 		func() {
-			Expect(parse(postgreSQLURIFile, schema, sslMode).Validate()).To(BeEmpty())
-			Expect(parse(uriFile, database, postgreSQLURIFile, schema, sslMode).Validate()).To(ConsistOf(
+			Expect(parse(postgreSQLURIFile, statementsFile, schema, sslMode).Validate()).To(BeEmpty())
+			bothModes := parse(uriFile, database, postgreSQLURIFile, statementsFile, schema, sslMode)
+			Expect(bothModes.Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--mongodb-uri-file and --postgresql-uri-file exclude each other")),
 			))
 
-			unusedFlags := parse(schema, sslMode, "--postgresql-ca-file=/ca.crt").Validate()
+			unusedFlags := parse(schema, sslMode, statementsFile, "--postgresql-ca-file=/ca.crt").Validate()
 			Expect(unusedFlags).To(ConsistOf(
 				MatchError(ContainSubstring("--postgresql-schema needs --postgresql-uri-file")),
 				MatchError(ContainSubstring("--postgresql-sslmode needs --postgresql-uri-file")),
 				MatchError(ContainSubstring(
 					"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need --postgresql-uri-file",
 				)),
+				MatchError(ContainSubstring("--postgresql-statements-file needs --postgresql-uri-file")),
 			))
 		},
 	)
 
-	It("reject the PostgreSQL mode with no schema or no sslmode, a schema name that PostgreSQL refuses, an unknown "+
-		"sslmode, or no timeout",
+	It("reject the PostgreSQL mode with no schema, sslmode or statements file, a schema name that PostgreSQL refuses, "+
+		"an unknown sslmode, or a timeout or a limit of the pool out of range",
 		func() {
 			Expect(parse(postgreSQLURIFile).Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--postgresql-schema is necessary with --postgresql-uri-file")),
 				MatchError(ContainSubstring("--postgresql-sslmode is necessary with --postgresql-uri-file")),
+				MatchError(ContainSubstring("--postgresql-statements-file is necessary with --postgresql-uri-file")),
 			))
 
 			errs := parse(
 				postgreSQLURIFile,
+				statementsFile,
 				"--postgresql-schema=pg_catalog",
 				"--postgresql-sslmode=verify",
 				"--postgresql-timeout=0s",
+				"--postgresql-connect-timeout=0s",
+				"--postgresql-start-timeout=-1s",
+				"--postgresql-max-open-connections=0",
+				"--postgresql-max-idle-connections=-1",
+				"--postgresql-connection-lifetime=0s",
 			).Validate()
 			Expect(errs).To(ConsistOf(
 				MatchError(ContainSubstring(`--postgresql-schema "pg_catalog" is not a schema name of PostgreSQL`)),
 				MatchError(ContainSubstring(`--postgresql-sslmode "verify" is not one of`)),
 				MatchError(ContainSubstring("--postgresql-timeout must be positive")),
+				MatchError(ContainSubstring("--postgresql-connect-timeout must be positive")),
+				MatchError(ContainSubstring("--postgresql-start-timeout must not be negative")),
+				MatchError(ContainSubstring("--postgresql-max-open-connections must be positive")),
+				MatchError(ContainSubstring("--postgresql-max-idle-connections must be from 0 to")),
+				MatchError(ContainSubstring("--postgresql-connection-lifetime must be positive")),
+			))
+
+			moreIdleThanOpen := parse(
+				postgreSQLURIFile,
+				statementsFile,
+				schema,
+				sslMode,
+				"--postgresql-max-idle-connections=26",
+			)
+			Expect(moreIdleThanOpen.Validate()).To(ConsistOf(
+				MatchError(ContainSubstring("--postgresql-max-idle-connections must be from 0 to")),
 			))
 		},
 	)
@@ -158,11 +198,13 @@ var _ = Describe("The options of the apiserver", func() {
 		"and TLS files with the sslmode disable",
 		func() {
 			for _, mode := range []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"} {
-				Expect(parse(postgreSQLURIFile, schema, "--postgresql-sslmode="+mode).Validate()).To(BeEmpty(), mode)
+				modeOptions := parse(postgreSQLURIFile, statementsFile, schema, "--postgresql-sslmode="+mode)
+				Expect(modeOptions.Validate()).To(BeEmpty(), mode)
 			}
 
 			validTLS := parse(
 				postgreSQLURIFile,
+				statementsFile,
 				schema,
 				sslMode,
 				"--postgresql-ca-file=/ca.crt",
@@ -170,14 +212,23 @@ var _ = Describe("The options of the apiserver", func() {
 				"--postgresql-key-file=/tls.key",
 			)
 			Expect(validTLS.Validate()).To(BeEmpty())
-			Expect(parse(postgreSQLURIFile, schema, sslMode, "--postgresql-cert-file=/tls.crt").Validate()).To(ConsistOf(
+			certificateOnly := parse(postgreSQLURIFile, statementsFile, schema, sslMode, "--postgresql-cert-file=/tls.crt")
+			Expect(certificateOnly.Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--postgresql-cert-file needs --postgresql-key-file")),
 			))
-			Expect(parse(postgreSQLURIFile, schema, sslMode, "--postgresql-key-file=/tls.key").Validate()).To(ConsistOf(
+
+			keyOnly := parse(postgreSQLURIFile, statementsFile, schema, sslMode, "--postgresql-key-file=/tls.key")
+			Expect(keyOnly.Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--postgresql-key-file needs --postgresql-cert-file")),
 			))
 
-			noTLS := parse(postgreSQLURIFile, schema, "--postgresql-sslmode=disable", "--postgresql-ca-file=/ca.crt")
+			noTLS := parse(
+				postgreSQLURIFile,
+				statementsFile,
+				schema,
+				"--postgresql-sslmode=disable",
+				"--postgresql-ca-file=/ca.crt",
+			)
 			Expect(noTLS.Validate()).To(ConsistOf(
 				MatchError(ContainSubstring(
 					"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need an sslmode with TLS",

@@ -299,6 +299,8 @@ func Open(ctx context.Context, client *mongo.Client, database, resource string) 
 		return nil, fmt.Errorf("failed to prepare the MongoDB database %s: %w", database, err)
 	}
 
+	registerSeries(resource)
+
 	return driver, nil
 }
 
@@ -427,6 +429,16 @@ func (d *Driver) Revision(ctx context.Context) (int64, error) {
 	mvcc.RecordRevision(d.resource, current)
 
 	return current, nil
+}
+
+// EstimatedCount implements mvcc.Estimator from the metadata of <resource>_objects, with no scan of its documents.
+func (d *Driver) EstimatedCount(ctx context.Context) (int64, error) {
+	estimate, err := d.objects.EstimatedDocumentCount(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("failed to estimate the documents of %s: %w", d.objects.Name(), err)
+	}
+
+	return estimate, nil
 }
 
 // transactionOptions are the options of a write: snapshot reads, majority writes, on the primary.

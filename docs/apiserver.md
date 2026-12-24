@@ -25,10 +25,10 @@ Each `Report` call goes through these steps, in order. The first step that refus
 
 | Step | What it checks | Reply when it refuses |
 | --- | --- | --- |
-| 1. Metrics and log | Counts and logs each call, also a refused call. | |
-| 2. Audit | Writes an audit event for the call, also for a refused call. | |
-| 3. Token form | A bearer token, a compact JWS of three parts, with at most 8,192 bytes. | `UNAUTHENTICATED` |
-| 4. Calls in flight | At most 500 calls at one time in each replica. | `UNAVAILABLE` |
+| 1. Calls in flight | At most 500 calls at one time in each replica, before the apiserver reads the request. | `UNAVAILABLE` |
+| 2. Metrics and log | Counts and logs each call, also a call that a later step refuses. | |
+| 3. Audit | Writes an audit event for the call, also for a call that a later step refuses. | |
+| 4. Token form | A bearer token, a compact JWS of three parts, with at most 8,192 bytes. | `UNAUTHENTICATED` |
 | 5. Authentication | A `TokenReview` of the token for the audience of the API. | `UNAUTHENTICATED` or `UNAVAILABLE` |
 | 6. Authorization | The token names a pod and its node. `SubjectAccessReview`s check the verb `report` on `incidents`. | `PERMISSION_DENIED`, `INVALID_ARGUMENT` or `UNAVAILABLE` |
 | 7. Validation | The size of the call, and the form of each incident. | `INVALID_ARGUMENT`, `PERMISSION_DENIED` or `UNIMPLEMENTED` |
@@ -36,6 +36,9 @@ Each `Report` call goes through these steps, in order. The first step that refus
 | 9. Secondary rate limit | The state changes of each impact. | `RESOURCE_EXHAUSTED` |
 | 10. Override rules | The rules change the status or the ladder of an incident. Then the validation runs again. | `INVALID_ARGUMENT` or `UNAVAILABLE` |
 | 11. Write | The merge into the `Incident`, and the `IncidentReport`s of the history. | `INVALID_ARGUMENT` or `UNAVAILABLE` |
+
+A call over the limit of calls in flight gets no audit event. The metric
+`accelerator_health_grpc_rate_limit_refusals_total` with the label `limit="inflight"` counts it.
 
 The apiserver takes all the incidents of a call, or none. One bad incident refuses the call.
 
@@ -124,6 +127,9 @@ the steps 3 to 10:
   delete: remove old reports from the database.
 - A reader lists the reports, and watches them from the `resourceVersion` of the list. See
   [Write an Exporter](event-exporter.md).
+- In a database mode, a list with no `limit` gets all the reports, up to 1,000. With more reports, it gets
+  `400 BadRequest`: set a `limit`, and send the `continue` token of each page to get the next page. The largest page
+  has 1,000 reports, and a page has no `remainingItemCount`. `kubectl get` lists in pages of 500.
 
 ### The Preflight Webhook
 
@@ -139,6 +145,21 @@ In the MongoDB and the PostgreSQL modes, the apiserver serves the Incidents and 
 
 In these modes, the apiserver checks each write of the spec of an `Incident`. A user changes only
 `spec.responsePaused`. The incident controller only resolves impacts with tests, and adds the copies of escalations.
+
+### The Webhook of the CRD Mode
+
+In the CRD mode, the kube-apiserver stores the `Incident`s. The webhook of the apiserver runs the checks of the
+database modes on their writes. It is off by default. With it off, RBAC alone protects the `Incident`s: a user who may
+patch an `Incident` can change its impacts. Turn it on in production with `apiserver.incidentWebhook.enabled`, the flag
+`--incident-webhook-enabled`. The apiserver then serves the webhook at the path `/incidents/validate`. The chart
+creates its `ValidatingWebhookConfiguration` `<namespace>-incidents`:
+
+- The webhook checks each create and each spec update of an `Incident`, and each create of an `IncidentReport`.
+- The writer of a request comes from its user. The user of the apiserver is the incident service: a
+  `SelfSubjectReview` at the start gives it. The flag `--incident-controller-service-account` names the incident
+  controller. Each other user changes only `spec.responsePaused`.
+- The status, the deletes and the updates that keep the spec do not go to the webhook.
+- The failure policy is `Fail`. Thus a write of a spec needs a ready apiserver.
 
 ## Configuration
 
@@ -176,10 +197,32 @@ apiserver:
 The apiserver serves one certificate on all its ports: the secure port and the gRPC port. A certificate watcher loads
 the files again when they change. A bad certificate at the start stops the apiserver.
 
+### Readiness
+
+`/readyz` fails in these cases:
+
+- The apiserver did not write the entry of the preflight webhook yet. It writes the entry at its start.
+- In a database mode, the cache of the `Incident`s has no first list yet.
+- In a database mode, three reads of the revision of the database in a row failed. The apiserver reads it each 10
+  seconds. `/readyz` passes again after a read that succeeds.
+
 ### Graceful Shutdown
 
 At SIGTERM, `/readyz` fails first. The apiserver serves for 10 more seconds, so that the Service removes the pod. Then
 the gRPC server stops, and the calls in flight have 20 seconds to end. The generic server stops last.
+
+### When No Apiserver Is Ready
+
+Both webhooks have the failure policy `Fail`. Thus an outage of the apiserver stops these writes and calls:
+
+- The preflight webhook: the kube-apiserver refuses each new pod that the webhook matches, after a wait of up to 10
+  seconds.
+- The webhook of the CRD mode, when it is on: the kube-apiserver refuses each write of the spec of an `Incident`, and
+  each create of an `IncidentReport`.
+- The incident gRPC API: each caller gets `UNAVAILABLE`, and must try again later.
+- In a database mode, the API of the `Incident`s stops. The controllers try again until an apiserver is ready.
+
+Two or more replicas and the `PodDisruptionBudget` keep an apiserver ready through a drain or a rollout.
 
 ### Policies at the Start
 
@@ -199,8 +242,9 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 ## Known Limits
 
 - An `Incident` holds at most 8 impacts, and its impacts stay until its delete. A ninth impact gets `UNAVAILABLE`.
-- In the CRD mode, no webhook checks the user writes of an `Incident`. A user who can patch Incidents can change
-  impacts. Give the right to patch Incidents only to the operators.
+- The webhook of the CRD mode is off by default. Then a user who may patch an `Incident` can change its impacts.
+- With the webhook on, the writes of the spec of an `Incident` fail while no apiserver is ready. The creates of an
+  `IncidentReport` also fail.
 - In a database mode, the IncidentReports serve no delete. A watch of the reports needs the `resourceVersion` of a
   list: a watch with no `resourceVersion`, or with `0`, gets `400 BadRequest`. `kubectl get --watch` works, because it
   lists first.

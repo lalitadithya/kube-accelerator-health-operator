@@ -1,0 +1,40 @@
+{{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
+# The webhook of the CRD mode, with apiserver.incidentWebhook.enabled. The apiserver checks the creates and the spec
+# updates of the Incidents, and the creates of the IncidentReports, as in a database mode. With the failure policy Fail,
+# a write of a spec needs a ready apiserver. The webhook gets no write of the status, no delete, and no update that
+# keeps the spec.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ .Release.Namespace }}-incidents
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+webhooks:
+  - name: incidents.accelerator-health.node.x-k8s.io
+    clientConfig:
+      service:
+        name: apiserver
+        namespace: {{ .Release.Namespace }}
+        path: /incidents/validate
+        port: 443
+      caBundle: {{ required "apiserver.tls.caBundle is necessary: the CA of the certificate of the apiserver" .Values.apiserver.tls.caBundle | b64enc }}
+    rules:
+      - apiGroups: ["accelerator-health.node.x-k8s.io"]
+        apiVersions: ["v1alpha1"]
+        resources: ["incidents"]
+        operations: ["CREATE", "UPDATE"]
+        scope: Cluster
+      - apiGroups: ["accelerator-health.node.x-k8s.io"]
+        apiVersions: ["v1alpha1"]
+        resources: ["incidentreports"]
+        operations: ["CREATE"]
+        scope: Cluster
+    matchConditions:
+      - name: create-or-spec-change
+        expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"
+    failurePolicy: Fail
+    sideEffects: None
+    matchPolicy: Equivalent
+    timeoutSeconds: 10
+    admissionReviewVersions: ["v1"]
+{{- end }}

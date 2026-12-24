@@ -28,7 +28,7 @@ The apiserver serves its metrics at `/metrics` on its secure port, `10250`.
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_incident_service_incidents_received_total` | Counter | | The incidents of the valid calls. |
+| `accelerator_health_incident_service_incidents_received_total` | Counter | | The incidents of the valid calls, after the override rules. |
 | `accelerator_health_incident_service_incident_writes_total` | Counter | `result` | The writes of the `Incident` of a call: `created`, `updated`, `unchanged`, `no_node`, `earlier_node`, `deleted`, `invalid` or `error`. |
 | `accelerator_health_incident_service_impact_changes_total` | Counter | | The impacts whose state a write changed: an impact that opened, or that resolved. |
 | `accelerator_health_incident_service_lost_reports_total` | Counter | `reason` | The `IncidentReport`s that the history did not create: `cancelled` or `failed`. |
@@ -78,6 +78,16 @@ limit `apiserver.history.maxWatches`.
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_postgresql_retention_failures_total` | Counter | `resource` | The failed deletes of the expired events of the watches. A timer tries again. |
+| `accelerator_health_postgresql_table_size_bytes` | Gauge | `resource`, `table` | The size of the tables `objects` and `events` of each resource, with their indexes. Each minute. |
+| `accelerator_health_postgresql_pool_open_connections` | Gauge | | The open connections of the pool, in use or idle. |
+| `accelerator_health_postgresql_pool_in_use_connections` | Gauge | | The connections of the pool that an operation uses. |
+| `accelerator_health_postgresql_pool_idle_connections` | Gauge | | The idle connections of the pool. |
+| `accelerator_health_postgresql_pool_waits_total` | Counter | | The waits of the operations for a connection of a full pool. |
+| `accelerator_health_postgresql_pool_wait_duration_seconds_total` | Counter | | The total time of the waits for a connection of a full pool. |
+
+The pool holds up to `apiserver.postgresql.maxOpenConnections` connections. When `pool_in_use_connections` stays at
+this limit and `pool_waits_total` grows, the operations wait for the pool. Then raise the limit, and `max_connections`
+of the server.
 
 ## Controller-manager
 
@@ -89,28 +99,35 @@ controllers, so only the leader has the values of the controller metrics.
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_stage_transitions_total` | Counter | `stage`, `condition`, `status`, `reason` | The changes of the condition of a stage, by stage, condition, status and reason. |
-| `accelerator_health_incident_recovery_duration_seconds` | Histogram | | The time from the creation of an `Incident` to the release of its node. |
-| `accelerator_health_rule_set_errors_total` | Counter | `rule_set` | The evaluations of a rule that failed, by rule. The apiserver also serves it. |
+| `accelerator_health_incident_recovery_duration_seconds` | Histogram | | The time from the creation of an `Incident` to the release of the quarantine of its node. A release with no quarantine before it adds no sample. |
+| `accelerator_health_rule_set_matches_total` | Counter | `stage`, `rule_set` | The decisions that a rule won, by stage and rule. |
+| `accelerator_health_rule_set_errors_total` | Counter | `stage`, `rule_set` | The evaluations of a rule that failed, by stage and rule. |
 
-The `stage` label has the values `quarantine`, `drainer`, `logcollector` and `remediation`.
+The `stage` label of `accelerator_health_stage_transitions_total` has the values `quarantine`, `drainer`,
+`logcollector` and `remediation`. The rule metrics also have `revalidation` and `newnode`. The apiserver serves the
+rule metrics with the stages `incident-service` and `preflight`.
 
 ### Quarantine
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_quarantine_node_writes_total` | Counter | | The patches of a `Node` that add or lift parts of a quarantine. |
+| `accelerator_health_quarantine_part_changes_total` | Counter | `part`, `direction` | The parts of a quarantine that a `Node` patch changed: by part (`cordon`, `taint` or `label`) and direction (`applied` or `removed`). |
 | `accelerator_health_quarantine_repairs_total` | Counter | | The passes that applied a quarantine again after someone removed a part of it. |
 | `accelerator_health_quarantine_breaker_state` | Gauge | `policy`, `breaker`, `state` | 1 for the state of a circuit breaker, and 0 for its other state: `CLOSED` or `TRIPPED`. |
-| `accelerator_health_quarantine_breaker_utilization` | Gauge | `policy`, `breaker` | The cordons of the window of a breaker divided by its threshold, at the last check. |
-| `accelerator_health_quarantine_breaker_threshold_nodes` | Gauge | `policy`, `breaker` | The threshold of a breaker in nodes, at the last check. |
+| `accelerator_health_quarantine_breaker_nodes` | Gauge | `policy`, `breaker` | The number of the nodes that a breaker scales its percentages with, at the last check. |
+| `accelerator_health_quarantine_breaker_utilization` | Gauge | `policy`, `breaker` | The new quarantines of the window of a breaker divided by the number of the nodes, at the last check. |
+| `accelerator_health_quarantine_breaker_threshold_nodes` | Gauge | `policy`, `breaker`, `bound` | The most new quarantines in the window, in nodes, at the last check. The bound is `maxQuarantinedInWindow`, or `fleetSize` when the bound is more than the number of the nodes. |
+| `accelerator_health_quarantine_breaker_quarantined_nodes` | Gauge | `policy`, `breaker` | The quarantines of the policy that hold, with the node of the check. Only for a breaker with `maxQuarantined`. |
+| `accelerator_health_quarantine_breaker_quarantined_threshold_nodes` | Gauge | `policy`, `breaker` | The most quarantines of the policy that can hold, in nodes: `maxQuarantined`, at the last check. |
 | `accelerator_health_quarantine_breaker_check_duration_seconds` | Histogram | `policy`, `breaker` | The duration of a check of a breaker that is not `TRIPPED`. |
 
 ### Drain
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_drainer_pod_evictions_total` | Counter | `result` | The eviction requests, by result: `evicted`, `pdb_blocked`, `not_found` or `error`. |
-| `accelerator_health_drainer_pod_force_deletions_total` | Counter | `namespace` | The pods that the drain deleted with force, by namespace. |
+| `accelerator_health_drainer_pod_evictions_total` | Counter | `result` | The eviction requests, by result: `evicted`, `pdb_blocked`, `throttled`, `not_found` or `error`. A `PodDisruptionBudget` refusal is `pdb_blocked`. Another `429` is `throttled`. |
+| `accelerator_health_drainer_pod_force_deletions_total` | Counter | `workload_namespace` | The pods that the drain deleted with force, by the namespace of the pod. |
+| `accelerator_health_drainer_force_delete_timeouts_total` | Counter | | The drain passes of the mode `DeleteAfterTimeout` that reached the timeout, and deleted the pods that were left with force. |
 
 ### Remediation
 
@@ -125,16 +142,16 @@ The watch of the leader counts each end once. An end at a change of the leader c
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_ttl_incident_deletions_total` | Counter | | The `Incident`s that a TTL rule deleted. |
-| `accelerator_health_incident_drain_start_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Drained` of the node, while its drain runs. |
-| `accelerator_health_incident_open_failure_start_time_seconds` | Gauge | `node` | The Unix time of the creation of the `Incident` of the node, while it has an open entry. |
+| `accelerator_health_incident_drain_start_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Drained` of the node, while its drain runs: `Drained` is `InProgress` and `Quarantined` is `True` at the generation of the `Incident`, with no pause. |
+| `accelerator_health_incident_open_failure_start_time_seconds` | Gauge | `node` | The Unix time when the oldest open entry of the `Incident` of the node opened: the last transition of its `Node` condition. |
 
 ### Lifecycle
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_validation_requests_total` | Counter | | The `ValidationRequest`s that the lifecycle controller started. |
-| `accelerator_health_validation_requests_completed_total` | Counter | `phase` | The `ValidationRequest`s that ended, by phase: `Succeeded` or `Failed`. |
-| `accelerator_health_validation_requests_duration_seconds` | Histogram | `phase` | The time from the start of a `ValidationRequest` to its end, by phase. |
+| `accelerator_health_validation_requests_completed_total` | Counter | `status` | The `ValidationRequest`s that ended, by status: `success` for `Succeeded`, `failure` for `Failed`. |
+| `accelerator_health_validation_requests_duration_seconds` | Histogram | `status` | The time from the start of a `ValidationRequest` to its end, by status. |
 | `accelerator_health_new_node_batches_total` | Counter | `result` | The tries to end a batch of new nodes with a `ValidationRequest`: `success` or `failure`. |
 | `accelerator_health_new_node_batch_size` | Histogram | | The number of nodes of the `ValidationRequest` of each batch of new nodes. |
 
@@ -152,6 +169,7 @@ The node-agent serves its metrics over HTTP on the port `2112`, named `metrics`.
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_build_info` | Gauge | `version`, `commit` | The build of the binary, with the value 1. Each binary serves it. |
+| `accelerator_health_feature_flag_enabled` | Gauge | `service`, `flag` | The boolean options of each binary, by flag: 1 when the option is on, and 0 when it is off. Each binary serves it. |
 | `controller_runtime_reconcile_total` | Counter | `controller`, `result` | The passes of each controller. |
 | `controller_runtime_reconcile_errors_total` | Counter | `controller` | The failed passes of each controller. |
 | `workqueue_depth` | Gauge | `name`, `controller`, `priority` | The items in the queue of each controller. |
@@ -160,15 +178,19 @@ The node-agent serves its metrics over HTTP on the port `2112`, named `metrics`.
 
 ## Alerts
 
-With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with these alerts:
+With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with these alerts. The annotation
+`runbook_url` of each alert names its page in [Runbooks](runbooks/README.md). The value
+`metrics.prometheusRule.runbookURL` sets the base URL of the pages.
 
 | Alert | Severity | Fires when |
 | --- | --- | --- |
-| `AcceleratorHealthCircuitBreakerTripped` | `critical` | A circuit breaker of the quarantine stage is `TRIPPED`. |
-| `AcceleratorHealthDrainTooLong` | `warning` | A drain waits for its pods for more than two hours. |
+| `AcceleratorHealthCircuitBreakerTripped` | `critical` | A circuit breaker of the quarantine stage is `TRIPPED`. The description gives the reset steps. |
+| `AcceleratorHealthDrainTooLong` | `warning` | A drain waits for its pods for more than two hours. A paused `Incident` and a drain of an older generation do not count. |
 | `AcceleratorHealthOpenFailureOld` | `warning` | A failure of a node stays open for more than one day. |
 | `AcceleratorHealthCredentialAbuseSuspected` | `warning` | The gRPC API refuses the credentials of callers for 10 minutes. |
-| `AcceleratorHealthNoLeader` | `critical` | No replica of the controller-manager holds the lease for 5 minutes. |
+| `AcceleratorHealthAuthReviewsUnavailable` | `critical` | The gRPC API refuses calls with `Unavailable` for 5 minutes: the reviews of the kube-apiserver fail. |
+| `AcceleratorHealthReportsRateLimited` | `warning` | A rate limit of the gRPC API refused reports in 10 minutes. |
+| `AcceleratorHealthNoLeader` | `critical` | No replica of the controller-manager holds the lease, or no replica runs, for 5 minutes. |
 | `AcceleratorHealthReconcileErrors` | `warning` | The passes of a controller fail for 15 minutes. |
 | `AcceleratorHealthWorkqueueBacklog` | `warning` | The queue of a controller holds more than 500 items for 15 minutes. |
 | `AcceleratorHealthClientThrottled` | `warning` | The client rate limiter delays 1% of the requests by more than 1 second. |
@@ -178,10 +200,19 @@ With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with
 | `AcceleratorHealthCacheInconsistent` | `critical` | A consistency check of the watch cache of the apiserver failed. Database modes only. |
 | `AcceleratorHealthWatchBehind` | `warning` | The watch of the `Incident`s in the database is not caught up. Database modes only. |
 | `AcceleratorHealthWatchLagUnknown` | `warning` | The watch of the `Incident`s in the database has no known lag. Database modes only. |
+| `AcceleratorHealthPostgreSQLRetentionFailures` | `warning` | The deletes of the expired events in PostgreSQL fail for 15 minutes. PostgreSQL mode only. |
 
 ## Metrics Configuration
 
 ### Scrape the Metrics
+
+Each binary serves its metrics on `/metrics` of one port:
+
+| Binary | Port name | Default port | Value | Scheme | Token |
+| --- | --- | --- | --- | --- | --- |
+| apiserver | `https` | `10250` | `apiserver.port` | HTTPS | Yes |
+| controller-manager | `https-metrics` | `8443` | `controllerManager.metricsPort` | HTTPS | Yes |
+| node-agent | `metrics` | `2112` | `nodeAgent.metricsPort` | HTTP | No |
 
 The apiserver and the controller-manager serve their metrics over HTTPS. A scrape needs a token with the right to get
 the non-resource URL `/metrics`. The chart has the `ClusterRole` `<namespace>-metrics-reader` with this right:
@@ -191,6 +222,7 @@ metrics:
   podMonitor:
     enabled: true
     interval: 30s
+    relabelings: []
   prometheusRule:
     enabled: true
   reader:
@@ -200,7 +232,8 @@ metrics:
 ```
 
 With `metrics.podMonitor.enabled`, the chart creates a `PodMonitor` of the Prometheus Operator. It also creates the
-service account `metrics-reader` and a token Secret for the scrapes. The value `metrics.reader.serviceAccount` binds
+service account `metrics-reader` and a token Secret for the scrapes. The value `metrics.podMonitor.relabelings` adds
+its relabelings to each endpoint of the `PodMonitor`, such as a label of the cluster. The value `metrics.reader.serviceAccount` binds
 another service account to the `ClusterRole`, such as the account of your Prometheus.
 
 The node-agent serves its metrics over HTTP, with no token. A `TokenReview` for each scrape of each node gives too much

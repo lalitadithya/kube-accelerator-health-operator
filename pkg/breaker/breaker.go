@@ -163,15 +163,28 @@ func nodesOf(limit *intstr.IntOrString, totalNodes int) (int, error) {
 	return nodes, nil
 }
 
-// tripThreshold returns the number of cordons in the window that the breaker allows, at most the number of nodes.
+// The bounds of the window limit of a breaker, in the label bound of its metric.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: Bound
+const (
+	// boundWindow is the bound maxQuarantinedInWindow.
+	boundWindow = "maxQuarantinedInWindow"
+	// boundFleetSize is the number of the nodes, when maxQuarantinedInWindow is more.
+	boundFleetSize = "fleetSize"
+)
+
+// tripThreshold returns the number of cordons in the window that the breaker allows and its bound, at most the nodes.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.tripThreshold
-func (b *slidingWindowBreaker) tripThreshold(totalNodes int) (int, error) {
+func (b *slidingWindowBreaker) tripThreshold(totalNodes int) (int, string, error) {
 	limit, err := nodesOf(b.circuitBreaker.MaxQuarantinedInWindow, totalNodes)
 	if err != nil {
-		return 0, fmt.Errorf("failed to read maxQuarantinedInWindow: %w", err)
+		return 0, "", fmt.Errorf("failed to read maxQuarantinedInWindow: %w", err)
 	}
 
-	return min(limit, totalNodes), nil
+	if limit > totalNodes {
+		return totalNodes, boundFleetSize, nil
+	}
+
+	return limit, boundWindow, nil
 }
 
 // boundReached reports whether nodeName, counted once, passes a bound of the breaker, and records the check from now.
@@ -185,7 +198,9 @@ func (b *slidingWindowBreaker) boundReached(
 	totalNodes int,
 	now time.Time,
 ) (bool, error) {
-	threshold, err := b.tripThreshold(totalNodes)
+	defer func() { breakerCheckDuration.With(b.labels()).Observe(time.Since(now).Seconds()) }()
+
+	threshold, bound, err := b.tripThreshold(totalNodes)
 	if err != nil {
 		return false, fmt.Errorf("failed to find the window threshold: %w", err)
 	}
@@ -196,6 +211,8 @@ func (b *slidingWindowBreaker) boundReached(
 	if _, counted := b.nodeToIndex[nodeName]; !counted {
 		recentCordonedNodes++
 	}
+
+	b.recordWindow(totalNodes, recentCordonedNodes, threshold, bound)
 
 	reached := threshold > 0 && recentCordonedNodes > threshold
 	cordonedNodes := quarantined.Len()
@@ -210,12 +227,12 @@ func (b *slidingWindowBreaker) boundReached(
 			return false, fmt.Errorf("failed to read maxQuarantined: %w", err)
 		}
 
+		b.recordStanding(cordonedNodes, standingThreshold)
+
 		if standingThreshold > 0 && cordonedNodes > standingThreshold {
 			reached, threshold = true, standingThreshold
 		}
 	}
-
-	b.recordCheck(recentCordonedNodes, threshold, now)
 
 	klog.FromContext(ctx).V(4).Info("Recent cordoned nodes status",
 		"policy", b.policy,

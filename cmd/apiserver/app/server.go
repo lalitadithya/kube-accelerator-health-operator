@@ -2,13 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	genericapiserver "k8s.io/apiserver/pkg/server"
+	"k8s.io/apiserver/pkg/server/healthz"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	cliflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/cli/globalflag"
@@ -22,10 +27,12 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
@@ -187,29 +194,75 @@ func CreateServer(ctx context.Context, config CompletedConfig) (*server.Server, 
 		return nil, fmt.Errorf("failed to add the incident service: %w", err)
 	}
 
+	logOptions := config.Options.Audit.LogOptions
+	pruneAuditFiles := func(hook genericapiserver.PostStartHookContext) error {
+		go auditfile.PruneEvery(hook, logOptions.Path, logOptions.MaxAge, auditPrunePeriod)
+
+		return nil
+	}
+
+	if err := apiServer.GenericAPIServer.AddPostStartHook(auditPruneHook, pruneAuditFiles); err != nil {
+		apiServer.GenericAPIServer.Destroy()
+
+		return nil, fmt.Errorf("failed to add the hook %s: %w", auditPruneHook, err)
+	}
+
 	return apiServer, nil
 }
+
+// auditPruneHook is the name of the post-start hook that removes the old audit files of the gone pods each hour.
+const auditPruneHook = "prune-audit-files"
+
+// auditPrunePeriod is the time between two removals of the old audit files, after the removal at the start.
+const auditPrunePeriod = time.Hour
 
 // preflightHook is the name of the post-start hook that starts the writes of the entry of the preflight webhook.
 const preflightHook = "start-preflight-webhook-entry"
 
-// addPreflightWebhook serves the preflight webhook, and starts the writes of its entry.
+// preflightEntryCheck is the name of the check of /readyz that fails until a write of the entry succeeds.
+const preflightEntryCheck = "preflight-webhook-entry"
+
+// errNoEntry is the error of preflightEntryCheck before a write of the entry succeeds.
+var errNoEntry = errors.New("the entry of the preflight webhook is not written yet")
+
+// addPreflightWebhook serves the webhooks, writes the entry of the preflight webhook, and makes /readyz wait for it.
 func addPreflightWebhook(config CompletedConfig, apiServer *server.Server) error {
 	apiServer.GenericAPIServer.Handler.NonGoRestfulMux.Handle(preflight.Path, config.Preflight.Handler())
+
+	if config.IncidentWebhook != nil {
+		apiServer.GenericAPIServer.Handler.NonGoRestfulMux.Handle(incidentwebhook.Path, config.IncidentWebhook.Handler())
+	}
 
 	configuration := config.Preflight.Configuration()
 	if configuration == nil {
 		return nil
 	}
 
+	var entryWritten atomic.Bool
+
 	startEntryWrites := func(hook genericapiserver.PostStartHookContext) error {
-		go preflight.ApplyConfiguration(hook, config.Client, configuration)
+		go func() {
+			written := preflight.ApplyConfiguration(hook, config.Client, configuration)
+			entryWritten.Store(written)
+		}()
 
 		return nil
 	}
 
 	if err := apiServer.GenericAPIServer.AddPostStartHook(preflightHook, startEntryWrites); err != nil {
 		return fmt.Errorf("failed to add the hook %s: %w", preflightHook, err)
+	}
+
+	entryCheck := healthz.NamedCheck(preflightEntryCheck, func(*http.Request) error {
+		if !entryWritten.Load() {
+			return errNoEntry
+		}
+
+		return nil
+	})
+
+	if err := apiServer.GenericAPIServer.AddReadyzChecks(entryCheck); err != nil {
+		return fmt.Errorf("failed to add the check %s: %w", preflightEntryCheck, err)
 	}
 
 	return nil
@@ -256,9 +309,9 @@ func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *
 		config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, auditInterceptor)
 	}
 
+	config.GRPC.InTapHandle = grpcratelimit.NewInFlightTap(config.Options.MaxCallsInFlight)
 	config.GRPC.UnaryInterceptors = append(
 		config.GRPC.UnaryInterceptors,
-		grpcratelimit.NewInFlightInterceptor(config.Options.MaxCallsInFlight),
 		grpcauth.NewUnaryServerInterceptor(validator),
 		grpcauth.NewAuthorizationInterceptor(reviewer),
 	)

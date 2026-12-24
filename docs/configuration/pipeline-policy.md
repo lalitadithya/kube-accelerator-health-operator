@@ -147,7 +147,8 @@ It drops the new impacts of an entry that no rule selects, and logs the drop. It
 
 A rule that fails to evaluate does not match, and the evaluation goes on. When the failed rule could have won, the stage
 returns an error, and the pass runs again. The metric `accelerator_health_rule_set_errors_total` counts the failures by
-rule. An evaluation stops when its CEL cost goes over 1,000,000.
+stage and rule, and `accelerator_health_rule_set_matches_total` counts the decisions that each rule won. An evaluation
+stops when its CEL cost goes over 1,000,000.
 
 A rule that does not compile stops the start of the apiserver and of the controller-manager.
 

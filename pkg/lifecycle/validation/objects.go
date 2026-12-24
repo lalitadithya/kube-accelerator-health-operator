@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"slices"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -23,6 +24,9 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
+
+// testLabelValue is the value of the label incidentv1alpha1.ValidationTestLabel of each test Pod, Job and Job pod.
+const testLabelValue = "true"
 
 // deleteTestObject deletes a test object in the foreground, with its UID and resourceVersion as preconditions.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.cancelProviderObject
@@ -267,7 +271,9 @@ func renderJob(validationTest *test, nodeName, priorityClassName string) (*unstr
 		return nil, fmt.Errorf("failed to decode the Job: %w", err)
 	}
 
-	job.Spec.ActiveDeadlineSeconds = ptr.To(int64(validationTest.spec.Timeout.Seconds()))
+	job.Labels = withTestLabel(job.Labels)
+	job.Spec.Template.Labels = withTestLabel(job.Spec.Template.Labels)
+	job.Spec.ActiveDeadlineSeconds = deadlineSeconds(validationTest.spec.Timeout.Duration)
 	job.Spec.BackoffLimit = ptr.To[int32](0)
 	job.Spec.TTLSecondsAfterFinished = nil
 	renderPodSpec(&job.Spec.Template.Spec, nodeName, priorityClassName)
@@ -289,7 +295,8 @@ func renderPod(validationTest *test, nodeName, priorityClassName string) (*unstr
 		return nil, fmt.Errorf("failed to decode the Pod: %w", err)
 	}
 
-	pod.Spec.ActiveDeadlineSeconds = ptr.To(int64(validationTest.spec.Timeout.Seconds()))
+	pod.Labels = withTestLabel(pod.Labels)
+	pod.Spec.ActiveDeadlineSeconds = deadlineSeconds(validationTest.spec.Timeout.Duration)
 	renderPodSpec(&pod.Spec, nodeName, priorityClassName)
 
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
@@ -298,6 +305,22 @@ func renderPod(validationTest *test, nodeName, priorityClassName string) (*unstr
 	}
 
 	return &unstructured.Unstructured{Object: object}, nil
+}
+
+// deadlineSeconds returns timeout in whole seconds, rounded up, so that a run gets at least the time of its timeout.
+func deadlineSeconds(timeout time.Duration) *int64 {
+	return ptr.To(int64((timeout + time.Second - 1) / time.Second))
+}
+
+// withTestLabel returns labels with the label of a test object, which keeps the drain away from the test pods.
+func withTestLabel(labels map[string]string) map[string]string {
+	if labels == nil {
+		labels = map[string]string{}
+	}
+
+	labels[incidentv1alpha1.ValidationTestLabel] = testLabelValue
+
+	return labels
 }
 
 // renderPodSpec binds a test pod to node for one run, and sets its tolerations and its priority class.

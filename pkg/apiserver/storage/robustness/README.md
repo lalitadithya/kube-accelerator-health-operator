@@ -30,10 +30,12 @@ and one container of PostgreSQL.
    adds the check to `extraChecks` (`suite_test.go`). The robustness run calls each check of `extraChecks` after the
    witness.
 3. Run the robustness run. The file also adds two specs that need no database: one checks the model on two histories,
-   and one compares the two checks on random histories:
+   and one compares the two checks on random histories. Porcupine keeps each write with an unknown outcome open until
+   the end of the history. Thus a history with many of them can use all the memory of the machine. Run the check with
+   a memory limit and no swap:
 
    ```sh
-   make robustness
+   systemd-run --user --scope -p MemoryMax=10G -p MemorySwapMax=0 make robustness
    ```
 
 4. Delete the file, and remove porcupine from go.mod and go.sum:
@@ -171,7 +173,7 @@ func (g *generator) change(h *history) (*history, string) {
 
 		return &changed, fmt.Sprintf("op %d found %t", i, o.found)
 	case 3:
-		o.outcome = outcome(g.rng.IntN(3))
+		o.outcome = outcome(g.rng.IntN(4))
 
 		return &changed, fmt.Sprintf("op %d outcome %d", i, o.outcome)
 	default:
@@ -355,7 +357,7 @@ func describeKeyOperation(input, output any) string {
 	}
 }
 
-// porcupineOperations returns each write and each done consistent get, after a create of each initial version.
+// porcupineOperations returns each sent write and each done consistent get, after a create of each initial version.
 // etcd: tests/robustness/validate/validate.go: prepareAndCategorizeOperations
 // etcd: tests/robustness/model/history.go: AppendableHistory.appendFailed
 func (h *history) porcupineOperations() []porcupine.Operation {
@@ -369,8 +371,10 @@ func (h *history) porcupineOperations() []porcupine.Operation {
 	}
 
 	for _, o := range h.ops {
+		isSentWrite := o.kind.isWrite() && o.outcome != outcomeUnsent
 		isGet := o.kind == opGet && o.mode == readConsistent && o.outcome == outcomeDone
-		if !o.kind.isWrite() && !isGet {
+
+		if !isSentWrite && !isGet {
 			continue
 		}
 

@@ -18,8 +18,11 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// ownNodeSubresources are the subresources that allow a call for the node of the token, in the order of the reviews.
+// ownNodeSubresources are the subresources that allow a call for the named node of the token, in the order of reviews.
 var ownNodeSubresources = []Subresource{SubresourceSelfAll, SubresourceAnyAll, SubresourceSelfInfo}
+
+// tokenNodeSubresources are the subresources that allow a call that names no node, in the order of the reviews.
+var tokenNodeSubresources = []Subresource{SubresourceSelfAll, SubresourceSelfInfo}
 
 // NewAuthorizationInterceptor returns an interceptor that authorizes a call, and sets its node, agent and subresource.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.intercept
@@ -72,14 +75,21 @@ func authorize(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (*
 	authorized := *caller
 	authorized.Agent = agent
 
-	if nodeName != "" && nodeName != caller.NodeName {
-		grpcaudit.LogNode(ctx, nodeName)
-		trace.SpanFromContext(ctx).SetAttributes(tracing.NodeKey.String(nodeName))
-		authorized.Node, authorized.Subresource, err = otherNode(ctx, reviewer, caller, nodeName)
-	} else {
-		grpcaudit.LogNode(ctx, caller.NodeName)
-		trace.SpanFromContext(ctx).SetAttributes(tracing.NodeKey.String(caller.NodeName))
+	callNode := caller.NodeName
+	if nodeName != "" {
+		callNode = nodeName
+	}
+
+	grpcaudit.LogNode(ctx, callNode)
+	trace.SpanFromContext(ctx).SetAttributes(tracing.NodeKey.String(callNode))
+
+	switch nodeName {
+	case "":
+		authorized.Node, authorized.Subresource, err = tokenNode(ctx, reviewer, caller)
+	case caller.NodeName:
 		authorized.Node, authorized.Subresource, err = ownNode(ctx, reviewer, caller)
+	default:
+		authorized.Node, authorized.Subresource, err = otherNode(ctx, reviewer, caller, nodeName)
 	}
 
 	if err != nil {
@@ -112,18 +122,66 @@ func agentOf(username string) (string, error) {
 
 // ownNode returns the node of the token and the first subresource of ownNodeSubresources that allows the caller.
 func ownNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (string, Subresource, error) {
-	for _, subresource := range ownNodeSubresources {
-		allowed, err := reviewer.allowed(ctx, &caller.Identity, subresource)
-		if err != nil {
-			return "", "", err
-		}
+	subresource, err := firstAllowed(ctx, reviewer, caller, ownNodeSubresources)
+	if err != nil {
+		return "", "", err
+	}
 
-		if allowed {
-			return caller.NodeName, subresource, nil
-		}
+	if subresource == "" {
+		return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may not report", caller.Username)
+	}
+
+	return caller.NodeName, subresource, nil
+}
+
+// tokenNode returns the node of the token for a call that names no node, or the refusal: any-all needs a named node.
+// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.requireNodeNames
+func tokenNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (string, Subresource, error) {
+	subresource, err := firstAllowed(ctx, reviewer, caller, tokenNodeSubresources)
+	if err != nil {
+		return "", "", err
+	}
+
+	if subresource != "" {
+		return caller.NodeName, subresource, nil
+	}
+
+	crossNode, err := reviewer.allowed(ctx, &caller.Identity, SubresourceAnyAll)
+	if err != nil {
+		return "", "", err
+	}
+
+	if crossNode {
+		return "", "", status.Errorf(
+			codes.InvalidArgument,
+			"the caller %q may report for each node, so the call must name its node in the metadata key %s",
+			caller.Username,
+			incidentv1.NodeMetadataKey,
+		)
 	}
 
 	return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may not report", caller.Username)
+}
+
+// firstAllowed returns the first of the subresources that allows the caller, or empty for none.
+func firstAllowed(
+	ctx context.Context,
+	reviewer *AccessReviewer,
+	caller *Caller,
+	subresources []Subresource,
+) (Subresource, error) {
+	for _, subresource := range subresources {
+		allowed, err := reviewer.allowed(ctx, &caller.Identity, subresource)
+		if err != nil {
+			return "", err
+		}
+
+		if allowed {
+			return subresource, nil
+		}
+	}
+
+	return "", nil
 }
 
 // otherNode returns the node of the metadata for a caller with any-all, or the refusal for another node.

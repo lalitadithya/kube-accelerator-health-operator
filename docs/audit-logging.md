@@ -23,8 +23,9 @@ of the kube-apiserver for the resources of the group `accelerator-health.node.x-
 ## How It Works
 
 1. A gRPC interceptor starts an event for each call, before the authentication. Thus it records a refused call too.
+   A call over the limit of calls in flight gets no event: the apiserver refuses it before it reads the request.
 2. The authentication adds the user of the token. The authorization adds the node, the agent, the subresource and the
-   decision.
+   decision. A call that the validation refuses for the `Role` of the caller gets the decision `forbid`.
 3. At the end of the call, the audit policy decides the level of the event.
 4. The apiserver writes the event to the audit file of its pod before the reply.
 
@@ -60,8 +61,11 @@ A message that gRPC cannot decode gets no event, because gRPC refuses it before 
 - **Folder**: `/var/log/kube-accelerator-health-operator/audit` on the node of each apiserver pod, a `hostPath` volume.
 - **File**: `<pod name>.log`. Each apiserver pod writes its own file.
 - **Rotation**: at 100 MB. The apiserver keeps 10 compressed rotated files for not more than 30 days.
-- **Clean-up**: at its start, the apiserver removes the audit files of the folder that are older than 30 days. It also
-  removes the old files of deleted pods. It removes only the files named `*.log` and their rotated files.
+- **Lock**: each apiserver pod holds a lock of the file `<pod name>.lock` while it runs. An apiserver does not start
+  when another process holds the lock of its audit file.
+- **Clean-up**: at its start and then each hour, the apiserver removes the old files of deleted pods: files older than
+  30 days. It keeps each file of a pod that holds its lock, also an old file. It removes only the files named `*.log`,
+  their rotated files and their lock files.
 
 The kubelet makes a `hostPath` folder for root, and the apiserver runs with no root rights. Thus an init container of
 the apiserver gives the folder to the user of the apiserver first.
@@ -85,7 +89,7 @@ apiserver:
       - RequestReceived
       rules:
       - level: None
-        nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/metrics", "/version", "/openapi/*", "/api", "/api/*", "/apis", "/apis/*", "/preflight/*"]
+        nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/metrics", "/version", "/openapi/*", "/api", "/api/*", "/apis", "/apis/*", "/preflight/*", "/incidents/validate"]
       - level: Metadata
         verbs: ["get", "list", "watch"]
       - level: Request
@@ -145,8 +149,15 @@ Then read the file `<pod name>.log` in the folder of the audit on the node of th
 Configure your node log shipper to read `/var/log/kube-accelerator-health-operator/audit/*.log`. The apiserver removes
 the files after `maxAge` days, so ship them before that time.
 
+### Remove the Folder After an Uninstall
+
+The uninstall leaves the folder on each node of an apiserver pod. Ship the files that you need, then remove the folder.
+See [Uninstall the Chart](configuration/README.md#uninstall-the-chart).
+
 ## Troubleshooting
 
 - **No file**: check that the init container of the apiserver ran, and that the folder exists on the node.
+- **The apiserver stops with `another process writes the audit file`**: two pods have one audit file. Give each
+  release a `logDir` of its own.
 - **No event of the calls**: check that the policy has no rule with the level `None` for the verb `report`.
 - **Large files**: lower the level of the verb `report` to `Metadata`, or remove the events of the calls.

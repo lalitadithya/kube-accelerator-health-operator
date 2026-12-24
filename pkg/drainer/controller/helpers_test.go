@@ -48,6 +48,17 @@ const gpuReason = "GpuDoubleBitEccError"
 // requestNamespace is the namespace of the DrainRequests of the drainers of the specs.
 const requestNamespace = "drain-requests"
 
+// testNamespace is the namespace of the test objects of the lifecycle stage, whose labelled pods the drain leaves.
+const testNamespace = "validation-tests"
+
+// The time limits of the drainers of the specs.
+const (
+	// evictionTimeout is the eviction timeout of the drainers: short, so that a spec sees an evicted pod become overdue.
+	evictionTimeout = 2 * time.Second
+	// notReadyTimeout is the NotReady limit of the drainers, the default of the controller-manager.
+	notReadyTimeout = 5 * time.Minute
+)
+
 // names counts the objects that the specs create, so each object has a name of its own.
 var names atomic.Int64
 
@@ -97,11 +108,16 @@ func loadPolicies(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) *pipe
 func newDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) *drainer {
 	GinkgoHelper()
 
-	return buildDrainer(ctx, kinds, nil)
+	return buildDrainer(ctx, kinds, notReadyTimeout, nil)
 }
 
-// buildDrainer returns a drainer as newDrainer does, whose reads go through intercept when it is not nil.
-func buildDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, intercept *interceptor.Funcs) *drainer {
+// buildDrainer returns a drainer as newDrainer does with the NotReady limit notReady, which reads through intercept.
+func buildDrainer(
+	ctx context.Context,
+	kinds incidentv1alpha1.DeviceKinds,
+	notReady time.Duration,
+	intercept *interceptor.Funcs,
+) *drainer {
 	GinkgoHelper()
 
 	policies := loadPolicies(ctx, kinds)
@@ -120,7 +136,15 @@ func buildDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, inter
 		reader = interceptor.NewClient(reader, *intercept)
 	}
 
-	drainEvaluator := evaluator.NewNodeDrainEvaluator(policies, reader, env.Clientset, kinds)
+	drainEvaluator := evaluator.NewNodeDrainEvaluator(
+		policies,
+		reader,
+		env.Clientset,
+		kinds,
+		evictionTimeout,
+		notReady,
+		testNamespace,
+	)
 
 	return &drainer{
 		Reconciler: NewReconciler(reader, env.Clientset, kinds, drainEvaluator, policies, requestNamespace),
@@ -268,7 +292,15 @@ func startAgedManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, a
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).To(Succeed())
 
 	kubeClient := agedClient{Client: mgr.GetClient(), age: age}
-	drainEvaluator := evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), env.Clientset, kinds)
+	drainEvaluator := evaluator.NewNodeDrainEvaluator(
+		policies,
+		mgr.GetClient(),
+		env.Clientset,
+		kinds,
+		evictionTimeout,
+		notReadyTimeout,
+		testNamespace,
+	)
 
 	breaker.Reset()
 	Expect(mgr.Add(&breaker.Loader{Config: breakerConfig(policies, mgr.GetCache())})).To(Succeed())
@@ -600,7 +632,7 @@ func deletePod(ctx context.Context, namespace, name string, seconds int64) *core
 	return terminating
 }
 
-// waitPast waits until the deleted pod is past its deletion time and its grace period of seconds.
+// waitPast waits until the deleted pod is seconds past its deletion time, which is the end of its grace period.
 func waitPast(pod *corev1.Pod, seconds int64) {
 	GinkgoHelper()
 

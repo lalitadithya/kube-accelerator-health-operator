@@ -23,12 +23,16 @@ metrics:
     interval: 30s
     # More labels of the PodMonitor, such as the labels that the podMonitorSelector of the Prometheus selects.
     labels: {}
+    # The relabelings of each endpoint of the PodMonitor, such as [{targetLabel: cluster, replacement: east}]. Empty for none.
+    relabelings: []
   # The PrometheusRule of the Prometheus Operator with the alerts of the pipeline.
   prometheusRule:
     # Create the PrometheusRule. The CRD of the PrometheusRule must exist.
     enabled: false
     # More labels of the PrometheusRule, such as the labels that the ruleSelector of the Prometheus selects.
     labels: {}
+    # The base URL of the runbook pages, which the annotation runbook_url of each alert names: docs/runbooks of the repository, or a copy of your own.
+    runbookURL: https://github.com/lalitadithya/kube-accelerator-health-operator/blob/main/docs/runbooks
   # A service account that also gets the ClusterRole, such as the account of a Prometheus.
   reader:
     # The service account: an empty name binds none, and an empty namespace is the namespace of the release.
@@ -71,6 +75,8 @@ controllerManager:
   metricsPort: 8443
   # The port of the /healthz and /readyz endpoints.
   healthPort: 8081
+  # The most seconds that the start of a pod can take before /healthz passes (the startupProbe). The liveness probe counts only after the start.
+  startupSeconds: 300
   # The QPS of the client of the shared informers, the leader election and the token requests (--kube-api-qps).
   kubeAPIQPS: 20
   # The burst of the client of the shared informers, the leader election and the token requests (--kube-api-burst).
@@ -89,9 +95,9 @@ controllerManager:
   verticalPodAutoscaler:
     # Create the VerticalPodAutoscaler when the cluster serves autoscaling.k8s.io/v1 VerticalPodAutoscaler.
     enabled: true
-    # The highest requests that the VerticalPodAutoscaler sets: the size for 100,000 nodes. The lowest requests are resources.requests.
+    # The highest requests that the VerticalPodAutoscaler sets: the size for 100,000 nodes. The lowest requests are resources.requests. The limits keep their ratio to the requests (controlledValues RequestsAndLimits), so the highest limits are 4 CPU and 8Gi.
     maxAllowed:
-      cpu: "1"
+      cpu: "2"
       memory: 4Gi
   # Where the controller-manager runs: the control plane node of the development environment.
   nodeSelector:
@@ -101,13 +107,22 @@ controllerManager:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists
       effect: NoSchedule
-  # The CPU and the memory for 10,000 nodes. For a larger fleet, add 32Mi to the memory request and 48Mi to the memory limit for each 1,000 more nodes.
+  # The affinity of the controller-manager pods. Empty for none.
+  affinity: {}
+  # More annotations of the controller-manager pods.
+  podAnnotations: {}
+  # More labels of the controller-manager pods.
+  podLabels: {}
+  # More environment variables of the controller-manager container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
+  extraEnv: []
+  # The CPU and the memory for 50,000 nodes, with an active Incident on 9% of them. The VerticalPodAutoscaler grows them for 100,000 nodes. With no VerticalPodAutoscaler, set them for the largest fleet, such as requests of 4Gi and limits of 8Gi for 100,000 nodes.
   resources:
     requests:
-      cpu: 100m
-      memory: 512Mi
+      cpu: 500m
+      memory: 1Gi
     limits:
-      memory: 768Mi
+      cpu: "1"
+      memory: 2Gi
   # The quarantine controller.
   quarantine:
     # The QPS of the client of the controller (--quarantine-qps).
@@ -115,7 +130,7 @@ controllerManager:
     # The burst of the client of the controller (--quarantine-burst).
     burst: 600
     # The number of passes that the controller runs at the same time (--quarantine-concurrent-reconciles).
-    concurrentReconciles: 1
+    concurrentReconciles: 4
   # The drainer.
   drainer:
     # The QPS of the client of the controller (--drainer-qps).
@@ -123,7 +138,11 @@ controllerManager:
     # The burst of the client of the controller (--drainer-burst).
     burst: 1000
     # The number of passes that the controller runs at the same time (--drainer-concurrent-reconciles).
-    concurrentReconciles: 1
+    concurrentReconciles: 4
+    # The grace period of an eviction, and the time after it until the drainer force-deletes the pod (--drainer-eviction-timeout).
+    evictionTimeout: 60s
+    # The time after which a drain of the whole node ignores a pod that is not ready (--drainer-not-ready-timeout).
+    notReadyTimeout: 5m
   # The logcollector controller. When a rule turns the log collection on, it collects the logs of the drained node in a pod of the release namespace.
   logCollector:
     # The QPS of the client of the controller (--logcollector-qps).
@@ -131,7 +150,7 @@ controllerManager:
     # The burst of the client of the controller (--logcollector-burst).
     burst: 600
     # The number of passes that the controller runs at the same time (--logcollector-concurrent-reconciles).
-    concurrentReconciles: 1
+    concurrentReconciles: 4
     # The spec of the pod that collects the logs of a node (--log-collector-pod-file). Over this spec, the controller sets spec.nodeName, and spec.activeDeadlineSeconds to 300 seconds. The default pod prints the system logs of the node, and its ServiceAccount has no API rights.
     podSpec:
       serviceAccountName: log-collector
@@ -174,6 +193,7 @@ controllerManager:
               cpu: 10m
               memory: 16Mi
             limits:
+              cpu: 20m
               memory: 64Mi
           volumeMounts:
             - name: logs
@@ -191,7 +211,7 @@ controllerManager:
     # The burst of the client of the controller (--remediation-burst).
     burst: 1000
     # The number of passes that the controller runs at the same time (--remediation-concurrent-reconciles).
-    concurrentReconciles: 1
+    concurrentReconciles: 4
     # The longest wait for the impacts of an entity to resolve after its RemediationRequest (--remediation-cool-down).
     coolDown: 10m
     # The order of the recovery actions of a merged ladder (--remediation-action-priority).
@@ -217,7 +237,7 @@ controllerManager:
     # The burst of the client of the controller (--preflight-burst).
     burst: 400
     # The number of passes that the controller runs at the same time (--preflight-concurrent-reconciles).
-    concurrentReconciles: 1
+    concurrentReconciles: 4
   # The incident controller. It deletes the Incidents that a TTL rule matches, and resolves the impacts with validation tests after a passed validation. It writes the entry types as conditions of the Nodes.
   incident:
     # The QPS of the client of the controller (--incident-qps).
@@ -225,7 +245,7 @@ controllerManager:
     # The burst of the client of the controller (--incident-burst).
     burst: 400
     # The number of passes that the controller runs at the same time (--incident-concurrent-reconciles).
-    concurrentReconciles: 1
+    concurrentReconciles: 4
     # The time with no activity before the delete of an Incident whose spec.responsePaused is not true (--incident-ttl). The minimum is 1m.
     incidentTTL: 336h
 
@@ -257,6 +277,8 @@ apiserver:
   port: 10250
   # The seconds that the apiserver continues to serve after SIGTERM, while its /readyz fails.
   shutdownDelaySeconds: 10
+  # The most seconds that the start of a pod can take before /livez passes (the startupProbe). The PostgreSQL mode adds postgresql.startTimeoutSeconds. The liveness probe counts only after the start.
+  startupSeconds: 300
   # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 500 changes of Incidents a second, at 4 calls each.
   kubeAPIQPS: 2100
   # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
@@ -273,6 +295,8 @@ apiserver:
     authReviewQPS: 7000
     # The burst of the client of the TokenReviews and the SubjectAccessReviews of each replica.
     authReviewBurst: 14000
+    # The number of the accepted tokens that each replica keeps for 2 minutes (--grpc-token-cache-size). This size is for 50,000 nodes on 2 replicas, with 2 tokens on each node.
+    tokenCacheSize: 65536
     # The most calls that each replica runs at one time (--grpc-max-calls-in-flight). Over the limit, the reply is Unavailable.
     maxCallsInFlight: 500
     # The primary rate limit of each replica: the requests of each node in a minute. Over the limit, the reply is ResourceExhausted.
@@ -303,6 +327,10 @@ apiserver:
     enabled: false
     # The most watches of the IncidentReports that each replica serves at one time in a database mode (--history-max-watches).
     maxWatches: 10
+  # The webhook of the CRD mode that checks the writes of the Incidents and the creates of the IncidentReports, as a database mode does.
+  incidentWebhook:
+    # Turn on the webhook (--incident-webhook-enabled). With it off, only RBAC guards the Incidents: a user who may patch an Incident can change its impacts. Turn it on in production. With it on, each write of a spec needs a ready apiserver. A database mode refuses the value.
+    enabled: false
   # The override rules of the incident service, in order (examples/overrideconfiguration.yaml). Each has a name, a CEL expression on report in when, and the status or the recoveryLadder that it sets in override. The chart writes them to the OverrideConfiguration of the ConfigMap apiserver-override-rules (--override-config). The first rule that matches an incident sets its fields.
   overrideRules: []
   # The audit of the apiserver. Each apiserver pod writes its audit events to the file <pod name>.log of the folder logDir on its node.
@@ -317,12 +345,20 @@ apiserver:
     maxAge: 30
     # The gzip compression of the rotated audit files (--audit-log-compress).
     compress: true
+    # The CPU and the memory of the init container audit-dir, which gives the audit folder to the user of the apiserver.
+    initContainerResources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 20m
+        memory: 32Mi
     # The omitStages and the rules of the audit policy of the apiserver, a Policy of audit.k8s.io/v1 (--audit-policy-file).
     policy:
       omitStages:
         - RequestReceived
       rules:
-        # The health checks, the metrics, the discovery, the OpenAPI documents and the preflight webhook: no event.
+        # The health checks, the metrics, the discovery, the OpenAPI documents and the webhooks: no event.
         - level: None
           nonResourceURLs:
             - /healthz*
@@ -336,6 +372,7 @@ apiserver:
             - /apis
             - /apis/*
             - /preflight/*
+            - /incidents/validate
         # The reads: the metadata.
         - level: Metadata
           verbs:
@@ -377,7 +414,7 @@ apiserver:
     timeout: 10s
   # The PostgreSQL mode: the apiserver keeps the Incidents and the IncidentReports in PostgreSQL, in place of custom resources. Use one database mode at most.
   postgresql:
-    # Use the PostgreSQL mode, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to 27 connections, and one more for each watch of the IncidentReports: up to 27 + history.maxWatches. Set max_connections of the server for autoscaling.maxReplicas.
+    # Use the PostgreSQL mode, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to maxOpenConnections + 2 connections, and one more for each watch of the IncidentReports: up to 37 with the defaults. Set max_connections of the server for autoscaling.maxReplicas, as docs/configuration/postgresql-store.md tells.
     enabled: false
     # The Secret with the connection string of PostgreSQL, and its key. The connection string has the host, the database, the user and the password, and no TLS parameter.
     uriSecret:
@@ -394,6 +431,16 @@ apiserver:
     sslmode: verify-full
     # The longest time of one operation on PostgreSQL.
     timeout: 10s
+    # The longest time of the start of one connection: TCP, TLS and the login, in whole seconds. A connection to a failed primary waits for this time.
+    connectTimeout: 3s
+    # The longest time, in seconds, of the tries of the first connection at the start of a replica. The startupProbe of the apiserver adds this time to apiserver.startupSeconds.
+    startTimeoutSeconds: 120
+    # The most connections of the pool of each replica.
+    maxOpenConnections: 25
+    # The most idle connections that the pool of each replica keeps.
+    maxIdleConnections: 10
+    # The longest life of a connection of the pool.
+    connectionLifetime: 1h
   # Where the apiserver runs: the control plane node of the development environment.
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""
@@ -402,13 +449,22 @@ apiserver:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists
       effect: NoSchedule
-  # The CPU and the memory of each replica: 4 replicas serve 100,000 nodes. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
+  # The affinity of the apiserver pods. Empty for none. The topologySpread adds its constraints next to it.
+  affinity: {}
+  # More annotations of the apiserver pods.
+  podAnnotations: {}
+  # More labels of the apiserver pods.
+  podLabels: {}
+  # More environment variables of the apiserver container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
+  extraEnv: []
+  # The CPU and the memory of each replica for 50,000 nodes, with an active Incident on 9% of them. The HorizontalPodAutoscaler adds replicas for 100,000 nodes. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
   resources:
     requests:
       cpu: "1"
-      memory: 5G
+      memory: 2G
     limits:
-      memory: 24G
+      cpu: "2"
+      memory: 16G
 
 # The node-agent: a DaemonSet that writes the devices of each pod of its node to the annotation accelerator-health.node.x-k8s.io/devices of the pod.
 nodeAgent:
@@ -441,10 +497,24 @@ nodeAgent:
   nodeSelector: {}
   # The tolerations of the node-agent pods.
   tolerations: []
+  # The affinity of the node-agent pods. Empty for none.
+  affinity: {}
+  # More annotations of the node-agent pods.
+  podAnnotations: {}
+  # More labels of the node-agent pods.
+  podLabels: {}
+  # More environment variables of the node-agent container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
+  extraEnv: []
+  # The update strategy of the DaemonSet: a rollout replaces up to 5% of the node-agent pods at one time.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 5%
   # The CPU and the memory of each node-agent pod.
   resources:
     requests:
       cpu: 10m
       memory: 32Mi
     limits:
+      cpu: 20m
       memory: 128Mi

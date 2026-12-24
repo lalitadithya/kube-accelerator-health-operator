@@ -101,14 +101,16 @@ To try the pipeline on your computer, with no GPUs, run the demo of the [README]
 To install the pipeline in a cluster of Kubernetes 1.34 or later, do these steps:
 
 1. Build the image from the `Dockerfile`, and push it to your registry.
-2. Make a TLS certificate for the DNS names of the Service `apiserver` in the namespace of the release.
-3. Put the certificate and its key in a Secret of type `kubernetes.io/tls`.
-4. Install the chart with the image, the Secret and the CA of the certificate.
+2. Make the namespace of the release, with the Pod Security level `privileged`.
+3. Make a TLS certificate for the DNS names of the Service `apiserver` in the namespace of the release.
+4. Put the certificate and its key in a Secret of type `kubernetes.io/tls`.
+5. Install the chart with the image, the Secret and the CA of the certificate.
 
 ```bash
 docker build -t registry.example.com/kube-accelerator-health-operator:dev .
 docker push registry.example.com/kube-accelerator-health-operator:dev
 kubectl create namespace kube-accelerator-health-operator
+kubectl label namespace kube-accelerator-health-operator pod-security.kubernetes.io/enforce=privileged
 kubectl -n kube-accelerator-health-operator create secret tls apiserver-tls --cert=tls.crt --key=tls.key
 helm install kube-accelerator-health-operator deploy/kube-accelerator-health-operator \
   --namespace kube-accelerator-health-operator \
@@ -119,7 +121,8 @@ helm install kube-accelerator-health-operator deploy/kube-accelerator-health-ope
 ```
 
 The default values run the apiserver and the controller-manager on the control plane node. Set the node selectors and
-the tolerations of your cluster: see [Configuration](configuration/README.md#node-scheduling).
+the tolerations of your cluster: see [Configuration](configuration/README.md#node-scheduling). To remove the pipeline,
+see [Uninstall the Chart](configuration/README.md#uninstall-the-chart).
 
 With no `PipelinePolicy`, no rule selects an entry, so the apiserver keeps no impact in an `Incident`. The history,
 when you turn it on, keeps each report. Add the stages one at a time, as your trust in the pipeline grows. For example,
@@ -134,6 +137,8 @@ start with a rule that has only a quarantine section. See [Configuration](config
   call the secure port of the apiserver.
 - The apiserver writes an audit event for each call: see [Audit Logs](audit-logging.md).
 - A `ValidatingAdmissionPolicy` lets the node-agent change only the device annotation of the pods of its node.
+- In the CRD mode, the webhook of the apiserver checks the writes of the `Incident`s. It is off by default: turn on
+  `apiserver.incidentWebhook.enabled` in production. See [The Webhook of the CRD Mode](apiserver.md#the-webhook-of-the-crd-mode).
 
 ## Known Limits
 
@@ -144,7 +149,7 @@ The prototype has these limits. They are not promises of later work.
 - The lifecycle stage runs only the `NewNode` and `Preflight` rules. It runs no `Periodic` or `Postflight` rule.
 - The lifecycle stage calls no test plugin. A `ValidationTest` with `plugin` fails.
 - The lifecycle stage does not publish or localize the failures of a `ValidationRequest`.
-- In the CRD mode, no webhook checks the user writes of an `Incident`. RBAC alone protects the impacts.
+- In the CRD mode with the webhook off, the default, RBAC alone protects the impacts of an `Incident`.
 - In the database modes, a watch of the IncidentReports needs the `resourceVersion` of a recent list: the events of
   5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.

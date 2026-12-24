@@ -10,6 +10,9 @@ import (
 // EntityKindNodeGroup is the kind of a node group in an EntitySelector, whose match is a node label.
 const EntityKindNodeGroup = "NodeGroup"
 
+// ValidationTestLabel is the label, with the value "true", of the test Pod or Job of a ValidationRequest and its pods.
+const ValidationTestLabel = "accelerator-health.node.x-k8s.io/validation-test"
+
 // The conditions of a test group of a ValidationRequest, which the plugin of its tests sets.
 const (
 	// ConditionEnvironmentReady is True when the plugin prepared the environment of the run and the patch of its pods.
@@ -181,6 +184,7 @@ type ValidationRequestSpec struct {
 //nolint:lll // kubebuilder marker must stay on one line
 type ValidationTarget struct {
 	// Name is the name of a node.
+	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	Name string `json:"name,omitempty"`

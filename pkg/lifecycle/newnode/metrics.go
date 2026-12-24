@@ -34,7 +34,10 @@ var (
 	})
 )
 
-// init registers the metrics of the batches of new nodes.
+// init registers the metrics of the batches of new nodes, with each result at 0.
 func init() {
 	metrics.Registry.MustRegister(batchesEnded, batchSize)
+
+	batchesEnded.WithLabelValues(resultSuccess)
+	batchesEnded.WithLabelValues(resultFailure)
 }

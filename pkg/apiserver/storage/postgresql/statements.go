@@ -1,56 +1,136 @@
 package postgresql
 
-import "strings"
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
 
-// statements are the SQL of the reads and the writes of a driver, with the quoted names of the tables of its resource.
-type statements struct {
-	// readRevision reads the current revision.
-	readRevision string
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 
-	// readEntry reads the current revision and the entry of a key.
-	readEntry string
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+)
 
-	// incrementRevision gives a write the next revision.
-	incrementRevision string
+// codecs decode a PostgreSQLStatements, and refuse a field that the API does not have: an unknown name.
+var codecs = func() serializer.CodecFactory {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(incidentv1alpha1.AddConfigurationToScheme(scheme))
 
-	// createEntry creates an entry and its event.
-	createEntry string
+	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
+}()
 
-	// updateEntry updates an entry, and adds its event.
-	updateEntry string
+// statementField is one statement of a PostgreSQLStatementsSpec: its name in the file, and its SQL in the spec.
+type statementField struct {
+	// name is the name of the statement in the file.
+	name string
 
-	// deleteEntry deletes an entry, and adds its event.
-	deleteEntry string
+	// sql points to the SQL of the statement in its spec.
+	sql *string
 
-	// deleteEvents deletes the expired events.
-	deleteEvents string
-
-	// readRevisions reads the current revision and the oldest kept event.
-	readRevisions string
-
-	// readRange reads the entries of a range at a revision.
-	readRange string
-
-	// countRange counts the entries of a range at a revision.
-	countRange string
-
-	// readEvents reads the current revision and the next events after a revision.
-	readEvents string
+	// ddl tells that the statement changes the schema: PostgreSQL cannot PREPARE it, and only the setup runs it.
+	ddl bool
 }
 
-// newStatements returns the statements, with the quoted names of names in the place of the names in braces.
-func newStatements(names *strings.Replacer) statements {
-	return statements{
-		readRevision:      names.Replace(readRevision),
-		readEntry:         names.Replace(readEntry),
-		incrementRevision: names.Replace(incrementRevision),
-		createEntry:       names.Replace(createEntry),
-		updateEntry:       names.Replace(updateEntry),
-		deleteEntry:       names.Replace(deleteEntry),
-		deleteEvents:      names.Replace(deleteEvents),
-		readRevisions:     names.Replace(readRevisions),
-		readRange:         names.Replace(readRange),
-		countRange:        names.Replace(countRange),
-		readEvents:        names.Replace(readEvents),
+// LoadStatements reads the PostgreSQLStatements of the YAML file at path, with a statement for each name.
+func LoadStatements(path string) (*incidentv1alpha1.PostgreSQLStatementsSpec, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the statements of PostgreSQL: %w", err)
+	}
+
+	obj, _, err := codecs.UniversalDeserializer().Decode(data, nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode the statements of PostgreSQL in %s: %w", path, err)
+	}
+
+	file, ok := obj.(*incidentv1alpha1.PostgreSQLStatements)
+	if !ok {
+		return nil, fmt.Errorf("the statements file %s is a %T, not a PostgreSQLStatements", path, obj)
+	}
+
+	var errs []error
+
+	for _, field := range statementFields(&file.Spec) {
+		if strings.TrimSpace(*field.sql) == "" {
+			errs = append(errs, fmt.Errorf("the statement %s is missing", field.name))
+		}
+	}
+
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("failed to check the statements of PostgreSQL in %s: %w", path, err)
+	}
+
+	return &file.Spec, nil
+}
+
+// withNames returns a copy of statements with the quoted names of names in the place of the names in braces.
+func withNames(
+	statements *incidentv1alpha1.PostgreSQLStatementsSpec,
+	names *strings.Replacer,
+) *incidentv1alpha1.PostgreSQLStatementsSpec {
+	named := *statements
+
+	for _, field := range statementFields(&named) {
+		*field.sql = names.Replace(*field.sql)
+	}
+
+	return &named
+}
+
+// prepareStatements asks PostgreSQL to PREPARE each statement that is no DDL, in tx: a refused statement is an error.
+func prepareStatements(
+	ctx context.Context,
+	tx *sql.Tx,
+	statements *incidentv1alpha1.PostgreSQLStatementsSpec,
+) error {
+	for _, field := range statementFields(statements) {
+		if field.ddl {
+			continue
+		}
+
+		prepared, err := tx.PrepareContext(ctx, *field.sql)
+		if err != nil {
+			return fmt.Errorf("failed to prepare the statement %s: %w", field.name, err)
+		}
+
+		if err := prepared.Close(); err != nil {
+			return fmt.Errorf("failed to close the prepared statement %s: %w", field.name, err)
+		}
+	}
+
+	return nil
+}
+
+// statementFields returns the statements of spec by name, with pointers into spec.
+func statementFields(spec *incidentv1alpha1.PostgreSQLStatementsSpec) []statementField {
+	return []statementField{
+		{name: "setupLock", sql: &spec.SetupLock},
+		{name: "tablesExist", sql: &spec.TablesExist},
+		{name: "schemaExists", sql: &spec.SchemaExists},
+		{name: "createSchema", sql: &spec.CreateSchema, ddl: true},
+		{name: "createMeta", sql: &spec.CreateMeta, ddl: true},
+		{name: "createCounter", sql: &spec.CreateCounter},
+		{name: "createObjects", sql: &spec.CreateObjects, ddl: true},
+		{name: "createEvents", sql: &spec.CreateEvents, ddl: true},
+		{name: "createEventsKey", sql: &spec.CreateEventsKey, ddl: true},
+		{name: "readRevision", sql: &spec.ReadRevision},
+		{name: "estimateObjects", sql: &spec.EstimateObjects},
+		{name: "readEntry", sql: &spec.ReadEntry},
+		{name: "incrementRevision", sql: &spec.IncrementRevision},
+		{name: "createEntry", sql: &spec.CreateEntry},
+		{name: "updateEntry", sql: &spec.UpdateEntry},
+		{name: "deleteEntry", sql: &spec.DeleteEntry},
+		{name: "readRevisions", sql: &spec.ReadRevisions},
+		{name: "readRange", sql: &spec.ReadRange},
+		{name: "countRange", sql: &spec.CountRange},
+		{name: "readEvents", sql: &spec.ReadEvents},
+		{name: "retentionLock", sql: &spec.RetentionLock},
+		{name: "readRetentionBoundary", sql: &spec.ReadRetentionBoundary},
+		{name: "deleteExpiredEvents", sql: &spec.DeleteExpiredEvents},
+		{name: "readTableSizes", sql: &spec.ReadTableSizes},
 	}
 }

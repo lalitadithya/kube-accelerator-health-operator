@@ -74,8 +74,9 @@ controller keeps up with 100 nodes a second:
 | `incident` | `incident.qps` | `incident.burst` | `200` | `400` | `incident.concurrentReconciles` |
 
 The values are under `controllerManager`. The shared client serves the informers, the leader election and the token
-requests. The passes of the lifecycle controller are not safe at the same time. Thus it has no flag of concurrent
-passes.
+requests. Each controller with a flag of concurrent passes runs 4 passes at the same time by default. The passes of the
+lifecycle controller are not safe at the same time. Thus it has no flag of concurrent passes. Near a bound of a circuit
+breaker, the order of the quarantine passes decides which nodes the breaker admits. The order of the reports does not.
 
 ### API Priority and Fairness
 
@@ -87,10 +88,15 @@ controllerManager:
     lendablePercent: 50
 ```
 
-The chart creates one `PriorityLevelConfiguration` and one `FlowSchema` for the ServiceAccounts of the release. The
-`FlowSchema` gives each ServiceAccount a flow of its own. Thus a burst of one controller does not slow the other
-controllers. A second `FlowSchema` sends the lease requests of the leader election to the built-in priority level
-`leader-election`. 30 of the 245 shares of the built-in levels give about 11% of the seats of each API server.
+The chart creates one `PriorityLevelConfiguration` and one `FlowSchema` for the ServiceAccounts of the release: the
+controller-manager, each controller, the apiserver and the node-agent. The `FlowSchema` gives each ServiceAccount a
+flow of its own. Thus a burst of one controller does not slow the other controllers. All the node-agent pods use one
+ServiceAccount, so they share one flow. A burst of the node-agents, such as at a rollout of the `DaemonSet`, does not
+slow the controllers. A second `FlowSchema` sends the lease requests of the leader election to the built-in priority
+level `leader-election`. 30 of the 245 shares of the built-in levels give about 11% of the seats of each API server.
+
+With `flowControl.enabled` set to `false`, the built-in `FlowSchema` `service-accounts` applies. It sends the
+requests of the ServiceAccounts of the release to the built-in priority level `workload-low`.
 
 ### Resources and Vertical Scaling
 
@@ -98,22 +104,34 @@ controllers. A second `FlowSchema` sends the lease requests of the leader electi
 controllerManager:
   resources:
     requests:
-      cpu: 100m
-      memory: 512Mi
+      cpu: 500m
+      memory: 1Gi
     limits:
-      memory: 768Mi
+      cpu: "1"
+      memory: 2Gi
   verticalPodAutoscaler:
     enabled: true
     maxAllowed:
-      cpu: "1"
+      cpu: "2"
       memory: 4Gi
 ```
 
-The default resources serve 10,000 nodes. For each 1,000 more nodes, add 32Mi to the memory request. Also add 48Mi to
-the memory limit.
+The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. This is just
+below the default limits of the circuit breakers. The CPU limit is two times the request, because its size is not
+known.
 
 When the cluster serves the API `autoscaling.k8s.io/v1` `VerticalPodAutoscaler`, the chart creates one for the
-controller-manager. A resize in place keeps the process and its lease. A resize by eviction restarts the pod.
+controller-manager. The `VerticalPodAutoscaler` sets the requests from `resources.requests` up to `maxAllowed`: the
+size for 100,000 nodes. It keeps the ratio of the limits to the requests, so the highest limits are 4 CPU and 8Gi. A
+resize in place keeps the process and its lease. A resize by eviction restarts the pod.
+
+> [!NOTE]
+> With no `VerticalPodAutoscaler`, the resources stay at the default. They cover 50,000 nodes, but not 100,000 nodes
+> or a mass event. For such a fleet, set larger resources, such as a memory request of 4Gi and a memory limit of 8Gi.
+
+The small pods of the pipeline also have CPU limits: the node-agent and the log collector pods. A burst can slow them.
+To give them more CPU, raise the request and the limit together. See [Node-agent Configuration](node-agent.md) and
+[Log Collection](../log-collection.md).
 
 ### Serving
 
@@ -121,6 +139,7 @@ controller-manager. A resize in place keeps the process and its lease. A resize 
 controllerManager:
   metricsPort: 8443
   healthPort: 8081
+  startupSeconds: 300
   logLevel: 2
 ```
 
@@ -129,7 +148,12 @@ controllerManager:
 | `metricsPort` | `--metrics-bind-address` | The port of the metrics endpoint, with HTTPS. |
 | | `--metrics-secure` | Serve the metrics over HTTPS, with authentication and authorization. The default is `true`. |
 | `healthPort` | `--health-probe-bind-address` | The port of `/healthz` and `/readyz`. |
+| `startupSeconds` | | The most seconds that the start of a pod can take before `/healthz` passes. |
 | `logLevel` | `--v` | The log verbosity. At 2, each controller logs each object that it reconciles. |
+
+The health server starts after the policies, the files and the setup of the controllers. The startup probe checks
+`/healthz` each 10 seconds, and the liveness probe starts only after the start. Thus a slow start does not restart
+the pod.
 
 The metrics endpoint has a self-signed certificate. A request needs a token with the right to get the non-resource URL
 `/metrics`.

@@ -6,11 +6,15 @@ Its [`values.yaml`](../../deploy/kube-accelerator-health-operator/values.yaml) h
 
 ## Install the Chart
 
-The chart needs Kubernetes 1.34 or later, and two values: the certificate of the apiserver and its CA.
+The chart needs Kubernetes 1.34 or later, and two values: the certificate of the apiserver and its CA. The namespace
+of the release needs the Pod Security level `privileged`. The node-agent, the apiserver and the default log collector
+pod mount `hostPath` folders. The init container of the apiserver runs as root.
 
 ```bash
+kubectl create namespace kube-accelerator-health-operator
+kubectl label namespace kube-accelerator-health-operator pod-security.kubernetes.io/enforce=privileged
 helm install kube-accelerator-health-operator deploy/kube-accelerator-health-operator \
-  --namespace kube-accelerator-health-operator --create-namespace \
+  --namespace kube-accelerator-health-operator \
   --set image.repository=registry.example.com/kube-accelerator-health-operator \
   --set image.tag=dev \
   --set apiserver.tls.secretName=apiserver-tls \
@@ -25,6 +29,38 @@ helm install kube-accelerator-health-operator deploy/kube-accelerator-health-ope
 The certificate needs the DNS names of the Service `apiserver`: `apiserver`, `apiserver.<namespace>`,
 `apiserver.<namespace>.svc` and `apiserver.<namespace>.svc.cluster.local`. One certificate serves each port of the
 apiserver. The chart writes the CA to the ConfigMap `apiserver-ca` for the agents.
+
+The `HorizontalPodAutoscaler` of the apiserver needs the resource metrics API `metrics.k8s.io`, such as from the
+metrics-server. See [Replicas and Resources](apiserver.md#replicas-and-resources).
+
+## Uninstall the Chart
+
+The incident controller keeps a finalizer on each `Incident` while the `Node` has its conditions or its state label.
+Thus delete the `Incident`s first, while the controller-manager runs. Then uninstall the release:
+
+```bash
+kubectl delete incidents --all
+helm uninstall kube-accelerator-health-operator --namespace kube-accelerator-health-operator
+```
+
+When the controller-manager stops first, the `Incident`s keep their finalizer. A report can also create an `Incident`
+after the delete. In the CRD mode, the CRD of the `Incident`s then stays in the state `Terminating`. To end it, remove
+the finalizer of each `Incident` that stays. Then remove the conditions and the label from the `Node`s yourself:
+
+```bash
+kubectl get incidents -o name | xargs -r -n 1 kubectl patch --type merge -p '{"metadata":{"finalizers":null}}'
+```
+
+The delete of an `Incident` leaves the quarantine of its node. Uncordon the node, and remove the taint and the label of
+the quarantine: see [No Finalizer](../quarantine.md#no-finalizer). In a database mode, the data stays in the database.
+Helm keeps the CRDs of the folder `crds` of the chart, such as the CRD of the `PipelinePolicy`s.
+
+The uninstall also leaves two folders on the nodes:
+
+- The audit files, in `apiserver.audit.logDir` on each node of an apiserver pod. Ship the files that you need first.
+- The socket of the incident relay, in `nodeAgent.incidentRelay.hostDir` on each node of a node-agent pod.
+
+Remove these folders with the tool that configures your nodes, or with a `DaemonSet` that mounts them.
 
 ## Global Configuration
 
@@ -70,6 +106,30 @@ nodeAgent:
   tolerations:
   - operator: Exists
 ```
+
+### Pod Metadata, Affinity and Environment
+
+Each workload has the values `affinity`, `podAnnotations`, `podLabels` and `extraEnv`. The chart adds them to the
+pods and to the container:
+
+```yaml
+apiserver:
+  affinity: {}
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv:
+  - name: HTTPS_PROXY
+    value: http://proxy.example.com:3128
+controllerManager:
+  podAnnotations:
+    example.com/team: health
+nodeAgent:
+  podLabels:
+    example.com/team: health
+```
+
+Keep the labels that select the pods out of `podLabels`: `app.kubernetes.io/name`, `app.kubernetes.io/instance` and
+`app.kubernetes.io/component`.
 
 ### Pod Priority
 

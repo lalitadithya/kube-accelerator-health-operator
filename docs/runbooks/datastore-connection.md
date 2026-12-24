@@ -1,0 +1,68 @@
+# Runbook: Datastore Connection
+
+## Overview
+
+In a database mode, the apiserver keeps the `Incident`s and the `IncidentReport`s in MongoDB or PostgreSQL. It serves
+them as an aggregated API, with a watch cache that a watch of the database fills. This page covers these alerts:
+
+| Alert | Fires when |
+| --- | --- |
+| `AcceleratorHealthWatchBehind` | The watch of the `Incident`s has no proof that it is caught up for 25 minutes. |
+| `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. |
+| `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the `Incident`s unavailable for 5 minutes. |
+| `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache failed. |
+
+## Procedure
+
+### 1. Check the Readiness of the Apiserver
+
+```bash
+kubectl -n kube-accelerator-health-operator get pods -l app.kubernetes.io/component=apiserver
+kubectl get apiservice v1alpha1.api.accelerator-health.node.x-k8s.io
+```
+
+A replica that cannot reach its database is not ready after 3 failed probes. The check `storage-database` of
+`/readyz` shows it. The secure port serves `/readyz` with no credentials:
+
+```bash
+kubectl -n kube-accelerator-health-operator port-forward pod/<apiserver-pod> 10250:10250 &
+curl -k 'https://localhost:10250/readyz?verbose'
+```
+
+When no replica is ready, the kube-apiserver marks the `APIService` unavailable. Then each read and write of the
+`Incident`s fails, and the controllers wait.
+
+### 2. Check the Database
+
+Read the log of the apiserver for the errors of the database:
+
+```bash
+kubectl -n kube-accelerator-health-operator logs deployment/apiserver | grep -i -e mongodb -e postgresql
+```
+
+Then follow the page of the mode: [MongoDB Connection](mongodb-connection.md) or
+[PostgreSQL Connection](postgresql-connection.md).
+
+### 3. A Watch That Is Behind
+
+The metric `accelerator_health_storage_watch_proof_time_seconds` holds the time of the last proof of each watch. A
+watch that ends lists again, and the metric `accelerator_health_storage_watch_ends_total` counts the ends by reason:
+
+```promql
+sum by (pod, reason) (increase(accelerator_health_storage_watch_ends_total{resource="incidents"}[30m]))
+```
+
+A watch that has no proof and no end waits for the database. Check the database, and its replication. A restart of
+the replica of the alert starts the watch again.
+
+### 4. An Inconsistent Cache
+
+The consistency check compares the watch cache with a list of the database. A failure tells that the cache missed a
+write, or that the database lost one. Restart the replica of the alert to fill its cache again:
+
+```bash
+kubectl -n kube-accelerator-health-operator delete pod <apiserver-pod>
+```
+
+If the alert comes back, the database can lose acknowledged writes. Check the replication of the database. For
+PostgreSQL, see [Run PostgreSQL with CloudNativePG](../configuration/postgresql-store.md#run-postgresql-with-cloudnativepg).

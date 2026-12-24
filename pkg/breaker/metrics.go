@@ -1,8 +1,6 @@
 package breaker
 
 import (
-	"time"
-
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -26,22 +24,57 @@ var (
 		[]string{labelPolicy, labelBreaker, "state"},
 	)
 
-	// breakerUtilization is the share of the threshold that the cordons of the window use, at the last check.
-	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerUtilization
-	breakerUtilization = prometheus.NewGaugeVec(
+	// breakerNodes is the number of the nodes that a breaker scales its percentages with, at the last check.
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerNodes
+	breakerNodes = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "accelerator_health_quarantine_breaker_utilization",
-			Help: "The cordons of the window of a circuit breaker divided by its threshold, at the last check.",
+			Name: "accelerator_health_quarantine_breaker_nodes",
+			Help: "The number of the nodes of the cluster that a circuit breaker scales its percentages with, at the " +
+				"last check.",
 		},
 		[]string{labelPolicy, labelBreaker},
 	)
 
-	// breakerThreshold is the threshold of a breaker in nodes, at the last check.
+	// breakerUtilization is the number of the new quarantines of the window of a breaker divided by the number of nodes.
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerUtilization
+	breakerUtilization = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "accelerator_health_quarantine_breaker_utilization",
+			Help: "The new quarantines of the window of a circuit breaker divided by the number of the nodes, at the " +
+				"last check of a breaker with maxQuarantinedInWindow.",
+		},
+		[]string{labelPolicy, labelBreaker},
+	)
+
+	// breakerThreshold is the window limit of a breaker in nodes, and the bound that gives it, at the last check.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerThresholdNodes
 	breakerThreshold = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "accelerator_health_quarantine_breaker_threshold_nodes",
-			Help: "The threshold of a circuit breaker in nodes, at the last check.",
+			Help: "The most new quarantines in the window of a circuit breaker, in nodes, by bound: " +
+				"maxQuarantinedInWindow, or fleetSize when the bound is more than the number of the nodes.",
+		},
+		[]string{labelPolicy, labelBreaker, "bound"},
+	)
+
+	// breakerQuarantined is the number of the quarantines of the policy of a breaker that hold, at the last check.
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerCordonedNodes
+	breakerQuarantined = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "accelerator_health_quarantine_breaker_quarantined_nodes",
+			Help: "The quarantines of the policy of a circuit breaker that hold, with the node of the check, at the " +
+				"last check of a breaker with maxQuarantined.",
+		},
+		[]string{labelPolicy, labelBreaker},
+	)
+
+	// breakerQuarantinedThreshold is the limit maxQuarantined of a breaker in nodes, at the last check.
+	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerCordonedThresholdNodes
+	breakerQuarantinedThreshold = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "accelerator_health_quarantine_breaker_quarantined_threshold_nodes",
+			Help: "The most quarantines of the policy of a circuit breaker that hold, in nodes: maxQuarantined, at the " +
+				"last check.",
 		},
 		[]string{labelPolicy, labelBreaker},
 	)
@@ -61,7 +94,15 @@ var (
 
 // Metrics returns the metrics of the package, for the registry of the binary.
 func Metrics() []prometheus.Collector {
-	return []prometheus.Collector{breakerState, breakerUtilization, breakerThreshold, breakerCheckDuration}
+	return []prometheus.Collector{
+		breakerState,
+		breakerNodes,
+		breakerUtilization,
+		breakerThreshold,
+		breakerQuarantined,
+		breakerQuarantinedThreshold,
+		breakerCheckDuration,
+	}
 }
 
 // recordState sets the state gauge of the breaker: 1 for its state, and 0 for the other state.
@@ -75,15 +116,32 @@ func (b *slidingWindowBreaker) recordState() {
 	breakerState.WithLabelValues(b.policy, b.circuitBreaker.Name, string(other)).Set(0)
 }
 
-// recordCheck sets the utilization and the threshold gauges of a check, and observes its duration from start.
-func (b *slidingWindowBreaker) recordCheck(recentCordonedNodes, threshold int, start time.Time) {
-	labels := prometheus.Labels{labelPolicy: b.policy, labelBreaker: b.circuitBreaker.Name}
+// labels returns the labels of the metrics of the breaker.
+func (b *slidingWindowBreaker) labels() prometheus.Labels {
+	return prometheus.Labels{labelPolicy: b.policy, labelBreaker: b.circuitBreaker.Name}
+}
 
-	breakerCheckDuration.With(labels).Observe(time.Since(start).Seconds())
+// recordWindow sets the gauges of the number of the nodes, and of the window: its utilization and its limit.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.IsTripped
+func (b *slidingWindowBreaker) recordWindow(totalNodes, recentCordonedNodes, threshold int, bound string) {
+	breakerNodes.With(b.labels()).Set(float64(totalNodes))
 
-	if threshold > 0 {
-		breakerUtilization.With(labels).Set(float64(recentCordonedNodes) / float64(threshold))
+	if !b.windowed() {
+		return
 	}
 
-	breakerThreshold.With(labels).Set(float64(threshold))
+	breakerUtilization.With(b.labels()).Set(float64(recentCordonedNodes) / float64(totalNodes))
+	breakerThreshold.DeletePartialMatch(b.labels())
+	breakerThreshold.WithLabelValues(b.policy, b.circuitBreaker.Name, bound).Set(float64(threshold))
+}
+
+// recordStanding sets the gauges of the quarantines that hold and of their limit, for a breaker with maxQuarantined.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingBoundReached
+func (b *slidingWindowBreaker) recordStanding(cordonedNodes, standingThreshold int) {
+	if b.circuitBreaker.MaxQuarantined == nil {
+		return
+	}
+
+	breakerQuarantined.With(b.labels()).Set(float64(cordonedNodes))
+	breakerQuarantinedThreshold.With(b.labels()).Set(float64(standingThreshold))
 }

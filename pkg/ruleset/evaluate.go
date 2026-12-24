@@ -122,7 +122,6 @@ func Compile[T Item](ruleSets []T) (*Evaluator[T], error) {
 		}
 
 		evaluator.ruleSets = append(evaluator.ruleSets, compiled)
-		evaluationErrors.WithLabelValues(compiled.name)
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -266,10 +265,27 @@ func NamespaceRegexp(glob string) string {
 	return expression.String()
 }
 
-// First returns the first rule set that keep accepts and that matches input.
+// InitStage adds the series of the stage at 0 for each rule set that keep accepts, so that the first count shows.
+// NVSentinel: commons/pkg/ruleset/metrics.go: Metrics.Init
+func (e *Evaluator[T]) InitStage(stage string, keep func(T) bool) {
+	for _, ruleSet := range e.ruleSets {
+		if keep(ruleSet.item) {
+			matches.WithLabelValues(stage, ruleSet.name)
+			evaluationErrors.WithLabelValues(stage, ruleSet.name)
+		}
+	}
+}
+
+// First returns the first rule set that keep accepts and that matches input, and counts the win for the stage.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Evaluate
+// NVSentinel: commons/pkg/ruleset/metrics.go: Observe
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateRulesets
-func (e *Evaluator[T]) First(ctx context.Context, input Input, keep func(T) bool) (winner T, matched bool, err error) {
+func (e *Evaluator[T]) First(
+	ctx context.Context,
+	stage string,
+	input Input,
+	keep func(T) bool,
+) (winner T, matched bool, err error) {
 	var errs []error
 
 	for _, ruleSet := range e.ruleSets {
@@ -279,13 +295,15 @@ func (e *Evaluator[T]) First(ctx context.Context, input Input, keep func(T) bool
 
 		isMatch, matchErr := ruleSet.matches(ctx, input)
 		if matchErr != nil {
-			evaluationErrors.WithLabelValues(ruleSet.name).Inc()
+			evaluationErrors.WithLabelValues(stage, ruleSet.name).Inc()
 			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
 
 			continue
 		}
 
 		if isMatch {
+			matches.WithLabelValues(stage, ruleSet.name).Inc()
+
 			return ruleSet.item, true, errors.Join(errs...)
 		}
 	}
@@ -296,6 +314,7 @@ func (e *Evaluator[T]) First(ctx context.Context, input Input, keep func(T) bool
 // Matching returns each rule set that keep accepts and that matches input, and each rule set that fails for input.
 func (e *Evaluator[T]) Matching(
 	ctx context.Context,
+	stage string,
 	input Input,
 	keep func(T, celrule.Reading) bool,
 ) (matched, failed []T, err error) {
@@ -310,7 +329,7 @@ func (e *Evaluator[T]) Matching(
 
 		switch {
 		case matchErr != nil:
-			evaluationErrors.WithLabelValues(ruleSet.name).Inc()
+			evaluationErrors.WithLabelValues(stage, ruleSet.name).Inc()
 			failed = append(failed, ruleSet.item)
 			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
 		case isMatch:

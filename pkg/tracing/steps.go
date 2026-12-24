@@ -81,15 +81,33 @@ func EndStep(ctx context.Context, err error) {
 	}
 }
 
-// EndSteps ends the step that runs with err, the error of the pass, unless err holds the error of EndStep.
+// EndSteps ends the step that runs with err, the error of the pass, without the error of EndStep that err holds.
 func EndSteps(ctx context.Context, err error) {
 	if passSteps, found := ctx.Value(stepsKey{}).(*steps); found {
-		if errors.Is(err, passSteps.ended) {
-			err = nil
-		}
-
-		passSteps.end(err)
+		passSteps.end(withoutError(err, passSteps.ended))
 	}
+}
+
+// withoutError returns err without ended: nil for an err that holds only ended, or the other errors of a join.
+func withoutError(err, ended error) error {
+	if ended == nil || !errors.Is(err, ended) {
+		return err
+	}
+
+	var joined interface{ Unwrap() []error }
+	if !errors.As(err, &joined) {
+		return nil
+	}
+
+	var others []error
+
+	for _, part := range joined.Unwrap() {
+		if !errors.Is(part, ended) {
+			others = append(others, part)
+		}
+	}
+
+	return errors.Join(others...)
 }
 
 // end ends the span of the step that runs, with the error status of err when it is not nil.

@@ -228,7 +228,7 @@ var _ = Describe("A client of a server that needs an authentication", Ordered, f
 	DescribeTable("connects with the sslmode and the authentication that the server accepts, and watches",
 		func(ctx SpecContext, serverName, password string, options ConnectOptions, encrypted bool) {
 			uri := userURI(servers[serverName], apiserverUser, password)
-			authClient, err := Connect(ctx, uri, tlsTimeout, inDir(dir, options))
+			authClient, err := Connect(ctx, uri, withLimits(inDir(dir, options), tlsTimeout))
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { Expect(authClient.Close()).To(Succeed()) })
 
@@ -330,7 +330,7 @@ var _ = Describe("A client of a server that needs an authentication", Ordered, f
 	DescribeTable("refuses the connection that the server or the sslmode does not accept",
 		func(ctx SpecContext, serverName, password string, options ConnectOptions, message string) {
 			uri := userURI(servers[serverName], apiserverUser, password)
-			_, err := Connect(ctx, uri, tlsTimeout, inDir(dir, options))
+			_, err := Connect(ctx, uri, withLimits(inDir(dir, options), tlsTimeout))
 			Expect(err).To(MatchError(ContainSubstring(message)))
 		},
 		Entry("require to a server with no TLS",
@@ -416,7 +416,7 @@ var _ = Describe("A client of a server that needs an authentication", Ordered, f
 			}
 
 			ownerURI := userURI(server, schemaOwner, userPassword)
-			ownerClient, err := Connect(ctx, ownerURI, tlsTimeout, ConnectOptions{SSLMode: server.SSLMode})
+			ownerClient, err := Connect(ctx, ownerURI, clientOptions(server.SSLMode, tlsTimeout))
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { Expect(ownerClient.Close()).To(Succeed()) })
 
@@ -440,18 +440,18 @@ var _ = Describe("A client of a server that needs an authentication", Ordered, f
 			CAFile:  filepath.Join(dir, postgresqltest.TLSCAFile),
 		}
 
-		_, err = Connect(ctx, uri.String(), tlsTimeout, options)
+		_, err = Connect(ctx, uri.String(), withLimits(options, tlsTimeout))
 		Expect(err).To(MatchError(ContainSubstring("wanted to match localhost")))
 
 		options.SSLMode = "verify-ca"
-		caClient, err := Connect(ctx, uri.String(), tlsTimeout, options)
+		caClient, err := Connect(ctx, uri.String(), withLimits(options, tlsTimeout))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(caClient.Close()).To(Succeed())
 	})
 
 	DescribeTable("refuses a connection string that sets a parameter of the options",
 		func(ctx SpecContext, connectionString, parameter string) {
-			_, err := Connect(ctx, connectionString, tlsTimeout, ConnectOptions{SSLMode: "verify-full"})
+			_, err := Connect(ctx, connectionString, clientOptions("verify-full", tlsTimeout))
 			Expect(err).To(MatchError(ContainSubstring("the connection string sets " + parameter)))
 		},
 		Entry("sslmode in a URL", "postgres://apiserver@127.0.0.1/postgres?sslmode=disable", "sslmode"),
@@ -464,11 +464,17 @@ var _ = Describe("A client of a server that needs an authentication", Ordered, f
 			"host=127.0.0.1 idle_in_transaction_session_timeout=5000",
 			"idle_in_transaction_session_timeout",
 		),
+		Entry(
+			"target_session_attrs in a URL",
+			"postgres://127.0.0.1/postgres?target_session_attrs=any",
+			"target_session_attrs",
+		),
 	)
 
 	DescribeTable("refuses options with no valid TLS",
 		func(ctx SpecContext, options ConnectOptions, message string) {
-			_, err := Connect(ctx, userURI(servers[postgresqltest.AuthSCRAM], apiserverUser, userPassword), tlsTimeout, options)
+			uri := userURI(servers[postgresqltest.AuthSCRAM], apiserverUser, userPassword)
+			_, err := Connect(ctx, uri, withLimits(options, tlsTimeout))
 			Expect(err).To(MatchError(ContainSubstring(message)))
 		},
 		Entry("an unknown sslmode", ConnectOptions{SSLMode: "verify"}, `the sslmode "verify" is not one of`),

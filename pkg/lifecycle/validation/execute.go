@@ -24,7 +24,7 @@ import (
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: providerCleanupRequeue
 const cleanupRequeue = 30 * time.Second
 
-// execute is step 4: it deletes the test objects of the cleanup, and starts the planned attempts.
+// execute is step 4: it deletes the test objects of the cleanup, and starts the planned attempts until a start fails.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunning
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.persistAndCleanup
 func (r *Reconciler) execute(
@@ -58,12 +58,19 @@ func (r *Reconciler) execute(
 		if err := r.startAttempt(ctx, validationRequest, group); err != nil {
 			return nil, 0, fmt.Errorf("failed to start an attempt of test group %s: %w", group.Name, err)
 		}
+
+		if group.Phase == incidentv1alpha1.ValidationPhaseFailed {
+			logger := klog.FromContext(ctx)
+			logger.Info("Started no other test group: the request fails", "testGroup", group.Name)
+
+			break
+		}
 	}
 
 	return &validationRequest.Status, r.nextRequeueAfter(validationRequest, len(decision.cleanup) > 0), nil
 }
 
-// startAttempt applies the test object of the next attempt of group, which the request controls, and records it.
+// startAttempt applies the test object of the next attempt of group, and records the attempt from the object creation.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.startPendingTestGroup
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.createTestGroupObject
 func (r *Reconciler) startAttempt(
@@ -131,6 +138,9 @@ func (r *Reconciler) startAttempt(
 	case err != nil:
 		return fmt.Errorf("failed to apply the test object %s: %w", testObject.GetName(), err)
 	}
+
+	created := testObject.GetCreationTimestamp()
+	attempt.StartTime = &created
 
 	logger.Info("TestGroup running",
 		"testGroup", group.Name,

@@ -66,45 +66,47 @@ var sharedKinds = []string{"nodes", "pods", "incidents", "validationrequests", "
 
 // One process runs each controller. The controllers share one informer of each kind.
 var _ = Describe("The controller-manager", func() {
-	It("runs each controller by default, with one watch of each kind for all the controllers", func(ctx SpecContext) {
-		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tests-" + utilrand.String(6)}}
-		create(ctx, namespace)
+	It("runs each controller by default with 4 workers, the lifecycle controllers with 1, and with one watch of each "+
+		"kind for all the controllers",
+		func(ctx SpecContext) {
+			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tests-" + utilrand.String(6)}}
+			create(ctx, namespace)
 
-		before := map[string]int{}
-		for _, kind := range sharedKinds {
-			before[kind] = watches(ctx, Default, kind)
-		}
-
-		controllerManager := startReplica(
-			"--leader-elect=false",
-			"--test-namespace="+namespace.Name,
-			"--log-collector-pod-file="+writePodFile("apiVersion: v1\nkind: Pod\nspec:\n  containers: []\n"),
-			"--log-collector-namespace="+namespace.Name,
-			"--drain-request-namespace="+namespace.Name,
-		)
-
-		controllerNames := []string{
-			"quarantine",
-			"drainer",
-			"logcollector",
-			"remediation",
-			"validation",
-			"newnode",
-			"preflight",
-			"incident-controller",
-		}
-		for _, name := range controllerNames {
-			Eventually(controllerManager.metric).
-				WithArguments(workerMetric, `controller="`+name+`"`).
-				Should(Equal(1.0), name)
-		}
-
-		Eventually(func(g Gomega) {
+			before := map[string]int{}
 			for _, kind := range sharedKinds {
-				g.Expect(watches(ctx, g, kind)).To(Equal(before[kind]+1), kind)
+				before[kind] = watches(ctx, Default, kind)
 			}
-		}).Should(Succeed())
-	})
+
+			controllerManager := startReplica(
+				"--leader-elect=false",
+				"--test-namespace="+namespace.Name,
+				"--log-collector-pod-file="+writePodFile("apiVersion: v1\nkind: Pod\nspec:\n  containers: []\n"),
+				"--log-collector-namespace="+namespace.Name,
+				"--drain-request-namespace="+namespace.Name,
+			)
+
+			workers := map[string]float64{
+				"quarantine":          4,
+				"drainer":             4,
+				"logcollector":        4,
+				"remediation":         4,
+				"validation":          1,
+				"newnode":             1,
+				"preflight":           4,
+				"incident-controller": 4,
+			}
+			for name, count := range workers {
+				Eventually(controllerManager.metric).
+					WithArguments(workerMetric, `controller="`+name+`"`).
+					Should(Equal(count), name)
+			}
+
+			Eventually(func(g Gomega) {
+				for _, kind := range sharedKinds {
+					g.Expect(watches(ctx, g, kind)).To(Equal(before[kind]+1), kind)
+				}
+			}).Should(Succeed())
+		})
 
 	It("runs only the controllers of --controllers", func() {
 		controllerManager := startReplica(
@@ -114,7 +116,7 @@ var _ = Describe("The controller-manager", func() {
 
 		Eventually(controllerManager.metric).
 			WithArguments(workerMetric, incidentController).
-			Should(Equal(1.0))
+			Should(Equal(4.0))
 		Consistently(controllerManager.metric).
 			WithArguments(workerMetric, `controller="quarantine"`).
 			Should(Equal(-1.0))

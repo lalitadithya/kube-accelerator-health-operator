@@ -258,7 +258,8 @@ var _ = Describe("The writes of the incident service", func() {
 			expectNoIncident(ctx, name)
 		})
 
-	It("refuses with Unavailable each call for a deleted Incident that waits for its finalizer, and writes nothing",
+	It("refuses with Unavailable each call that changes an impact of a deleted Incident that waits for its finalizer, "+
+		"and writes nothing; it takes a call of INFO and dry-run incidents into the history",
 		func(ctx SpecContext) {
 			name := uniqueName("deleting")
 			createNode(ctx, name)
@@ -279,6 +280,12 @@ var _ = Describe("The writes of the incident service", func() {
 			for _, reported := range refused {
 				Expect(report(ctx, newService(false), name, reported)).To(beStatus(codes.Unavailable, "the Incident is deleted"))
 			}
+
+			information := info(name, "GpuTemperatureHigh")
+			test := dryRun(failure(name, "GpuXidError"))
+			Expect(report(ctx, newService(true), name, information, test)).To(Succeed())
+			expectReport(ctx, name, information)
+			expectReport(ctx, name, test)
 
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(deleting.ResourceVersion))
 

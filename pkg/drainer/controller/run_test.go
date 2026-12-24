@@ -266,7 +266,10 @@ var _ = Describe("A drain that runs", func() {
 		addReason(ctx, node.Name, "XidError")
 		catchUp(ctx, node.Name)
 
-		Expect(mustPass(ctx, reconciler, node.Name)).To(deadlineResult(time.Minute))
+		Expect(mustPass(ctx, reconciler, node.Name)).To(
+			deadlineResult(2*evictionTimeout),
+			"the partial drain waits until the evicted pod is overdue",
+		)
 		Expect(drainPlan(ctx, node.Name)).To(Equal(recorded), "an impact that joins keeps the drain and its start")
 
 		endPod(ctx, namespace, "gpu-0")
@@ -357,7 +360,10 @@ var _ = Describe("A drain that runs", func() {
 
 			generation := getIncident(ctx, node.Name).Generation
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(deadlineResult(time.Minute))
+			Expect(mustPass(ctx, reconciler, node.Name)).To(
+				deadlineResult(evictionTimeout),
+				"the drain of the whole node waits for the evicted pod until its deletion time",
+			)
 			Expect(drainSection(ctx, node.Name)).To(Equal(&incidentv1alpha1.DrainStatus{
 				Plan:               evictPlan(incidentv1alpha1.IncidentTypeNodeFailed),
 				ObservedGeneration: generation,
@@ -430,7 +436,7 @@ var _ = Describe("A drain that runs", func() {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
-			stuck(ctx, createPod(ctx, namespace, "app", node.Name, withGrace(1)))
+			stuck(ctx, createPod(ctx, namespace, "app", node.Name, withGrace(30)))
 			createIncident(ctx, node.Name, nodeEntry(node.Name))
 			quarantine(ctx, node)
 			reconciler := newDrainer(ctx, nil)
@@ -446,10 +452,36 @@ var _ = Describe("A drain that runs", func() {
 		Entry("a pod that is not ready for more than 5 minutes", func(ctx context.Context, pod *corev1.Pod) {
 			setPodStatus(ctx, pod, corev1.PodRunning, corev1.ConditionFalse, time.Now().Add(-10*time.Minute))
 		}),
-		Entry("a pod that stays after its deletion and its grace period", func(ctx context.Context, pod *corev1.Pod) {
-			waitPast(deletePod(ctx, pod.Namespace, pod.Name, 1), 2)
-		}),
+		Entry("a pod that stays after its deletion time, which is the end of its grace period, and not one grace "+
+			"period later",
+			func(ctx context.Context, pod *corev1.Pod) {
+				waitPast(deletePod(ctx, pod.Namespace, pod.Name, 1), 0)
+			},
+		),
 	)
+
+	It("of the whole node waits for a pod that is not ready for less than the NotReady limit of the drainer",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			notReady := createPod(ctx, namespace, "app", node.Name)
+			setPodStatus(ctx, notReady, corev1.PodRunning, corev1.ConditionFalse, time.Now().Add(-10*time.Minute))
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
+			quarantine(ctx, node)
+			reconciler := buildDrainer(ctx, nil, 15*time.Minute, nil)
+
+			Expect(mustPass(ctx, reconciler, node.Name)).To(
+				deadlineResult(5*time.Minute),
+				"the pass waits for the end of the NotReady limit",
+			)
+			Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "a pod that is not ready for 10 minutes still moves")
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Draining the node",
+			))
+		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/Partial drain for DeleteAfterTimeout mode only evicts for pods leveraging given GPU UUID
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_OldFault_GetsTheFullTimeout/a record that started 61 minutes ago force-deletes the pod
@@ -502,7 +534,11 @@ var _ = Describe("A drain that runs", func() {
 			Expect(err).To(MatchError(ContainSubstring("missing device annotation")))
 		}
 
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, ""))
+		Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+			metav1.ConditionFalse,
+			incidentv1alpha1.ReasonInProgress,
+			"pod running-pod-1 is requesting devices but is missing device annotation",
+		), "the condition names the cause of the wait")
 		Expect(evicted(ctx, namespace, "running-pod-1")).To(BeFalse())
 	})
 
@@ -529,11 +565,10 @@ var _ = Describe("A drain that runs", func() {
 				Expect(err).To(MatchError(ContainSubstring(wantErr)))
 				Expect(gone(ctx, namespace, "app")).To(BeFalse(), "a drain that cannot check a pod deletes no pod, "+
 					"also after its timeout")
-				Expect(drainedOf(ctx, node.Name)).To(haveDrained(
-					metav1.ConditionFalse,
-					incidentv1alpha1.ReasonInProgress,
-					"Draining the pods of gpu GPU-1",
-				))
+				Expect(drainedOf(ctx, node.Name)).To(And(
+					haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, "Draining the pods of gpu GPU-1: "),
+					HaveField("Message", ContainSubstring(wantErr)),
+				), "the condition names the cause of the wait")
 
 				return
 			}
@@ -748,13 +783,17 @@ var _ = Describe("A drain that runs", func() {
 
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_ProcessEvent/DaemonSet pods are ignored during eviction
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformDetectsDaemonSetOwners
-	It("leaves the pods of DaemonSets and the log collector pods of the Incidents, and does not wait for them",
+	It("leaves the pods of DaemonSets, the log collector pods of the Incidents and the test pods of the "+
+		"ValidationRequests in the test namespace, and does not wait for them",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
 			namespace := createNamespace(ctx)
+			testLabel := withLabels(map[string]string{incidentv1alpha1.ValidationTestLabel: "true"})
+			testPod := uniqueName("validation-test")
 			createPod(ctx, namespace, "daemonset-pod", node.Name, ownedBy("apps/v1", "DaemonSet"))
 			createPod(ctx, namespace, "log-collector", node.Name, ownedBy(incidentv1alpha1.GroupVersion.String(), "Incident"))
+			createPod(ctx, testNamespace, testPod, node.Name, ownedBy("batch/v1", "Job"), testLabel)
 			createPod(ctx, namespace, "app", node.Name)
 			createIncident(ctx, node.Name, nodeEntry(node.Name))
 			quarantine(ctx, node)
@@ -770,6 +809,29 @@ var _ = Describe("A drain that runs", func() {
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, ""))
 			Expect(evicted(ctx, namespace, "daemonset-pod")).To(BeFalse())
 			Expect(evicted(ctx, namespace, "log-collector")).To(BeFalse())
+			Expect(evicted(ctx, testNamespace, testPod)).To(BeFalse(), "the test verifies the recovery")
+		})
+
+	It("moves a pod with the label of a validation test outside the test namespace, as any other pod",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(
+				ctx,
+				namespace,
+				"labelled",
+				node.Name,
+				withLabels(map[string]string{incidentv1alpha1.ValidationTestLabel: "true"}),
+			)
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, nil)
+
+			startDrain(ctx, reconciler, node.Name)
+			mustPass(ctx, reconciler, node.Name)
+
+			Expect(evicted(ctx, namespace, "labelled")).To(BeTrue(), "only the test namespace holds test pods")
 		})
 
 	It("with the mode DeleteAfterTimeout counts the timeout from the creation of the Incident, and not from an "+
@@ -827,29 +889,67 @@ var _ = Describe("A drain that runs", func() {
 		Expect(gone(ctx, namespace, "long")).To(BeFalse())
 	})
 
-	It("with the mode Evict deletes an evicted pod that stays only after its grace period", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "app", node.Name, onGPU("GPU-0"), withGrace(3))
-		createIncident(ctx, node.Name, gpuEntry("GPU-0"))
-		quarantine(ctx, node)
-		reconciler := newDrainer(ctx, gpuKinds())
+	It("with the mode Evict evicts a pod with the eviction timeout as its grace period, and deletes it when it stays "+
+		"the eviction timeout after its deletion time",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "app", node.Name, onGPU("GPU-0"), withGrace(30))
+			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, gpuKinds())
 
-		startDrain(ctx, reconciler, node.Name)
-		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
+			startDrain(ctx, reconciler, node.Name)
+			Expect(getPod(ctx, namespace, "app")).To(
+				HaveField("DeletionGracePeriodSeconds", HaveValue(Equal(int64(evictionTimeout.Seconds())))),
+				"the eviction sends the eviction timeout, not the grace period of the pod spec",
+			)
 
-		Expect(mustPass(ctx, reconciler, node.Name)).To(
-			HaveField("RequeueAfter", And(BeNumerically(">", 0), BeNumerically("<=", 6*time.Second))),
-			"the pass waits until the end of the grace period",
-		)
-		Expect(gone(ctx, namespace, "app")).To(BeFalse(), "the pod has the time of its grace period")
+			Expect(mustPass(ctx, reconciler, node.Name)).To(
+				HaveField("RequeueAfter", And(BeNumerically(">", 0), BeNumerically("<=", 2*evictionTimeout))),
+				"the pass waits until the eviction timeout after the deletion time",
+			)
+			Expect(gone(ctx, namespace, "app")).To(BeFalse(), "the pod has the time of its grace period")
 
-		waitPast(getPod(ctx, namespace, "app"), 4)
+			waitPast(getPod(ctx, namespace, "app"), int64(evictionTimeout.Seconds()))
 
-		mustPass(ctx, reconciler, node.Name)
-		Expect(gone(ctx, namespace, "app")).To(BeTrue(), "after its grace period, the drain deletes the pod")
-	})
+			mustPass(ctx, reconciler, node.Name)
+			Expect(gone(ctx, namespace, "app")).To(BeTrue(), "after the eviction timeout, the drain deletes the pod")
+		})
+
+	It("with the mode Evict deletes only the overdue pod, and keeps a running pod whose eviction a "+
+		"PodDisruptionBudget refuses",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			runPod(ctx, createPod(ctx, namespace, "stuck", node.Name, onGPU("GPU-0"), withGrace(1)))
+			runPod(ctx, createPod(
+				ctx,
+				namespace,
+				"protected",
+				node.Name,
+				onGPU("GPU-0"),
+				withLabels(map[string]string{"app": "protected"}),
+			))
+			blockEvictions(ctx, namespace, "app", "protected")
+			terminating := deletePod(ctx, namespace, "stuck", 1)
+			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, gpuKinds())
+
+			waitPast(terminating, int64(evictionTimeout.Seconds()))
+
+			expectRefusedEviction(ctx, reconciler, node.Name)
+			Expect(gone(ctx, namespace, "stuck")).To(BeTrue(), "the overdue pod is deleted")
+			Expect(evicted(ctx, namespace, "protected")).To(BeFalse(), "the budget keeps the running pod")
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Draining the pods of gpu GPU-0: ",
+			), "the condition names the refused eviction")
+		})
 
 	DescribeTable("refuses the action on a pod that changes after the read of the pass, and leaves the pod as it is",
 		func(ctx SpecContext, overdue bool) {
@@ -859,7 +959,7 @@ var _ = Describe("A drain that runs", func() {
 			runPod(ctx, createPod(ctx, namespace, "app", node.Name, onGPU("GPU-0"), withGrace(1)))
 
 			if overdue {
-				waitPast(deletePod(ctx, namespace, "app", 1), 2)
+				waitPast(deletePod(ctx, namespace, "app", 1), int64(evictionTimeout.Seconds()))
 			}
 
 			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
@@ -889,7 +989,7 @@ var _ = Describe("A drain that runs", func() {
 					return nil
 				},
 			}
-			reconciler := buildDrainer(ctx, gpuKinds(), intercept)
+			reconciler := buildDrainer(ctx, gpuKinds(), notReadyTimeout, intercept)
 
 			observed := getPod(ctx, namespace, "app")
 			change = func(ctx context.Context) {
@@ -1020,8 +1120,8 @@ var _ = Describe("The pod policies of a drain", func() {
 
 	// NVSentinel: node-drainer/pkg/reconciler/pod_policies_integration_test.go: TestProcessEventGeneric_PodPoliciesPartialTerminationTimeout_DeletesOnlySelectedGPU
 	// NVSentinel: node-drainer/pkg/evaluator/pod_policies_test.go: TestEvaluatePodPolicyActions_CacheChangesBeforeCompletion_WaitsThenDrains/mode changes during immediate deletion
-	It("delete the pods of the mode Evict in a pass of their own when one of them is overdue, and run the next mode "+
-		"in the next pass",
+	It("delete the overdue pod of the mode Evict as the one action of its pass, and run the next mode in the next "+
+		"pass",
 		func(ctx SpecContext) {
 			namespace := createNamespace(ctx)
 			createPolicy(ctx, mixedPolicies(namespace, time.Minute))
@@ -1051,7 +1151,7 @@ var _ = Describe("The pod policies of a drain", func() {
 			seedDrain(ctx, node.Name, plan, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
 			reconciler := newAgedDrainer(ctx, gpuKinds(), 2*time.Minute)
 
-			waitPast(terminating, 2)
+			waitPast(terminating, int64(evictionTimeout.Seconds()))
 
 			mustPass(ctx, reconciler, node.Name)
 			Expect(gone(ctx, namespace, "immediate")).To(BeTrue())

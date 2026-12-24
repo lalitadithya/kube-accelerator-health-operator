@@ -29,20 +29,6 @@ const (
 	keepaliveInterval = 30 * time.Second
 )
 
-// readEvents reads the current revision and the next $2 events after $1 in one snapshot, or one row with no event.
-const readEvents = `SELECT meta.revision, events.revision, events.key, events.deleted, events.value,
-		events.create_revision, events.prev_revision
-	FROM {meta} AS meta
-	LEFT JOIN LATERAL (
-		SELECT revision, key, value IS NULL AS deleted, coalesce(value, prev_value) AS value, create_revision,
-			prev_revision
-		FROM {events}
-		WHERE revision > $1
-		ORDER BY revision
-		LIMIT $2
-	) AS events ON true
-	ORDER BY events.revision`
-
 // listener is the LISTEN connection of one watch.
 type listener struct {
 	// conn is the LISTEN connection.
@@ -192,7 +178,7 @@ func (d *Driver) nextEvents(ctx context.Context, last int64) (events []mvcc.Even
 	ctx, cancel := context.WithTimeout(ctx, d.client.timeout)
 	defer cancel()
 
-	rows, err := d.client.db.QueryContext(ctx, d.statements.readEvents, last, eventPage)
+	rows, err := d.client.db.QueryContext(ctx, d.statements.ReadEvents, last, eventPage)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the events: %w", err)
 	}
@@ -307,7 +293,7 @@ func (l *listener) lostError() error {
 }
 
 // ping sends an empty query on the connection, and closes the connection when no answer comes within timeout.
-// NVSentinel: store-client/pkg/datastore/providers/postgresql/changestream.go: listenLoop
+// NVSentinel: store-client/pkg/datastore/providers/postgresql/changestream.go: PostgreSQLChangeStreamWatcher.listenLoop
 func (l *listener) ping(timeout time.Duration) error {
 	deadline := time.AfterFunc(timeout, l.closeConn)
 	defer deadline.Stop()

@@ -1,7 +1,6 @@
 package grpcauth
 
 import (
-	"context"
 	"encoding/base64"
 	"strings"
 
@@ -14,20 +13,6 @@ const MaxTokenLength = 8192
 
 // jwsParts is the number of the parts of a compact JWS: the header, the payload and the signature.
 const jwsParts = 3
-
-// CheckToken refuses with Unauthenticated a call with no bearer token or a malformed one, and counts the refusal.
-func CheckToken(ctx context.Context) error {
-	token, present, err := BearerTokenFromContext(ctx)
-	if err == nil {
-		err = checkTokenForm(token, present)
-	}
-
-	if err != nil {
-		authRefusals.WithLabelValues(codes.Unauthenticated.String()).Inc()
-	}
-
-	return err
-}
 
 // checkTokenForm refuses a token that is absent, longer than MaxTokenLength, or not a compact JWS of base64url parts.
 func checkTokenForm(token string, present bool) error {

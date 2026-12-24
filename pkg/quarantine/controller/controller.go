@@ -12,6 +12,7 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -87,7 +88,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&incidentv1alpha1.Incident{}).
-		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfNode)).
+		Watches(
+			&corev1.Node{},
+			handler.EnqueueRequestsFromMapFunc(r.incidentOfNode),
+			builder.WithPredicates(healthcache.KeptFieldsChanged()),
+		).
 		WatchesRawSource(breaker.WaitForLoad()).
 		Complete(traced)
 	if err != nil {

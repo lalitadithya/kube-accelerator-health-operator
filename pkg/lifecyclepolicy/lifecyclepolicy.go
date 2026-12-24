@@ -3,6 +3,7 @@ package lifecyclepolicy
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -92,6 +93,16 @@ func Rules(policies *Policies, trigger incidentv1alpha1.LifecycleTrigger) []Rule
 	return rules
 }
 
+// InitTrigger adds the series of the metrics of the rule sets of trigger at 0, for each rule of trigger.
+func InitTrigger(policies *Policies, trigger incidentv1alpha1.LifecycleTrigger) {
+	policies.evaluator.InitStage(stageOf(trigger), func(item policyRule) bool { return item.rule.Trigger == trigger })
+}
+
+// stageOf returns the name of the stage of trigger in the metrics of the rule sets, such as newnode for NewNode.
+func stageOf(trigger incidentv1alpha1.LifecycleTrigger) string {
+	return strings.ToLower(string(trigger))
+}
+
 // Decide returns the first rule of trigger that matches input, or false when no rule of trigger matches.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator.Evaluate
 func Decide(
@@ -102,7 +113,7 @@ func Decide(
 ) (Rule, bool, error) {
 	hasTrigger := func(item policyRule) bool { return item.rule.Trigger == trigger }
 
-	winner, matched, err := policies.evaluator.First(ctx, input, hasTrigger)
+	winner, matched, err := policies.evaluator.First(ctx, stageOf(trigger), input, hasTrigger)
 	if err != nil {
 		err = fmt.Errorf("failed to evaluate the rules of the trigger %s: %w", trigger, err)
 	}

@@ -139,6 +139,12 @@ type Driver interface {
 	Watch(ctx context.Context, after int64) iter.Seq2[Event, error]
 }
 
+// Estimator is a Driver that estimates the number of its entries from the metadata of the database, with no scan.
+type Estimator interface {
+	// EstimatedCount returns the estimate of the number of the entries.
+	EstimatedCount(ctx context.Context) (int64, error)
+}
+
 // ReadRevision returns the revision of a read at requested, or current for 0. The driver keeps only current.
 func ReadRevision(requested, current int64) (int64, error) {
 	switch {

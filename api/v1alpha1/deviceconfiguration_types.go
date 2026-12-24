@@ -76,6 +76,7 @@ func AddConfigurationToScheme(scheme *runtime.Scheme) error {
 		&ValidationTest{},
 		&ReadinessConfiguration{},
 		&OverrideConfiguration{},
+		&PostgreSQLStatements{},
 	)
 
 	return nil

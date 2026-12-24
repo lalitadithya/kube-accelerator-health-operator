@@ -116,6 +116,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	ctrllog.SetLogger(logger)
 	memlimit.Start(klog.NewContext(ctx, logger), memlimit.CgroupRoot, memlimit.Interval)
 	registerMetrics()
+	setFeatureFlags(opts)
 
 	config, err := NewConfig(opts, logger)
 	if err != nil {

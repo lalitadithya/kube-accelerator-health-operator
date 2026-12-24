@@ -9,33 +9,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// The SQL of the ranges. Open replaces the names in braces with the quoted names of the resource.
-const (
-	// readRevisions reads the current revision and the revision of the oldest kept event, in one snapshot.
-	readRevisions = `SELECT revision, (SELECT min(revision) FROM {events}) FROM {meta}`
-
-	// entriesAt selects the entries of the keys from $1 to $2, or with no end for NULL, at the revision $3.
-	entriesAt = `SELECT key, value, mod_revision, create_revision
-			FROM {objects}
-			WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
-		UNION ALL
-			SELECT key, prev_value, prev_revision, create_revision
-			FROM (
-				SELECT DISTINCT ON (key) key, prev_value, prev_revision, create_revision
-				FROM {events}
-				WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND revision > $3
-				ORDER BY key, revision
-			) AS first_events
-			WHERE prev_revision > 0`
-
-	// readRange reads the entries of entriesAt in key order: at most $4, or all for NULL.
-	readRange = `SELECT key, value, mod_revision, create_revision FROM (` + entriesAt +
-		`) AS entries ORDER BY key LIMIT $4`
-
-	// countRange counts the entries of entriesAt.
-	countRange = `SELECT count(*) FROM (` + entriesAt + `) AS entries`
-)
-
 // Range implements mvcc.Driver in one read-only transaction with the isolation REPEATABLE READ: one snapshot.
 func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (response *mvcc.RangeResponse, err error) {
 	ctx, span := tracing.Start(
@@ -86,7 +59,7 @@ func (d *Driver) snapshotRange(
 		oldestEvent sql.NullInt64
 	)
 
-	if err := tx.QueryRowContext(ctx, d.statements.readRevisions).Scan(&current, &oldestEvent); err != nil {
+	if err := tx.QueryRowContext(ctx, d.statements.ReadRevisions).Scan(&current, &oldestEvent); err != nil {
 		return nil, fmt.Errorf("failed to read the current revision: %w", err)
 	}
 
@@ -110,7 +83,7 @@ func (d *Driver) snapshotRange(
 	var count int64
 
 	if request.Count {
-		if err := tx.QueryRowContext(ctx, d.statements.countRange, start, end, revision).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, d.statements.CountRange, start, end, revision).Scan(&count); err != nil {
 			return nil, fmt.Errorf("failed to count the entries: %w", err)
 		}
 	}
@@ -148,7 +121,7 @@ func (d *Driver) readEntries(
 		Valid: limit > 0,
 	}
 
-	rows, err := tx.QueryContext(ctx, d.statements.readRange, start, end, revision, limitOrAll)
+	rows, err := tx.QueryContext(ctx, d.statements.ReadRange, start, end, revision, limitOrAll)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the entries: %w", err)
 	}

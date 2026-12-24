@@ -5,7 +5,9 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -229,29 +231,45 @@ var _ = Describe("The plan of a drain", func() {
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/evaluation error does not decide
 	// NVSentinel: node-drainer/pkg/reconciler/stop_integration_test.go: TestReconciler_StopRule_EvaluationErrorDoesNotDrain
 	// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateFault_Faults_DecideWithoutWriting/a stop rule error gives an error
-	It("fails, and records nothing, when a rule set cannot be evaluated", func(ctx SpecContext) {
-		createPolicy(
-			ctx,
-			stopRule("broken", 10, nodeMatch(`node.metadata.labels["pool"] == "quarantine-only"`)),
-			drainRule(incidentv1alpha1.PodPolicy{Mode: incidentv1alpha1.DrainModeEvict}),
-		)
-		node := createNode(ctx, map[string]string{"other": "value"})
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "app", node.Name)
-		createIncident(ctx, node.Name, nodeEntry(node.Name))
-		quarantine(ctx, node)
-		reconciler := newDrainer(ctx, nil)
+	It("fails with the error in Drained, records no plan and moves no pod when a rule set cannot be evaluated, and "+
+		"plans again in a later pass",
+		func(ctx SpecContext) {
+			createPolicy(
+				ctx,
+				stopRule("broken", 10, nodeMatch(`node.metadata.labels["pool"] == "quarantine-only"`)),
+				drainRule(incidentv1alpha1.PodPolicy{Mode: incidentv1alpha1.DrainModeEvict}),
+			)
+			node := createNode(ctx, map[string]string{"other": "value"})
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "app", node.Name)
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, nil)
 
-		for range 2 {
-			_, err := pass(ctx, reconciler, node.Name)
-			Expect(err).To(MatchError(ContainSubstring("failed to plan the drain: failed to find the drain section " +
-				"of the entry: failed to evaluate the drain rules")))
-		}
+			for range 2 {
+				_, err := pass(ctx, reconciler, node.Name)
+				Expect(err).To(MatchError(ContainSubstring("failed to plan the drain: failed to find the drain " +
+					"section of the entry: failed to evaluate the drain rules")))
+			}
 
-		Expect(drainSection(ctx, node.Name)).To(BeNil())
-		Expect(drainedOf(ctx, node.Name)).To(BeNil())
-		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
-	})
+			Expect(drainSection(ctx, node.Name)).To(BeNil())
+			Expect(drainedOf(ctx, node.Name)).To(And(
+				haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonFailed, "Cannot plan the drain: "),
+				HaveField("Message", ContainSubstring("failed to evaluate the drain rules")),
+				HaveField("ObservedGeneration", getIncident(ctx, node.Name).Generation),
+			))
+			Expect(evicted(ctx, namespace, "app")).To(BeFalse())
+
+			labelled := &corev1.Node{}
+			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(node), labelled)).To(Succeed())
+			labelled.Labels["pool"] = "training"
+			Expect(env.Client.Update(ctx, labelled)).To(Succeed())
+
+			mustPass(ctx, reconciler, node.Name)
+			Expect(drainPlan(ctx, node.Name)).To(Equal(evictPlan(incidentv1alpha1.IncidentTypeNodeFailed)))
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, ""))
+			Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the pass of the plan also runs it")
+		})
 
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/healthy event does not stop
 	// NVSentinel: node-drainer/pkg/evaluator/entity_scope_test.go: TestEvaluateEventWithDatabase_HealthyEvent_DoesNotDrain
@@ -326,7 +344,10 @@ var _ = Describe("The plan of a drain", func() {
 		node.Labels["hold"] = "yes"
 		Expect(env.Client.Update(ctx, node)).To(Succeed())
 
-		Expect(mustPass(ctx, reconciler, node.Name)).To(deadlineResult(time.Minute), "the drain waits for the end of the pod")
+		Expect(mustPass(ctx, reconciler, node.Name)).To(
+			deadlineResult(evictionTimeout),
+			"the drain waits for the evicted pod until its deletion time",
+		)
 		Expect(drainPlan(ctx, node.Name)).To(Equal(planned))
 
 		endPod(ctx, namespace, "app")

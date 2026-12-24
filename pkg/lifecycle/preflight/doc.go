@@ -13,6 +13,6 @@
 // to each pod with checks. It reads and writes no object at admission. The preflight controller creates the gang
 // ConfigMap of the pods with the label.
 //
-// At its start, each apiserver applies the entry of its template and retries a failed write. /readyz does not wait for
-// the entry.
+// At its start, each apiserver applies the entry of its template and retries a failed write. /readyz fails until a
+// write succeeds.
 package preflight

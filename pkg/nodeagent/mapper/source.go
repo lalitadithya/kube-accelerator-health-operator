@@ -22,7 +22,7 @@ const firstBackoff = 5 * time.Millisecond
 type Source struct {
 	// kubeletHTTPSClient lists the pods of the node.
 	kubeletHTTPSClient *kubeletHTTPSClient
-	// period is the time between two lists that succeed.
+	// period is the time from the start of a list that succeeds to the start of the next list.
 	period time.Duration
 	// ready is true when the last list of the kubelet succeeded.
 	ready atomic.Bool
@@ -41,7 +41,7 @@ func (s *Source) Start(ctx context.Context, queue workqueue.TypedRateLimitingInt
 	return nil
 }
 
-// run lists the pods each period, and again after a backoff when a list fails, until ctx ends.
+// run starts a list each period as a ticker does, and again after a backoff when a list fails, until ctx ends.
 // NVSentinel: pod-device-mapper/main.go: pollPodDevices
 func (s *Source) run(ctx context.Context, queue workqueue.TypedRateLimitingInterface[KubeletPod]) {
 	initial := wait.Backoff{
@@ -53,7 +53,7 @@ func (s *Source) run(ctx context.Context, queue workqueue.TypedRateLimitingInter
 	backoff := initial
 
 	for {
-		delay := s.period
+		listStart := time.Now()
 
 		err := s.queuePods(ctx, queue)
 		if ctx.Err() != nil {
@@ -61,6 +61,8 @@ func (s *Source) run(ctx context.Context, queue workqueue.TypedRateLimitingInter
 		}
 
 		s.ready.Store(err == nil)
+
+		var delay time.Duration
 
 		if err != nil {
 			readFailures.Inc()
@@ -72,6 +74,7 @@ func (s *Source) run(ctx context.Context, queue workqueue.TypedRateLimitingInter
 			lastReadSuccess.SetToCurrentTime()
 
 			backoff = initial
+			delay = s.period - time.Since(listStart)
 		}
 
 		select {

@@ -23,9 +23,9 @@ type State string
 const (
 	// StateInProgress is the state of a request with no phase, or with the phase Pending or Running.
 	StateInProgress State = "InProgress"
-	// StateSucceeded is the state of a request that tested its target and succeeded.
+	// StateSucceeded is the state of a request that ran each of its tests on its target and succeeded.
 	StateSucceeded State = "Succeeded"
-	// StateFailed is the state of a request that failed, or that did not test its node.
+	// StateFailed is the state of a request that failed, or that did not test its node or skipped a test.
 	StateFailed State = "Failed"
 )
 
@@ -91,15 +91,24 @@ func (c *Client) Create(
 	return validationRequest, nil
 }
 
-// StateOf returns the state of request, with a message for a request that did not succeed.
+// StateOf returns the state of request, with a message for a request that did not succeed or skipped a test.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.checkCondition
 func StateOf(validationRequest *incidentv1alpha1.ValidationRequest) (State, string) {
+	skipped := validationRequest.Status.Skipped
+
 	switch validationRequest.Status.Phase {
 	case incidentv1alpha1.ValidationPhaseSucceeded:
-		if skipped := validationRequest.Status.Skipped; skipped != nil && len(skipped.Nodes) > 0 {
+		switch {
+		case skipped != nil && len(skipped.Nodes) > 0:
 			return StateFailed, fmt.Sprintf(
 				"The ValidationRequest %s did not test its node: it no longer exists",
 				validationRequest.Name,
+			)
+		case skipped != nil && len(skipped.Tests) > 0:
+			return StateFailed, fmt.Sprintf(
+				"The ValidationRequest %s skipped the tests %s: they need more nodes in a run",
+				validationRequest.Name,
+				strings.Join(skipped.Tests, ", "),
 			)
 		}
 

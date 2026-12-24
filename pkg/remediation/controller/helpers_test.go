@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -379,6 +380,20 @@ func twoDeviceActions(id string) incidentv1alpha1.IncidentEntry {
 	)
 
 	return entry
+}
+
+// deviceSteps returns count recovery steps on a device, with the actions <prefix>_1 to <prefix>_<count>.
+func deviceSteps(prefix string, count int) []incidentv1alpha1.RecoveryStep {
+	ladder := make([]incidentv1alpha1.RecoveryStep, 0, count)
+
+	for number := 1; number <= count; number++ {
+		ladder = append(ladder, incidentv1alpha1.RecoveryStep{
+			Scope:  incidentv1alpha1.ScopeDevice,
+			Action: fmt.Sprintf("%s_%d", prefix, number),
+		})
+	}
+
+	return ladder
 }
 
 // rebootAfterReset is an open entry of the GPUs ids whose ladders reset the GPU, and then reboot the node.

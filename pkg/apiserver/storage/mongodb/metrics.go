@@ -161,7 +161,7 @@ var (
 	registerMetricsOnce sync.Once
 )
 
-// RegisterMetrics adds the metrics of the driver and of mvcc to the registry of /metrics. A second call does nothing.
+// RegisterMetrics adds the metrics of the driver and of mvcc to /metrics, each check-out failure at 0, once.
 func RegisterMetrics() {
 	registerMetricsOnce.Do(func() {
 		mvcc.RegisterMetrics()
@@ -175,7 +175,21 @@ func RegisterMetrics() {
 			poolCheckoutDuration,
 			poolCheckoutFailures,
 		)
+
+		poolCheckoutFailures.WithLabelValues(event.ReasonTimedOut)
+		poolCheckoutFailures.WithLabelValues(event.ReasonConnectionErrored)
+		poolCheckoutFailures.WithLabelValues(event.ReasonPoolClosed)
 	})
+}
+
+// registerSeries adds the series of the counters of the resource at 0, after RegisterMetrics.
+func registerSeries(resource string) {
+	mvcc.RegisterWatchEnds(resource, endTooOld, endOpenFailed, endClosedCursor, endNewCursor, endStreamError)
+	transactionRetries.WithLabelValues(resource)
+	slotRecordFailures.WithLabelValues(resource)
+	tooOld.WithLabelValues(resource, tooOldNoSlot)
+	tooOld.WithLabelValues(resource, tooOldSnapshotWindow)
+	tooOld.WithLabelValues(resource, tooOldNoClusterTime)
 }
 
 // metricsMonitor returns the command monitor of the metrics of the commands. It then calls next, when next is not nil.

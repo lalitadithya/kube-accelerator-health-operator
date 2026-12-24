@@ -1,0 +1,14 @@
+{{- if include "kube-accelerator-health-operator.postgreSQL" . }}
+# The PostgreSQLStatements of the PostgreSQL mode: the SQL of files/postgresql/statements.yaml. The apiserver runs this
+# SQL with the rights of its database user. Thus a user who can change this ConfigMap can run SQL with these rights.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: apiserver-postgresql-statements
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
+data:
+  statements.yaml: |
+    {{- .Files.Get "files/postgresql/statements.yaml" | nindent 4 }}
+{{- end }}

@@ -25,6 +25,10 @@ get calls only from this namespace, except on the secure port of the apiserver.
 A caller of another namespace, such as a health check or Prometheus, needs a
 NetworkPolicy in the namespace {{ .Release.Namespace }} that lets it in.
 
+The namespace {{ .Release.Namespace }} needs the Pod Security level privileged. The
+node-agent, the apiserver and the default log collector pod mount hostPath
+folders, and the init container of the apiserver runs as root.
+
 The node-agent of each node relays the incidents of the unix socket
 {{ include "kube-accelerator-health-operator.incidentRelaySocket" . }} to the apiserver, with its
 own token and for its own node. The ValidatingAdmissionPolicy
@@ -59,6 +63,8 @@ replica writes the entry of the MutatingWebhookConfiguration
 Each check reports the faults of its node to the socket of the node-agent,
 which the webhook mounts with a hostPath volume. Thus preflight runs only in
 the namespaces that allow hostPath volumes: the Pod Security level privileged.
+The webhook has the failure policy Fail: while no apiserver is ready, the
+kube-apiserver refuses each new pod that the webhook matches.
 For a rule with a gang discovery, the preflight controller creates a ConfigMap
 for each gang, with its PodGroup as owner, and writes the size of the gang and
 its peers into it.
@@ -94,6 +100,11 @@ service and the controllers use them there. The chart has no CRD of them.
 
 The Incidents{{ if .Values.apiserver.history.enabled }} and the IncidentReports{{ end }} are custom resources. helm uninstall
 deletes their CRDs, with all their objects.
+{{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
+The webhook {{ .Release.Namespace }}-incidents checks the writes of the Incidents. It
+has the failure policy Fail: while no apiserver is ready, each write of the spec
+of an Incident fails.
+{{- end }}
 {{- end }}
 
 Its logs:
@@ -129,6 +140,10 @@ The controllers:
 
 Each controller sends its requests with the token of its own ServiceAccount, <controller>-controller.
 {{- end }}
+{{- if and .Values.apiserver.autoscaling.enabled (not (.Capabilities.APIVersions.Has "metrics.k8s.io/v1beta1")) }}
+
+The cluster does not serve the resource metrics API metrics.k8s.io, so the HorizontalPodAutoscaler apiserver keeps {{ .Values.apiserver.autoscaling.minReplicas }} replicas and adds none. Install the metrics-server, or set apiserver.autoscaling.enabled to false.
+{{- end }}
 {{- with .Values.controllerManager.verticalPodAutoscaler }}
 {{- if .enabled }}
 {{- if $.Capabilities.APIVersions.Has "autoscaling.k8s.io/v1/VerticalPodAutoscaler" }}
@@ -141,9 +156,10 @@ The cluster does not serve the API autoscaling.k8s.io/v1 VerticalPodAutoscaler, 
 {{- end }}
 {{- end }}
 
-The metrics are on /metrics of the secure port of the apiserver, and of the
-port https-metrics of the controller-manager. A scrape needs a token with the right
-of the ClusterRole {{ .Release.Namespace }}-metrics-reader.
+The metrics are on /metrics of the port https ({{ .Values.apiserver.port }}) of the apiserver, and of
+the port https-metrics ({{ .Values.controllerManager.metricsPort }}) of the controller-manager. A scrape of them
+needs a token with the right of the ClusterRole {{ .Release.Namespace }}-metrics-reader. The
+node-agent serves its metrics over HTTP with no token, on the port metrics ({{ .Values.nodeAgent.metricsPort }}).
 {{- if .Values.metrics.podMonitor.enabled }}
 The PodMonitor {{ .Release.Name }} scrapes them with a token of the service
 account metrics-reader.
@@ -163,3 +179,15 @@ accelerator-health.node.x-k8s.io/traceparent. So does each object that a stage
 creates, for the pass that created it, and the ValidationRequest of each batch
 of new nodes. The attribute accelerator_health.node.name names the node of a span.
 {{- end }}
+
+To uninstall, delete the Incidents first, while the controller-manager runs.
+The incident controller then removes its conditions and its label from the
+Nodes, and the finalizers of the Incidents. Then uninstall the release:
+
+  kubectl delete incidents --all
+  helm uninstall {{ .Release.Name }} --namespace {{ .Release.Namespace }}
+
+The uninstall leaves two folders on the nodes: the audit files in
+{{ .Values.apiserver.audit.logDir }}, and the socket of the relay in
+{{ .Values.nodeAgent.incidentRelay.hostDir }}. Ship the audit files that you need, then
+remove the folders.

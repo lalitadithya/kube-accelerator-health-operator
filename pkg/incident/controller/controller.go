@@ -125,7 +125,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	defer incidentlock.Unlock(incident)
 
-	setGauges(incident)
+	setDrainStart(incident)
 
 	if incident.DeletionTimestamp != nil {
 		ctx = tracing.Step(ctx, stepRemoveConditions)
@@ -181,6 +181,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		return reconcile.Result{RequeueAfter: r.ttlWait(incident)}, nil
 	}
+
+	setOpenFailureStart(incident, node)
 
 	ctx = tracing.Step(ctx, stepSyncConditions)
 

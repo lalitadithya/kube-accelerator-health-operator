@@ -58,11 +58,16 @@ func (r *Reconciler) plan(
 		return nil, "", false, nil
 	}
 
+	revalidation, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Revalidation, entry, node)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("failed to evaluate the revalidation rules: %w", err)
+	}
+
 	plan = &incidentv1alpha1.RemediationPlan{
 		Type:       entry.Type,
 		Targets:    r.plannedTargets(entry),
 		Parameters: maps.Clone(rule.Section.Parameters),
-		Tests:      slices.Clone(r.tests[rule.Name]),
+		Tests:      revalidationTests(revalidation.Section),
 	}
 
 	logger.V(2).Info("Planned the remediation",
@@ -74,6 +79,21 @@ func (r *Reconciler) plan(
 		"tests", plan.Tests)
 
 	return plan, rule.Policy, true, nil
+}
+
+// revalidationTests returns the names of the tests of the revalidation section of the winner, or none when it is off.
+func revalidationTests(section *incidentv1alpha1.RevalidationSection) []string {
+	if section == nil || !section.Enabled {
+		return nil
+	}
+
+	var tests []string
+
+	for _, test := range section.Tests {
+		tests = append(tests, test.Name)
+	}
+
+	return tests
 }
 
 // plannedTargets returns a target for each entity of entry, resolved or not, in the order of their first impacts.
@@ -108,7 +128,7 @@ func (r *Reconciler) plannedTargets(entry *incidentv1alpha1.IncidentEntry) []inc
 	return targets
 }
 
-// mergedLadder returns each step of the ladders of entity once: one ladder in its order, several by priority and name.
+// mergedLadder returns each step of the ladders of entity once: one ladder in its order, several by scope and priority.
 func (r *Reconciler) mergedLadder(
 	entry *incidentv1alpha1.IncidentEntry,
 	entity incidentv1alpha1.EntitySelector,
@@ -143,6 +163,7 @@ func (r *Reconciler) mergedLadder(
 
 	slices.SortStableFunc(merged, func(step, otherStep incidentv1alpha1.RecoveryStep) int {
 		return cmp.Or(
+			cmp.Compare(slices.Index(scopes, step.Scope), slices.Index(scopes, otherStep.Scope)),
 			cmp.Compare(r.actionRank(step.Action), r.actionRank(otherStep.Action)),
 			cmp.Compare(step.Action, otherStep.Action),
 		)

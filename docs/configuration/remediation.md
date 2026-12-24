@@ -36,8 +36,11 @@ revalidation:
 | `enabled` | `true`: test each repaired entity with the tests of the section. `false`: test each entity only with the tests of its impacts. With no test, the entity passes. |
 | `tests` | The names of 1 to 16 `ValidationTest`s. A disabled section names no test. |
 
-The remediation takes the tests of the revalidation section of the same rule as its remediation section. Each test
-must be a `ValidationTest` of a file. A test of no file stops the start of the controller-manager.
+As for each stage, the first rule with a revalidation section that matches gives the tests. This rule can be another
+rule than the rule of the remediation section. A rule with `enabled: false` gives
+no test. Each test must be a `ValidationTest` of a file. A test of no file stops the start of the controller-manager
+and of the apiserver. So does a test that needs more than one node in a run with the `batchFailurePolicy` `Ignore`: the
+validation of one entity always skips such a test.
 
 The tests of the impacts, which the agents sent, run with these tests. A target with more than 16 tests in all fails
 its validation.
@@ -82,7 +85,7 @@ Put the smallest repair first, so that a reset of a device comes before a reboot
 | `--remediation-action-priority` | `controllerManager.remediation.actionPriority` | None | The order of the recovery actions of a merged ladder. The chart sets the list above. With no list, the actions come by name. |
 | `--remediation-qps` | `controllerManager.remediation.qps` | `500` | The QPS of the client of the controller. |
 | `--remediation-burst` | `controllerManager.remediation.burst` | `1000` | The burst of the client of the controller. |
-| `--remediation-concurrent-reconciles` | `controllerManager.remediation.concurrentReconciles` | `1` | The passes that run at the same time. |
+| `--remediation-concurrent-reconciles` | `controllerManager.remediation.concurrentReconciles` | `4` | The passes that run at the same time. |
 
 ## Metrics
 

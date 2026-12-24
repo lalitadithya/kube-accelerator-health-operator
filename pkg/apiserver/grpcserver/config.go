@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/tap"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
@@ -22,6 +23,9 @@ const stopTimeout = 20 * time.Second
 type Config struct {
 	// SecureServing holds the listener and the options of its connections.
 	SecureServing *SecureServingInfo
+
+	// InTapHandle decides on each call before gRPC reads its request, or is nil for no decision.
+	InTapHandle tap.ServerInHandle
 
 	// UnaryInterceptors run in order before the handler of each request, after the metrics and the log of the calls.
 	UnaryInterceptors []grpc.UnaryServerInterceptor
@@ -74,6 +78,10 @@ func (c completedConfig) New() *Server {
 		grpc.ChainUnaryInterceptor(interceptors...),
 		grpc.StatsHandler(connectionStats{}),
 	)
+
+	if c.InTapHandle != nil {
+		options = append(options, grpc.InTapHandle(c.InTapHandle))
+	}
 
 	if c.TracerProvider != nil {
 		tracingHandler := otelgrpc.NewServerHandler(

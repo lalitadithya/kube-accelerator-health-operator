@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 
@@ -101,8 +100,8 @@ func authenticate(ctx context.Context, authenticator Authenticator) (*Caller, er
 		return nil, err
 	}
 
-	if !present {
-		return nil, status.Error(codes.Unauthenticated, "the request has no token")
+	if err := checkTokenForm(token, present); err != nil {
+		return nil, err
 	}
 
 	identity, err := authenticator.Authenticate(ctx, token)

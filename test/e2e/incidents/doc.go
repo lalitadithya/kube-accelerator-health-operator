@@ -1,7 +1,8 @@
 //go:build e2e
 
-// Package incidents holds the end-to-end tests of the Incidents: the Node conditions of the incident controller, the
-// deletion of a Node, the history, and the reports of the health check client of the README.
+// Package incidents holds the end-to-end tests of the Incidents. They cover the Node conditions of the incident
+// controller, the deletion of a Node and the history. They also cover the checks of the writes of a user, and the
+// reports of the health check client of the README.
 //
 // The policy of the suite has a rule that selects each incident, so the apiserver drops no incident of the specs. Its
 // only section is a remediation that is off, so it changes no stage.

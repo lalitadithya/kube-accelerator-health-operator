@@ -81,11 +81,6 @@ func podTransform(podLabelKeys []string, kinds incidentv1alpha1.DeviceKinds) too
 			return nil, fmt.Errorf("expected a Pod, got %T", obj)
 		}
 
-		var gracePeriod *int64
-		if pod.Spec.TerminationGracePeriodSeconds != nil {
-			gracePeriod = new(*pod.Spec.TerminationGracePeriodSeconds)
-		}
-
 		// needed by drainer, logcollector and preflight: the identity, the node, the phase and the deletion
 		kept := &corev1.Pod{
 			TypeMeta: pod.TypeMeta,
@@ -100,11 +95,10 @@ func podTransform(podLabelKeys []string, kinds incidentv1alpha1.DeviceKinds) too
 			Status: corev1.PodStatus{Phase: pod.Status.Phase},
 		}
 
-		// needed by drainer: the pod selectors, the devices, the owner kinds, the grace period and the readiness
+		// needed by drainer: the pod selectors, the devices, the owner kinds and the readiness
 		kept.Labels = podLabels(pod.Labels, podLabelKeys)
 		kept.Annotations = deviceAnnotation(pod.Annotations)
 		kept.OwnerReferences = ownerKinds(pod.OwnerReferences)
-		kept.Spec.TerminationGracePeriodSeconds = gracePeriod
 		kept.Status.Conditions = trimPodReadyConditions(pod.Status.Conditions)
 
 		// needed by drainer: the device limits of the containers, and the claims
@@ -123,6 +117,9 @@ func podTransform(podLabelKeys []string, kinds incidentv1alpha1.DeviceKinds) too
 			kept.Labels[incidentv1alpha1.LogCollectorLabel] = value
 			kept.CreationTimestamp = pod.CreationTimestamp
 		}
+
+		// needed by drainer: the label of a test pod of a ValidationRequest
+		kept.Labels = withLabel(kept.Labels, pod.Labels, incidentv1alpha1.ValidationTestLabel)
 
 		// needed by preflight: the gang volume, the IP, the label and the records of the webhook of a pod of a gang
 		if volumes := gangVolume(pod.Spec.Volumes); len(volumes) > 0 {

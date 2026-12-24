@@ -12,15 +12,25 @@ spec:
   selector:
     matchLabels:
       {{- include "kube-accelerator-health-operator.nodeAgent.selectorLabels" $ | nindent 6 }}
+  {{- with .updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   template:
     metadata:
       annotations:
+        {{- with .podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         # The node-agent reads the DeviceConfiguration and the CA of the apiserver when it starts, so a change of them
         # starts each pod again.
         checksum/device-kinds: {{ .deviceKinds | toJson | sha256sum }}
         checksum/apiserver-ca: {{ $.Values.apiserver.tls.caBundle | sha256sum }}
       labels:
         {{- include "kube-accelerator-health-operator.nodeAgent.selectorLabels" $ | nindent 8 }}
+        {{- with .podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       serviceAccountName: node-agent
       {{- with $.Values.imagePullSecrets }}
@@ -43,6 +53,10 @@ spec:
       {{- end }}
       {{- with .tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .affinity }}
+      affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
@@ -77,6 +91,9 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIP
+            {{- with .extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - name: metrics
               containerPort: {{ .metricsPort }}

@@ -115,6 +115,7 @@ func validateSpec(spec *incidentv1alpha1.IncidentReportSpec, path *field.Path) f
 	}
 
 	allErrs = append(allErrs, validateRecoveryLadder(spec.RecoveryLadder, path.Child("recoveryLadder"))...)
+	allErrs = append(allErrs, validateDeviceSteps(spec, path.Child("recoveryLadder"))...)
 	allErrs = append(allErrs, validateMeasurements(spec.Measurements, path.Child("measurements"))...)
 
 	return append(allErrs, validateTests(spec.ValidationTests, path.Child("validationTests"))...)
@@ -219,7 +220,7 @@ func validateReasonName(reason string, path *field.Path) field.ErrorList {
 	return nil
 }
 
-// validateRecoveryLadder checks each step of a recovery ladder: its scope and its action are required.
+// validateRecoveryLadder checks each step of a recovery ladder: its scope, and an action that names its requests.
 func validateRecoveryLadder(ladder []incidentv1alpha1.RecoveryStep, path *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
@@ -233,9 +234,43 @@ func validateRecoveryLadder(ladder []incidentv1alpha1.RecoveryStep, path *field.
 
 		if step.Action == "" {
 			allErrs = append(allErrs, field.Required(stepPath.Child("action"), "the recovery action of the step"))
+
+			continue
 		}
 
 		allErrs = append(allErrs, maxLength(step.Action, MaxTokenLength, stepPath.Child("action"))...)
+
+		for _, message := range validation.IsDNS1123Subdomain(incidentv1alpha1.ActionDNSName(step.Action)) {
+			allErrs = append(allErrs, field.Invalid(
+				stepPath.Child("action"),
+				step.Action,
+				"gives no valid name to the requests of the step, in lower case with - for _: "+message,
+			))
+		}
+	}
+
+	return allErrs
+}
+
+// validateDeviceSteps refuses a step on a device in a report with an impact on the node: it has no device to act on.
+func validateDeviceSteps(spec *incidentv1alpha1.IncidentReportSpec, path *field.Path) field.ErrorList {
+	nodeImpact := slices.ContainsFunc(spec.Impacts, func(impact incidentv1alpha1.ReportImpact) bool {
+		return impact.Scope == incidentv1alpha1.ScopeNode
+	})
+	if !nodeImpact {
+		return nil
+	}
+
+	allErrs := field.ErrorList{}
+
+	for i, step := range spec.RecoveryLadder {
+		if step.Scope == incidentv1alpha1.ScopeDevice {
+			allErrs = append(allErrs, field.Invalid(
+				path.Index(i).Child("scope"),
+				step.Scope,
+				"a report with an impact on the node has no device for a step on a device",
+			))
+		}
 	}
 
 	return allErrs

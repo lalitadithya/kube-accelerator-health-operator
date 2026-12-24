@@ -67,11 +67,13 @@ An impact with validation tests does not count, because a passed test resolves i
 After the cool-down, the stage tests the entity with a `ValidationRequest`. The request has the trigger
 `Revalidation`. Its target is the node of the `Incident`, with the device for a device target. Its tests are:
 
-- The tests of the revalidation section of the rule that decided the remediation.
+- The tests of the top rule with a revalidation section that matches. This rule can be another rule than the rule
+  that decided the remediation.
 - The validation tests of the impacts of the entity, which the agents sent.
 
 With no test, the step passes at once. With more than 16 tests, the step fails. The lifecycle controller runs the tests:
-see [Validation](validation.md).
+see [Validation](validation.md). A request that skipped a test, because the test needs more nodes in a run, did not
+test the entity: the step fails.
 
 When `Remediated` becomes `True`, the incident controller resolves each open impact with validation tests. Then the
 quarantine stage releases the node.
@@ -138,8 +140,13 @@ Two agents can report the same entity with two ladders. The stage merges them in
 
 - Each recovery step comes once.
 - One ladder keeps the order of its agent.
-- Two or more ladders follow the order of `controllerManager.remediation.actionPriority`.
-- The actions that are not in this list come after it, by name.
+- Two or more ladders put the steps on a device first, then the steps on the node. Thus each device step runs before
+  an escalation to the node.
+- In one scope, the steps follow the order of `controllerManager.remediation.actionPriority`. The actions that are not
+  in this list come after it, by name.
+- A merged ladder has at most 16 steps. A longer ladder fails the entity before any request.
+- A step that cannot run fails the ladder after the steps before it. An action that gives no valid request name is
+  such a step.
 
 The default order is `COMPONENT_RESET`, `REBOOT`, `RESTART_BM`, `REPLACE_VM`, `CONTACT_SUPPORT`: the smallest repair
 first.
@@ -152,9 +159,14 @@ request of an earlier pass.
 
 ### Plan Changes
 
-When an entry of a higher type opens, the stage cancels the old steps. It waits while a step of the old plan runs. A
-started `Remediate` or `Validate` cannot stop. When the new plan has a lower type, or no plan, the stage first finishes
-the old steps.
+When an entry of a higher type opens, the stage cancels the old steps. A started `Remediate` or `Validate` cannot stop.
+The new plan waits for each request of the old plan that runs and that its steps lack. This applies also to an
+entity of the new plan. A new plan of the same type waits in the same way. A request of the same name goes on in
+the new steps. When the new plan has a lower type, or no plan, the stage first finishes the old steps.
+
+An entry of a higher type waits for the drain and the log collection. In this time, the stage only follows the
+requests of the old plan that run. It starts no new step of the old plan. Thus a failed repair of a device does not
+start the next repair while the node drains.
 
 ### Circuit Breakers
 

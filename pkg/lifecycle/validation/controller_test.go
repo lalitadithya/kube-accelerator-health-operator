@@ -270,6 +270,37 @@ var _ = Describe("ValidationRequest controller", func() {
 				Expect(validationRequest.Status.Skipped.Tests).To(ConsistOf("basic"))
 			})
 
+		It("skips the test of too few named nodes, and fails each node group target, which the controller does not "+
+			"test yet",
+			func(ctx SpecContext) {
+				harness := newHarness(ctx, runnerTest("basic", withBatchMinimum(2, incidentv1alpha1.BatchFailurePolicyIgnore)))
+				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
+				harness.createNodes(ctx, nodeName)
+
+				rack := &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNodeGroup, Match: "rack=rack-1"}
+				created := &incidentv1alpha1.ValidationRequest{
+					ObjectMeta: metav1.ObjectMeta{Name: validationRequestName},
+					Spec: incidentv1alpha1.ValidationRequestSpec{
+						Tests:   []string{"basic"},
+						Targets: []incidentv1alpha1.ValidationTarget{{Name: nodeName}, {Selector: rack}},
+					},
+				}
+				Expect(env.Client.Create(ctx, created)).To(Succeed())
+				DeferCleanup(func(ctx context.Context) {
+					Expect(client.IgnoreNotFound(env.Client.Delete(ctx, created))).To(Succeed())
+				})
+
+				validationRequest := harness.run(ctx, validationRequestName)
+
+				Expect(validationRequest.Status.Phase).To(Equal(incidentv1alpha1.ValidationPhaseFailed))
+				Expect(validationRequest.Status.Skipped).To(HaveField("Tests", ConsistOf("basic")))
+				Expect(validationRequest.Status.Results).To(ConsistOf(And(
+					HaveField("Target", "rack=rack-1"),
+					HaveField("Outcome", incidentv1alpha1.ValidationOutcomeUnknown),
+					HaveField("Message", nodeGroupsUnsupported),
+				)))
+			})
+
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller pending phase skips one test and proceeds to running when only one test's batch minimum is met
 		It("skips one test and proceeds to running when only one test's batch minimum is met", func(ctx SpecContext) {
 			harness := newHarness(
@@ -1027,7 +1058,7 @@ var _ = Describe("ValidationRequest controller", func() {
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider_test.go: chart k8s-job-template.yaml renders a Job that the API server accepts and that tolerates every NoExecute taint
 		DescribeTable("runs an example test on its node, with no retry, the deadline of the test, the priority class "+
-			"of the request, and NoExecute tolerations",
+			"of the request, NoExecute tolerations, and the label that keeps the drain away from its pods",
 			func(ctx SpecContext, testName string) {
 				harness := newHarness(ctx, exampleTest(ctx, testName))
 				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
@@ -1047,7 +1078,10 @@ var _ = Describe("ValidationRequest controller", func() {
 				validationTest := harness.testOf(testName)
 				deadline := ptr.To(int64(validationTest.spec.Timeout.Seconds()))
 
-				var podSpec corev1.PodSpec
+				var (
+					podSpec   corev1.PodSpec
+					podLabels map[string]string
+				)
 
 				switch validationTest.kind {
 				case kindJob:
@@ -1056,17 +1090,23 @@ var _ = Describe("ValidationRequest controller", func() {
 					Expect(job.Spec.BackoffLimit).To(Equal(ptr.To[int32](0)))
 					Expect(job.Spec.ActiveDeadlineSeconds).To(Equal(deadline))
 					Expect(job.Spec.TTLSecondsAfterFinished).To(BeNil())
+					Expect(job.Labels).To(HaveKeyWithValue(incidentv1alpha1.ValidationTestLabel, "true"))
 
-					podSpec = job.Spec.Template.Spec
+					podSpec, podLabels = job.Spec.Template.Spec, job.Spec.Template.Labels
 				case kindPod:
 					pod := &corev1.Pod{}
 					Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(testObject.Object, pod)).To(Succeed())
 					Expect(pod.Spec.ActiveDeadlineSeconds).To(Equal(deadline))
 
-					podSpec = pod.Spec
+					podSpec, podLabels = pod.Spec, pod.Labels
 				case kindRunner:
 					Fail("the example is not a Job or a Pod")
 				}
+
+				Expect(podLabels).To(
+					HaveKeyWithValue(incidentv1alpha1.ValidationTestLabel, "true"),
+					"the drain leaves the pod that verifies the recovery",
+				)
 
 				Expect(podSpec.NodeName).To(Equal(nodeName), "the pod is bound to its node, so the cordon taint "+
 					"does not keep it off the node")
@@ -1102,6 +1142,31 @@ var _ = Describe("ValidationRequest controller", func() {
 			},
 			Entry("the Job of dcgm-diag-test", "dcgm-diag-test"),
 			Entry("the Pod of preflight-dcgm-diag", "preflight-dcgm-diag"),
+		)
+
+		DescribeTable("gives a run of a test whose timeout has a part of a second the next whole second as its deadline",
+			func(ctx SpecContext, newTest testBuilder) {
+				harness := newHarness(ctx, newTest("fraction", withTimeout(1500*time.Millisecond)))
+				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
+				harness.createNodes(ctx, nodeName)
+				harness.createRequest(ctx, validationRequestName, []string{nodeName}, "fraction")
+
+				validationRequest := harness.passUntil(
+					ctx,
+					validationRequestName,
+					incidentv1alpha1.ValidationPhaseRunning,
+					maxPasses,
+				)
+				testObject, exists := harness.object(ctx, "fraction", lastObject(&validationRequest.Status.TestGroups[0]))
+				Expect(exists).To(BeTrue())
+
+				deadline, found, err := unstructured.NestedInt64(testObject.Object, "spec", "activeDeadlineSeconds")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(found).To(BeTrue())
+				Expect(deadline).To(BeEquivalentTo(2), "a run of a test with a timeout of 1.5 seconds")
+			},
+			Entry("the Job of a test", testBuilder(jobTest)),
+			Entry("the Pod of a test", testBuilder(podTest)),
 		)
 
 		It("fails the test group with no retry when the API server refuses a field of the test runner resource",

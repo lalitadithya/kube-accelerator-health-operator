@@ -29,12 +29,16 @@ func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 
 // addRuleKeys adds to keys what the Node rules of rule read for its stages, and the label key of its quarantine.
 func addRuleKeys(keys *nodecache.Keys, rule *incidentv1alpha1.PipelineRule) {
-	noStageSection := rule.Quarantine == nil && rule.Drain == nil && rule.LogCollection == nil && rule.Remediation == nil
+	noStageSection := rule.Quarantine == nil &&
+		rule.Drain == nil &&
+		rule.LogCollection == nil &&
+		rule.Remediation == nil &&
+		rule.Revalidation == nil
 	if noStageSection {
 		return
 	}
 
-	// needed by quarantine, drainer, logcollector and remediation: the fields that their Node rules read
+	// needed by quarantine, drainer, logcollector and remediation, also for its revalidation: the fields of Node rules
 	for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
 		if r.Kind == incidentv1alpha1.RuleKindNode {
 			keys.AddNodeExpression(r.Expression)

@@ -30,6 +30,7 @@ import (
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 )
@@ -410,6 +411,29 @@ func specJSON(spec *incidentv1alpha1.IncidentReportSpec) any {
 	return value
 }
 
+// allReports returns each IncidentReport that reader reads, from the pages of a list with the largest limit.
+func allReports(ctx context.Context, reader client.Reader) []incidentv1alpha1.IncidentReport {
+	GinkgoHelper()
+
+	var (
+		reports       []incidentv1alpha1.IncidentReport
+		continueToken string
+	)
+
+	for {
+		page := &incidentv1alpha1.IncidentReportList{}
+		Expect(reader.List(ctx, page, client.Limit(incidentreport.MaxListLimit), client.Continue(continueToken))).To(Succeed())
+
+		reports = append(reports, page.Items...)
+
+		if page.Continue == "" {
+			return reports
+		}
+
+		continueToken = page.Continue
+	}
+}
+
 // reportsOf returns the IncidentReports that k8sClient reads with the spec of the report of the incident of the agent.
 func reportsOf(
 	ctx context.Context,
@@ -423,12 +447,10 @@ func reportsOf(
 	Expect(err).NotTo(HaveOccurred())
 
 	want := specJSON(&spec)
-	list := &incidentv1alpha1.IncidentReportList{}
-	Expect(kubeClient.List(ctx, list)).To(Succeed())
 
 	var reports []incidentv1alpha1.IncidentReport
 
-	for _, report := range list.Items {
+	for _, report := range allReports(ctx, kubeClient) {
 		if reflect.DeepEqual(specJSON(&report.Spec), want) {
 			reports = append(reports, report)
 		}
@@ -635,10 +657,28 @@ var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
 	)
 })
 
+// undecodableCodec sends a request that is not a protobuf message, with the name of the codec of protobuf.
+type undecodableCodec struct{}
+
+// Marshal returns a truncated varint: no protobuf message.
+func (undecodableCodec) Marshal(any) ([]byte, error) {
+	return []byte{0xff, 0xff, 0xff, 0xff}, nil
+}
+
+// Unmarshal reads no reply: the specs expect a refusal.
+func (undecodableCodec) Unmarshal([]byte, any) error {
+	return nil
+}
+
+// Name is the name of the codec of protobuf, so the server decodes the request with it.
+func (undecodableCodec) Name() string {
+	return "proto"
+}
+
 // A whole apiserver in the MongoDB mode with a limit of one call in flight, which a call that waits for MongoDB holds.
 var _ = Describe("The limit of calls in flight of the apiserver in the MongoDB mode", func() {
-	It("refuses each call over the limit at once with Unavailable, before the authentication and with no write, and "+
-		"takes calls again after the call in flight ends; a call with no token gets Unauthenticated before the limit",
+	It("refuses each call over the limit at once with Unavailable, before the decode of the request, the token check and "+
+		"the authentication, and with no write, and takes calls again after the call in flight ends",
 		func(ctx SpecContext) {
 			database := replicaSet.NewDatabase()
 			full := startFullServer(
@@ -678,9 +718,17 @@ var _ = Describe("The limit of calls in flight of the apiserver in the MongoDB m
 				"a call of another node",
 			)
 			Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(
-				haveCode(codes.Unauthenticated),
-				"a call with no token, which the token check refuses before the limit",
+				haveCode(codes.Unavailable),
+				"a call with no token, which the limit refuses before the token check",
 			)
+
+			_, err = full.incidents.Report(
+				ctx,
+				&incidentv1.Incidents{},
+				grpc.ForceCodec(undecodableCodec{}),
+				grpc.PerRPCCredentials(full.agentToken),
+			)
+			Expect(err).To(haveCode(codes.Unavailable), "a call with a request that gRPC cannot decode")
 
 			var replied error
 			Eventually(reply).

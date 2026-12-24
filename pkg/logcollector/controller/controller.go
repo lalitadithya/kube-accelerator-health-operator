@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -148,25 +149,31 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	condition := logCollectedCondition(incident, reasonRunning, breaker.WaitMessage)
 
-	var requeueAfter time.Duration
+	var (
+		requeueAfter time.Duration
+		applyErr     error
+	)
 
 	if !tripped {
-		condition, requeueAfter, err = r.apply(ctx, incident, plan)
-		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("failed to apply the log collection plan: %w", err)
-		}
+		condition, requeueAfter, applyErr = r.apply(ctx, incident, plan)
 	}
+
+	if applyErr != nil {
+		applyErr = fmt.Errorf("failed to apply the log collection plan: %w", applyErr)
+	}
+
+	tracing.EndStep(ctx, applyErr)
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
 	reply, err := r.persist(ctx, incident, plan, planPolicy, condition)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to persist the log collection: %w", err)
+		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the log collection: %w", err), applyErr)
 	}
 
 	incidentlock.Record(reply)
 
-	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+	return reconcile.Result{RequeueAfter: requeueAfter}, applyErr
 }
 
 // storedPlan returns the plan in the log collection section of incident and the generation of the section, or nil, 0.

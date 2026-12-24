@@ -416,14 +416,14 @@ func setInfoOnly(ctx context.Context, infoOnly bool) {
 
 // relayedReports returns the IncidentReports of faultReason that the node-agent relayed for the node since the time.
 func relayedReports(ctx context.Context, nodeName string, since time.Time) ([]incidentv1alpha1.IncidentReport, error) {
-	list := &incidentv1alpha1.IncidentReportList{}
-	if err := f.Client.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
+	all, err := framework.ListReports(ctx, f.Client)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the reports of the node %s: %w", nodeName, err)
 	}
 
 	var reports []incidentv1alpha1.IncidentReport
 
-	for _, report := range list.Items {
+	for _, report := range all {
 		isRelayedFault := report.Spec.Node == nodeName && report.Spec.Agent == relayAgent && report.Spec.Reason == faultReason
 		isSince := !report.CreationTimestamp.Time.Before(since.Truncate(time.Second))
 

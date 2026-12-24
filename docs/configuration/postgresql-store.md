@@ -9,10 +9,10 @@ how the database modes work.
 ## Requirements
 
 - PostgreSQL 14 or later.
-- Up to 27 connections for each apiserver replica, and one more for each watch of the `IncidentReport`s: up to 37
-  with the default `apiserver.history.maxWatches` of 10. Set `max_connections` of the server for
-  `apiserver.autoscaling.maxReplicas`.
+- Up to 37 connections for each apiserver replica with the defaults. See [Connections](#connections).
 - The right `CREATE` on the database, or on a schema that exists.
+- A server that keeps each acknowledged commit after a failover. For CloudNativePG, see
+  [Run PostgreSQL with CloudNativePG](#run-postgresql-with-cloudnativepg).
 
 At its start, the apiserver makes its schema when it is absent, and its tables. From PostgreSQL 15, the schema
 `public` gives the right `CREATE` only to the owner of the database. Thus give the user a schema of its own:
@@ -37,6 +37,11 @@ apiserver:
     schema: accelerator_health
     sslmode: verify-full
     timeout: 10s
+    connectTimeout: 3s
+    startTimeoutSeconds: 120
+    maxOpenConnections: 25
+    maxIdleConnections: 10
+    connectionLifetime: 1h
 ```
 
 | Value | Flag | Description |
@@ -48,6 +53,12 @@ apiserver:
 | `schema` | `--postgresql-schema` | The schema of the apiserver. |
 | `sslmode` | `--postgresql-sslmode` | The `sslmode` of the connections. |
 | `timeout` | `--postgresql-timeout` | The longest time of one operation on PostgreSQL. |
+| `connectTimeout` | `--postgresql-connect-timeout` | The longest time of the start of one connection: TCP, TLS and the login, in whole seconds. |
+| `startTimeoutSeconds` | `--postgresql-start-timeout` | The longest time of the tries of the first connection at the start of a replica, in seconds. |
+| `maxOpenConnections` | `--postgresql-max-open-connections` | The most connections of the pool of each replica. |
+| `maxIdleConnections` | `--postgresql-max-idle-connections` | The most idle connections that the pool of each replica keeps. |
+| `connectionLifetime` | `--postgresql-connection-lifetime` | The longest life of a connection of the pool. |
+| None | `--postgresql-statements-file` | The SQL of the mode. The chart mounts it from a ConfigMap. See [The SQL Statements](#the-sql-statements). |
 
 Use one database mode at a time. The chart refuses both modes.
 
@@ -61,8 +72,8 @@ postgresql://apiserver:<password>@postgresql.database.svc:5432/accelerator_healt
 ```
 
 The apiserver also takes a string of `key=value` pairs. A connection string that sets `sslmode`, `sslrootcert`,
-`sslcert`, `sslkey`, `connect_timeout` or `idle_in_transaction_session_timeout` stops the start. The apiserver sets
-them from its flags.
+`sslcert`, `sslkey`, `connect_timeout`, `idle_in_transaction_session_timeout` or `target_session_attrs` stops the start.
+The apiserver sets them from its flags.
 
 ### TLS and the Authentication
 
@@ -84,6 +95,50 @@ The apiserver reads the TLS files again for each new connection.
 With no TLS files, a connection uses the files of `~/.postgresql`. The image of the apiserver has none, so set
 `tlsSecret` for a server with TLS.
 
+### The Start and the Failovers
+
+At its start, the apiserver connects to PostgreSQL. After a failed try, it tries again each second for up to
+`startTimeoutSeconds`, and it logs each failed try. Then the start stops with the last error. The `startupProbe` of the
+chart waits for this time, and for `apiserver.startupSeconds` more.
+
+A connection that does not start within `connectTimeout` fails. After a failover, a connection to the failed primary
+waits for this time. Thus keep it short. A new primary of CloudNativePG takes 2 to 4 seconds.
+
+The apiserver sets `target_session_attrs=read-write`. Thus each new connection refuses a standby or a read-only
+server, such as an old primary. When a connection of the pool fails, the apiserver closes the idle connections of its
+pool. These connections likely go to the same failed server.
+
+## The SQL Statements
+
+The apiserver reads its SQL from a YAML file at its start: a `PostgreSQLStatements` object. The chart puts
+`files/postgresql/statements.yaml` in the ConfigMap `apiserver-postgresql-statements`, and mounts it:
+
+```yaml
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: PostgreSQLStatements
+metadata:
+  name: postgresql-statements
+spec:
+  readRevision: SELECT revision FROM {meta}
+  incrementRevision: UPDATE {meta} SET revision = revision + 1 RETURNING revision
+```
+
+The names in braces are placeholders: `{schema}`, `{meta}`, `{objects}`, `{events}` and `{eventsKey}`. For each
+resource, the apiserver puts the quoted names of its schema, tables and index in their place. Each of these errors
+stops the start:
+
+- The file is absent.
+- The file has an unknown name, or it has no statement for a name.
+- PostgreSQL refuses to `PREPARE` a statement. Before its first write, the apiserver prepares each statement that is not
+  DDL.
+
+The binary has no SQL of its own. A change of the ConfigMap starts to work after a restart of the apiserver pods. A
+chart upgrade with other SQL restarts them.
+
+> [!WARNING]
+> The apiserver runs the SQL of this ConfigMap with the rights of its database user. Thus a user who can change the
+> ConfigMap can run SQL with these rights. Give the right to change it only to the operators of the database.
+
 ## The Data
 
 Each resource has three tables in the schema of the apiserver:
@@ -96,11 +151,123 @@ Each resource has three tables in the schema of the apiserver:
 
 Each write is one transaction: it increments the counter, compares and swaps the object, adds its event and notifies.
 A watch waits for a notification on a `LISTEN` connection of its own, with no poll: the watch cache of the `Incident`s,
-and each watch of the `IncidentReport`s. Each apiserver deletes the events older than 5 minutes once a minute.
+and each watch of the `IncidentReport`s.
 
-PostgreSQL ends the transaction of a frozen apiserver after the timeout of the client.
+Once a minute, the apiserver deletes the events older than 5 minutes. For each resource, only the replica with an
+advisory lock deletes. It deletes 1,000 events in each transaction, and each transaction commits. Thus a large backlog
+makes no long transaction. The alert `AcceleratorHealthPostgreSQLRetentionFailures` fires when the deletes fail for 15
+minutes.
+
+PostgreSQL ends the transaction of a frozen apiserver after the timeout of the client. The apiserver never cancels a
+commit: the deadline of the connection limits it. See [Synchronous Replication](#synchronous-replication).
+
+## Connections
+
+Each apiserver replica opens these connections:
+
+- Up to `maxOpenConnections` connections in its pool: 25 by default.
+- One `LISTEN` connection for the watch cache of the `Incident`s, and one more while this watch starts again.
+- One `LISTEN` connection for each watch of the `IncidentReport`s: up to `apiserver.history.maxWatches`, 10 by
+  default.
+
+Thus a replica opens up to 37 connections with the defaults, or 27 with no watch of the reports. During a rollout, the
+chart starts one more replica. A replica that stops keeps its connections for up to 85 seconds. Thus set
+`max_connections` of the server to this sum, or more:
+
+```text
+(autoscaling.maxReplicas + 2) × (maxOpenConnections + 2 + history.maxWatches) + superuser_reserved_connections
+```
+
+At 10 replicas with the defaults, the sum is 12 × 37 + 3 = 447. With no watch of the reports, it is 12 × 27 + 3 = 327.
+Also add the connections of your other clients. A connection pooler in transaction mode cannot carry `LISTEN`. Thus
+connect the apiserver to the server directly.
+
+## Run PostgreSQL with CloudNativePG
+
+[CloudNativePG](https://cloudnative-pg.io) runs PostgreSQL in Kubernetes. This section gives the settings of a cluster
+for the apiserver.
+
+### Synchronous Replication
+
+Use these settings:
+
+- 3 instances: one primary and two standbys.
+- Synchronous replication with `dataDurability: required`: each commit waits for one standby.
+- `failoverQuorum: true`: CloudNativePG promotes only a standby that has each acknowledged commit.
+- `max_connections` for your replicas: 500 for 10 apiserver replicas. See [Connections](#connections).
+
+CloudNativePG replicates asynchronously by default. After an asynchronous failover, the new primary can lack the last
+commits. Then it gives the revisions of these commits to other writes. Thus the watch caches and the clients can miss
+writes. Synchronous replication keeps each commit on a standby before the write returns success.
+
+The cost: each commit waits for the standby, so the write rate falls. With `dataDurability: required`, the writes stop
+while no standby is healthy.
+
+A cancel of a commit ends its wait for the standby, and the primary keeps the commit alone. Thus the apiserver never
+cancels a commit. When a commit waits longer than `timeout`, the write fails, and the apiserver reports no success.
+
+### The Cluster
+
+This minimal `Cluster` has these settings. The role `apiserver` owns the database, and it logs in only with a client
+certificate over TLS:
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg
+  namespace: database
+spec:
+  instances: 3
+  storage:
+    size: 60Gi
+  bootstrap:
+    initdb:
+      database: accelerator
+      owner: apiserver
+  postgresql:
+    parameters:
+      max_connections: "500"
+    pg_hba:
+      - hostssl accelerator apiserver all cert
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+      failoverQuorum: true
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+```
+
+### The Connection to the Cluster
+
+- The connection string names the Service `<cluster>-rw`, which leads to the primary.
+- The sslmode is `verify-full`, with the CA of the cluster: `ca.crt` of the Secret `<cluster>-ca`.
+- The client certificate has the common name `apiserver`, and the CA of the cluster signs it. The command
+  `kubectl cnpg certificate` of the CloudNativePG plugin makes it.
+
+```bash
+kubectl -n kube-accelerator-health-operator create secret generic postgresql-uri \
+  --from-literal=uri='postgresql://apiserver@pg-rw.database.svc:5432/accelerator'
+kubectl -n kube-accelerator-health-operator create secret generic postgresql-tls \
+  --from-file=ca.crt=ca.crt --from-file=tls.crt=apiserver.crt --from-file=tls.key=apiserver.key
+```
+
+```yaml
+apiserver:
+  postgresql:
+    enabled: true
+    uriSecret:
+      name: postgresql-uri
+    tlsSecret:
+      name: postgresql-tls
+    sslmode: verify-full
+```
 
 ## Metrics
 
 The storage metrics have the prefix `accelerator_health_storage_`, and the PostgreSQL metrics have the prefix
-`accelerator_health_postgresql_`. See [Metrics](../METRICS.md#postgresql).
+`accelerator_health_postgresql_`: the retention failures, the pool of the connections and the size of the tables. See
+[Metrics](../METRICS.md#postgresql).

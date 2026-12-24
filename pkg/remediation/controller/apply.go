@@ -3,11 +3,11 @@ package controller
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller/steps"
@@ -19,19 +19,23 @@ type move int
 
 // The moves of apply.
 const (
-	// moveNone runs the new steps: no stored plan, or a new plan of the same type, whose steps include the old ones.
+	// moveNone runs the new steps after each active old step that they lack: no stored plan, or the same type.
 	moveNone move = iota
-	// moveCancel cancels the old steps first: a higher type.
+	// moveCancel cancels the old steps first, and waits for each active one that the new steps do not have: a higher type.
 	moveCancel
 	// moveFinish finishes the old steps first: a lower type, or no new plan.
 	moveFinish
+	// moveFollow follows the active old steps, and starts no step: no new plan, and an open entry of a higher type.
+	moveFollow
 )
 
-// moveOf returns the move from oldPlan to newPlan, from their types.
-func moveOf(oldPlan, newPlan *incidentv1alpha1.RemediationPlan) move {
+// moveOf returns the move from oldPlan to newPlan, from their types and from the open entry of spec.
+func moveOf(oldPlan, newPlan *incidentv1alpha1.RemediationPlan, spec *incidentv1alpha1.IncidentSpec) move {
 	switch {
 	case oldPlan == nil:
 		return moveNone
+	case newPlan == nil && higherEntryOpen(spec, oldPlan.Type):
+		return moveFollow
 	case newPlan == nil || stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type):
 		return moveFinish
 	case stage.TypeRank(newPlan.Type) > stage.TypeRank(oldPlan.Type):
@@ -41,7 +45,14 @@ func moveOf(oldPlan, newPlan *incidentv1alpha1.RemediationPlan) move {
 	}
 }
 
-// apply cancels or finishes the old steps by moveOf, then runs the new steps; true: the pass stays on the old plan.
+// higherEntryOpen reports whether the selected entry of spec is open and of a higher type than entryType.
+func higherEntryOpen(spec *incidentv1alpha1.IncidentSpec, entryType incidentv1alpha1.IncidentType) bool {
+	entry := stage.SelectedEntry(spec)
+
+	return entry != nil && stage.TypeRank(entry.Type) > stage.TypeRank(entryType)
+}
+
+// apply handles the old steps by moveOf, then runs the new steps; true: the pass stays on the old plan.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRecords
 func (r *Reconciler) apply(
 	ctx context.Context,
@@ -50,8 +61,12 @@ func (r *Reconciler) apply(
 ) (metav1.Condition, []incidentv1alpha1.StageRequest, bool, time.Duration, error) {
 	oldPlan, _ := storedPlan(incident)
 
-	switch moveOf(oldPlan, newPlan) {
-	case moveCancel:
+	switch moveOf(oldPlan, newPlan, &incident.Spec) {
+	case moveFollow:
+		condition, err := r.follow(ctx, incident, oldPlan)
+
+		return condition, nil, true, 0, err
+	case moveCancel, moveNone:
 		condition, canStop, err := r.cancelLadders(ctx, incident, oldPlan, newPlan)
 		if err != nil {
 			return metav1.Condition{}, nil, true, 0, fmt.Errorf("failed to cancel the old steps: %w", err)
@@ -69,7 +84,6 @@ func (r *Reconciler) apply(
 		if newPlan == nil || condition.Reason != reasonSucceeded {
 			return condition, requests, true, requeueAfter, nil
 		}
-	case moveNone:
 	}
 
 	condition, requests, requeueAfter, err := r.pursue(ctx, incident, newPlan)
@@ -80,22 +94,40 @@ func (r *Reconciler) apply(
 	return condition, requests, false, requeueAfter, nil
 }
 
-// cancelLadders reports whether the old ladders that newPlan does not have can stop, else Remediated that waits.
+// follow returns Remediated that waits for an active old step, or for the stages before the entry of a higher type.
+func (r *Reconciler) follow(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	oldPlan *incidentv1alpha1.RemediationPlan,
+) (metav1.Condition, error) {
+	condition, canStop, err := r.cancelLadders(ctx, incident, oldPlan, nil)
+	if err != nil {
+		return metav1.Condition{}, fmt.Errorf("failed to follow the old steps: %w", err)
+	}
+
+	if !canStop {
+		return condition, nil
+	}
+
+	return remediatedCondition(incident, reasonRunning, "Waiting for the stages before the remediation of the entry "+
+		"of a higher type"), nil
+}
+
+// cancelLadders reports whether each old step whose request the steps of newPlan lack can stop, else Remediated.
 func (r *Reconciler) cancelLadders(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	oldPlan *incidentv1alpha1.RemediationPlan,
 	newPlan *incidentv1alpha1.RemediationPlan,
 ) (metav1.Condition, bool, error) {
-	for _, oldLadder := range r.calculateLadders(incident, oldPlan) {
-		inNewPlan := slices.ContainsFunc(newPlan.Targets, func(planned incidentv1alpha1.RemediationTarget) bool {
-			return planned.Entity == oldLadder.entity
-		})
-		if inNewPlan {
-			continue
-		}
+	newRequests := r.requestNames(incident, newPlan)
 
+	for _, oldLadder := range r.calculateLadders(incident, oldPlan) {
 		for _, step := range oldLadder.steps {
+			if newRequests.Has(requestOf(step)) {
+				continue
+			}
+
 			canStop, err := step.Cancel(ctx)
 			if err != nil {
 				return metav1.Condition{}, false, fmt.Errorf(
@@ -122,6 +154,36 @@ func (r *Reconciler) cancelLadders(
 	}
 
 	return metav1.Condition{}, true, nil
+}
+
+// requestNames returns the names of the requests of the Remediate and Validate steps of plan, or none for no plan.
+func (r *Reconciler) requestNames(
+	incident *incidentv1alpha1.Incident,
+	plan *incidentv1alpha1.RemediationPlan,
+) sets.Set[string] {
+	names := sets.New[string]()
+
+	for _, planned := range r.calculateLadders(incident, plan) {
+		for _, step := range planned.steps {
+			if name := requestOf(step); name != "" {
+				names.Insert(name)
+			}
+		}
+	}
+
+	return names
+}
+
+// requestOf returns the name of the request of a Remediate or a Validate, or "" for a step with no request of its own.
+func requestOf(step steps.Step) string {
+	switch step := step.(type) {
+	case *steps.Remediate:
+		return step.Name
+	case *steps.Validate:
+		return step.Name
+	}
+
+	return ""
 }
 
 // pursue runs the ladder of plan with an active step from that step, else each ladder of plan in order from the first.

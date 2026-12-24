@@ -201,7 +201,7 @@ func (c *Criteria) Uncached() *Criterion {
 	return nil
 }
 
-// Evaluate returns the name of the first criterion that the node and its ResourceSlices do not meet, or "".
+// Evaluate returns the first criterion that the node and its ResourceSlices miss, or "": it converts them once.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteriaWithSlices
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evalCriterion
 func (c *Criteria) Evaluate(
@@ -209,8 +209,17 @@ func (c *Criteria) Evaluate(
 	node *corev1.Node,
 	resourceSlices []resourcev1.ResourceSlice,
 ) (string, error) {
+	if len(c.Items) == 0 {
+		return "", nil
+	}
+
+	activation, err := celrule.NodeActivation(node, resourceSlices)
+	if err != nil {
+		return "", fmt.Errorf("failed to convert the node %s for the criteria: %w", node.Name, err)
+	}
+
 	for _, criterion := range c.Items {
-		met, err := criterion.rule.Evaluate(ctx, node, resourceSlices)
+		met, err := criterion.rule.EvaluateActivation(ctx, activation)
 		if err != nil {
 			return criterion.Name, fmt.Errorf("failed to evaluate the criterion %s: %w", criterion.Name, err)
 		}

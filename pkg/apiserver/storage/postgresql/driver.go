@@ -20,6 +20,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
@@ -51,8 +52,14 @@ const (
 	// eventRetention is the age after which the driver deletes an event: a read or a watch before it is too old.
 	eventRetention = 5 * time.Minute
 
-	// retentionPeriod is the time between two deletes of the expired events.
+	// retentionPeriod is the time between two deletes of the expired events, and two reads of the table sizes.
 	retentionPeriod = time.Minute
+
+	// retentionBatch is the most events of one delete of the retention, which commits on its own.
+	retentionBatch = 1000
+
+	// retentionLock is the first key of the advisory lock of the retention. The second key is the table of the events.
+	retentionLock int32 = 2026122402
 )
 
 // The suffixes of the names of the tables of a resource.
@@ -70,109 +77,8 @@ const (
 	eventsKeySuffix = "_events_key"
 )
 
-// The SQL of the setup. Open replaces the names in braces with the quoted names of the resource.
-const (
-	// tablesExist reports whether the tables and the index exist. A setup that finds them takes no lock of a table.
-	tablesExist = `SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AND to_regclass($3) IS NOT NULL
-		AND to_regclass($4) IS NOT NULL`
-
-	// schemaExists reports whether the schema exists, so that a user with no CREATE on the database can use it.
-	schemaExists = `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)`
-
-	// createSchema creates the schema.
-	createSchema = `CREATE SCHEMA {schema}`
-
-	// createMeta creates the table of the revision counter, with one row.
-	createMeta = `CREATE TABLE IF NOT EXISTS {meta} (
-		singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-		revision bigint NOT NULL
-	)`
-
-	// createCounter creates the row of the counter, at the revision 1 of an empty resource.
-	createCounter = `INSERT INTO {meta} (revision) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM {meta})`
-
-	// createObjects creates the table of the current entries.
-	createObjects = `CREATE TABLE IF NOT EXISTS {objects} (
-		key bytea PRIMARY KEY,
-		value bytea NOT NULL,
-		mod_revision bigint NOT NULL,
-		create_revision bigint NOT NULL
-	)`
-
-	// createEvents creates the table of the events: the value before and after each write, and its time.
-	createEvents = `CREATE TABLE IF NOT EXISTS {events} (
-		revision bigint PRIMARY KEY,
-		key bytea NOT NULL,
-		value bytea,
-		create_revision bigint NOT NULL,
-		prev_revision bigint NOT NULL,
-		prev_value bytea,
-		at timestamptz NOT NULL DEFAULT now()
-	)`
-
-	// createEventsKey creates the index of the events by key, for the reads of an older revision.
-	createEventsKey = `CREATE INDEX IF NOT EXISTS {eventsKey} ON {events} (key, revision)`
-)
-
-// The SQL of the reads and the writes. Open replaces the names in braces with the quoted names of the resource.
-const (
-	// readRevision reads the current revision.
-	readRevision = `SELECT revision FROM {meta}`
-
-	// readEntry reads the current revision and the entry of the key $1, in one snapshot.
-	readEntry = `SELECT meta.revision, objects.value, objects.mod_revision, objects.create_revision
-		FROM {meta} AS meta
-		LEFT JOIN {objects} AS objects ON objects.key = $1`
-
-	// incrementRevision gives a write the next revision. Its row lock orders the writes of the resource until the commit.
-	incrementRevision = `UPDATE {meta} SET revision = revision + 1 RETURNING revision`
-
-	// createEntry adds the entry of the key $1 at the revision $3 with the value $2, its event and a notification on $4.
-	createEntry = `WITH created AS (
-			INSERT INTO {objects} (key, value, mod_revision, create_revision)
-			VALUES ($1, $2, $3, $3)
-			ON CONFLICT (key) DO NOTHING
-			RETURNING key
-		), event AS (
-			INSERT INTO {events} (revision, key, value, create_revision, prev_revision)
-			SELECT $3, key, $2, $3, 0 FROM created
-			RETURNING revision
-		)
-		SELECT pg_notify($4, revision::text) FROM event`
-
-	// updateEntry replaces the entry of $1 at the mod revision $4 with $2 at $3, adds its event, and notifies $5.
-	updateEntry = `WITH previous AS (
-			SELECT key, value, create_revision FROM {objects} WHERE key = $1 AND mod_revision = $4
-		), updated AS (
-			UPDATE {objects} AS objects SET value = $2, mod_revision = $3
-			FROM previous
-			WHERE objects.key = previous.key
-			RETURNING previous.value AS prev_value, previous.create_revision
-		), event AS (
-			INSERT INTO {events} (revision, key, value, create_revision, prev_revision, prev_value)
-			SELECT $3, $1, $2, create_revision, $4, prev_value FROM updated
-			RETURNING revision
-		)
-		SELECT pg_notify($5, revision::text) FROM event`
-
-	// deleteEntry deletes the entry of $1 at the mod revision $3 at the revision $2, adds its event, and notifies $4.
-	deleteEntry = `WITH deleted AS (
-			DELETE FROM {objects} WHERE key = $1 AND mod_revision = $3
-			RETURNING key, value, create_revision
-		), event AS (
-			INSERT INTO {events} (revision, key, create_revision, prev_revision, prev_value)
-			SELECT $2, key, create_revision, $3, value FROM deleted
-			RETURNING revision
-		)
-		SELECT pg_notify($4, revision::text) FROM event`
-
-	// deleteEvents deletes the events before the oldest event younger than $1 seconds, or all: the rest has no gap.
-	deleteEvents = `DELETE FROM {events}
-		WHERE revision < coalesce(
-			(SELECT min(revision) FROM {events} WHERE at >= now() - make_interval(secs => $1)),
-			(SELECT revision + 1 FROM {meta})
-		)`
-)
+// readCommitted is the isolation of each transaction that writes: with another one, a wait for a row lock fails.
+var readCommitted = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 
 // Driver is an mvcc.Driver on PostgreSQL for one resource.
 type Driver struct {
@@ -185,14 +91,20 @@ type Driver struct {
 	// objects is the quoted name of the table of the current entries, with its schema.
 	objects string
 
+	// events is the quoted name of the table of the events, with its schema.
+	events string
+
 	// channel is the channel of the notifications of the writes of the resource.
 	channel string
 
 	// keepalive is the wait of a watch with no notification before its ping: keepaliveInterval, or less in a spec.
 	keepalive time.Duration
 
-	// statements are the SQL of the reads and the writes, with the quoted names of the resource.
-	statements statements
+	// batch is the most events of one delete of the retention: retentionBatch, or less in a spec.
+	batch int64
+
+	// statements are the SQL of the file of the client, with the quoted names of the resource.
+	statements *incidentv1alpha1.PostgreSQLStatementsSpec
 
 	// stopRetention stops the goroutine that deletes the expired events.
 	stopRetention context.CancelFunc
@@ -264,9 +176,11 @@ func Open(ctx context.Context, client *Client, schema, resource string) (*Driver
 		client:     client,
 		resource:   resource,
 		objects:    names.Replace("{objects}"),
+		events:     names.Replace("{events}"),
 		channel:    channel,
 		keepalive:  keepaliveInterval,
-		statements: newStatements(names),
+		batch:      retentionBatch,
+		statements: withNames(client.statements, names),
 	}
 
 	if err := driver.setup(ctx, names, schema); err != nil {
@@ -277,23 +191,30 @@ func Open(ctx context.Context, client *Client, schema, resource string) (*Driver
 
 	retentionCtx, stopRetention := context.WithCancel(context.Background())
 	driver.stopRetention = stopRetention
-	driver.retention.Go(func() { driver.keepEvents(retentionCtx) })
+	driver.retention.Go(func() { driver.maintain(retentionCtx) })
 
 	return driver, nil
 }
 
-// setup creates the schema, the tables and the counter that do not exist, under the advisory lock setupLock.
+// setup creates the absent schema, tables and counter under the advisory lock setupLock, then prepares the statements.
 // NVSentinel: store-client/pkg/datastore/providers/postgresql/datastore.go: withSetupLock
 func (d *Driver) setup(ctx context.Context, names *strings.Replacer, schema string) error {
 	ctx, cancel := context.WithTimeout(ctx, d.client.timeout)
 	defer cancel()
 
-	tx, err := d.client.db.BeginTx(ctx, nil)
+	conn, tx, err := d.client.begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin the transaction of the setup: %w", err)
 	}
+	defer release(conn)
 
-	if err := createTables(ctx, tx, names, schema); err != nil {
+	if err := d.createTables(ctx, tx, names, schema); err != nil {
+		rollback(tx)
+
+		return err
+	}
+
+	if err := prepareStatements(ctx, tx, d.statements); err != nil {
 		rollback(tx)
 
 		return err
@@ -307,8 +228,8 @@ func (d *Driver) setup(ctx context.Context, names *strings.Replacer, schema stri
 }
 
 // createTables creates the schema and the tables of the names in tx when one does not exist, under setupLock.
-func createTables(ctx context.Context, tx *sql.Tx, names *strings.Replacer, schema string) error {
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", setupLock); err != nil {
+func (d *Driver) createTables(ctx context.Context, tx *sql.Tx, names *strings.Replacer, schema string) error {
+	if _, err := tx.ExecContext(ctx, d.statements.SetupLock, setupLock); err != nil {
 		return fmt.Errorf("failed to take the lock of the setup: %w", err)
 	}
 
@@ -317,10 +238,10 @@ func createTables(ctx context.Context, tx *sql.Tx, names *strings.Replacer, sche
 	err := tx.
 		QueryRowContext(
 			ctx,
-			tablesExist,
+			d.statements.TablesExist,
 			names.Replace("{meta}"),
-			names.Replace("{objects}"),
-			names.Replace("{events}"),
+			d.objects,
+			d.events,
 			names.Replace("{schema}.{eventsKey}"),
 		).
 		Scan(&complete)
@@ -334,17 +255,23 @@ func createTables(ctx context.Context, tx *sql.Tx, names *strings.Replacer, sche
 
 	var exists bool
 
-	if err := tx.QueryRowContext(ctx, schemaExists, schema).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, d.statements.SchemaExists, schema).Scan(&exists); err != nil {
 		return fmt.Errorf("failed to find the schema: %w", err)
 	}
 
-	statements := []string{createMeta, createCounter, createObjects, createEvents, createEventsKey}
+	statements := []string{
+		d.statements.CreateMeta,
+		d.statements.CreateCounter,
+		d.statements.CreateObjects,
+		d.statements.CreateEvents,
+		d.statements.CreateEventsKey,
+	}
 	if !exists {
-		statements = append([]string{createSchema}, statements...)
+		statements = append([]string{d.statements.CreateSchema}, statements...)
 	}
 
 	for _, statement := range statements {
-		if _, err := tx.ExecContext(ctx, names.Replace(statement)); err != nil {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("failed to create a part of the schema: %w", err)
 		}
 	}
@@ -387,7 +314,7 @@ func (d *Driver) Get(ctx context.Context, key string) (entry *mvcc.Entry, revisi
 	)
 
 	err = d.client.db.
-		QueryRowContext(ctx, d.statements.readEntry, []byte(key)).
+		QueryRowContext(ctx, d.statements.ReadEntry, []byte(key)).
 		Scan(&revision, &value, &modRevision, &createRevision)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to read the entry: %w", err)
@@ -414,13 +341,27 @@ func (d *Driver) Revision(ctx context.Context) (int64, error) {
 
 	var revision int64
 
-	if err := d.client.db.QueryRowContext(ctx, d.statements.readRevision).Scan(&revision); err != nil {
+	if err := d.client.db.QueryRowContext(ctx, d.statements.ReadRevision).Scan(&revision); err != nil {
 		return 0, fmt.Errorf("failed to read the revision: %w", err)
 	}
 
 	mvcc.RecordRevision(d.resource, revision)
 
 	return revision, nil
+}
+
+// EstimatedCount implements mvcc.Estimator from the statistics of the table of the entries, with no scan of its rows.
+func (d *Driver) EstimatedCount(ctx context.Context) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.client.timeout)
+	defer cancel()
+
+	var estimate int64
+
+	if err := d.client.db.QueryRowContext(ctx, d.statements.EstimateObjects, d.objects).Scan(&estimate); err != nil {
+		return 0, fmt.Errorf("failed to estimate the entries of %s: %w", d.objects, err)
+	}
+
+	return estimate, nil
 }
 
 // Write implements mvcc.Driver in one transaction. Its statements read the entry that they replace: no previous.
@@ -450,10 +391,11 @@ func (d *Driver) Write(
 	ctx, cancel := context.WithTimeout(ctx, d.client.timeout)
 	defer cancel()
 
-	tx, err := d.client.db.BeginTx(ctx, nil)
+	conn, tx, err := d.client.begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("failed to begin the transaction of the write: %w", err)
 	}
+	defer release(conn)
 
 	revision, err = d.write(ctx, tx, key, value, expected)
 	if err != nil {
@@ -489,7 +431,7 @@ func (d *Driver) write(ctx context.Context, tx *sql.Tx, key string, value []byte
 
 	lockWaitStart := time.Now()
 
-	if err := tx.QueryRowContext(ctx, d.statements.incrementRevision).Scan(&revision); err != nil {
+	if err := tx.QueryRowContext(ctx, d.statements.IncrementRevision).Scan(&revision); err != nil {
 		return 0, fmt.Errorf("failed to increment the counter of the revisions: %w", err)
 	}
 
@@ -502,13 +444,13 @@ func (d *Driver) write(ctx context.Context, tx *sql.Tx, key string, value []byte
 
 	switch {
 	case expected == 0:
-		result, err = tx.ExecContext(ctx, d.statements.createEntry, []byte(key), value, revision, d.channel)
+		result, err = tx.ExecContext(ctx, d.statements.CreateEntry, []byte(key), value, revision, d.channel)
 	case value == nil:
-		result, err = tx.ExecContext(ctx, d.statements.deleteEntry, []byte(key), revision, expected, d.channel)
+		result, err = tx.ExecContext(ctx, d.statements.DeleteEntry, []byte(key), revision, expected, d.channel)
 	default:
 		result, err = tx.ExecContext(
 			ctx,
-			d.statements.updateEntry,
+			d.statements.UpdateEntry,
 			[]byte(key),
 			value,
 			revision,
@@ -533,8 +475,8 @@ func (d *Driver) write(ctx context.Context, tx *sql.Tx, key string, value []byte
 	return revision, nil
 }
 
-// keepEvents deletes the events older than eventRetention at each retentionPeriod, until ctx ends.
-func (d *Driver) keepEvents(ctx context.Context) {
+// maintain deletes the expired events and reads the table sizes at each retentionPeriod, until ctx ends.
+func (d *Driver) maintain(ctx context.Context) {
 	ticker := time.NewTicker(retentionPeriod)
 	defer ticker.Stop()
 
@@ -549,17 +491,107 @@ func (d *Driver) keepEvents(ctx context.Context) {
 			retentionFailures.WithLabelValues(d.resource).Inc()
 			klog.V(2).InfoS("Failed to delete the expired events", "resource", d.resource, "err", err)
 		}
+
+		if err := d.readTableSizes(ctx); err != nil && ctx.Err() == nil {
+			klog.V(2).InfoS("Failed to read the size of the tables", "resource", d.resource, "err", err)
+		}
 	}
 }
 
-// deleteExpiredEvents deletes the events before the oldest event that is younger than age, or all the events.
+// deleteExpiredEvents deletes the events before the oldest event younger than age, or all, in batches that each commit.
+// NVSentinel: store-client/pkg/datastore/providers/postgresql/changelog_cleanup.go: changelogCleaner.deleteBatches
 func (d *Driver) deleteExpiredEvents(ctx context.Context, age time.Duration) error {
+	var boundary int64
+
+	for {
+		deleted, err := d.deleteEventBatch(ctx, age, &boundary)
+		if err != nil {
+			return err
+		}
+
+		if deleted < d.batch {
+			return nil
+		}
+	}
+}
+
+// deleteEventBatch deletes one batch of the events before boundary, which it reads first when it is 0, under the lock.
+// NVSentinel: store-client/pkg/datastore/providers/postgresql/changelog_cleanup.go: changelogCleaner.deleteBatch
+func (d *Driver) deleteEventBatch(ctx context.Context, age time.Duration, boundary *int64) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.client.timeout)
 	defer cancel()
 
-	if _, err := d.client.db.ExecContext(ctx, d.statements.deleteEvents, age.Seconds()); err != nil {
-		return fmt.Errorf("failed to delete the events older than %s: %w", age, err)
+	conn, tx, err := d.client.begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("failed to begin the delete of the expired events: %w", err)
 	}
+	defer release(conn)
+
+	deleted, err := d.deleteLockedBatch(ctx, tx, age, boundary)
+	if err != nil {
+		rollback(tx)
+
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("failed to commit the delete of the expired events: %w", err)
+	}
+
+	return deleted, nil
+}
+
+// deleteLockedBatch deletes the batch in tx when tx gets the retention lock of the resource, or nothing: one deleter.
+// NVSentinel: store-client/pkg/datastore/providers/postgresql/changelog_cleanup.go: changelogCleaner.run
+func (d *Driver) deleteLockedBatch(ctx context.Context, tx *sql.Tx, age time.Duration, boundary *int64) (int64, error) {
+	var locked bool
+
+	if err := tx.QueryRowContext(ctx, d.statements.RetentionLock, retentionLock, d.events).Scan(&locked); err != nil {
+		return 0, fmt.Errorf("failed to take the lock of the retention: %w", err)
+	}
+
+	if !locked {
+		klog.V(4).InfoS("Another replica deletes the expired events", "resource", d.resource)
+
+		return 0, nil
+	}
+
+	if *boundary == 0 {
+		err := tx.QueryRowContext(ctx, d.statements.ReadRetentionBoundary, age.Seconds()).Scan(boundary)
+		if err != nil {
+			return 0, fmt.Errorf("failed to read the oldest kept revision: %w", err)
+		}
+	}
+
+	result, err := tx.ExecContext(ctx, d.statements.DeleteExpiredEvents, *boundary, d.batch)
+	if err != nil {
+		return 0, fmt.Errorf("failed to delete the events before the revision %d: %w", *boundary, err)
+	}
+
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("failed to read the result of the delete of the expired events: %w", err)
+	}
+
+	return deleted, nil
+}
+
+// readTableSizes sets the metric of the size of the tables of the resource.
+func (d *Driver) readTableSizes(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, d.client.timeout)
+	defer cancel()
+
+	var objectsSize, eventsSize int64
+
+	err := d.client.db.
+		QueryRowContext(ctx, d.statements.ReadTableSizes, d.objects, d.events).
+		Scan(&objectsSize, &eventsSize)
+	if err != nil {
+		return fmt.Errorf("failed to read the size of the tables: %w", err)
+	}
+
+	tableSize.WithLabelValues(d.resource, tableObjects).Set(float64(objectsSize))
+	tableSize.WithLabelValues(d.resource, tableEvents).Set(float64(eventsSize))
 
 	return nil
 }

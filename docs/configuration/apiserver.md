@@ -28,13 +28,31 @@ apiserver:
   resources:
     requests:
       cpu: "1"
-      memory: 5G
+      memory: 2G
     limits:
-      memory: 24G
+      cpu: "2"
+      memory: 16G
+  audit:
+    initContainerResources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 20m
+        memory: 32Mi
 ```
 
-The default resources of each replica serve 100,000 nodes with 4 replicas. With `autoscaling.enabled`, the Deployment
-has no `replicas` field.
+The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. This is just
+below the default limits of the circuit breakers. The `HorizontalPodAutoscaler` adds replicas at 70% of the CPU
+request, up to 10 replicas for 100,000 nodes. With `autoscaling.enabled`, the Deployment has no `replicas` field.
+
+The `HorizontalPodAutoscaler` reads the CPU use from the resource metrics API `metrics.k8s.io`, such as from the
+metrics-server. With no such API, the apiserver keeps `autoscaling.minReplicas` replicas, and the chart notes tell
+it. Install the metrics-server, or set `autoscaling.enabled` to `false` and set `replicas`.
+
+Each container of the chart has a CPU limit and a memory limit. When the size of a limit is not known, the limit is
+two times the request. The init container `audit-dir` gives the folder of the audit files to the user of the
+apiserver.
 
 ### Ports and Shutdown
 
@@ -42,6 +60,7 @@ has no `replicas` field.
 apiserver:
   port: 10250
   grpcPort: 50051
+  startupSeconds: 300
   shutdownDelaySeconds: 10
 ```
 
@@ -49,7 +68,11 @@ apiserver:
 | --- | --- |
 | `port` | The secure port: the API, the preflight webhook, `/metrics` and the health checks. Some managed clusters let the control plane reach a pod only on the ports 443 and 10250. |
 | `grpcPort` | The port of the incident gRPC API, on the container and on the Service. |
+| `startupSeconds` | The most seconds that the start of a pod can take before `/livez` passes. The PostgreSQL mode adds `postgresql.startTimeoutSeconds`. |
 | `shutdownDelaySeconds` | The seconds that the apiserver continues to serve after SIGTERM, while its `/readyz` fails. |
+
+The startup probe checks `/livez` each 10 seconds. A slow list of the policies or a slow database can slow the start.
+The liveness probe starts only after the start, so a slow start does not restart the pod.
 
 ### Incident gRPC API
 
@@ -59,6 +82,7 @@ apiserver:
     tokenAudience: incident-service.accelerator-health.node.x-k8s.io
     authReviewQPS: 7000
     authReviewBurst: 14000
+    tokenCacheSize: 65536
     maxCallsInFlight: 500
 ```
 
@@ -67,9 +91,9 @@ apiserver:
 | `grpc.tokenAudience` | `--grpc-token-audience` | `incident-service.accelerator-health.node.x-k8s.io` | The audience of the tokens of the callers. |
 | `grpc.authReviewQPS` | `--grpc-auth-review-qps` | `7000` | The QPS of the client of the `TokenReview`s and the `SubjectAccessReview`s. |
 | `grpc.authReviewBurst` | `--grpc-auth-review-burst` | `14000` | The burst of that client. |
+| `grpc.tokenCacheSize` | `--grpc-token-cache-size` | `16384` | The number of the accepted tokens that a replica keeps. The chart sets `65536`: 50,000 nodes on 2 replicas, with 2 tokens on each node. |
 | `grpc.maxCallsInFlight` | `--grpc-max-calls-in-flight` | `500` | The most calls that a replica runs at one time. |
 | The namespace of the release | `--grpc-authorization-namespace` | | The namespace of the `Role`s and the `RoleBinding`s of the callers. |
-| | `--grpc-token-cache-size` | `16384` | The number of `TokenReview` results that the apiserver keeps. |
 | | `--grpc-max-connection-age` | `10m0s` | The longest age of a gRPC connection. |
 | | `--grpc-max-connection-idle` | `30s` | The longest idle time of a gRPC connection. |
 | | `--grpc-read-buffer-bytes` | `0` | The read buffer of each connection. 0 is no read buffer. |
@@ -199,6 +223,24 @@ start.
 The chart sets `--incident-controller-service-account` to the service account of the incident controller, as
 `<namespace>:<name>`. The apiserver lets this account resolve impacts and add copies. See
 [The Other Writer of the Spec](../incident-controller.md#the-other-writer-of-the-spec).
+
+### The Webhook of the CRD Mode
+
+```yaml
+apiserver:
+  incidentWebhook:
+    enabled: false
+```
+
+| Value | Flag | Default | Description |
+| --- | --- | --- | --- |
+| `incidentWebhook.enabled` | `--incident-webhook-enabled` | `false` | Serve the webhook of the `Incident`s in the CRD mode. A database mode refuses it. |
+
+With the value on, the chart creates the `ValidatingWebhookConfiguration` `<namespace>-incidents`. It sends the creates
+and the spec updates of the `Incident`s to the path `/incidents/validate` of the apiserver. It also sends the creates
+of the `IncidentReport`s. Its failure policy is `Fail`, and the CA bundle is `apiserver.tls.caBundle`. The chart gives the
+apiserver the right to create a `SelfSubjectReview`, which gives the user of its writes. With the value off, the chart
+creates neither, and the apiserver serves no webhook. See [The Webhook of the CRD Mode](../apiserver.md#the-webhook-of-the-crd-mode).
 
 ### TLS
 

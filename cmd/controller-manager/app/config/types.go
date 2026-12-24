@@ -32,6 +32,10 @@ type DrainerControllerConfiguration struct {
 	DeviceConfig string
 	// Namespace is the namespace of the DrainRequests.
 	Namespace string
+	// EvictionTimeout is the grace period of an eviction, and the time after it until a forced deletion.
+	EvictionTimeout time.Duration
+	// NotReadyTimeout is the time after which a drain of the whole node ignores a pod that is not ready.
+	NotReadyTimeout time.Duration
 }
 
 // LogCollectorControllerConfiguration is the configuration of the logcollector controller.

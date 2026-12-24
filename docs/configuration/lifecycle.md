@@ -132,7 +132,7 @@ The lifecycle controller has no flag of concurrent passes: two passes could clai
 
 | Metric | Description |
 | --- | --- |
-| `accelerator_health_validation_requests_completed_total` | The `ValidationRequest`s that ended, by phase. |
+| `accelerator_health_validation_requests_completed_total` | The `ValidationRequest`s that ended, by status: `success` or `failure`. |
 | `accelerator_health_new_node_batches_total` | The tries to end a batch of new nodes. |
 | `accelerator_health_new_node_batch_size` | The nodes of each batch. |
 

@@ -6,6 +6,6 @@
 // the deletion of the Incident.
 //
 // The phase of a request gives its state. A request with no phase is in progress: the lifecycle stage did not read it
-// yet. A request that skipped its node tested nothing, so its state is Failed. A create fails while another object
-// controls the name.
+// yet. A request that skipped its node, or a test that needs more nodes, did not test the entity, so its state is
+// Failed. A create fails while another object controls the name.
 package validationrequests

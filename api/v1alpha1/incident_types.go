@@ -53,7 +53,6 @@ const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-condition
 const TraceparentAnnotation = "accelerator-health.node.x-k8s.io/traceparent"
 
 // LogCollectorLabel is the label of a pod that collects the logs of a node for an Incident, with the value "true".
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: logCollectorNodeLabel
 const LogCollectorLabel = "accelerator-health.node.x-k8s.io/log-collector"
 
 // NodeStateLabel is the label of a Node with the state of the pipeline on the Incident of the Node.
@@ -370,8 +369,8 @@ type RemediationTarget struct {
 	// +required
 	Entity EntitySelector `json:"entity"`
 
-	// RecoveryLadder is the steps of the impacts of the entity, each action once, in the order of the action priority.
-	// +kubebuilder:validation:MaxItems=16
+	// RecoveryLadder is the steps of the impacts of the entity, each step once, the narrowest scope first.
+	// +kubebuilder:validation:MaxItems=128
 	// +listType=atomic
 	// +optional
 	RecoveryLadder []RecoveryStep `json:"recoveryLadder,omitempty"`

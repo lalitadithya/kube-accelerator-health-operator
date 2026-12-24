@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
@@ -137,6 +138,34 @@ func Step(scope incidentv1.ScopeType, action string) *incidentv1.RemediationStep
 	return &incidentv1.RemediationStep{Scope: scope, SuggestedAction: action}
 }
 
+// reportPageSize is the size of a page of a list of the IncidentReports: the apiserver refuses a list with no limit.
+const reportPageSize = 500
+
+// ListReports returns all the IncidentReports of the mode, from the pages of a list.
+func ListReports(ctx context.Context, reader client.Reader) ([]incidentv1alpha1.IncidentReport, error) {
+	var (
+		reports       []incidentv1alpha1.IncidentReport
+		continueToken string
+	)
+
+	for {
+		page := &incidentv1alpha1.IncidentReportList{}
+
+		err := reader.List(ctx, page, client.Limit(reportPageSize), client.Continue(continueToken))
+		if err != nil {
+			return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
+		}
+
+		reports = append(reports, page.Items...)
+
+		if page.Continue == "" {
+			return reports, nil
+		}
+
+		continueToken = page.Continue
+	}
+}
+
 // Reports returns the IncidentReports of the mode that have the spec of the report of the incident of the agent.
 func (f *Framework) Reports(ctx context.Context, builder *IncidentBuilder) ([]incidentv1alpha1.IncidentReport, error) {
 	spec, err := convert.IncidentReportSpec(builder.nodeName, Agent, builder.incident)
@@ -149,14 +178,14 @@ func (f *Framework) Reports(ctx context.Context, builder *IncidentBuilder) ([]in
 		return nil, fmt.Errorf("failed to read the report of the incident: %w", err)
 	}
 
-	list := &incidentv1alpha1.IncidentReportList{}
-	if err := f.Client.List(ctx, list); err != nil {
-		return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
+	all, err := ListReports(ctx, f.Client)
+	if err != nil {
+		return nil, err
 	}
 
 	var reports []incidentv1alpha1.IncidentReport
 
-	for _, report := range list.Items {
+	for _, report := range all {
 		got, err := specJSON(&report.Spec)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read the IncidentReport %s: %w", report.Name, err)

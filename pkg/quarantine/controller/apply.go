@@ -89,7 +89,6 @@ func (r *Reconciler) checkLabelKeys(plans ...*incidentv1alpha1.QuarantinePlan) e
 }
 
 // holdForRemediation returns the condition of a quarantined node while Remediated is InProgress or terminal, and true.
-// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.releaseClearedFaults
 func holdForRemediation(incident *incidentv1alpha1.Incident) (metav1.Condition, bool, error) {
 	if !meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType) {
 		return metav1.Condition{}, false, nil
@@ -191,14 +190,16 @@ func (r *Reconciler) release(
 	unquarantined := quarantinedCondition(incident, reasonUnquarantined, "Unquarantined")
 	desired := node.DeepCopy()
 
-	lifted := nodequarantine.Lift(desired, newPlan)
+	var storedQuarantine *incidentv1alpha1.QuarantinePlan
 
-	storedQuarantine := oldPlan != nil && oldPlan.Operation == incidentv1alpha1.QuarantineOperationQuarantine
-	if storedQuarantine {
-		lifted = append(lifted, nodequarantine.Lift(desired, oldPlan)...)
+	isQuarantinePlan := oldPlan != nil && oldPlan.Operation == incidentv1alpha1.QuarantineOperationQuarantine
+	if isQuarantinePlan {
+		storedQuarantine = oldPlan
 	}
 
-	if len(lifted) == 0 {
+	lifted := nodequarantine.Lift(desired, newPlan, storedQuarantine)
+
+	if lifted.Empty() {
 		if err := r.checkNodeVersion(ctx, node); err != nil {
 			return metav1.Condition{}, fmt.Errorf("failed to check the version of the Node: %w", err)
 		}
@@ -207,6 +208,7 @@ func (r *Reconciler) release(
 			return metav1.Condition{}, fmt.Errorf("failed to lift the parts: %w", err)
 		}
 
+		countParts(directionRemoved, lifted)
 		klog.FromContext(ctx).Info("Released node", "node", node.Name, "parts", lifted)
 	}
 
@@ -226,13 +228,13 @@ func (r *Reconciler) addMissing(
 	ctx context.Context,
 	node *corev1.Node,
 	desired *corev1.Node,
-	missing []string,
-	lifted []string,
+	missing nodequarantine.Parts,
+	lifted nodequarantine.Parts,
 	repair bool,
 ) error {
 	logger := klog.FromContext(ctx)
 
-	if len(missing) == 0 && len(lifted) == 0 {
+	if missing.Empty() && lifted.Empty() {
 		return nil
 	}
 
@@ -240,12 +242,15 @@ func (r *Reconciler) addMissing(
 		return fmt.Errorf("failed to update the Node: %w", err)
 	}
 
-	if len(lifted) > 0 {
+	countParts(directionApplied, missing)
+	countParts(directionRemoved, lifted)
+
+	if !lifted.Empty() {
 		logger.Info("Lifted the parts of the old plan", "node", node.Name, "parts", lifted)
 	}
 
 	switch {
-	case len(missing) == 0:
+	case missing.Empty():
 	case !repair:
 		logger.V(2).Info("Quarantined node", "node", node.Name, "parts", missing)
 	default:
@@ -288,8 +293,6 @@ func (r *Reconciler) patchNode(ctx context.Context, cached, desired *corev1.Node
 	if err != nil {
 		return fmt.Errorf("failed to patch node %s: %w", cached.Name, err)
 	}
-
-	nodeWrites.Inc()
 
 	return nil
 }

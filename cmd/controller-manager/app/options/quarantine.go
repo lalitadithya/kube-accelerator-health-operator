@@ -18,7 +18,7 @@ func newQuarantineControllerOptions() *QuarantineControllerOptions {
 	return &QuarantineControllerOptions{
 		QuarantineControllerConfiguration: &config.QuarantineControllerConfiguration{
 			Client:               config.ClientConfiguration{QPS: 300, Burst: 600},
-			ConcurrentReconciles: 1,
+			ConcurrentReconciles: defaultConcurrentReconciles,
 		},
 	}
 }

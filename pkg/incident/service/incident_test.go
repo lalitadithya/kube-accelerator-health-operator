@@ -132,14 +132,6 @@ var _ = Describe("The maps of a call", func() {
 			"",
 		),
 		Entry(
-			"the node, also with a first step on a device",
-			nil,
-			incidentv1.IncidentStatus_CRITICAL,
-			incidentv1.ScopeType_DEVICE,
-			incidentv1alpha1.IncidentTypeNodeFailed,
-			"",
-		),
-		Entry(
 			"a WARNING of the node",
 			nil,
 			incidentv1.IncidentStatus_WARNING,

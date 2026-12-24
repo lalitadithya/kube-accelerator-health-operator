@@ -111,6 +111,9 @@ type backend interface {
 
 	// waitHealthy waits until the database serves the clients again after a failure.
 	waitHealthy(ctx context.Context) error
+
+	// unsent reports whether the error of a write proves that the write never got to the database.
+	unsent(err error) bool
 }
 
 // checkRun executes the run, and checks its history with the witness and with extraChecks.
@@ -742,6 +745,9 @@ func (r *run) write(ctx context.Context, apiserver *server, client string, rng *
 	case storage.IsExist(err) || storage.IsNotFound(err):
 		operation.outcome = outcomeRefused
 		operation.err = err.Error()
+	case r.backend.unsent(err):
+		operation.outcome = outcomeUnsent
+		operation.err = err.Error()
 	default:
 		operation.outcome = outcomeUnknown
 		operation.err = err.Error()
@@ -1053,7 +1059,7 @@ func (r *run) summary(runHistory *history) string {
 			name = o.path
 		}
 
-		name += " " + [...]string{"done", "refused", "unknown"}[o.outcome]
+		name += " " + o.outcome.String()
 		counts[name]++
 
 		if cause := digits.ReplaceAllString(o.err, "N"); cause != "" {

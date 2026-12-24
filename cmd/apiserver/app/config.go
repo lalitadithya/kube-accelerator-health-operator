@@ -12,6 +12,8 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	auditinternal "k8s.io/apiserver/pkg/apis/audit"
 	"k8s.io/apiserver/pkg/audit"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -27,10 +29,12 @@ import (
 	netutils "k8s.io/utils/net"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
@@ -76,6 +80,9 @@ type Config struct {
 	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
 	Preflight *preflight.Webhook
 
+	// IncidentWebhook checks the writes of the Incidents and the IncidentReports in the CRD mode, or is nil.
+	IncidentWebhook *incidentwebhook.Webhook
+
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
 	Tracer componenttracing.TracerProvider
 }
@@ -106,6 +113,9 @@ type completedConfig struct {
 	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
 	Preflight *preflight.Webhook
 
+	// IncidentWebhook checks the writes of the Incidents and the IncidentReports in the CRD mode, or is nil.
+	IncidentWebhook *incidentwebhook.Webhook
+
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
 	Tracer componenttracing.TracerProvider
 }
@@ -119,15 +129,16 @@ type CompletedConfig struct {
 // Complete fills in the fields that have no value.
 func (c *Config) Complete() CompletedConfig {
 	return CompletedConfig{&completedConfig{
-		Options:   c.Options,
-		APIServer: c.APIServer.Complete(),
-		GRPC:      c.GRPC.Complete(),
-		Client:    c.Client,
-		Reviews:   c.Reviews,
-		Policies:  c.Policies,
-		Overrides: c.Overrides,
-		Preflight: c.Preflight,
-		Tracer:    c.Tracer,
+		Options:         c.Options,
+		APIServer:       c.APIServer.Complete(),
+		GRPC:            c.GRPC.Complete(),
+		Client:          c.Client,
+		Reviews:         c.Reviews,
+		Policies:        c.Policies,
+		Overrides:       c.Overrides,
+		Preflight:       c.Preflight,
+		IncidentWebhook: c.IncidentWebhook,
+		Tracer:          c.Tracer,
 	}}
 }
 
@@ -160,13 +171,15 @@ func NewConfig(ctx context.Context, opts apiserveroptions.CompletedOptions) (_ *
 	}
 
 	registerMetrics()
+	setFeatureFlags(opts)
 
-	if err = config.loadRules(ctx); err != nil {
-		return nil, fmt.Errorf("failed to load the rules of the incident service: %w", err)
+	tests, err := config.loadRules(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the rules and the tests: %w", err)
 	}
 
-	if config.Preflight, err = newPreflightWebhook(ctx, opts, config.Client); err != nil {
-		return nil, fmt.Errorf("failed to create the preflight webhook: %w", err)
+	if err = config.newWebhooks(ctx, tests); err != nil {
+		return nil, fmt.Errorf("failed to create the webhooks: %w", err)
 	}
 
 	secure := opts.RecommendedOptions.SecureServing
@@ -193,34 +206,45 @@ func NewConfig(ctx context.Context, opts apiserveroptions.CompletedOptions) (_ *
 	return config, nil
 }
 
-// loadRules reads the PipelinePolicies and the override rules of the incident service.
-func (c *Config) loadRules(ctx context.Context) (err error) {
+// loadRules reads the PipelinePolicies, the override rules and the ValidationTests, and checks the revalidation tests.
+func (c *Config) loadRules(ctx context.Context) (map[string]*incidentv1alpha1.ValidationTest, error) {
+	var err error
+
 	if c.Policies, err = pipelinepolicy.Load(ctx, c.Client); err != nil {
-		return fmt.Errorf("failed to load the PipelinePolicies: %w", err)
+		return nil, fmt.Errorf("failed to load the PipelinePolicies: %w", err)
 	}
+
+	pipelinepolicy.InitIncidentService(c.Policies)
 
 	if c.Overrides, err = override.Load(c.Options.OverrideConfig); err != nil {
-		return fmt.Errorf("failed to load the override rules: %w", err)
+		return nil, fmt.Errorf("failed to load the override rules: %w", err)
 	}
 
-	return nil
+	tests, err := validationtests.Load(ctx, c.Options.ValidationTestDirs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the ValidationTests: %w", err)
+	}
+
+	if err = pipelinepolicy.CheckTests(c.Policies, tests); err != nil {
+		return nil, fmt.Errorf("failed to check the tests of the PipelinePolicies: %w", err)
+	}
+
+	return tests, nil
 }
 
-// newPreflightWebhook reads the LifecyclePolicies, the ValidationTests and the entry template, and returns the webhook.
+// newPreflightWebhook reads the LifecyclePolicies and the entry template, and returns the webhook with the tests.
 func newPreflightWebhook(
 	ctx context.Context,
 	opts apiserveroptions.CompletedOptions,
 	reader client.Reader,
+	tests map[string]*incidentv1alpha1.ValidationTest,
 ) (*preflight.Webhook, error) {
 	policies, err := lifecyclepolicy.Load(ctx, reader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the LifecyclePolicies: %w", err)
 	}
 
-	tests, err := validationtests.Load(ctx, opts.ValidationTestDirs)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load the ValidationTests: %w", err)
-	}
+	lifecyclepolicy.InitTrigger(policies, incidentv1alpha1.LifecycleTriggerPreflight)
 
 	var template *admissionregistrationv1.MutatingWebhookConfiguration
 
@@ -236,6 +260,41 @@ func newPreflightWebhook(
 	}
 
 	return webhook, nil
+}
+
+// newWebhooks creates the preflight webhook with the tests, and the webhook of the Incidents when it is on.
+func (c *Config) newWebhooks(ctx context.Context, tests map[string]*incidentv1alpha1.ValidationTest) error {
+	var err error
+
+	if c.Preflight, err = newPreflightWebhook(ctx, c.Options, c.Client, tests); err != nil {
+		return fmt.Errorf("failed to create the preflight webhook: %w", err)
+	}
+
+	if c.IncidentWebhook, err = c.newIncidentWebhook(ctx); err != nil {
+		return fmt.Errorf("failed to create the webhook of the Incidents: %w", err)
+	}
+
+	return nil
+}
+
+// newIncidentWebhook returns the webhook of --incident-webhook-enabled with the user of a SelfSubjectReview, or nil.
+func (c *Config) newIncidentWebhook(ctx context.Context) (*incidentwebhook.Webhook, error) {
+	if !c.Options.IncidentWebhookEnabled {
+		return nil, nil
+	}
+
+	review, err := c.Reviews.AuthenticationV1().
+		SelfSubjectReviews().
+		Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the user of the apiserver with a SelfSubjectReview: %w", err)
+	}
+
+	username := review.Status.UserInfo.Username
+	klog.InfoS("The webhook of the Incidents takes the writes of this user as the writes of the incident service",
+		"user", username)
+
+	return incidentwebhook.New(username, c.APIServer.ExtraConfig.IncidentController), nil
 }
 
 // tokenReviewTimeout is the longest time of one TokenReview or SubjectAccessReview call: client-go sets no timeout.
@@ -324,9 +383,10 @@ func NewAPIServerConfig(
 	config.LoopbackClientConfig.Wrap(componenttracing.WrapperFor(config.TracerProvider))
 
 	extra := server.ExtraConfig{
-		Clock:             clock.RealClock{},
-		Disconnect:        func() {},
-		HistoryMaxWatches: opts.HistoryMaxWatches,
+		Clock:               clock.RealClock{},
+		Disconnect:          func() {},
+		HistoryMaxWatches:   opts.HistoryMaxWatches,
+		DatabaseProbePeriod: server.DefaultDatabaseProbePeriod,
 	}
 
 	if namespace, name, found := strings.Cut(opts.IncidentControllerServiceAccount, ":"); found {
@@ -351,11 +411,15 @@ func NewAPIServerConfig(
 	return &server.Config{GenericConfig: config, ExtraConfig: extra}, nil
 }
 
-// applyAudit removes the old audit files, applies the audit options, and returns the policy of the gRPC calls.
+// applyAudit locks the audit file, removes the old audit files, applies the options, and returns the gRPC policy.
 func applyAudit(
 	opts apiserveroptions.CompletedOptions,
 	config *genericapiserver.Config,
 ) (audit.PolicyRuleEvaluator, error) {
+	if err := auditfile.Lock(opts.Audit.LogOptions.Path); err != nil {
+		return nil, fmt.Errorf("failed to lock the audit file: %w", err)
+	}
+
 	if err := auditfile.Prune(opts.Audit.LogOptions.Path, opts.Audit.LogOptions.MaxAge); err != nil {
 		return nil, fmt.Errorf("failed to remove the old audit files: %w", err)
 	}
@@ -458,19 +522,31 @@ func postgreSQLStorage(
 
 // connectPostgreSQL connects to the PostgreSQL of --postgresql-uri-file; its errors never show the connection string.
 func connectPostgreSQL(ctx context.Context, opts apiserveroptions.CompletedOptions) (*postgresql.Client, error) {
+	statements, err := postgresql.LoadStatements(opts.PostgreSQLStatementsFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the statements of PostgreSQL: %w", err)
+	}
+
 	data, err := os.ReadFile(opts.PostgreSQLURIFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the connection string of PostgreSQL: %w", err)
 	}
 
 	connectOptions := postgresql.ConnectOptions{
-		SSLMode:  opts.PostgreSQLSSLMode,
-		CAFile:   opts.PostgreSQLCAFile,
-		CertFile: opts.PostgreSQLCertFile,
-		KeyFile:  opts.PostgreSQLKeyFile,
+		SSLMode:            opts.PostgreSQLSSLMode,
+		CAFile:             opts.PostgreSQLCAFile,
+		CertFile:           opts.PostgreSQLCertFile,
+		KeyFile:            opts.PostgreSQLKeyFile,
+		Timeout:            opts.PostgreSQLTimeout,
+		ConnectTimeout:     opts.PostgreSQLConnectTimeout,
+		StartTimeout:       opts.PostgreSQLStartTimeout,
+		MaxOpenConnections: opts.PostgreSQLMaxOpenConnections,
+		MaxIdleConnections: opts.PostgreSQLMaxIdleConnections,
+		ConnectionLifetime: opts.PostgreSQLConnectionLifetime,
+		Statements:         statements,
 	}
 
-	client, err := postgresql.Connect(ctx, strings.TrimSpace(string(data)), opts.PostgreSQLTimeout, connectOptions)
+	client, err := postgresql.Connect(ctx, strings.TrimSpace(string(data)), connectOptions)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"failed to connect to PostgreSQL with the connection string in %s: %w",

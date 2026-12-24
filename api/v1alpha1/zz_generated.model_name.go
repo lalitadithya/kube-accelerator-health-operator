@@ -241,6 +241,16 @@ func (in PolicyStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in PostgreSQLStatements) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.PostgreSQLStatements"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in PostgreSQLStatementsSpec) OpenAPIModelName() string {
+	return "io.x-k8s.node.accelerator-health.v1alpha1.PostgreSQLStatementsSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in QuarantineLabel) OpenAPIModelName() string {
 	return "io.x-k8s.node.accelerator-health.v1alpha1.QuarantineLabel"
 }

@@ -129,7 +129,15 @@ func newDrainerController(ctx context.Context, controllerContext ControllerConte
 			}
 
 			clientset := controllerContext.Clientset
-			drainEvaluator := evaluator.NewNodeDrainEvaluator(policies, mgr.GetClient(), clientset, kinds)
+			drainEvaluator := evaluator.NewNodeDrainEvaluator(
+				policies,
+				mgr.GetClient(),
+				clientset,
+				kinds,
+				controllerContext.Options.Drainer.EvictionTimeout,
+				controllerContext.Options.Drainer.NotReadyTimeout,
+				controllerContext.Options.Lifecycle.TestNamespace,
+			)
 
 			reconciler := drainercontroller.NewReconciler(
 				mgr.GetClient(),

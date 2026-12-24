@@ -269,11 +269,11 @@ func SetAnnotation(ctx context.Context, obj metav1.Object) {
 	}
 }
 
-// WithSpan returns ctx with the trace ID and the span ID of its sampled span in its klog logger, or ctx as it is.
+// WithSpan returns ctx with the trace ID and the span ID of its valid span in its klog logger, or ctx as it is.
 // NVSentinel: commons/pkg/logger/trace_handler.go: TraceContextHandler.Handle
 func WithSpan(ctx context.Context) context.Context {
 	spanContext := trace.SpanContextFromContext(ctx)
-	if !spanContext.IsSampled() {
+	if !spanContext.IsValid() {
 		return ctx
 	}
 

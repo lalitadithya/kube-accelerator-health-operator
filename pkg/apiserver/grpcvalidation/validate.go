@@ -15,6 +15,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
@@ -56,6 +57,10 @@ func NewInterceptor() grpc.UnaryServerInterceptor {
 		caller := grpcauth.CallerFromContext(ctx)
 		if err := checkCall(caller, call.GetIncidents()); err != nil {
 			refusals.WithLabelValues(status.Code(err).String()).Inc()
+
+			if status.Code(err) == codes.PermissionDenied {
+				grpcaudit.AddAnnotation(ctx, grpcaudit.DecisionAnnotation, grpcaudit.DecisionForbid)
+			}
 
 			logger := klog.FromContext(ctx)
 			logger.V(2).Info("Refused an invalid call", "node", caller.Node, "err", err)

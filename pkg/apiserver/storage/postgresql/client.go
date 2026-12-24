@@ -3,18 +3,24 @@ package postgresql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
 	"github.com/lib/pq"
+	"k8s.io/klog/v2"
+
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // appName is the name of the client in the activity of PostgreSQL, unless the connection string sets another one.
@@ -23,17 +29,23 @@ const appName = "kube-accelerator-health-apiserver"
 // idleTransactionTimeout ends the transaction of a frozen process, so that its row lock of the counter holds no write.
 const idleTransactionTimeout = "idle_in_transaction_session_timeout"
 
-// The pool of the connections of a Client.
+// targetSessionAttrs makes a new connection refuse a server that is a standby or read-only, such as an old primary.
+const targetSessionAttrs = "target_session_attrs"
+
+// connectRetryInterval is the wait between two tries of the first connection of Connect.
+const connectRetryInterval = time.Second
+
+// The defaults of the pool of the connections of a Client, which the flags of the apiserver use.
 // NVSentinel: store-client/pkg/datastore/providers/postgresql/datastore.go: ConfigureConnectionPool
 const (
-	// maxOpenConnections is the most connections of the pool.
-	maxOpenConnections = 25
+	// DefaultMaxOpenConnections is the default of ConnectOptions.MaxOpenConnections.
+	DefaultMaxOpenConnections = 25
 
-	// maxIdleConnections is the most idle connections that the pool keeps.
-	maxIdleConnections = 10
+	// DefaultMaxIdleConnections is the default of ConnectOptions.MaxIdleConnections.
+	DefaultMaxIdleConnections = 10
 
-	// connectionLifetime is the longest life of a connection of the pool.
-	connectionLifetime = time.Hour
+	// DefaultConnectionLifetime is the default of ConnectOptions.ConnectionLifetime.
+	DefaultConnectionLifetime = time.Hour
 )
 
 // SSLModeDisable is the sslmode with no TLS, which uses no TLS file.
@@ -45,7 +57,7 @@ var SSLModes = []string{SSLModeDisable, "allow", "prefer", "require", "verify-ca
 // errInvalidConnectionString is the error of a connection string that does not parse. It shows no part of the string.
 var errInvalidConnectionString = errors.New("the connection string is not valid")
 
-// ConnectOptions are the TLS parameters of the connections of Connect. The connection string must not set them.
+// ConnectOptions are the parameters of Connect: the TLS, the timeouts and the pool of the connections, and the SQL.
 type ConnectOptions struct {
 	// SSLMode is the sslmode of the connections: disable, allow, prefer, require, verify-ca or verify-full.
 	SSLMode string
@@ -58,6 +70,27 @@ type ConnectOptions struct {
 
 	// KeyFile is the file of the key of the client certificate, or empty.
 	KeyFile string
+
+	// Timeout is the longest time of one operation, such as a read or the transaction of a write.
+	Timeout time.Duration
+
+	// ConnectTimeout is the longest time of the start of one connection, in whole seconds: TCP, TLS and the login.
+	ConnectTimeout time.Duration
+
+	// StartTimeout is the longest time of the tries of the first connection of Connect, or 0 for one try.
+	StartTimeout time.Duration
+
+	// MaxOpenConnections is the most connections of the pool.
+	MaxOpenConnections int
+
+	// MaxIdleConnections is the most idle connections that the pool keeps.
+	MaxIdleConnections int
+
+	// ConnectionLifetime is the longest life of a connection of the pool.
+	ConnectionLifetime time.Duration
+
+	// Statements are the SQL of the drivers of the client, from LoadStatements.
+	Statements *incidentv1alpha1.PostgreSQLStatementsSpec
 }
 
 // Client is the pool of the connections of a process to PostgreSQL, which the drivers of the process share.
@@ -70,16 +103,22 @@ type Client struct {
 
 	// timeout is the longest time of one operation, such as a read or the transaction of a write.
 	timeout time.Duration
+
+	// maxIdleConnections is the most idle connections that the pool keeps.
+	maxIdleConnections int
+
+	// statements are the SQL of the drivers, with the names of the resources in braces.
+	statements *incidentv1alpha1.PostgreSQLStatementsSpec
+
+	// closingIdle tells that a goroutine closes the idle connections of the pool.
+	closingIdle atomic.Bool
 }
 
-// Connect returns a client of the server and the user of connectionString, with the TLS of the options, after a ping.
+// Connect returns a client of the server and the user of connectionString after a ping, which it tries again.
 // NVSentinel: store-client/pkg/datastore/providers/postgresql/datastore.go: newPostgreSQLStore
-func Connect(
-	ctx context.Context,
-	connectionString string,
-	timeout time.Duration,
-	options ConnectOptions,
-) (*Client, error) {
+func Connect(ctx context.Context, connectionString string, options ConnectOptions) (*Client, error) {
+	RegisterMetrics()
+
 	if err := options.validate(); err != nil {
 		return nil, fmt.Errorf("failed to check the options of the connections: %w", err)
 	}
@@ -88,7 +127,7 @@ func Connect(
 		return nil, fmt.Errorf("failed to check the connection string: %w", err)
 	}
 
-	dataSource, err := withParameters(connectionString, options.parameters(timeout))
+	dataSource, err := withParameters(connectionString, options.parameters())
 	if err != nil {
 		return nil, fmt.Errorf("failed to add the options to the connection string: %w", err)
 	}
@@ -98,29 +137,65 @@ func Connect(
 		return nil, errInvalidConnectionString
 	}
 
-	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(maxOpenConnections)
-	db.SetMaxIdleConns(maxIdleConnections)
-	db.SetConnMaxLifetime(connectionLifetime)
-
-	pingCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	if err := db.PingContext(pingCtx); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to ping PostgreSQL: %w", err), db.Close())
-	}
-
 	client := &Client{
-		db:         db,
-		dataSource: dataSource,
-		timeout:    timeout,
+		dataSource:         dataSource,
+		timeout:            options.Timeout,
+		maxIdleConnections: options.MaxIdleConnections,
+		statements:         options.Statements,
 	}
+
+	connector.Dialer(timeoutDialer{
+		timeout: options.Timeout,
+		client:  client,
+	})
+
+	client.db = sql.OpenDB(connector)
+	client.db.SetMaxOpenConns(options.MaxOpenConnections)
+	client.db.SetMaxIdleConns(options.MaxIdleConnections)
+	client.db.SetConnMaxLifetime(options.ConnectionLifetime)
+
+	if err := client.ping(ctx, options.StartTimeout); err != nil {
+		return nil, errors.Join(err, client.db.Close())
+	}
+
+	addClient(client)
 
 	return client, nil
 }
 
+// ping pings the server until it answers, for at most startTimeout, and logs each failed try but the last one.
+func (c *Client) ping(ctx context.Context, startTimeout time.Duration) error {
+	deadline := time.Now().Add(startTimeout)
+
+	for {
+		pingCtx, cancel := context.WithTimeout(ctx, c.timeout)
+		err := c.db.PingContext(pingCtx)
+
+		cancel()
+
+		if err == nil {
+			return nil
+		}
+
+		lastTry := time.Now().Add(connectRetryInterval).After(deadline)
+		if lastTry {
+			return fmt.Errorf("failed to ping PostgreSQL: %w", err)
+		}
+
+		klog.ErrorS(err, "Failed to connect to PostgreSQL at the start: the apiserver tries again after one second")
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("failed to ping PostgreSQL: %w", errors.Join(err, ctx.Err()))
+		case <-time.After(connectRetryInterval):
+		}
+	}
+}
+
 // Close closes the connections of the pool. The LISTEN connections end with their watches.
 func (c *Client) Close() error {
+	removeClient(c)
+
 	if err := c.db.Close(); err != nil {
 		return fmt.Errorf("failed to close the pool of the connections: %w", err)
 	}
@@ -128,7 +203,54 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// validate checks the sslmode, that a client certificate has its key, and that the sslmode disable has no TLS file.
+// begin starts a READ COMMITTED transaction on a connection of the pool: no cancel of ctx ends its commit.
+func (c *Client) begin(ctx context.Context) (*sql.Conn, *sql.Tx, error) {
+	conn, tx, err := c.tryBegin(ctx)
+
+	closedConnection := errors.Is(err, driver.ErrBadConn)
+	if closedConnection {
+		conn, tx, err = c.tryBegin(ctx)
+	}
+
+	return conn, tx, err
+}
+
+// tryBegin gets a connection of the pool within ctx, and begins a transaction with no cancel, as begin needs.
+func (c *Client) tryBegin(ctx context.Context) (*sql.Conn, *sql.Tx, error) {
+	conn, err := c.db.Conn(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get a connection of the pool: %w", err)
+	}
+
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), readCommitted)
+	if err != nil {
+		release(conn)
+
+		return nil, nil, fmt.Errorf("failed to begin a transaction: %w", err)
+	}
+
+	return conn, tx, nil
+}
+
+// release gives conn back to the pool, and only logs a failure: the pool closes a lost connection itself.
+func release(conn *sql.Conn) {
+	if err := conn.Close(); err != nil && !errors.Is(err, sql.ErrConnDone) {
+		klog.V(4).InfoS("Failed to give a connection back to the pool", "err", err)
+	}
+}
+
+// closeIdle closes the idle connections of the pool after a lost connection: they likely lead to the lost server too.
+func (c *Client) closeIdle() {
+	if !c.closingIdle.CompareAndSwap(false, true) {
+		return
+	}
+	defer c.closingIdle.Store(false)
+
+	c.db.SetMaxIdleConns(0)
+	c.db.SetMaxIdleConns(c.maxIdleConnections)
+}
+
+// validate checks the TLS options, the timeouts, the pool and the statements.
 func (o ConnectOptions) validate() error {
 	certificateWithNoKey := (o.CertFile == "") != (o.KeyFile == "")
 	unusedTLSFiles := o.SSLMode == SSLModeDisable && (o.CAFile != "" || o.CertFile != "" || o.KeyFile != "")
@@ -140,17 +262,37 @@ func (o ConnectOptions) validate() error {
 		return errors.New("a client certificate and its key file need each other")
 	case unusedTLSFiles:
 		return errors.New("the sslmode disable uses no TLS file")
+	case o.Statements == nil:
+		return errors.New("the client needs the statements of a file")
+	default:
+		return o.validateLimits()
+	}
+}
+
+// validateLimits checks the timeouts and the pool.
+func (o ConnectOptions) validateLimits() error {
+	timeoutsNotPositive := o.Timeout <= 0 || o.ConnectTimeout <= 0 || o.StartTimeout < 0
+	poolNotValid := o.MaxOpenConnections <= 0 || o.MaxIdleConnections < 0 || o.ConnectionLifetime <= 0
+
+	switch {
+	case timeoutsNotPositive:
+		return errors.New("the timeout and the connect timeout must be positive, and the start timeout not negative")
+	case poolNotValid:
+		return errors.New("the pool needs a positive size and lifetime, and no negative number of idle connections")
+	case o.MaxIdleConnections > o.MaxOpenConnections:
+		return errors.New("the pool cannot keep more idle connections than it opens")
 	default:
 		return nil
 	}
 }
 
-// parameters returns the parameters that Connect adds: the TLS, the timeouts and fallback_application_name.
-func (o ConnectOptions) parameters(timeout time.Duration) url.Values {
+// parameters returns the parameters that Connect adds: the TLS, the timeouts, the target and the application name.
+func (o ConnectOptions) parameters() url.Values {
 	parameters := url.Values{
 		"sslmode":                   {o.SSLMode},
-		"connect_timeout":           {strconv.Itoa(max(1, int(math.Ceil(timeout.Seconds()))))},
-		idleTransactionTimeout:      {strconv.FormatInt(max(1, timeout.Milliseconds()), 10)},
+		"connect_timeout":           {strconv.Itoa(max(1, int(math.Ceil(o.ConnectTimeout.Seconds()))))},
+		idleTransactionTimeout:      {strconv.FormatInt(max(1, o.Timeout.Milliseconds()), 10)},
+		targetSessionAttrs:          {"read-write"},
 		"fallback_application_name": {appName},
 	}
 
@@ -178,21 +320,32 @@ func checkUnset(connectionString string) error {
 		return fmt.Errorf("failed to read the PostgreSQL variables of the environment: %w", err)
 	}
 
+	if parameter := setParameter(&given, &unset); parameter != "" {
+		return errors.New("the connection string sets " + parameter)
+	}
+
+	return nil
+}
+
+// setParameter returns the name of a parameter of Connect that given sets and unset does not, or empty for none.
+func setParameter(given, unset *pq.Config) string {
 	switch {
 	case given.SSLMode != unset.SSLMode:
-		return errors.New("the connection string sets sslmode")
+		return "sslmode"
 	case given.SSLRootCert != unset.SSLRootCert:
-		return errors.New("the connection string sets sslrootcert")
+		return "sslrootcert"
 	case given.SSLCert != unset.SSLCert:
-		return errors.New("the connection string sets sslcert")
+		return "sslcert"
 	case given.SSLKey != unset.SSLKey:
-		return errors.New("the connection string sets sslkey")
+		return "sslkey"
 	case given.ConnectTimeout != unset.ConnectTimeout:
-		return errors.New("the connection string sets connect_timeout")
+		return "connect_timeout"
 	case given.Runtime[idleTransactionTimeout] != "":
-		return errors.New("the connection string sets " + idleTransactionTimeout)
+		return idleTransactionTimeout
+	case given.TargetSessionAttrs != unset.TargetSessionAttrs:
+		return targetSessionAttrs
 	default:
-		return nil
+		return ""
 	}
 }
 
@@ -235,4 +388,116 @@ func quoteValue(value string) string {
 	replacer := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 
 	return "'" + replacer.Replace(value) + "'"
+}
+
+// timeoutDialer opens the connections of the pool of a client: a read or a write that waits longer than timeout fails.
+type timeoutDialer struct {
+	// timeout is the longest wait of one read or one write: the timeout of the client.
+	timeout time.Duration
+
+	// client closes its idle connections after a lost connection.
+	client *Client
+}
+
+// Dial implements pq.Dialer.
+func (d timeoutDialer) Dial(network, address string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, address)
+}
+
+// DialTimeout implements pq.Dialer.
+func (d timeoutDialer) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	return d.DialContext(ctx, network, address)
+}
+
+// DialContext implements pq.DialerContext.
+func (d timeoutDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	var dialer net.Dialer
+
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to PostgreSQL: %w", err)
+	}
+
+	timedConn := &timeoutConn{
+		Conn:    conn,
+		timeout: d.timeout,
+		client:  d.client,
+	}
+
+	return timedConn, nil
+}
+
+// timeoutConn is a connection whose reads and writes fail after its timeout, also when the server does not answer.
+type timeoutConn struct {
+	net.Conn
+
+	// timeout is the longest wait of one read or one write.
+	timeout time.Duration
+
+	// client closes its idle connections when a read or a write of an open connection fails.
+	client *Client
+
+	// startDeadline is the deadline of the start of the connection, which lib/pq sets and then clears, or zero.
+	startDeadline time.Time
+
+	// open tells that lib/pq cleared the deadline of the start: the connection started, and it serves the pool.
+	open bool
+}
+
+// SetDeadline implements net.Conn: lib/pq sets the deadline of the start of a connection, then clears it.
+func (c *timeoutConn) SetDeadline(deadline time.Time) error {
+	c.startDeadline = deadline
+	c.open = deadline.IsZero()
+
+	if err := c.Conn.SetDeadline(deadline); err != nil {
+		return fmt.Errorf("failed to set the deadline of the connection: %w", err)
+	}
+
+	return nil
+}
+
+// Read implements net.Conn with a deadline of timeout from the start of the read, or the deadline of the start.
+func (c *timeoutConn) Read(b []byte) (int, error) {
+	if err := c.SetReadDeadline(c.deadline()); err != nil {
+		return 0, fmt.Errorf("failed to set the deadline of a read: %w", err)
+	}
+
+	n, err := c.Conn.Read(b)
+	c.closeIdleAfter(err)
+
+	return n, err
+}
+
+// Write implements net.Conn with a deadline of timeout from the start of the write, or the deadline of the start.
+func (c *timeoutConn) Write(b []byte) (int, error) {
+	if err := c.SetWriteDeadline(c.deadline()); err != nil {
+		return 0, fmt.Errorf("failed to set the deadline of a write: %w", err)
+	}
+
+	n, err := c.Conn.Write(b)
+	c.closeIdleAfter(err)
+
+	return n, err
+}
+
+// deadline returns the deadline of a read or a write that starts now: after timeout, or at the deadline of the start.
+func (c *timeoutConn) deadline() time.Time {
+	deadline := time.Now().Add(c.timeout)
+
+	startEndsFirst := !c.startDeadline.IsZero() && c.startDeadline.Before(deadline)
+	if startEndsFirst {
+		return c.startDeadline
+	}
+
+	return deadline
+}
+
+// closeIdleAfter makes the client close its idle connections after a failed read or write of an open connection.
+func (c *timeoutConn) closeIdleAfter(err error) {
+	if err != nil && c.open {
+		c.client.closeIdle()
+	}
 }

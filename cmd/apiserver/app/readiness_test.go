@@ -59,7 +59,22 @@ var _ = Describe("The start of the apiserver in the MongoDB mode", func() {
 	)
 })
 
-// The check storage-incidents of /readyz, which passes after the first list of the watch cache of the Incidents.
+// databaseProbePeriod is the time between two reads of the database of the specs of the readiness.
+const databaseProbePeriod = 200 * time.Millisecond
+
+// failCounter makes MongoDB refuse the reads of the counter of the Incidents with BadValue, until the spec ends.
+func failCounter(ctx context.Context, database string) {
+	GinkgoHelper()
+
+	failPointData := bson.D{
+		{Key: "errorCode", Value: badValue},
+		{Key: "namespace", Value: database + ".incidents_meta"},
+	}
+	Expect(replicaSet.FailCommand(ctx, 0, []string{"find"}, failPointData)).To(Succeed())
+	DeferCleanup(replicaSet.FailCommandOff)
+}
+
+// The checks storage-incidents and storage-database of /readyz: the first list of the cache, and the database reads.
 var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 	startServer := func(ctx context.Context, database string) (*apiservertesting.TestServer, *rest.Config) {
 		GinkgoHelper()
@@ -68,7 +83,7 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 			ctx,
 			serverKubeconfig,
 			certDir,
-			apiservertesting.Options{MongoDB: replicaSet},
+			apiservertesting.Options{MongoDB: replicaSet, DatabaseProbePeriod: databaseProbePeriod},
 			"--mongodb-database="+database,
 		)
 		Expect(err).NotTo(HaveOccurred())
@@ -121,6 +136,32 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 			WithPolling(pollingInterval).
 			Should(Equal(http.StatusOK))
 	})
+
+	It("is not ready after three failed reads of the database in a row, and is ready again after a read that succeeds",
+		func(ctx SpecContext) {
+			database := replicaSet.NewDatabase()
+			_, probe := startServer(ctx, database)
+			Eventually(ctx, readyz(ctx, probe)).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(ContainSubstring("[+]storage-database ok"))
+
+			failCounter(ctx, database)
+			Eventually(ctx, readyz(ctx, probe)).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(ContainSubstring("[-]storage-database failed"))
+
+			code, body := tryGet(ctx, probe, "/readyz", "")
+			Expect(code).To(Equal(http.StatusInternalServerError), string(body))
+
+			Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())
+			Eventually(ctx, readyz(ctx, probe)).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(ContainSubstring("[+]storage-database ok"))
+		},
+	)
 
 	It("stays ready while the cache lists again after an error of its change stream, and until the cache is ready; "+
 		"then the cache has the Incident of a write during the error",

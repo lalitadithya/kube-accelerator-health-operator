@@ -50,7 +50,7 @@ func NewClient(kubeClient client.Client) *Client {
 
 // StateOf reads the state of request from its conditions Succeeded and Accepted, with the condition that gives it.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.checkCondition
-// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.findConditionStatus
+// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.findCondition
 func StateOf(remediationRequest *incidentv1alpha1.RemediationRequest) (State, *metav1.Condition) {
 	succeeded := meta.FindStatusCondition(remediationRequest.Status.Conditions, incidentv1alpha1.ConditionSucceeded)
 	if succeeded != nil && succeeded.Status == metav1.ConditionTrue {
@@ -71,8 +71,6 @@ func StateOf(remediationRequest *incidentv1alpha1.RemediationRequest) (State, *m
 
 // Create applies the RemediationRequest of action on target with parameters, which incident controls.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: checkExistingMaintenanceCR
 func (c *Client) Create(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,

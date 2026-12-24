@@ -176,6 +176,7 @@ func countedClient() (*Client, *queryCounter) {
 		db:         countedDB,
 		dataSource: client.dataSource,
 		timeout:    clientTimeout,
+		statements: statements,
 	}
 
 	return counted, counter
@@ -330,7 +331,8 @@ var _ = Describe("The PostgreSQL driver with a LISTEN connection", func() {
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(frozenServer.Stop)
 
-			frozenClient, err := Connect(ctx, frozenServer.URI, shortTimeout, ConnectOptions{SSLMode: frozenServer.SSLMode})
+			frozenOptions := clientOptions(frozenServer.SSLMode, shortTimeout)
+			frozenClient, err := Connect(ctx, frozenServer.URI, frozenOptions)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { Expect(frozenClient.Close()).To(Succeed()) })
 

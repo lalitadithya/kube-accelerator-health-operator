@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -31,6 +32,9 @@ const (
 	SubresourceAnyAll Subresource = "any-all"
 )
 
+// accessReviewWindow is the longest time of one SubjectAccessReview, as the retry window of a TokenReview.
+const accessReviewWindow = DefaultTokenReviewRetryWindow
+
 // The times that an AccessReviewer keeps an answer.
 const (
 	// allowedAnswerTTL is the time that the cache keeps an allowed answer, as it keeps an accepted token.
@@ -56,6 +60,8 @@ type AccessReviewer struct {
 	namespace string
 	// answers keeps the answers, allowed and denied, by accessKey.
 	answers *cache.LRUExpireCache
+	// reviews shares one SubjectAccessReview among the concurrent misses of one accessKey.
+	reviews singleflight.Group
 }
 
 // accessKey is the key of an answer: the user, the groups and the subresource of its review.
@@ -85,7 +91,8 @@ func NewAccessReviewer(
 	}
 }
 
-// allowed reports whether the Roles of the namespace allow the identity the verb report on the subresource.
+// allowed reports whether the Roles allow the identity report on the subresource, with one shared review for each key.
+// NVSentinel: platform-connectors/pkg/transformers/metadata/transformer.go: Augmentor.readMetadata
 func (r *AccessReviewer) allowed(ctx context.Context, identity *Identity, subresource Subresource) (bool, error) {
 	key := accessKey{
 		user:        identity.Username,
@@ -99,6 +106,37 @@ func (r *AccessReviewer) allowed(ctx context.Context, identity *Identity, subres
 		return allowed, nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return false, status.FromContextError(err).Err()
+	}
+
+	reviewKey := fmt.Sprintf("%q %s %s", key.user, key.groups, key.subresource)
+	review := r.reviews.DoChan(reviewKey, func() (any, error) {
+		return r.review(context.WithoutCancel(ctx), identity, key)
+	})
+
+	select {
+	case shared := <-review:
+		allowed, _ := shared.Val.(bool)
+
+		return allowed, shared.Err
+	case <-ctx.Done():
+		return false, status.FromContextError(ctx.Err()).Err()
+	}
+}
+
+// review returns the answer of the cache, or sends a SubjectAccessReview in accessReviewWindow and keeps its answer.
+// NVSentinel: platform-connectors/pkg/transformers/metadata/transformer.go: Augmentor.readMetadata
+func (r *AccessReviewer) review(ctx context.Context, identity *Identity, key accessKey) (bool, error) {
+	if answer, ok := r.answers.Get(key); ok {
+		allowed, _ := answer.(bool)
+
+		return allowed, nil
+	}
+
+	windowCtx, cancel := context.WithTimeout(ctx, accessReviewWindow)
+	defer cancel()
+
 	accessReview := &authorizationv1.SubjectAccessReview{
 		Spec: authorizationv1.SubjectAccessReviewSpec{
 			User:   identity.Username,
@@ -108,14 +146,14 @@ func (r *AccessReviewer) allowed(ctx context.Context, identity *Identity, subres
 				Verb:        reportVerb,
 				Group:       incidentv1alpha1.GroupVersion.Group,
 				Resource:    incidentsResource,
-				Subresource: string(subresource),
+				Subresource: string(key.subresource),
 			},
 		},
 	}
 
 	review, err := r.clientset.AuthorizationV1().
 		SubjectAccessReviews().
-		Create(ctx, accessReview, metav1.CreateOptions{})
+		Create(windowCtx, accessReview, metav1.CreateOptions{})
 	if err != nil {
 		return false, accessReviewError(ctx, err)
 	}
@@ -123,7 +161,7 @@ func (r *AccessReviewer) allowed(ctx context.Context, identity *Identity, subres
 	logger := klog.FromContext(ctx)
 	logger.V(4).Info("Access reviewed",
 		"user", identity.Username,
-		"subresource", subresource,
+		"subresource", key.subresource,
 		"allowed", review.Status.Allowed,
 		"reason", review.Status.Reason,
 		"evaluationError", review.Status.EvaluationError)

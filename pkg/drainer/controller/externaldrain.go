@@ -72,8 +72,6 @@ func (r *Reconciler) runExternalDrain(
 	}
 
 	switch {
-	case len(podsToDrain) == 0:
-		return nil, nil
 	case running != nil:
 		logger.V(2).Info("Another DrainRequest is in progress for this node, waiting",
 			"node", incidentv1alpha1.NodeName(&incident.Spec),
@@ -81,6 +79,8 @@ func (r *Reconciler) runExternalDrain(
 			"running", running.Name)
 
 		return running, nil
+	case len(podsToDrain) == 0:
+		return nil, nil
 	}
 
 	return r.createDrainRequest(ctx, incident, name, podsToDrain)

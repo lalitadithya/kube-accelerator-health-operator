@@ -36,10 +36,8 @@ const (
 	// NVSentinel: preflight/pkg/webhook/injector.go: nvsentinelSocketVolumeName
 	PreflightVolumeName = "accelerator-health-incident-service"
 	// PreflightLabel is the label of each pod with checks and of each gang ConfigMap, with PreflightLabelValue.
-	// NVSentinel: preflight/pkg/webhook/injector.go: healthPublisherLabel
 	PreflightLabel = "accelerator-health.node.x-k8s.io/preflight"
 	// PreflightLabelValue is the value of PreflightLabel.
-	// NVSentinel: preflight/pkg/webhook/injector.go: healthPublisherLabelValue
 	PreflightLabelValue = "true"
 )
 

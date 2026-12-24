@@ -11,4 +11,6 @@
 // With Options.Restartable, the data is on a volume, and the server uses its own port of the host network. A restart
 // then keeps the data and the address, as after a crash. The methods of Server restart and pause the container,
 // terminate the server processes of connections, and abandon a transaction, as a frozen process does.
+//
+// A Proxy can freeze its connections, as a network partition does. StatementsFile gives the SQL of the chart.
 package postgresqltest

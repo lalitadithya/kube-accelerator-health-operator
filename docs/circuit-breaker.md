@@ -31,6 +31,9 @@ already has the parts of the quarantine, such as the cordon of an operator. Each
 The breakers count a node before its patch. A patch that fails keeps the count, and the retry of the node does not count
 it again.
 
+The quarantine stage runs 4 passes at the same time by default. The breakers admit one new quarantine at a time. Near
+a bound, the order of the passes decides which nodes the breaker admits. The order of the reports does not.
+
 A breaker has two states, `CLOSED` and `TRIPPED`. A policy is `TRIPPED` when one of its breakers is `TRIPPED`. Then
 all the work of the policy pauses:
 
@@ -137,14 +140,23 @@ ConfigMap.
 # The breakers that are TRIPPED
 accelerator_health_quarantine_breaker_state{state="TRIPPED"} == 1
 
-# The new quarantines of the window divided by the threshold, at the last check
+# The new quarantines of the window divided by the number of the nodes, at the last check
 accelerator_health_quarantine_breaker_utilization
 
-# The threshold of each breaker in nodes
-accelerator_health_quarantine_breaker_threshold_nodes
+# The share of the window bound that the new quarantines use
+accelerator_health_quarantine_breaker_utilization * accelerator_health_quarantine_breaker_nodes
+  / ignoring (bound) accelerator_health_quarantine_breaker_threshold_nodes
+
+# The share of maxQuarantined that the quarantines use
+accelerator_health_quarantine_breaker_quarantined_nodes
+  / accelerator_health_quarantine_breaker_quarantined_threshold_nodes
 ```
 
-The `PrometheusRule` of the chart has the alert `AcceleratorHealthCircuitBreakerTripped`. See [Metrics](METRICS.md).
+The gauges hold the values of the last check of a breaker: the last new quarantine of its policy. The label `bound` of
+the window bound is `fleetSize` when `maxQuarantinedInWindow` is more than the number of the nodes.
+
+The `PrometheusRule` of the chart has the alert `AcceleratorHealthCircuitBreakerTripped`. Its description gives the
+reset steps. See [Metrics](METRICS.md) and the [runbook](runbooks/circuit-breaker.md).
 
 ## What to Do When a Breaker Trips
 
@@ -209,7 +221,7 @@ These rules apply to the ConfigMap:
 - A deleted ConfigMap also resets the breakers: the leader creates it again with each breaker `CLOSED`. Prefer the
   patch, so that the reset stays visible.
 - Restart the controller-manager after each change of a state. Before the restart, the controller keeps the states
-  that it has in memory, and it does not write over the change.
+  of its memory. It does not write over the change.
 
 The reset does not uncordon a node. It only lets the stage quarantine new nodes again.
 
@@ -233,3 +245,4 @@ The reset does not uncordon a node. It only lets the stage quarantine new nodes 
 - A crash can come after the patch of a Node and before the write of its `Incident`. Then the next leader does not
   count the node. The next pass of the node is a new quarantine, and the breakers count it then.
 - A quarantine counts in the policy of its start until its release. A later rule of another policy does not move it.
+- Near a bound, the passes of the quarantine stage decide the order of the admitted nodes. The reports do not.

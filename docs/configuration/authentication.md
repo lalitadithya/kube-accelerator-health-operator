@@ -22,13 +22,15 @@ Each caller sends the bearer token of a service account in the gRPC metadata `au
 - The token must name a pod and its node. A token of the TokenRequest API with no pod gets `PERMISSION_DENIED`.
 - The agent of the call is the service account of the token, as `namespace/name`.
 
-The apiserver never logs a token. It keeps an accepted token for 2 minutes. After an error of the kube-apiserver that
-can go away, it tries the `TokenReview` again for up to 8 seconds. Then the reply is `UNAVAILABLE`.
+The apiserver never logs a token. It keeps an accepted token for 2 minutes. The calls of one token that the cache does
+not have share one `TokenReview`. After an error of the kube-apiserver that can go away, it tries the `TokenReview`
+again for up to 8 seconds. Then the reply is `UNAVAILABLE`.
 
 ### The Roles
 
 The authorization asks a `SubjectAccessReview` for the verb `report` on a subresource of `incidents`, in the namespace
-of the release. The chart has a `Role` for each subresource:
+of the release. The calls of one user and one subresource that the cache does not have share one review. The chart has
+a `Role` for each subresource:
 
 | Role | Subresource | The caller can report |
 | --- | --- | --- |
@@ -57,9 +59,11 @@ subjects:
 
 ### The Node of a Call
 
-The node of a call is the node of the pod of the token. A caller with `admin-incidents-all` can name another node in
-the gRPC metadata key `accelerator-health-node`. Any other caller that names another node gets `PERMISSION_DENIED`.
-Use `admin-incidents-all` only for a central agent that checks many nodes from outside of them.
+The node of a call is the node of the pod of the token. A caller with `admin-incidents-all` names the node of each
+call in the gRPC metadata key `accelerator-health-node`, also its own node. When it names no node, the reply is
+`INVALID_ARGUMENT`, unless `reporter-incidents-all` or `reporter-incidents-info` allows the call. Any other caller that
+names another node gets `PERMISSION_DENIED`. Use `admin-incidents-all` only for a central agent that checks many nodes
+from outside of them.
 
 ### The Per-caller Rule
 
@@ -142,6 +146,6 @@ The secure port of the apiserver uses the delegated authentication and authoriza
 server. The kube-apiserver checks each request of the API of the `Incident`s, and the apiserver checks the delegated
 identity with `SubjectAccessReview`s.
 
-These paths need no authorization: `/healthz`, `/readyz`, `/livez` and `/preflight/mutate`. The kube-apiserver calls the
-preflight webhook with no credentials. A scrape of `/metrics` needs a token with the right of the `ClusterRole`
-`<namespace>-metrics-reader`.
+These paths need no authorization: `/healthz`, `/readyz`, `/livez`, `/preflight/mutate`, and `/incidents/validate` with
+`--incident-webhook-enabled`. The kube-apiserver calls the webhooks with no credentials. A scrape of `/metrics` needs a token with the right of the
+`ClusterRole` `<namespace>-metrics-reader`.

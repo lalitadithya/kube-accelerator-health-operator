@@ -91,7 +91,7 @@ func (r *GateReconciler) applyGateRemoval(
 		return nil, 0, nil
 	}
 
-	return r.releaseNode(ctx, node, validationRequestName, released)
+	return r.releaseNode(ctx, node, validationRequest, released)
 }
 
 // hasOwner reports whether the ValidationRequest has an owner reference with the UID.
@@ -110,10 +110,16 @@ func hasOwner(validationRequest *incidentv1alpha1.ValidationRequest, uid types.U
 func (r *GateReconciler) releaseNode(
 	ctx context.Context,
 	node *corev1.Node,
-	validationRequestName string,
+	validationRequest *incidentv1alpha1.ValidationRequest,
 	released *corev1.Node,
 ) (*corev1.NodeCondition, time.Duration, error) {
 	logger := klog.FromContext(ctx)
+	validationRequestName := validationRequest.Name
+
+	testsResult := "the tests passed"
+	if skipped := validationRequest.Status.Skipped; skipped != nil && len(skipped.Tests) > 0 {
+		testsResult = "the tests passed, the request skipped the tests " + strings.Join(skipped.Tests, " and ")
+	}
 
 	if uncached := r.criteria.Uncached(); uncached != nil {
 		logger.Info("The Node keeps its gate taint: a readiness criterion reads a field outside the cache",
@@ -141,7 +147,7 @@ func (r *GateReconciler) releaseNode(
 			corev1.ConditionUnknown,
 			incidentv1alpha1.ReasonInProgress,
 			validationRequestName,
-			"the tests passed; waiting for the readiness criterion "+failedCriterion,
+			testsResult+"; waiting for the readiness criterion "+failedCriterion,
 		)
 
 		return waiting, readiness.RecheckPeriod, nil
@@ -155,7 +161,7 @@ func (r *GateReconciler) releaseNode(
 		corev1.ConditionTrue,
 		incidentv1alpha1.ReasonSucceeded,
 		validationRequestName,
-		"the tests passed, and the gate taint is removed",
+		testsResult+", and the gate taint is removed",
 	)
 
 	return succeeded, 0, nil

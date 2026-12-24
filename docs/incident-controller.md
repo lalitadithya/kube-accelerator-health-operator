@@ -111,7 +111,8 @@ The apiserver writes the impacts of an `Incident`, and a user writes only `spec.
 is the one other writer of the spec. The apiserver must know its service account in each storage mode:
 
 - The incident service tells the copies of the incident controller from the impacts of the agents.
-- In a database mode, the apiserver lets the incident controller resolve impacts and add copies.
+- The apiserver lets the incident controller resolve impacts and add copies. In the CRD mode, its webhook does this
+  when it is on.
 
 The chart sets the flag `--incident-controller-service-account` of the apiserver to the account of the incident
 controller:
@@ -129,7 +130,7 @@ controller as the writes of a user. After an escalation, it also refuses the rep
 | `--incident-ttl` | `controllerManager.incident.incidentTTL` | `336h` | The time with no activity before the delete of an `Incident` with no pause. The minimum is `1m`. |
 | `--incident-qps` | `controllerManager.incident.qps` | `200` | The QPS of the client of the controller. |
 | `--incident-burst` | `controllerManager.incident.burst` | `400` | The burst of the client of the controller. |
-| `--incident-concurrent-reconciles` | `controllerManager.incident.concurrentReconciles` | `1` | The passes that run at the same time. |
+| `--incident-concurrent-reconciles` | `controllerManager.incident.concurrentReconciles` | `4` | The passes that run at the same time. |
 
 ## Related Documentation
 

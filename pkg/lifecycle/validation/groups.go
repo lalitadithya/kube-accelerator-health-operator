@@ -17,12 +17,13 @@ import (
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: groupNameSuffix
 const groupNameSuffix = "-group-"
 
-// buildInitialTestGroups builds a test group for each test on each target, and fails the tests that cannot run.
+// buildInitialTestGroups builds a group for each test on each target, and fails the tests that cannot run or each test.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: buildInitialTestGroups
 func buildInitialTestGroups(
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	tests *Tests,
 	existingNodes map[string]bool,
+	requestFailure string,
 ) (groups []incidentv1alpha1.TestGroupStatus, failedGroupsPresent bool, skippedTests []string) {
 	nodeNames := make([]string, 0, len(existingNodes))
 	for nodeName := range existingNodes {
@@ -34,11 +35,9 @@ func buildInitialTestGroups(
 	now := metav1.Now()
 
 	for _, testName := range validationRequest.Spec.Tests {
-		testGroups, skipped := initialTestGroupsOfTest(validationRequest, tests, testName, nodeNames, now)
+		testGroups, skipped := initialTestGroupsOfTest(validationRequest, tests, testName, nodeNames, requestFailure, now)
 		if skipped {
 			skippedTests = append(skippedTests, testName)
-
-			continue
 		}
 
 		for i := range testGroups {
@@ -55,7 +54,7 @@ func buildInitialTestGroups(
 	return groups, failedGroupsPresent, skippedTests
 }
 
-// initialTestGroupsOfTest builds the test groups of testName, or reports true when its BatchFailurePolicy skips it.
+// initialTestGroupsOfTest builds the groups of testName, and reports true when its BatchFailurePolicy skips its nodes.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: buildInitialTestGroups
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_groups.go: addTestToGroups
 func initialTestGroupsOfTest(
@@ -63,24 +62,28 @@ func initialTestGroupsOfTest(
 	tests *Tests,
 	testName string,
 	nodeNames []string,
+	requestFailure string,
 	now metav1.Time,
 ) ([]incidentv1alpha1.TestGroupStatus, bool) {
-	currentValidationTest, unsupported := tests.get(testName)
+	currentValidationTest, failure := tests.get(testName)
+	if requestFailure != "" {
+		failure = requestFailure
+	}
 
 	var testGroups []incidentv1alpha1.TestGroupStatus
 
 	switch {
-	case unsupported != "":
+	case failure != "":
 		for _, nodeName := range nodeNames {
-			failedGroup := failedInitialTestGroup(validationRequest, testName, nodeName, []string{nodeName}, unsupported)
+			failedGroup := failedInitialTestGroup(validationRequest, testName, nodeName, []string{nodeName}, failure)
 			testGroups = append(testGroups, failedGroup)
 		}
 
-		return append(testGroups, failedNodeGroupTestGroups(validationRequest, testName, unsupported)...), false
+		return append(testGroups, failedNodeGroupTestGroups(validationRequest, testName, failure)...), false
 	case len(nodeNames) == 0:
 	case len(nodeNames) < int(currentValidationTest.spec.MinimumNodesPerBatch):
 		if currentValidationTest.spec.BatchFailurePolicy == incidentv1alpha1.BatchFailurePolicyIgnore {
-			return nil, true
+			return failedNodeGroupTestGroups(validationRequest, testName, nodeGroupsUnsupported), true
 		}
 
 		testGroups = append(testGroups, batchMinimumNotMetForInitialTestGroup(

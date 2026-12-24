@@ -54,6 +54,36 @@ var _ = Describe("The gate reconciler", func() {
 		Expect(nodeOf(ctx, node).Spec.Taints).To(ContainElement(otherTaint), "a taint that is no gate taint stays")
 	})
 
+	It("names in NewNodeValidated the tests that a request that succeeded skipped", func(ctx SpecContext) {
+		spec := specName()
+		createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
+		startReconciler(ctx, 0, interceptor.Funcs{})
+		startGateReconciler(ctx, nil)
+
+		node := newNode(spec, "node", nil)
+		Expect(env.Client.Create(ctx, node)).To(Succeed())
+
+		validationRequest := expectValidationRequest(ctx, node)
+		Eventually(ctx, func(g Gomega) {
+			current := &incidentv1alpha1.ValidationRequest{}
+			g.Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(validationRequest), current)).To(Succeed())
+			current.Status.Phase = incidentv1alpha1.ValidationPhaseSucceeded
+			current.Status.Skipped = &incidentv1alpha1.SkippedStatus{Tests: []string{dcgmTest}}
+			g.Expect(env.Client.Status().Update(ctx, current)).To(Succeed())
+		}).
+			WithTimeout(timeout).
+			Should(Succeed())
+
+		expectResult(
+			ctx,
+			node,
+			corev1.ConditionTrue,
+			incidentv1alpha1.ReasonSucceeded,
+			"Request "+validationRequest.Name+": the tests passed, the request skipped the tests "+dcgmTest+
+				", and the gate taint is removed",
+		)
+	})
+
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller scheduling gate leaves the cordon and taints after failure
 	It("keeps the gate taints of the nodes of a failed request, and names the tests that each node failed",
 		func(ctx SpecContext) {

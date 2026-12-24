@@ -12,7 +12,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// logCalls is an interceptor that writes a line for each call, and puts the trace ID of a sampled call in its logger.
+// logCalls is an interceptor that writes a line for each call, and puts the trace ID of a traced call in its logger.
 func logCalls(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 	start := time.Now()
 	ctx = tracing.WithSpan(ctx)

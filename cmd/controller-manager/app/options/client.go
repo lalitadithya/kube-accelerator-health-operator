@@ -10,6 +10,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 )
 
+// defaultConcurrentReconciles is the default number of the passes that a controller runs at the same time.
+const defaultConcurrentReconciles = 4
+
 // addControllerFlags adds the flags of the client and of the concurrent passes of the controller name to fs.
 func addControllerFlags(fs *pflag.FlagSet, name string, client *config.ClientConfiguration, concurrentReconciles *int) {
 	fs.Float32Var(&client.QPS, name+"-qps", client.QPS, "Set the QPS of the "+name+" controller.")

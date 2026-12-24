@@ -2,6 +2,8 @@
 # The alerts of the pipeline: the alerts of the docs of NVSentinel, and the alerts of this operator. Set the thresholds.
 {{- $ns := printf "namespace=%q" .Release.Namespace }}
 {{- $databaseMode := include "kube-accelerator-health-operator.databaseMode" . }}
+{{- $postgreSQL := include "kube-accelerator-health-operator.postgreSQL" . }}
+{{- $runbooks := trimSuffix "/" (required "metrics.prometheusRule.runbookURL is necessary: the base URL of the runbooks" .Values.metrics.prometheusRule.runbookURL) }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -26,11 +28,17 @@ spec:
           labels:
             severity: critical
           annotations:
+            runbook_url: {{ $runbooks }}/circuit-breaker.md
             summary: A circuit breaker of the quarantine stage is TRIPPED.
             description: >-
               The breaker {{`{{ $labels.breaker }}`}} of the PipelinePolicy
               {{`{{ $labels.policy }}`}} is TRIPPED. The quarantine stage starts
-              no new quarantine until an operator closes the breaker.
+              no new quarantine until an operator closes the breaker. Find and
+              correct the cause first. Then set the key
+              {{`{{ $labels.breaker }}`}}.state of the ConfigMap
+              {{`{{ $labels.policy }}`}} in the namespace
+              {{`{{ $labels.namespace }}`}} to CLOSED, and restart the
+              controller-manager.
         # A drain waits longer than two hours for its pods.
         - alert: AcceleratorHealthDrainTooLong
           expr: |
@@ -38,6 +46,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/quarantined-nodes.md
             summary: A drain waits for its pods for more than two hours.
             description: >-
               The oldest drain in progress started {{`{{ $value | humanizeDuration }}`}}
@@ -49,9 +58,10 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/node-conditions.md
             summary: A failure of a node is open for more than one day.
             description: >-
-              The oldest Incident with an open entry was made
+              The oldest open failure of a node opened
               {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
               "kubectl get incidents", and check that its health check runs.
         # The gRPC API refuses callers: a bad token, or a report for another node.
@@ -62,12 +72,43 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/incident-service.md
             summary: The gRPC API refuses the credentials of callers.
             description: >-
               The gRPC API refuses {{`{{ $value | humanize }}`}} requests each
               second. The metric accelerator_health_grpc_auth_refusals_total
               counts the refusals by gRPC code. The line "gRPC call" of the log
               of the apiserver gives the message of each refusal.
+        # The apiserver cannot review the tokens or the rights of the callers, so it refuses each report.
+        - alert: AcceleratorHealthAuthReviewsUnavailable
+          expr: |
+            sum by (namespace) (rate(accelerator_health_grpc_auth_refusals_total{ {{- $ns }}, code="Unavailable"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            runbook_url: {{ $runbooks }}/incident-service.md
+            summary: The apiserver cannot check the callers of the gRPC API.
+            description: >-
+              The gRPC API refuses {{`{{ $value | humanize }}`}} requests each
+              second with Unavailable: a TokenReview or a SubjectAccessReview
+              of the kube-apiserver failed. The agents cannot report failures.
+              Check the kube-apiserver, and the rights of the apiserver to
+              create the reviews.
+        # A rate limit of the gRPC API refuses reports. The node-agent relay does not try a refused report again.
+        - alert: AcceleratorHealthReportsRateLimited
+          expr: |
+            sum by (namespace, limit, tier) (increase(accelerator_health_grpc_rate_limit_refusals_total{ {{- $ns }}}[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            runbook_url: {{ $runbooks }}/incident-service.md
+            summary: A rate limit of the gRPC API refuses reports.
+            description: >-
+              The {{`{{ $labels.limit }}`}} limit of the gRPC API refused
+              {{`{{ $value | humanize }}`}} requests in 10 minutes. A refused
+              report can hold a failure or its end. Find the agent that sends
+              too many reports before you change a limit.
         {{- if $databaseMode }}
         # The watch of the Incidents in the database is late, so the watch cache of the apiserver is late. The alerts
         # leave out the watches of the IncidentReports: each one ends with its client, and its last proof stays.
@@ -79,6 +120,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/datastore-connection.md
             summary: A watch of the database is behind.
             description: >-
               The database watch of {{`{{ $labels.resource }}`}} on
@@ -92,6 +134,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/datastore-connection.md
             summary: A watch of the database has no known lag.
             description: >-
               The database watch of {{`{{ $labels.resource }}`}} on
@@ -100,18 +143,21 @@ spec:
         {{- end }}
     - name: accelerator-health-operator
       rules:
-        # The controller-manager has no leader, so no stage runs.
+        # The controller-manager has no leader, or no replica runs, so no stage runs.
         - alert: AcceleratorHealthNoLeader
           expr: |
-            max by (namespace, name) (leader_election_master_status{ {{- $ns }}}) == 0
+            max by (namespace, name) (leader_election_master_status{ {{- $ns }}, name="controller-manager"}) == 0
+              or absent(leader_election_master_status{ {{- $ns }}, name="controller-manager"})
           for: 5m
           labels:
             severity: critical
           annotations:
+            runbook_url: {{ $runbooks }}/controller-manager.md
             summary: The controller-manager has no leader.
             description: >-
-              No replica holds the lease {{`{{ $labels.name }}`}}, so the
-              controllers do not run.
+              No replica holds the lease {{`{{ $labels.name }}`}}, or no
+              replica of the controller-manager runs. The controllers do not
+              run.
         # The passes of a controller fail. The log of the pass tells the error.
         - alert: AcceleratorHealthReconcileErrors
           expr: |
@@ -120,6 +166,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/controller-manager.md
             summary: The passes of a controller fail.
             description: >-
               The controller {{`{{ $labels.controller }}`}} has
@@ -132,6 +179,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/controller-manager.md
             summary: The queue of a controller is long.
             description: >-
               The queue {{`{{ $labels.name }}`}} holds {{`{{ $value }}`}} items.
@@ -143,6 +191,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/controller-manager.md
             summary: The client rate limiter of a pod delays its requests.
             description: >-
               On {{`{{ $labels.pod }}`}}, the client rate limiter delays 1% of
@@ -155,6 +204,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: {{ $runbooks }}/incident-service.md
             summary: The incident service fails to write Incidents.
             description: >-
               {{`{{ $value | humanize }}`}} writes of Incidents failed with the
@@ -167,6 +217,7 @@ spec:
           labels:
             severity: info
           annotations:
+            runbook_url: {{ $runbooks }}/incident-service.md
             summary: The history lost IncidentReports.
             description: >-
               {{`{{ $value | humanize }}`}} IncidentReports were lost with the
@@ -180,6 +231,7 @@ spec:
           labels:
             severity: critical
           annotations:
+            runbook_url: {{ $runbooks }}/datastore-connection.md
             summary: The API of the Incidents is unavailable.
             description: >-
               The kube-apiserver marks the APIService {{`{{ $labels.name }}`}}
@@ -191,9 +243,27 @@ spec:
           labels:
             severity: critical
           annotations:
+            runbook_url: {{ $runbooks }}/datastore-connection.md
             summary: The watch cache of the apiserver differs from its storage.
             description: >-
               A consistency check of {{`{{ $labels.resource }}`}} failed. The
               apiserver serves lists and watches from a wrong cache.
+        {{- end }}
+        {{- if $postgreSQL }}
+        # The deletes of the expired events fail. Thus the tables of the events grow, and reads of old revisions slow.
+        - alert: AcceleratorHealthPostgreSQLRetentionFailures
+          expr: |
+            sum by (namespace, resource) (increase(accelerator_health_postgresql_retention_failures_total{ {{- $ns }}}[10m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            runbook_url: {{ $runbooks }}/postgresql-connection.md
+            summary: The apiserver fails to delete the expired events in PostgreSQL.
+            description: >-
+              {{`{{ $value | humanize }}`}} deletes of the expired events of
+              {{`{{ $labels.resource }}`}} failed in 10 minutes. The table of
+              the events grows. The log of the apiserver at the level 2 gives
+              the errors.
         {{- end }}
 {{- end }}

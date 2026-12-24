@@ -97,14 +97,21 @@ The first error stops the drain with `Drained` `Failed`. The other errors make t
 | `--drain-request-namespace` | The namespace of the release | The namespace of the pod | The namespace of the `DrainRequest`s. |
 | `--drainer-qps` | `controllerManager.drainer.qps` | `500` | The QPS of the client of the controller. |
 | `--drainer-burst` | `controllerManager.drainer.burst` | `1000` | The burst of the client of the controller. |
-| `--drainer-concurrent-reconciles` | `controllerManager.drainer.concurrentReconciles` | `1` | The passes that run at the same time. |
+| `--drainer-concurrent-reconciles` | `controllerManager.drainer.concurrentReconciles` | `4` | The passes that run at the same time. |
+| `--drainer-eviction-timeout` | `controllerManager.drainer.evictionTimeout` | `60s` | The grace period of an eviction, and the time after it until the drainer force-deletes the pod. |
+| `--drainer-not-ready-timeout` | `controllerManager.drainer.notReadyTimeout` | `5m` | The time after which a drain of the whole node ignores a pod that is not ready. |
+
+The start of the controller-manager stops when a timeout is not positive. Each eviction uses the eviction timeout as
+the grace period, also when the pod spec has a longer one. Set a longer eviction timeout for workloads that need more
+time to stop.
 
 ## Metrics
 
 | Metric | Description |
 | --- | --- |
 | `accelerator_health_drainer_pod_evictions_total` | The eviction requests, by result. |
-| `accelerator_health_drainer_pod_force_deletions_total` | The pods that the drain deleted with force, by namespace. |
+| `accelerator_health_drainer_pod_force_deletions_total` | The pods that the drain deleted with force, by the namespace of the pod. |
+| `accelerator_health_drainer_force_delete_timeouts_total` | The drain passes that reached the timeout of `DeleteAfterTimeout`. |
 | `accelerator_health_incident_drain_start_time_seconds` | The start of the drain of each node that runs. |
 
 See [Metrics](../METRICS.md#drain).

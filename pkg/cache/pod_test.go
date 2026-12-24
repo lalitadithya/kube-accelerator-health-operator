@@ -49,7 +49,7 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 			Namespace:       namespace,
 			UID:             types.UID(namespace + "-" + name),
 			ResourceVersion: "11",
-			Labels:          map[string]string{"app": name},
+			Labels:          map[string]string{"app": name, incidentv1alpha1.ValidationTestLabel: "true"},
 			Annotations: map[string]string{
 				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
 				"unrelated":                     "discard",
@@ -129,14 +129,14 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 			UID:               pod.UID,
 			ResourceVersion:   "11",
 			DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
+			Labels:            map[string]string{incidentv1alpha1.ValidationTestLabel: "true"},
 			Annotations: map[string]string{
 				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
 			},
 			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet"}},
 		},
 		Spec: corev1.PodSpec{
-			NodeName:                      pod.Spec.NodeName,
-			TerminationGracePeriodSeconds: new(int64(60)),
+			NodeName: pod.Spec.NodeName,
 			Containers: []corev1.Container{{
 				Name:      "workload",
 				Resources: corev1.ResourceRequirements{Limits: gpuLimit()},
@@ -232,7 +232,7 @@ var _ = Describe("The transform of the pods, which the drains read", func() {
 			pod.Labels[incidentv1alpha1.PreflightLabel] = "true"
 
 			kept := keptRichPod(pod)
-			kept.Labels = map[string]string{incidentv1alpha1.PreflightLabel: "true"}
+			kept.Labels[incidentv1alpha1.PreflightLabel] = "true"
 
 			for key, value := range records {
 				kept.Annotations[key] = value

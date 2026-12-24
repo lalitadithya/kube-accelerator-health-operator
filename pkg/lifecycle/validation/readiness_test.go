@@ -158,9 +158,10 @@ var _ = Describe("The readiness criteria of the ValidationRequests", func() {
 			Should(BeTrue())
 	})
 
-	It("fail a NewNode request when a criterion reads a field outside the cache, with a result that names the field",
-		func(ctx SpecContext) {
-			harness := newHarness(ctx, jobTest("basic"))
+	DescribeTable("fail a NewNode request when a criterion reads a field outside the cache, with a result that names "+
+		"the field, also before a skip of its test",
+		func(ctx SpecContext, validationTest *incidentv1alpha1.ValidationTest) {
+			harness := newHarness(ctx, validationTest)
 			validationRequestName, nodeName := harness.name("vr"), harness.name("node")
 			createNode(ctx, nodeName, map[string]string{rackLabel: "rack-1"})
 
@@ -187,5 +188,11 @@ var _ = Describe("The readiness criteria of the ValidationRequests", func() {
 				Message: "the readiness criterion written-by-kubelet reads node.metadata.managedFields, a field " +
 					"outside the cache",
 			}}))
-		})
+		},
+		Entry("a test of one node", jobTest("basic")),
+		Entry(
+			"a test that needs two nodes, which the batch policy Ignore skips for one node",
+			runnerTest("basic", withBatchMinimum(2, incidentv1alpha1.BatchFailurePolicyIgnore)),
+		),
+	)
 })

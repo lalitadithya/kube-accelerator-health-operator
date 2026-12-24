@@ -89,15 +89,16 @@ the release. See [Circuit Breakers](../circuit-breaker.md).
 | --- | --- | --- | --- |
 | `--quarantine-qps` | `controllerManager.quarantine.qps` | `300` | The QPS of the client of the controller. |
 | `--quarantine-burst` | `controllerManager.quarantine.burst` | `600` | The burst of the client of the controller. |
-| `--quarantine-concurrent-reconciles` | `controllerManager.quarantine.concurrentReconciles` | `1` | The passes that run at the same time. |
+| `--quarantine-concurrent-reconciles` | `controllerManager.quarantine.concurrentReconciles` | `4` | The passes that run at the same time. |
 
-The circuit breakers admit the new quarantines one at a time, so the passes are safe at the same time.
+The circuit breakers admit the new quarantines one at a time, so the passes are safe at the same time. Near a limit of
+a breaker, the order of the passes decides which nodes it admits. The order of the reports does not.
 
 ## Metrics
 
 | Metric | Description |
 | --- | --- |
-| `accelerator_health_quarantine_node_writes_total` | The patches of a `Node` that add or lift parts of a quarantine. |
+| `accelerator_health_quarantine_part_changes_total` | The parts of a quarantine that a `Node` patch added or lifted, by part and direction. |
 | `accelerator_health_quarantine_repairs_total` | The passes that applied a quarantine again after someone removed a part of it. |
 | `accelerator_health_quarantine_breaker_state` | The state of each breaker. |
 

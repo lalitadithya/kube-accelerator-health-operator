@@ -16,6 +16,13 @@ spec:
     metadata:
       labels:
         {{- include "kube-accelerator-health-operator.controllerManager.selectorLabels" $ | nindent 8 }}
+        {{- with .podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: controller-manager
       {{- with $.Values.imagePullSecrets }}
@@ -38,6 +45,10 @@ spec:
       {{- end }}
       {{- with .tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .affinity }}
+      affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
@@ -73,6 +84,8 @@ spec:
             - --drainer-qps={{ .drainer.qps }}
             - --drainer-burst={{ .drainer.burst | int }}
             - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}
+            - --drainer-eviction-timeout={{ .drainer.evictionTimeout }}
+            - --drainer-not-ready-timeout={{ .drainer.notReadyTimeout }}
             # The DeviceConfiguration of the node-agent: a drain moves only the pods of a failed device.
             - --device-config=/etc/devices/devices.yaml
             # The DrainRequests of the pods of the mode External, in the namespace of the release.
@@ -114,6 +127,9 @@ spec:
             # A garbage collection starts when the heap grows by 50%, not 100%: a lower memory peak for more CPU.
             - name: GOGC
               value: "50"
+            {{- with .extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - name: https-metrics
               containerPort: {{ .metricsPort }}
@@ -121,6 +137,14 @@ spec:
             - name: health
               containerPort: {{ .healthPort }}
               protocol: TCP
+          # The liveness probe counts only after the start: up to controllerManager.startupSeconds. The start reads the
+          # policies and the files, and starts the controllers.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            failureThreshold: {{ max 1 (div (add (int .startupSeconds) 9) 10) }}
           # /readyz passes when the informers of the shared cache are in sync.
           readinessProbe:
             httpGet:

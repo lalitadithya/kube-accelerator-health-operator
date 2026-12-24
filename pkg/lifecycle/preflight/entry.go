@@ -163,12 +163,12 @@ func namespaceGlobs(match incidentv1alpha1.Match) []string {
 	return globs
 }
 
-// ApplyConfiguration applies configuration with server-side apply, again after each failure, until a write succeeds.
+// ApplyConfiguration applies configuration with server-side apply until a write succeeds, and reports a success.
 func ApplyConfiguration(
 	ctx context.Context,
 	kubeClient client.Client,
 	configuration *admissionregistrationv1.MutatingWebhookConfiguration,
-) {
+) bool {
 	logger := klog.FromContext(ctx).WithValues("webhook", Name, "configuration", configuration.Name)
 	backoff := wait.Backoff{
 		Duration: firstRetry,
@@ -191,7 +191,11 @@ func ApplyConfiguration(
 	})
 	if err != nil {
 		logger.Info("Stopped the writes of the entry of the webhook", "err", err)
+
+		return false
 	}
+
+	return true
 }
 
 // apply writes the fields of obj, an object with its kind, with server-side apply, with force, as FieldManager.

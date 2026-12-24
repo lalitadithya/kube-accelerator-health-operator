@@ -12,6 +12,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -98,7 +99,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&incidentv1alpha1.Incident{}).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.incidentOfPod)).
+		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(r.incidentOfPod),
+			builder.WithPredicates(healthcache.KeptFieldsChanged()),
+		).
 		Watches(&incidentv1alpha1.DrainRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfDrainRequest)).
 		WatchesRawSource(breaker.WaitForLoad()).
 		Complete(traced)
@@ -135,9 +140,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if observedGeneration != incident.Generation {
 		ctx = tracing.Step(ctx, tracing.StepDecide)
 
-		plan, policy, enabled, err := r.plan(ctx, &incident.Spec)
-		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("failed to plan the drain: %w", err)
+		plan, policy, enabled, planErr := r.plan(ctx, &incident.Spec)
+		if planErr != nil {
+			failed := drainedCondition(incident, reasonFailed, "Cannot plan the drain: "+planErr.Error())
+			planErr = fmt.Errorf("failed to plan the drain: %w", planErr)
+
+			tracing.EndStep(ctx, planErr)
+
+			ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+
+			reply, err := r.persist(ctx, incident, oldPlan, planPolicy, observedGeneration, failed)
+			if err != nil {
+				return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), planErr)
+			}
+
+			incidentlock.Record(reply)
+
+			return reconcile.Result{}, planErr
 		}
 
 		if !enabled {
@@ -186,7 +205,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	reply, err := r.persist(ctx, incident, newPlan, planPolicy, condition)
+	reply, err := r.persist(ctx, incident, newPlan, planPolicy, incident.Generation, condition)
 	if err != nil {
 		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), applyErr)
 	}
@@ -224,30 +243,34 @@ func drainedCondition(incident *incidentv1alpha1.Incident, reason, message strin
 	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, its policy and the condition at the generation when one changed, and returns the reply or nil.
+// persist writes plan and its policy at generation, or no section at 0, and the condition, when one changed.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
 func (r *Reconciler) persist(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.DrainPlan,
 	policy string,
+	generation int64,
 	condition metav1.Condition,
 ) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
 
 	condition.ObservedGeneration = incident.Generation
 
-	unchanged := observedGeneration == incident.Generation && !stage.ConditionChanged(incident, condition)
+	unchanged := observedGeneration == generation && !stage.ConditionChanged(incident, condition)
 	if unchanged {
 		return nil, nil
 	}
 
-	status := &incidentv1alpha1.IncidentStatus{
-		Drain: &incidentv1alpha1.DrainStatus{
+	status := &incidentv1alpha1.IncidentStatus{}
+
+	planStored := generation != 0
+	if planStored {
+		status.Drain = &incidentv1alpha1.DrainStatus{
 			Plan:               plan,
-			ObservedGeneration: incident.Generation,
+			ObservedGeneration: generation,
 			Policy:             policy,
-		},
+		}
 	}
 
 	reply, err := stage.Record(ctx, r.client, incident, Name, status, condition)

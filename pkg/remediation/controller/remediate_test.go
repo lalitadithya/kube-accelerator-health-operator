@@ -187,7 +187,8 @@ var _ = Describe("The plan of the remediation", func() {
 			},
 		),
 		Entry(
-			"several ladders keep each step once, in the order of the priority list, then of the action names",
+			"several ladders keep each step once, the narrowest scope first, then in the order of the priority list "+
+				"and of the action names, so that each device step runs before a step on the node",
 			[]incidentv1alpha1.RecoveryStep{
 				{Scope: incidentv1alpha1.ScopeNode, Action: reset},
 				{Scope: incidentv1alpha1.ScopeDevice, Action: fieldDiag},
@@ -195,12 +196,34 @@ var _ = Describe("The plan of the remediation", func() {
 			},
 			[]incidentv1alpha1.RecoveryStep{
 				{Scope: incidentv1alpha1.ScopeDevice, Action: reset},
-				{Scope: incidentv1alpha1.ScopeNode, Action: reset},
 				{Scope: incidentv1alpha1.ScopeDevice, Action: contactSupport},
 				{Scope: incidentv1alpha1.ScopeDevice, Action: fieldDiag},
+				{Scope: incidentv1alpha1.ScopeNode, Action: reset},
 			},
 		),
 	)
+
+	It("takes the tests of the top rule with a revalidation section, also of a rule with no remediation section, and "+
+		"no test when a higher rule turns the revalidation off",
+		func(ctx SpecContext) {
+			remediate := withTests(remediateRule("remediate", matchAll()), dcgmDiag)
+			revalidate := withTests(incidentv1alpha1.PipelineRule{Name: "revalidate", Priority: 10, Match: matchAll()}, gpuBurn)
+			off := incidentv1alpha1.PipelineRule{
+				Name:         "off",
+				Priority:     20,
+				Match:        matchType(incidentv1alpha1.IncidentTypeDeviceFailed),
+				Revalidation: &incidentv1alpha1.RevalidationSection{Enabled: false},
+			}
+			reconciler := newRemediation(loadPolicies(ctx, remediate, revalidate, off), clock.RealClock{})
+
+			node := drainedNode(ctx, rebootEntries)
+			mustPass(ctx, reconciler, node)
+			Expect(sectionOf(ctx, node).Plan.Tests).To(Equal([]string{gpuBurn}), "the revalidation rule of a higher priority")
+
+			device := drainedNode(ctx, gpuEntries(gpuEntry("GPU-0")))
+			mustPass(ctx, reconciler, device)
+			Expect(sectionOf(ctx, device).Plan.Tests).To(BeEmpty(), "the top revalidation rule turns the tests off")
+		})
 
 	It("gives no test when the revalidation section of the rule is off", func(ctx SpecContext) {
 		rule := remediateRule("all", matchAll())
@@ -747,6 +770,30 @@ var _ = Describe("The Validate step", func() {
 			))
 		})
 
+	It("fails the remediation when the lifecycle stage skipped a test of the ValidationRequest, which needs more nodes",
+		func(ctx SpecContext) {
+			reconciler := newRemediation(
+				loadPolicies(ctx, withTests(remediateRule("all", matchAll()), dcgmDiag)),
+				clock.RealClock{},
+			)
+			name := drainedNode(ctx, rebootEntries)
+			resolvedAfterSuccess(ctx, reconciler, name)
+			mustPass(ctx, reconciler, name)
+
+			validationRequest := getValidationRequest(ctx, remediationrequests.RequestName(name, nodeSelector(name), reboot))
+			Expect(validationRequest).NotTo(BeNil())
+			validationRequest.Status.Phase = incidentv1alpha1.ValidationPhaseSucceeded
+			validationRequest.Status.Skipped = &incidentv1alpha1.SkippedStatus{Tests: []string{dcgmDiag}}
+			Expect(env.Client.Status().Update(ctx, validationRequest)).To(Succeed())
+			mustPass(ctx, reconciler, name)
+
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonFailed,
+				"The ValidationRequest "+validationRequest.Name+" skipped the tests "+dcgmDiag,
+			))
+		})
+
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenValidationDisabled
 	It("passes an entity with no test, with no ValidationRequest", func(ctx SpecContext) {
 		reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
@@ -952,6 +999,107 @@ var _ = Describe("The stored plan", func() {
 			Expect(getRemediationRequest(ctx, second)).NotTo(BeNil(), "GPU-1 runs after the ladder of GPU-0 ends")
 		})
 
+	It("waits at a higher type for the running request of the same entity with another action, and starts the new "+
+		"action only after it ends",
+		func(ctx SpecContext) {
+			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+			name := drainedNode(ctx, gpuEntries(gpuDegraded("GPU-0")))
+			mustPass(ctx, reconciler, name)
+			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+			fieldDiagName := remediationrequests.RequestName(name, gpu("GPU-0"), fieldDiag)
+			Expect(getRemediationRequest(ctx, resetName)).NotTo(BeNil())
+
+			failed := gpuEntry("GPU-0")
+			failed.Impact[0].RecoveryLadder = []incidentv1alpha1.RecoveryStep{
+				{Scope: incidentv1alpha1.ScopeDevice, Action: fieldDiag},
+			}
+			setEntries(ctx, name, gpuDegraded("GPU-0"), failed)
+			collectLogs(ctx, name)
+			mustPass(ctx, reconciler, name)
+
+			Expect(getRemediationRequest(ctx, fieldDiagName)).To(BeNil(), "no second repair of GPU-0 while its reset runs")
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Waiting for the RemediationRequest "+resetName+" of the old steps to end",
+			))
+
+			remediationSucceeded(ctx, resetName)
+			mustPass(ctx, reconciler, name)
+
+			Expect(getRemediationRequest(ctx, fieldDiagName)).NotTo(BeNil(), "the new action starts after the reset")
+		})
+
+	It("waits at the same type for a running request that the new steps no longer have, as for a merged ladder of "+
+		"more than 16 steps, and then fails the ladder",
+		func(ctx SpecContext) {
+			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+			name := drainedNode(ctx, gpuEntries(gpuEntry("GPU-0")))
+			mustPass(ctx, reconciler, name)
+			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+			Expect(getRemediationRequest(ctx, resetName)).NotTo(BeNil())
+
+			long := gpuEntry("GPU-0", "GPU-0", "GPU-0")
+			long.Impact[1].Reason = "EccError"
+			long.Impact[1].RecoveryLadder = deviceSteps("FIRST", 8)
+			long.Impact[2].Reason = "NvlinkError"
+			long.Impact[2].RecoveryLadder = deviceSteps("SECOND", 8)
+			setEntries(ctx, name, long)
+			collectLogs(ctx, name)
+			mustPass(ctx, reconciler, name)
+
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Waiting for the RemediationRequest "+resetName+" of the old steps to end",
+			))
+
+			remediationSucceeded(ctx, resetName)
+			mustPass(ctx, reconciler, name)
+
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonFailed,
+				"have 17 steps together",
+			))
+		})
+
+	It("follows only the active request of the old ladder while an entry of a higher type waits for the drain, and "+
+		"starts no next step of the old ladder",
+		func(ctx SpecContext) {
+			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+			name := drainedNode(ctx, gpuEntries(twoDeviceActions("GPU-0")))
+			mustPass(ctx, reconciler, name)
+			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+			fieldDiagName := remediationrequests.RequestName(name, gpu("GPU-0"), fieldDiag)
+			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot)
+
+			setEntries(ctx, name, twoDeviceActions("GPU-0"), nodeEntry(name, reboot))
+			mustPass(ctx, reconciler, name)
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Waiting for the RemediationRequest "+resetName+" of the old steps to end",
+			))
+
+			reportRemediationRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
+			mustPass(ctx, reconciler, name)
+
+			Expect(getRemediationRequest(ctx, fieldDiagName)).To(BeNil(), "the old ladder starts no step during the drain")
+			Expect(getRemediationRequest(ctx, rebootName)).To(BeNil(), "the reboot waits for the log collection")
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Waiting for the stages before the remediation of the entry of a higher type",
+			))
+
+			collectLogs(ctx, name)
+			mustPass(ctx, reconciler, name)
+
+			Expect(getRemediationRequest(ctx, rebootName)).NotTo(BeNil())
+			Expect(getRemediationRequest(ctx, fieldDiagName)).To(BeNil())
+		})
+
 	It("keeps at a higher type the running request of an entity that the new steps also have: no delete and no "+
 		"second request",
 		func(ctx SpecContext) {
@@ -1131,6 +1279,52 @@ var _ = Describe("The ladder of an entity", func() {
 		))
 		Expect(remediationRequestsOf(ctx, name)).To(ConsistOf(HaveField("Name", resetName)))
 	})
+
+	It("fails at an action that gives no valid request name, after the steps before it", func(ctx SpecContext) {
+		reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+		entry := gpuEntry("GPU-0")
+		entry.Impact[0].RecoveryLadder = append(
+			entry.Impact[0].RecoveryLadder,
+			incidentv1alpha1.RecoveryStep{Scope: incidentv1alpha1.ScopeDevice, Action: "vendor:repair"},
+		)
+		name := drainedNode(ctx, gpuEntries(entry))
+		mustPass(ctx, reconciler, name)
+		resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+		Expect(getRemediationRequest(ctx, resetName)).NotTo(BeNil(), "the valid step before the action runs")
+
+		reportRemediationRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
+		mustPass(ctx, reconciler, name)
+
+		Expect(remediatedOf(ctx, name)).To(beCondition(
+			metav1.ConditionFalse,
+			incidentv1alpha1.ReasonFailed,
+			"The action vendor:repair of gpu GPU-0 gives no valid request name",
+		))
+		Expect(remediationRequestsOf(ctx, name)).To(ConsistOf(HaveField("Name", resetName)))
+	})
+
+	It("fails before any request an entity whose impacts give a merged ladder of more than 16 steps, and stores it",
+		func(ctx SpecContext) {
+			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+			name := drainedNode(ctx, func(string) []incidentv1alpha1.IncidentEntry {
+				entry := gpuEntry("GPU-0", "GPU-0")
+				entry.Impact[1].Reason = "EccError"
+				entry.Impact[0].RecoveryLadder = deviceSteps("FIRST", 9)
+				entry.Impact[1].RecoveryLadder = deviceSteps("SECOND", 9)
+
+				return []incidentv1alpha1.IncidentEntry{entry}
+			})
+
+			mustPass(ctx, reconciler, name)
+
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonFailed,
+				"The recovery ladders of the impacts of gpu GPU-0 have 18 steps together, and a ladder has at most 16",
+			))
+			Expect(remediationRequestsOf(ctx, name)).To(BeEmpty())
+			Expect(sectionOf(ctx, name).Plan.Targets).To(ConsistOf(HaveField("RecoveryLadder", HaveLen(18))))
+		})
 
 	It("starts a new earlier action of the ladder only after the active step ends", func(ctx SpecContext) {
 		reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})

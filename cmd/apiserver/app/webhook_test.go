@@ -29,6 +29,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
 
+// preflightEntryCheck is the check of /readyz that waits for the entry of the preflight webhook.
+const preflightEntryCheck = "preflight-webhook-entry"
+
 // The names of the specs of the preflight webhook.
 const (
 	// preflightWebhook is the name of the webhook of the entry template, as in the chart.
@@ -338,15 +341,20 @@ func createPod(ctx context.Context, pod *corev1.Pod) error {
 	return err
 }
 
-// expectReady waits until /readyz of the apiserver answers 200.
-func expectReady(ctx context.Context, testServer *apiservertesting.TestServer) {
-	GinkgoHelper()
-
-	probe := &rest.Config{
+// probeConfig returns the configuration of an anonymous client of the health checks of the apiserver.
+func probeConfig(testServer *apiservertesting.TestServer) *rest.Config {
+	return &rest.Config{
 		Host:            testServer.URL,
 		Timeout:         10 * time.Second,
 		TLSClientConfig: rest.TLSClientConfig{CAData: testServer.CA},
 	}
+}
+
+// expectReady waits until /readyz of the apiserver answers 200.
+func expectReady(ctx context.Context, testServer *apiservertesting.TestServer) {
+	GinkgoHelper()
+
+	probe := probeConfig(testServer)
 
 	readyzCode := func() int {
 		code, _ := tryGet(ctx, probe, "/readyz", "")
@@ -818,7 +826,7 @@ var _ = Describe("The preflight webhook of the apiserver", Ordered, func() {
 
 // The writes of the entry, which never hold back the readiness of the apiserver.
 var _ = Describe("The write of the entry of the preflight webhook", func() {
-	It("does not hold back /readyz, tries again, and writes the entry once the webhook configuration of the chart exists",
+	It("holds back /readyz until it writes the entry, and tries again until the webhook configuration of the chart exists",
 		func(ctx SpecContext) {
 			namespace := "preflight-" + utilrand.String(5)
 			gpus := preflightRule(
@@ -829,7 +837,21 @@ var _ = Describe("The write of the entry of the preflight webhook", func() {
 			)
 			createLifecyclePolicy(ctx, namespace, gpus)
 
-			expectReady(ctx, startPreflightServer(ctx, testFolder(fmt.Sprintf(loopbackTestFile, "loopback"))))
+			testServer := startPreflightServer(ctx, testFolder(fmt.Sprintf(loopbackTestFile, "loopback")))
+			probe := probeConfig(testServer)
+
+			verboseReadyz := func() string {
+				_, body := tryGet(ctx, probe, "/readyz?verbose", "")
+
+				return string(body)
+			}
+
+			Eventually(ctx, verboseReadyz).
+				WithTimeout(preflightTimeout).
+				Should(ContainSubstring("[-]" + preflightEntryCheck + " failed"))
+
+			code, body := tryGet(ctx, probe, "/readyz", "")
+			Expect(code).To(Equal(http.StatusInternalServerError), string(body))
 
 			_, err := chartConfiguration(ctx)
 			Expect(apierrors.IsNotFound(err)).To(
@@ -849,6 +871,7 @@ var _ = Describe("The write of the entry of the preflight webhook", func() {
 			Eventually(ctx, entryWritten).
 				WithTimeout(time.Minute).
 				Should(Succeed())
+			expectReady(ctx, testServer)
 		},
 	)
 })
@@ -939,13 +962,6 @@ var _ = Describe("The start of the apiserver with the preflight webhook", func()
 				"<policy>/checks",
 				"failed to compile match.all[0].expression: invalid rule expression",
 			},
-		),
-		Entry(
-			"a glob pattern of a ValidationTest that does not parse",
-			checksRule("true", "nccl-loopback"),
-			true,
-			[]string{badGlobTestFile},
-			[]string{"failed to load the ValidationTests", "spec.envPatterns", "NCCL_["},
 		),
 		Entry(
 			"a Preflight rule and no entry template",

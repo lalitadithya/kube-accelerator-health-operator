@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -143,16 +144,29 @@ func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, erro
 	return f(request)
 }
 
-// countingClientset returns a clientset of the API server of the suite that counts its creates of the resource.
-func countingClientset(reviews *atomic.Int32, resource string) kubernetes.Interface {
+// concurrentCalls is the number of the concurrent calls of the specs of the shared reviews.
+const concurrentCalls = 20
+
+// countingClientset returns a clientset of envtest that counts its creates of the resource, which wait for a gate.
+func countingClientset(reviews *atomic.Int32, resource string, gate <-chan struct{}) kubernetes.Interface {
 	GinkgoHelper()
 
 	config := rest.CopyConfig(env.Config)
 	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
 			createsResource := request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/"+resource)
-			if createsResource {
-				reviews.Add(1)
+			if !createsResource {
+				return next.RoundTrip(request)
+			}
+
+			reviews.Add(1)
+
+			if gate != nil {
+				select {
+				case <-gate:
+				case <-request.Context().Done():
+					return nil, request.Context().Err()
+				}
 			}
 
 			return next.RoundTrip(request)
@@ -181,7 +195,7 @@ var _ = Describe("The token validator and the access reviewer", func() {
 		var reviews atomic.Int32
 
 		fakeClock := testingclock.NewFakePassiveClock(time.Now())
-		validator := NewValidator(countingClientset(&reviews, "tokenreviews"), audience, WithClock(fakeClock))
+		validator := NewValidator(countingClientset(&reviews, "tokenreviews", nil), audience, WithClock(fakeClock))
 
 		for range 3 {
 			_, err := validator.Authenticate(ctx, token)
@@ -213,7 +227,7 @@ var _ = Describe("The token validator and the access reviewer", func() {
 
 			fakeClock := testingclock.NewFakePassiveClock(time.Now())
 			start := fakeClock.Now()
-			reviewer := NewAccessReviewer(countingClientset(&reviews, "subjectaccessreviews"), namespace, fakeClock)
+			reviewer := NewAccessReviewer(countingClientset(&reviews, "subjectaccessreviews", nil), namespace, fakeClock)
 			agent := &Identity{Username: "reporter", Groups: []string{"system:authenticated"}}
 			stranger := &Identity{Username: "stranger", Groups: []string{"system:authenticated"}}
 
@@ -235,6 +249,80 @@ var _ = Describe("The token validator and the access reviewer", func() {
 			Expect(reviewer.allowed(ctx, agent, SubresourceSelfAll)).To(BeTrue())
 			Expect(reviews.Load()).To(BeEquivalentTo(4), "the allowed answer expired")
 		})
+
+	It("sends one TokenReview for the concurrent requests of a token that the cache does not have, and a request that "+
+		"ends stops only its own wait",
+		func(ctx SpecContext) {
+			token := podToken(ctx, audience)
+
+			var reviews atomic.Int32
+
+			gate := make(chan struct{})
+			validator := NewValidator(countingClientset(&reviews, "tokenreviews", gate), audience)
+
+			var calls sync.WaitGroup
+
+			for range concurrentCalls {
+				calls.Go(func() {
+					defer GinkgoRecover()
+
+					identity, err := validator.Authenticate(ctx, token)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(identity.PodUID).NotTo(BeEmpty())
+				})
+			}
+
+			Eventually(reviews.Load).Should(BeEquivalentTo(1))
+			Consistently(reviews.Load).
+				WithTimeout(300 * time.Millisecond).
+				Should(BeEquivalentTo(1))
+
+			shortCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+
+			_, err := validator.Authenticate(shortCtx, token)
+			Expect(err).To(beCode(codes.DeadlineExceeded, "token validation deadline exceeded"))
+
+			close(gate)
+			calls.Wait()
+
+			Expect(reviews.Load()).To(BeEquivalentTo(1))
+		},
+	)
+
+	It("sends one SubjectAccessReview for the concurrent calls of a user and a subresource that the cache does not have",
+		func(ctx SpecContext) {
+			namespace := allowSelfAll(ctx, "reporter")
+
+			var reviews atomic.Int32
+
+			gate := make(chan struct{})
+			reviewer := NewAccessReviewer(countingClientset(&reviews, "subjectaccessreviews", gate), namespace, nil)
+			agent := &Identity{Username: "reporter", Groups: []string{"system:authenticated"}}
+
+			var calls sync.WaitGroup
+
+			for subresource, expected := range map[Subresource]bool{SubresourceSelfAll: true, SubresourceSelfInfo: false} {
+				for range concurrentCalls / 2 {
+					calls.Go(func() {
+						defer GinkgoRecover()
+
+						Expect(reviewer.allowed(ctx, agent, subresource)).To(Equal(expected), "%s", subresource)
+					})
+				}
+			}
+
+			Eventually(reviews.Load).Should(BeEquivalentTo(2))
+			Consistently(reviews.Load).
+				WithTimeout(300 * time.Millisecond).
+				Should(BeEquivalentTo(2))
+
+			close(gate)
+			calls.Wait()
+
+			Expect(reviews.Load()).To(BeEquivalentTo(2), "one review for each subresource")
+		},
+	)
 
 	It("answers Unavailable, with the reason of an outage of the authentication, when the TokenReview API does not answer",
 		func(ctx SpecContext) {

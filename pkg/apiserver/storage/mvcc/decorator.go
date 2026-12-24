@@ -37,12 +37,14 @@ func NewDecorator(storageName string, open func() (Driver, error)) generic.Stora
 		}
 
 		driver := instrument(opened, config.GroupResource)
+		estimator, _ := opened.(Estimator)
 
 		store, err := New(driver, Config{
 			Codec:          config.Codec,
 			ResourcePrefix: resourcePrefix,
 			GroupResource:  config.GroupResource,
 			Storage:        storageName,
+			Estimator:      estimator,
 		})
 		if err != nil {
 			createErr := fmt.Errorf("failed to create the store of %s: %w", config.GroupResource, err)
@@ -61,6 +63,46 @@ func NewDecorator(storageName string, open func() (Driver, error)) generic.Stora
 				}
 			})
 		}
+
+		return store, destroy, nil
+	}
+}
+
+// Immutable returns a generic.StorageDecorator over decorator for a resource whose objects never change.
+func Immutable(decorator generic.StorageDecorator) generic.StorageDecorator {
+	return func(
+		config *storagebackend.ConfigForResource,
+		resourcePrefix string,
+		keyFunc func(runtime.Object) (string, error),
+		newFunc func() runtime.Object,
+		newListFunc func() runtime.Object,
+		getAttrsFunc storage.AttrFunc,
+		triggerFuncs storage.IndexerFuncs,
+		indexers *toolscache.Indexers,
+	) (storage.Interface, factory.DestroyFunc, error) {
+		created, destroy, err := decorator(
+			config,
+			resourcePrefix,
+			keyFunc,
+			newFunc,
+			newListFunc,
+			getAttrsFunc,
+			triggerFuncs,
+			indexers,
+		)
+		if err != nil {
+			return created, destroy, fmt.Errorf("failed to create the storage of an immutable resource: %w", err)
+		}
+
+		store, isStore := created.(*Store)
+		if !isStore {
+			destroy()
+
+			return nil, func() {}, fmt.Errorf("the storage of %s is a %T, not a Store", config.GroupResource, created)
+		}
+
+		store.immutable = true
+		store.versions = nil
 
 		return store, destroy, nil
 	}

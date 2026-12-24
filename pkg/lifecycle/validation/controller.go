@@ -11,7 +11,6 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
@@ -66,8 +65,13 @@ type Reconciler struct {
 	readinessFields celrule.NodeFields
 	// claimsMu locks claims.
 	claimsMu sync.Mutex
-	// claims holds, for each node, the UID of the request that the controller started last on the node.
-	claims map[string]types.UID
+	// claims holds, for each node, the request that the controller started last on the node, until it ends.
+	claims map[string]claimant
+
+	// cleanedMu locks cleaned.
+	cleanedMu sync.Mutex
+	// cleaned holds, by name, the UIDs of the ended requests with no test object left, until their delete.
+	cleaned map[string]types.UID
 }
 
 // NewReconciler returns a Reconciler that runs tests in namespace, and checks a running test each checkPeriod.
@@ -97,11 +101,12 @@ func NewReconciler(
 		CheckPeriod:     checkPeriod,
 		Readiness:       criteria,
 		readinessFields: celrule.ReadNodeFields(expressions, celrule.CriteriaOptions()...),
-		claims:          map[string]types.UID{},
+		claims:          map[string]claimant{},
+		cleaned:         map[string]types.UID{},
 	}
 }
 
-// SetupWithManager registers the controller with mgr, and watches no test object.
+// SetupWithManager registers the controller with mgr, with the watches that the doc of the package names.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.SetupWithManager
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	readinessFieldsChanged := predicate.Funcs{
@@ -112,16 +117,40 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 
 			return oldOK && newOK && r.readinessFields.Changed(oldNode, newNode)
 		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+
+	nodeDeleted := predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+
+	nodesFreed := predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		UpdateFunc: func(updateEvent event.UpdateEvent) bool {
+			return !slices.Equal(heldNodes(updateEvent.ObjectOld), heldNodes(updateEvent.ObjectNew))
+		},
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&incidentv1alpha1.ValidationRequest{}).
-		Watches(&incidentv1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(r.waitingRequests)).
+		Watches(
+			&incidentv1alpha1.ValidationRequest{},
+			handler.EnqueueRequestsFromMapFunc(r.waitingRequests),
+			builder.WithPredicates(nodesFreed),
+		).
 		Watches(
 			&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.nodeToValidationRequest),
+			builder.WithPredicates(nodeDeleted),
+		).
+		Watches(
+			&corev1.Node{},
+			handler.EnqueueRequestsFromMapFunc(r.nodeToNewNodeRequest),
 			builder.WithPredicates(readinessFieldsChanged),
 		)
 
@@ -144,11 +173,23 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 // nodeToValidationRequest queues the unfinished requests that name the node.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.nodeToValidationRequest
 func (r *Reconciler) nodeToValidationRequest(ctx context.Context, node client.Object) []reconcile.Request {
+	return r.unfinishedRequests(ctx, node.GetName(), false)
+}
+
+// nodeToNewNodeRequest queues the unfinished NewNode requests that name the node: only they read the readiness.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.nodeToValidationRequest
+func (r *Reconciler) nodeToNewNodeRequest(ctx context.Context, node client.Object) []reconcile.Request {
+	return r.unfinishedRequests(ctx, node.GetName(), true)
+}
+
+// unfinishedRequests returns the unfinished requests that name the node, only the NewNode requests with newNodeOnly.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.nodeToValidationRequest
+func (r *Reconciler) unfinishedRequests(ctx context.Context, nodeName string, newNodeOnly bool) []reconcile.Request {
 	list := &incidentv1alpha1.ValidationRequestList{}
-	nodeField := client.MatchingFields{healthcache.ValidationRequestNodeField: node.GetName()}
+	nodeField := client.MatchingFields{healthcache.ValidationRequestNodeField: nodeName}
 
 	if err := r.List(ctx, list, nodeField); err != nil {
-		klog.FromContext(ctx).Error(err, "Failed to list the ValidationRequests of a node", "node", node.GetName())
+		klog.FromContext(ctx).Error(err, "Failed to list the ValidationRequests of a node", "node", nodeName)
 
 		return nil
 	}
@@ -158,7 +199,9 @@ func (r *Reconciler) nodeToValidationRequest(ctx context.Context, node client.Ob
 	for _, vr := range list.Items {
 		ended := vr.Status.Phase == incidentv1alpha1.ValidationPhaseSucceeded ||
 			vr.Status.Phase == incidentv1alpha1.ValidationPhaseFailed
-		if ended {
+		otherTrigger := newNodeOnly && vr.Spec.Trigger != incidentv1alpha1.ValidationTriggerNewNode
+
+		if ended || otherTrigger {
 			continue
 		}
 
@@ -179,7 +222,25 @@ func (r *Reconciler) resourceSliceToValidationRequest(
 		return nil
 	}
 
-	return r.nodeToValidationRequest(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}})
+	return r.unfinishedRequests(ctx, nodeName, true)
+}
+
+// heldNodes returns the sorted nodes that the test groups of a Running request use, or none for another phase.
+func heldNodes(object client.Object) []string {
+	validationRequest, ok := object.(*incidentv1alpha1.ValidationRequest)
+	if !ok || validationRequest.Status.Phase != incidentv1alpha1.ValidationPhaseRunning {
+		return nil
+	}
+
+	var nodeNames []string
+
+	for _, group := range validationRequest.Status.TestGroups {
+		nodeNames = append(nodeNames, group.Nodes...)
+	}
+
+	slices.Sort(nodeNames)
+
+	return slices.Compact(nodeNames)
 }
 
 // waitingRequests queues the pending requests that share a node with the changed request, which can free the node.
@@ -223,18 +284,21 @@ func (r *Reconciler) waitingRequests(ctx context.Context, object client.Object) 
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	validationRequest := &incidentv1alpha1.ValidationRequest{}
-	if err := r.Get(ctx, req.NamespacedName, validationRequest); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the ValidationRequest: %w", err))
+
+	err := r.Get(ctx, req.NamespacedName, validationRequest)
+	if apierrors.IsNotFound(err) {
+		r.forget(req.Name)
+
+		return reconcile.Result{}, nil
+	}
+
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to read the ValidationRequest: %w", err)
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepPreconditions)
 
-	proceed, err := r.checkPreconditions(ctx, validationRequest)
-	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to check the preconditions: %w", err)
-	}
-
-	if !proceed {
+	if !r.checkPreconditions(validationRequest) {
 		return reconcile.Result{RequeueAfter: r.nextRequeueAfter(validationRequest, false)}, nil
 	}
 

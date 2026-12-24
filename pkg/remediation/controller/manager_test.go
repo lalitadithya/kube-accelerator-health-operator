@@ -3,8 +3,10 @@ package controller
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
@@ -54,5 +56,33 @@ var _ = Describe("The remediation controller", func() {
 				g.Expect(incident.Status.Remediation).To(Equal(planned), "with no new plan, the stored plan stays")
 			}).Should(Succeed())
 			Expect(remediationRequestsOf(ctx, name)).To(HaveLen(1))
+		})
+
+	It("takes the tests of a revalidation rule with no remediation section that reads a label of the Node, which the "+
+		"cache keeps for that rule",
+		func(ctx SpecContext) {
+			revalidate := withTests(incidentv1alpha1.PipelineRule{
+				Name:     "gpu-pool",
+				Priority: 10,
+				Match: incidentv1alpha1.Match{All: []incidentv1alpha1.Rule{{
+					Kind:       incidentv1alpha1.RuleKindNode,
+					Expression: `"pool" in node.metadata.labels && node.metadata.labels["pool"] == "gpu"`,
+				}}},
+			}, gpuBurn)
+			policies := loadPolicies(ctx, remediateRule("all", matchAll()), revalidate)
+			name := drainedNode(ctx, rebootEntries)
+
+			node := &corev1.Node{}
+			Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, node)).To(Succeed())
+			node.Labels = map[string]string{"pool": "gpu"}
+			Expect(env.Client.Update(ctx, node)).To(Succeed())
+
+			startManager(ctx, policies)
+
+			Eventually(ctx, func(g Gomega) {
+				section := getIncident(ctx, name).Status.Remediation
+				g.Expect(section).NotTo(BeNil())
+				g.Expect(section.Plan).To(HaveField("Tests", Equal([]string{gpuBurn})))
+			}).Should(Succeed())
 		})
 })

@@ -16,6 +16,7 @@ import (
 	"k8s.io/apiserver/pkg/apis/example"
 	examplev1 "k8s.io/apiserver/pkg/apis/example/v1"
 
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
@@ -42,6 +43,9 @@ var (
 
 	// client is the client of the drivers of the specs.
 	client *Client
+
+	// statements are the SQL of the statements file of the chart, which each client of the specs uses.
+	statements *incidentv1alpha1.PostgreSQLStatementsSpec
 )
 
 // TestPostgreSQL runs the specs of the PostgreSQL driver, with no API server.
@@ -56,7 +60,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	SetDefaultEventuallyTimeout(eventuallyTimeout)
 	SetDefaultEventuallyPollingInterval(pollingInterval)
 
-	var err error
+	statementsFile, err := postgresqltest.StatementsFile()
+	Expect(err).NotTo(HaveOccurred())
+
+	statements, err = LoadStatements(statementsFile)
+	Expect(err).NotTo(HaveOccurred())
 
 	server, err = postgresqltest.Start(ctx, postgresqltest.Options{})
 	Expect(err).NotTo(HaveOccurred())
@@ -71,11 +79,28 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 func connect(ctx context.Context) *Client {
 	GinkgoHelper()
 
-	newClient, err := Connect(ctx, server.URI, clientTimeout, ConnectOptions{SSLMode: server.SSLMode})
+	newClient, err := Connect(ctx, server.URI, clientOptions(server.SSLMode, clientTimeout))
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() { Expect(newClient.Close()).To(Succeed()) })
 
 	return newClient
+}
+
+// clientOptions returns the options of a client of the specs with the sslmode and the timeout.
+func clientOptions(sslMode string, timeout time.Duration) ConnectOptions {
+	return withLimits(ConnectOptions{SSLMode: sslMode}, timeout)
+}
+
+// withLimits returns options with the timeout, the pool defaults of the apiserver, and the statements of the chart.
+func withLimits(options ConnectOptions, timeout time.Duration) ConnectOptions {
+	options.Timeout = timeout
+	options.ConnectTimeout = timeout
+	options.MaxOpenConnections = DefaultMaxOpenConnections
+	options.MaxIdleConnections = DefaultMaxIdleConnections
+	options.ConnectionLifetime = DefaultConnectionLifetime
+	options.Statements = statements
+
+	return options
 }
 
 // openDriver opens the driver of the resource pods in a new schema, and closes it at the end of the test.

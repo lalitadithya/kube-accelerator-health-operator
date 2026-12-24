@@ -158,6 +158,11 @@ spec:
         resource_deps=['namespace'],
     )
 
+# With E2E=1 in the CRD mode, the webhook of the apiserver checks the writes of the Incidents, as in a production install.
+incident_webhook = e2e and incidents_storage == 'crd'
+if incident_webhook:
+    chart_values += ['apiserver.incidentWebhook.enabled=true']
+
 # In a database mode, the controller-manager starts after the apiserver, which serves the Incidents.
 incidents_deps = ['apiserver'] if database_mode else []
 
@@ -299,7 +304,9 @@ k8s_resource(
         'apiserver:horizontalpodautoscaler',
         'apiserver:poddisruptionbudget',
     ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if database_mode else []) +
-    (['tracing:configmap'] if e2e else []),
+    (['tracing:configmap'] if e2e else []) +
+    (['%s-incidents:validatingwebhookconfiguration' % namespace] if incident_webhook else []) +
+    (['apiserver-postgresql-statements:configmap'] if incidents_storage == 'postgresql' else []),
     resource_deps=['namespace', 'crds', 'validation-tests'] + database_deps,
 )
 

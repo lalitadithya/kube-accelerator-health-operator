@@ -40,7 +40,7 @@ var entryTypes = []incidentv1alpha1.IncidentType{
 	incidentv1alpha1.IncidentTypeNodeDegraded,
 }
 
-// processIncidents writes a valid call: the maps, the merge into the live Incident, the write checks and the applies.
+// processIncidents writes a call that changes impacts: the merge into the live Incident, the write checks, the applies.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
 func (s *IncidentService) processIncidents(
 	ctx context.Context,
@@ -48,6 +48,52 @@ func (s *IncidentService) processIncidents(
 	agent string,
 	incidents []*incidentv1.Incident,
 ) error {
+	opened, resolved := s.impactsOf(ctx, nodeName, agent, incidents)
+	if !changesImpacts(opened, resolved) {
+		incidentWrites.WithLabelValues(writeUnchanged).Inc()
+
+		return nil
+	}
+
+	liveIncident := &incidentv1alpha1.Incident{}
+	err := s.client.Get(ctx, client.ObjectKey{Name: nodeName}, liveIncident)
+
+	switch {
+	case apierrors.IsNotFound(err):
+		liveIncident = s.emptyIncident(nodeName)
+	case err != nil:
+		return fmt.Errorf("failed to read the Incident: %w", err)
+	}
+
+	original := liveIncident.DeepCopy()
+	open := s.openReasons(opened)
+
+	for i, live := range liveIncident.Spec.Incidents {
+		entry := s.resolveImpacts(agent, original, live, open, resolved)
+
+		merged := s.addImpacts(entry, opened[live.Type])
+		if !s.shouldSkipEntry(ctx, merged, opened[live.Type]) {
+			entry = merged
+		}
+
+		liveIncident.Spec.Incidents[i] = entry
+	}
+
+	if err := s.writeChanges(ctx, agent, original, liveIncident, incidents); err != nil {
+		return fmt.Errorf("failed to write the changes of the call: %w", err)
+	}
+
+	return nil
+}
+
+// impactsOf returns the impacts that a call opens, by entry type and field manager, and resolves, by reason.
+// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
+func (s *IncidentService) impactsOf(
+	ctx context.Context,
+	nodeName string,
+	agent string,
+	incidents []*incidentv1.Incident,
+) (map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact, map[string][]incidentv1alpha1.Impact) {
 	resolved := map[string][]incidentv1alpha1.Impact{}
 	opened := map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact{
 		incidentv1alpha1.IncidentTypeDeviceFailed:   {},
@@ -82,35 +128,26 @@ func (s *IncidentService) processIncidents(
 		}
 	}
 
-	liveIncident := &incidentv1alpha1.Incident{}
-	err := s.client.Get(ctx, client.ObjectKey{Name: nodeName}, liveIncident)
+	return opened, resolved
+}
 
-	switch {
-	case apierrors.IsNotFound(err):
-		liveIncident = s.emptyIncident(nodeName)
-	case err != nil:
-		return fmt.Errorf("failed to read the Incident: %w", err)
+// changesImpacts reports whether a call opens or resolves an impact. A call of only INFO and dry runs does neither.
+// NVSentinel: platform-connectors/pkg/connectors/nodehealth/connector.go: remediable
+func changesImpacts(
+	opened map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact,
+	resolved map[string][]incidentv1alpha1.Impact,
+) bool {
+	if len(resolved) > 0 {
+		return true
 	}
 
-	original := liveIncident.DeepCopy()
-	open := s.openReasons(opened)
-
-	for i, live := range liveIncident.Spec.Incidents {
-		entry := s.resolveImpacts(agent, original, live, open, resolved)
-
-		merged := s.addImpacts(entry, opened[live.Type])
-		if !s.shouldSkipEntry(ctx, merged, opened[live.Type]) {
-			entry = merged
+	for _, managers := range opened {
+		if len(managers) > 0 {
+			return true
 		}
-
-		liveIncident.Spec.Incidents[i] = entry
 	}
 
-	if err := s.writeChanges(ctx, agent, original, liveIncident, incidents); err != nil {
-		return fmt.Errorf("failed to write the changes of the call: %w", err)
-	}
-
-	return nil
+	return false
 }
 
 // shouldSkip reports whether the service skips an incident, and logs the skip: an INFO, or a dry run.

@@ -17,7 +17,7 @@ func newPreflightControllerOptions() *PreflightControllerOptions {
 	return &PreflightControllerOptions{
 		PreflightControllerConfiguration: &config.PreflightControllerConfiguration{
 			Client:               config.ClientConfiguration{QPS: 200, Burst: 400},
-			ConcurrentReconciles: 1,
+			ConcurrentReconciles: defaultConcurrentReconciles,
 		},
 	}
 }

@@ -17,34 +17,22 @@ func (r *Reconciler) readinessApplies(validationRequest *incidentv1alpha1.Valida
 	return validationRequest.Spec.Trigger == incidentv1alpha1.ValidationTriggerNewNode && len(r.Readiness.Items) > 0
 }
 
-// failUncachedReadiness fails a group of a NewNode request when a readiness criterion reads a field outside the cache.
-func (r *Reconciler) failUncachedReadiness(
+// uncachedReadiness returns the failure of a NewNode request whose readiness criterion reads an uncached field, or "".
+func (r *Reconciler) uncachedReadiness(
 	ctx context.Context,
 	validationRequest *incidentv1alpha1.ValidationRequest,
-	group *incidentv1alpha1.TestGroupStatus,
-) bool {
+) string {
 	uncached := r.Readiness.Uncached()
 	if uncached == nil || !r.readinessApplies(validationRequest) {
-		return false
+		return ""
 	}
 
 	logger := klog.FromContext(ctx)
-	logger.Info("TestGroup failed: a readiness criterion reads a field outside the cache",
-		"testGroup", group.Name,
+	logger.Info("ValidationRequest fails: a readiness criterion reads a field outside the cache",
 		"criterion", uncached.Name,
 		"field", uncached.Uncached)
 
-	group.Phase = incidentv1alpha1.ValidationPhaseFailed
-	recordResults(validationRequest, group, testReport{
-		outcome: incidentv1alpha1.ValidationOutcomeUnknown,
-		message: fmt.Sprintf(
-			"the readiness criterion %s reads %s, a field outside the cache",
-			uncached.Name,
-			uncached.Uncached,
-		),
-	})
-
-	return true
+	return fmt.Sprintf("the readiness criterion %s reads %s, a field outside the cache", uncached.Name, uncached.Uncached)
 }
 
 // evaluateCriteria returns the first readiness criterion of the request that node does not meet, or none.

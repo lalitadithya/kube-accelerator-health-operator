@@ -23,7 +23,7 @@ func newRemediationControllerOptions() *RemediationControllerOptions {
 	return &RemediationControllerOptions{
 		RemediationControllerConfiguration: &config.RemediationControllerConfiguration{
 			Client:               config.ClientConfiguration{QPS: 500, Burst: 1000},
-			ConcurrentReconciles: 1,
+			ConcurrentReconciles: defaultConcurrentReconciles,
 			CoolDown:             10 * time.Minute,
 		},
 	}

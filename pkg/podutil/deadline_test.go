@@ -14,7 +14,7 @@ var _ = Describe("The time limits of the pods of a drain", func() {
 		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: new(metav1.NewTime(now.Add(-time.Minute)))}}
 
-		_, ok := NextTimeLimit(pod, true, now)
+		_, ok := NextTimeLimit(pod, 5*time.Minute, now)
 		Expect(ok).To(BeFalse())
 	})
 })

@@ -58,13 +58,13 @@ var (
 		[]string{"reason"},
 	)
 
-	// incidentsReceived counts the incidents of the valid calls.
+	// incidentsReceived counts the incidents of the valid calls, after the override rules.
 	// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: healthEventsReceived
 	incidentsReceived = metrics.NewCounter(&metrics.CounterOpts{
 		Namespace:      metricsNamespace,
 		Subsystem:      metricsSubsystem,
 		Name:           "incidents_received_total",
-		Help:           "The incidents of the valid calls of the incident service.",
+		Help:           "The incidents of the valid calls of the incident service, after the override rules.",
 		StabilityLevel: metrics.ALPHA,
 	})
 

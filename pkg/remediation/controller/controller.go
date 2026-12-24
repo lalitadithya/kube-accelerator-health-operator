@@ -57,8 +57,6 @@ type Reconciler struct {
 	client client.Client
 	// policies are the PipelinePolicies that the controller-manager read at its start.
 	policies *pipelinepolicy.Policies
-	// tests are the tests of the revalidation section of each rule that turns the validation on, by rule name.
-	tests map[string][]string
 	// remediationRequests creates the RemediationRequests.
 	remediationRequests *remediationrequests.Client
 	// validationRequests creates the ValidationRequests.
@@ -71,7 +69,7 @@ type Reconciler struct {
 	clock clock.PassiveClock
 }
 
-// NewReconciler returns the Reconciler of the remediation stage, with the tests of each rule of policies.
+// NewReconciler returns the Reconciler of the remediation stage, with policies.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: NewFaultRemediationReconciler
 func NewReconciler(
 	kubeClient client.Client,
@@ -82,22 +80,9 @@ func NewReconciler(
 	priority []string,
 	passiveClock clock.PassiveClock,
 ) *Reconciler {
-	tests := map[string][]string{}
-
-	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Revalidation) {
-		if !rule.Section.Enabled {
-			continue
-		}
-
-		for _, test := range rule.Section.Tests {
-			tests[rule.Name] = append(tests[rule.Name], test.Name)
-		}
-	}
-
 	return &Reconciler{
 		client:              kubeClient,
 		policies:            policies,
-		tests:               tests,
 		remediationRequests: remediationRequests,
 		validationRequests:  validationRequests,
 		coolDown:            coolDown,

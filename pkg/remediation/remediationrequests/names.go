@@ -3,7 +3,6 @@ package remediationrequests
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"strings"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -16,10 +15,5 @@ const hashLength = 16
 func RequestName(nodeName string, entity incidentv1alpha1.EntitySelector, action string) string {
 	sum := sha256.Sum256([]byte(nodeName + "/" + entity.Kind + "/" + entity.Match))
 
-	return hex.EncodeToString(sum[:])[:hashLength] + "-" + dnsAction(action)
-}
-
-// dnsAction returns action in the form of a DNS name: lower case, with a hyphen in place of each underscore.
-func dnsAction(action string) string {
-	return strings.ReplaceAll(strings.ToLower(action), "_", "-")
+	return hex.EncodeToString(sum[:])[:hashLength] + "-" + incidentv1alpha1.ActionDNSName(action)
 }

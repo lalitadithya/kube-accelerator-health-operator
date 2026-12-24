@@ -134,6 +134,19 @@ Else "", the CRD mode. The chart refuses the two database modes together.
 {{- end }}
 
 {{/*
+"true" when apiserver.incidentWebhook.enabled turns on the webhook of the Incidents in the CRD mode. Else "". A database
+mode refuses the value: the apiserver checks the Incidents itself.
+*/}}
+{{- define "kube-accelerator-health-operator.incidentWebhook" -}}
+{{- if .Values.apiserver.incidentWebhook.enabled }}
+{{- if include "kube-accelerator-health-operator.databaseMode" . }}
+{{- fail "apiserver.incidentWebhook.enabled needs the CRD mode: a database mode checks the Incidents in the apiserver" }}
+{{- end }}
+{{- true }}
+{{- end }}
+{{- end }}
+
+{{/*
 The API group of the IncidentReports: the group of the apiserver in a database mode, else the group of the CRDs.
 */}}
 {{- define "kube-accelerator-health-operator.reportsGroup" -}}

@@ -73,13 +73,16 @@ func newReportsClient(config *rest.Config) *reportsClient {
 	return &reportsClient{WithWatch: kubeClient, group: group}
 }
 
-// list lists the IncidentReports with the options.
+// firstPage is the limit of a list of the specs: the apiserver refuses a list of the reports with no limit.
+const firstPage = 100
+
+// list lists the first page of the IncidentReports with the options.
 func (c *reportsClient) list(
 	ctx context.Context,
 	opts ...client.ListOption,
 ) (*incidentv1alpha1.IncidentReportList, error) {
 	list := &incidentv1alpha1.IncidentReportList{}
-	if err := c.List(ctx, list, opts...); err != nil {
+	if err := c.List(ctx, list, append([]client.ListOption{client.Limit(firstPage)}, opts...)...); err != nil {
 		return nil, fmt.Errorf("failed to list the IncidentReports: %w", err)
 	}
 

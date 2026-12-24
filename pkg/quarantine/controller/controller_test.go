@@ -11,6 +11,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
 // eventuallyQuarantined waits until the controller quarantines the node: the condition Quarantined and the cordon.
@@ -23,6 +24,27 @@ func eventuallyQuarantined(ctx context.Context, name string) {
 		g.Expect(incident.Status.Quarantine).NotTo(BeNil())
 		g.Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 	}).Should(Succeed())
+}
+
+// settledPasses waits until the passes of the stage stop for a second, and returns their number.
+func settledPasses() float64 {
+	GinkgoHelper()
+
+	var settled float64
+
+	Eventually(func(g Gomega) bool {
+		first, err := testenv.Passes(Name)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		time.Sleep(time.Second)
+
+		settled, err = testenv.Passes(Name)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		return first == settled
+	}).Should(BeTrue())
+
+	return settled
 }
 
 var _ = Describe("The controller", func() {
@@ -59,4 +81,24 @@ var _ = Describe("The controller", func() {
 				WithTimeout(2 * time.Second).
 				Should(Equal(before))
 		})
+
+	It("runs no pass for an update of the Node that changes only a field that the cache drops", func(ctx context.Context) {
+		name := uniqueName("dropped-field")
+		createPolicies(ctx, pipelinePolicy(uniqueName("policy"), xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))))
+		createNode(ctx, name)
+		createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
+
+		runController(env.Config, 1)
+		eventuallyQuarantined(ctx, name)
+
+		before := settledPasses()
+
+		node := getNode(ctx, name)
+		node.Status.NodeInfo.KernelVersion = "6.8.0-" + uniqueName("kernel")
+		Expect(env.Client.Status().Update(ctx, node)).To(Succeed())
+
+		Consistently(func() (float64, error) { return testenv.Passes(Name) }).
+			WithTimeout(2 * time.Second).
+			Should(Equal(before))
+	})
 })

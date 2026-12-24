@@ -57,7 +57,9 @@ func (r *Reconciler) apply(
 	case apierrors.IsNotFound(err):
 		return r.createPod(ctx, incident, name)
 	case err != nil:
-		return metav1.Condition{}, 0, fmt.Errorf("failed to read the pod %s from the cache: %w", name, err)
+		err = fmt.Errorf("failed to read the pod %s from the cache: %w", name, err)
+
+		return logCollectedCondition(incident, reasonRunning, collectingMessage+name+": "+err.Error()), 0, err
 	case pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed:
 		return logCollectedCondition(incident, reasonSucceeded, fmt.Sprintf(
 			"The pod %s of the log collection ended with the phase %s",
@@ -107,7 +109,9 @@ func (r *Reconciler) createPod(
 		controllerutil.WithBlockOwnerDeletion(false),
 	)
 	if err != nil {
-		return metav1.Condition{}, 0, fmt.Errorf("failed to set the owner of the pod %s: %w", name, err)
+		err = fmt.Errorf("failed to set the owner of the pod %s: %w", name, err)
+
+		return logCollectedCondition(incident, reasonRunning, collectingMessage+name+": "+err.Error()), 0, err
 	}
 
 	created, err := kubeclient.ApplyControlled(ctx, r.client, r.client, incident, pod, Name)
@@ -124,7 +128,9 @@ func (r *Reconciler) createPod(
 			err,
 		)), 0, nil
 	case err != nil:
-		return metav1.Condition{}, 0, fmt.Errorf("failed to create the pod %s: %w", name, err)
+		err = fmt.Errorf("failed to create the pod %s: %w", name, err)
+
+		return logCollectedCondition(incident, reasonRunning, collectingMessage+name+": "+err.Error()), 0, err
 	}
 
 	logger.V(2).Info("Created the pod of the log collection", "node", pod.Spec.NodeName, "pod", name, "created", created)

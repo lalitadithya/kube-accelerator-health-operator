@@ -2,7 +2,7 @@ package mvcc
 
 import "sync"
 
-// versions holds the mod revision and the create revision of the last known version of each key.
+// versions holds the mod and create revisions of the last known version of each key. A nil versions keeps none.
 type versions struct {
 	// mu guards keys.
 	mu sync.Mutex
@@ -22,7 +22,7 @@ type version struct {
 
 // record keeps the version of key at mod with its known create revision, unless the store knows a later version.
 func (v *versions) record(key string, mod, create int64) {
-	if create <= 0 {
+	if v == nil || create <= 0 {
 		return
 	}
 
@@ -42,6 +42,10 @@ func (v *versions) record(key string, mod, create int64) {
 
 // forget removes key, unless the store knows a version after mod: after a delete, or a read that found no entry.
 func (v *versions) forget(key string, mod int64) {
+	if v == nil {
+		return
+	}
+
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -52,6 +56,10 @@ func (v *versions) forget(key string, mod int64) {
 
 // prune removes the keys from start to end, with no later version, that a list at revision did not have.
 func (v *versions) prune(revision int64, seen map[string]struct{}, start, end string) {
+	if v == nil {
+		return
+	}
+
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -67,6 +75,10 @@ func (v *versions) prune(revision int64, seen map[string]struct{}, start, end st
 
 // createRevision returns the create revision of the version of key at mod, or 0 for an unknown version.
 func (v *versions) createRevision(key string, mod int64) int64 {
+	if v == nil {
+		return 0
+	}
+
 	v.mu.Lock()
 	defer v.mu.Unlock()
 

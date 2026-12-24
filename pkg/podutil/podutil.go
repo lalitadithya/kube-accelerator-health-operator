@@ -21,10 +21,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/resourceclaimutil"
 )
 
-// notReadyTimeout is the time after which a drain of the whole node ignores a pod that is not ready.
-// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.isPodNotReady
-const notReadyTimeout = 5 * time.Minute
-
 // PodFilter selects the pods of the drain mode of an action.
 // NVSentinel: node-drainer/pkg/informers/informers.go: PodFilter
 type PodFilter func(*corev1.Pod) bool
@@ -38,6 +34,9 @@ func FindEvictablePodsInNamespaceAndNode(
 	namespace string,
 	nodeName string,
 	devices []incidentv1alpha1.EntitySelector,
+	testNamespace string,
+	notReadyTimeout time.Duration,
+	now time.Time,
 	podFilters ...PodFilter,
 ) ([]*corev1.Pod, error) {
 	list := &corev1.PodList{}
@@ -56,7 +55,7 @@ func FindEvictablePodsInNamespaceAndNode(
 		}
 	}
 
-	pods = filterEvictablePods(ctx, pods, len(devices) == 0)
+	pods = filterEvictablePods(ctx, pods, len(devices) == 0, testNamespace, notReadyTimeout, now)
 
 	pods, err = resourceclaimutil.FilterPodsUsingDevices(ctx, reader, kinds, pods, devices)
 	if err != nil {
@@ -78,9 +77,16 @@ func matchesPodFilters(pod *corev1.Pod, filters []PodFilter) bool {
 	return true
 }
 
-// filterEvictablePods drops the DaemonSet and Incident pods, ended pods, and in a full drain stuck or unready pods.
+// filterEvictablePods drops the DaemonSet and pipeline pods, ended pods, and in a full drain stuck or unready pods.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.filterEvictablePods
-func filterEvictablePods(ctx context.Context, pods []*corev1.Pod, fullDrain bool) []*corev1.Pod {
+func filterEvictablePods(
+	ctx context.Context,
+	pods []*corev1.Pod,
+	fullDrain bool,
+	testNamespace string,
+	notReadyTimeout time.Duration,
+	now time.Time,
+) []*corev1.Pod {
 	logger := klog.FromContext(ctx)
 	filteredPods := []*corev1.Pod{}
 
@@ -89,7 +95,7 @@ func filterEvictablePods(ctx context.Context, pods []*corev1.Pod, fullDrain bool
 			continue
 		}
 
-		if healthcache.IsIncidentOwned(pod.OwnerReferences) {
+		if isPipelinePod(pod, testNamespace) {
 			logger.V(5).Info("Ignoring a pod of the pipeline during eviction check",
 				"pod", pod.Name,
 				"namespace", pod.Namespace,
@@ -108,7 +114,8 @@ func filterEvictablePods(ctx context.Context, pods []*corev1.Pod, fullDrain bool
 			continue
 		}
 
-		ignoredByFullDrain := fullDrain && (isPodStuckInTerminating(ctx, pod) || isPodNotReady(ctx, pod))
+		ignoredByFullDrain := fullDrain &&
+			(isPodStuckInTerminating(ctx, pod, now) || isPodNotReady(ctx, pod, notReadyTimeout, now))
 		if ignoredByFullDrain {
 			logger.V(2).Info("Ignoring pod in namespace on node",
 				"pod", pod.Name,
@@ -122,6 +129,14 @@ func filterEvictablePods(ctx context.Context, pods []*corev1.Pod, fullDrain bool
 	}
 
 	return filteredPods
+}
+
+// isPipelinePod reports whether the pod is of the pipeline: an Incident owns it, or it is a test pod in testNamespace.
+func isPipelinePod(pod *corev1.Pod, testNamespace string) bool {
+	_, testLabel := pod.Labels[incidentv1alpha1.ValidationTestLabel]
+	validationTestPod := testLabel && pod.Namespace == testNamespace
+
+	return healthcache.IsIncidentOwned(pod.OwnerReferences) || validationTestPod
 }
 
 // isDaemonSetPod reports whether a DaemonSet owns the pod, and logs such a pod.
@@ -140,22 +155,19 @@ func isDaemonSetPod(ctx context.Context, pod *corev1.Pod) bool {
 	return false
 }
 
-// isPodStuckInTerminating reports whether the pod still exists after its deletion time and its grace period.
+// isPodStuckInTerminating reports whether the pod still exists at now, after its deletion time: the end of its grace.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.isPodStuckInTerminating
-func isPodStuckInTerminating(ctx context.Context, pod *corev1.Pod) bool {
+func isPodStuckInTerminating(ctx context.Context, pod *corev1.Pod, now time.Time) bool {
 	if pod.DeletionTimestamp == nil {
 		return false
 	}
 
-	timeoutThreshold := pod.DeletionTimestamp.Add(gracePeriod(pod))
-
-	if time.Now().After(timeoutThreshold) {
+	if now.After(pod.DeletionTimestamp.Time) {
 		logger := klog.FromContext(ctx)
 		logger.V(2).Info("Pod in namespace is stuck in terminating state",
 			"pod", pod.Name,
 			"namespace", pod.Namespace,
-			"deletionTimestamp", pod.DeletionTimestamp,
-			"timeoutThreshold", timeoutThreshold)
+			"deletionTimestamp", pod.DeletionTimestamp)
 
 		return true
 	}
@@ -163,12 +175,12 @@ func isPodStuckInTerminating(ctx context.Context, pod *corev1.Pod) bool {
 	return false
 }
 
-// isPodNotReady reports whether the condition Ready of the pod is False for longer than notReadyTimeout.
+// isPodNotReady reports whether the condition Ready of the pod is False at now for longer than notReadyTimeout.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.isPodNotReady
-func isPodNotReady(ctx context.Context, pod *corev1.Pod) bool {
+func isPodNotReady(ctx context.Context, pod *corev1.Pod, notReadyTimeout time.Duration, now time.Time) bool {
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionFalse {
-			if condition.LastTransitionTime.Add(notReadyTimeout).Before(time.Now()) {
+			if condition.LastTransitionTime.Add(notReadyTimeout).Before(now) {
 				logger := klog.FromContext(ctx)
 				logger.V(2).Info("Pod in namespace is in NotReady state",
 					"pod", pod.Name,
@@ -184,9 +196,14 @@ func isPodNotReady(ctx context.Context, pod *corev1.Pod) bool {
 	return false
 }
 
-// EvictAllPodsInImmediateMode requests the eviction of the pods that do not have a deletion time yet.
+// EvictAllPodsInImmediateMode requests the eviction of the pods that do not have a deletion time yet, with timeout.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.EvictAllPodsInImmediateMode
-func EvictAllPodsInImmediateMode(ctx context.Context, clientset kubernetes.Interface, pods []*corev1.Pod) error {
+func EvictAllPodsInImmediateMode(
+	ctx context.Context,
+	clientset kubernetes.Interface,
+	pods []*corev1.Pod,
+	timeout time.Duration,
+) error {
 	var podsToEvict []*corev1.Pod
 
 	for _, pod := range pods {
@@ -199,16 +216,16 @@ func EvictAllPodsInImmediateMode(ctx context.Context, clientset kubernetes.Inter
 		return nil
 	}
 
-	if err := evictPods(ctx, clientset, podsToEvict); err != nil {
+	if err := evictPods(ctx, clientset, podsToEvict, timeout); err != nil {
 		return fmt.Errorf("failed to evict the pods: %w", err)
 	}
 
 	return nil
 }
 
-// evictPods sends the evictions of the pods at the same time, and joins their errors.
+// evictPods sends the evictions of the pods with the grace period timeout at the same time, and joins their errors.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.evictPodsInNamespaceAndNode
-func evictPods(ctx context.Context, clientset kubernetes.Interface, pods []*corev1.Pod) error {
+func evictPods(ctx context.Context, clientset kubernetes.Interface, pods []*corev1.Pod, timeout time.Duration) error {
 	logger := klog.FromContext(ctx)
 
 	var wg sync.WaitGroup
@@ -223,7 +240,7 @@ func evictPods(ctx context.Context, clientset kubernetes.Interface, pods []*core
 		go func(ctx context.Context, pod *corev1.Pod) {
 			defer wg.Done()
 
-			if err := sendEvictionRequestForPod(ctx, clientset, pod); err != nil {
+			if err := sendEvictionRequestForPod(ctx, clientset, pod, timeout); err != nil {
 				mu.Lock()
 
 				errs = append(errs, err)
@@ -245,14 +262,20 @@ func evictPods(ctx context.Context, clientset kubernetes.Interface, pods []*core
 	return errors.Join(errs...)
 }
 
-// sendEvictionRequestForPod evicts the pod with the preconditions of the observation, and returns nil for a gone pod.
+// sendEvictionRequestForPod evicts the pod with the grace period timeout and the preconditions of the observation.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.sendEvictionRequestForPod
-func sendEvictionRequestForPod(ctx context.Context, clientset kubernetes.Interface, pod *corev1.Pod) error {
+func sendEvictionRequestForPod(
+	ctx context.Context,
+	clientset kubernetes.Interface,
+	pod *corev1.Pod,
+	timeout time.Duration,
+) error {
 	eviction := &policyv1.Eviction{
 		Name:      pod.Name,
 		Namespace: pod.Namespace,
 		DeleteOptions: &metav1.DeleteOptions{
-			Preconditions: podDeletionPreconditions(pod),
+			GracePeriodSeconds: new(int64(timeout.Seconds())),
+			Preconditions:      podDeletionPreconditions(pod),
 		},
 	}
 
@@ -272,7 +295,7 @@ func sendEvictionRequestForPod(ctx context.Context, clientset kubernetes.Interfa
 	return nil
 }
 
-// DeletePodsAfterTimeout force-deletes the pods when timeout after startedAt is over, and else logs them.
+// DeletePodsAfterTimeout force-deletes the pods when timeout after startedAt is over at now, and else logs them.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.DeletePodsAfterTimeout
 func DeletePodsAfterTimeout(
 	ctx context.Context,
@@ -280,11 +303,13 @@ func DeletePodsAfterTimeout(
 	pods []*corev1.Pod,
 	timeout time.Duration,
 	startedAt time.Time,
+	now time.Time,
 ) error {
 	logger := klog.FromContext(ctx)
 
-	drainTimeout := getNodeDrainTimeout(timeout, startedAt)
+	drainTimeout := getNodeDrainTimeout(timeout, startedAt, now)
 	if drainTimeout <= 0 {
+		drainTimeouts.Inc()
 		logger.V(2).Info("Timeout reached for node, force deleting remaining pods", "count", len(pods))
 
 		if err := ForceDeletePods(ctx, clientset, pods); err != nil {
@@ -304,10 +329,10 @@ func DeletePodsAfterTimeout(
 	return nil
 }
 
-// getNodeDrainTimeout returns the time that is left until timeout after startedAt.
+// getNodeDrainTimeout returns the time that is left at now until timeout after startedAt.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.getNodeDrainTimeout
-func getNodeDrainTimeout(timeout time.Duration, startedAt time.Time) time.Duration {
-	elapsed := time.Since(startedAt)
+func getNodeDrainTimeout(timeout time.Duration, startedAt time.Time, now time.Time) time.Duration {
+	elapsed := now.Sub(startedAt)
 
 	return timeout - elapsed
 }

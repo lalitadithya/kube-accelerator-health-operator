@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/pflag"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -303,6 +304,11 @@ var incidentServiceRules = []rbacv1.PolicyRule{
 		Resources: []string{"nodes"},
 		Verbs:     []string{verbGet},
 	},
+	{
+		APIGroups: []string{authenticationv1.GroupName},
+		Resources: []string{"selfsubjectreviews"},
+		Verbs:     []string{verbCreate},
+	},
 }
 
 // preflightRules are the rules of the ClusterRole of the preflight webhook in the chart.
@@ -378,6 +384,9 @@ type Options struct {
 
 	// PreflightTemplate returns the entry template of the preflight webhook at url, or is nil for no template.
 	PreflightTemplate func(url string) *admissionregistrationv1.MutatingWebhookConfiguration
+
+	// DatabaseProbePeriod is the time between two reads of the database for /readyz, or zero for the default.
+	DatabaseProbePeriod time.Duration
 }
 
 // StartTestServer starts an apiserver on free ports of 127.0.0.1, with the options of the command and customFlags.
@@ -555,7 +564,7 @@ func useMongoDB(opts *apiserveroptions.ServerRunOptions, dir string, replicaSet 
 	return nil
 }
 
-// usePostgreSQL writes the connection string to dir, with a new schema and the sslmode of the server by default.
+// usePostgreSQL writes the connection string to dir, with a new schema, the sslmode of the server and the chart SQL.
 func usePostgreSQL(opts *apiserveroptions.ServerRunOptions, dir string, postgreSQL *postgresqltest.Server) error {
 	opts.PostgreSQLURIFile = filepath.Join(dir, "postgresql-uri")
 	if opts.PostgreSQLSchema == "" {
@@ -564,6 +573,15 @@ func usePostgreSQL(opts *apiserveroptions.ServerRunOptions, dir string, postgreS
 
 	if opts.PostgreSQLSSLMode == "" {
 		opts.PostgreSQLSSLMode = postgreSQL.SSLMode
+	}
+
+	if opts.PostgreSQLStatementsFile == "" {
+		statementsFile, err := postgresqltest.StatementsFile()
+		if err != nil {
+			return fmt.Errorf("failed to find the statements of PostgreSQL: %w", err)
+		}
+
+		opts.PostgreSQLStatementsFile = statementsFile
 	}
 
 	if err := os.WriteFile(opts.PostgreSQLURIFile, []byte(postgreSQL.URI), 0o600); err != nil {
@@ -641,6 +659,10 @@ func newAPIServer(
 		config.ExtraConfig.Clock = testOptions.Clock
 	}
 
+	if testOptions.DatabaseProbePeriod > 0 {
+		config.ExtraConfig.DatabaseProbePeriod = testOptions.DatabaseProbePeriod
+	}
+
 	apiServer, err := config.Complete().New()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the API server: %w", err)
@@ -662,6 +684,10 @@ func newFullServer(
 
 	if testOptions.Clock != nil {
 		config.APIServer.ExtraConfig.Clock = testOptions.Clock
+	}
+
+	if testOptions.DatabaseProbePeriod > 0 {
+		config.APIServer.ExtraConfig.DatabaseProbePeriod = testOptions.DatabaseProbePeriod
 	}
 
 	apiServer, err := app.CreateServer(ctx, config.Complete())
@@ -782,6 +808,7 @@ func (s *TestServer) AdminConfig(ctx context.Context, env *testenv.Environment, 
 	listAccepted := func(ctx context.Context) (bool, error) {
 		err := restClient.Get().
 			Resource("incidentreports").
+			Param("limit", "1").
 			Do(ctx).
 			Error()
 

@@ -22,7 +22,7 @@ func newIncidentControllerOptions() *IncidentControllerOptions {
 	return &IncidentControllerOptions{
 		IncidentControllerConfiguration: &config.IncidentControllerConfiguration{
 			Client:               config.ClientConfiguration{QPS: 200, Burst: 400},
-			ConcurrentReconciles: 1,
+			ConcurrentReconciles: defaultConcurrentReconciles,
 			IncidentTTL:          14 * 24 * time.Hour,
 		},
 	}

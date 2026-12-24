@@ -150,6 +150,36 @@ func withAbsentTest(ctx context.Context) []string {
 	return []string{"--controllers=incident"}
 }
 
+// withSkippedTest creates the PipelinePolicy start-skipped-test, whose revalidation names a test that needs two nodes.
+func withSkippedTest(ctx context.Context) []string {
+	create(ctx, &incidentv1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "start-skipped-test"},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{{
+				Name: "revalidate",
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: "incident.type == 'NodeFailed'",
+					}},
+				},
+				Revalidation: &incidentv1alpha1.RevalidationSection{
+					Enabled: true,
+					Tests:   []incidentv1alpha1.ValidationTestReference{{Name: "dcgm-diag-test"}},
+				},
+			}},
+		},
+	})
+
+	pairTest := fmt.Sprintf(
+		jobTestFile,
+		"supportsBatchingNodes: true\n  minimumNodesPerBatch: 2\n  batchFailurePolicy: Ignore",
+		"",
+	)
+
+	return withTests(pairTest)(ctx)
+}
+
 // withBrokenPolicy creates the PipelinePolicy start-broken, whose rule broken does not compile, until the spec ends.
 func withBrokenPolicy(ctx context.Context) []string {
 	create(ctx, &incidentv1alpha1.PipelinePolicy{
@@ -322,6 +352,14 @@ var _ = Describe("The start of the controller-manager", func() {
 			[]string{"--incident-ttl must be at least 1m0s, got 59s"},
 		),
 		Entry(
+			"a --drainer-eviction-timeout or a --drainer-not-ready-timeout that is not positive",
+			withFlags("--controllers=incident", "--drainer-eviction-timeout=0s", "--drainer-not-ready-timeout=-1m"),
+			[]string{
+				"--drainer-eviction-timeout must be positive, got 0s",
+				"--drainer-not-ready-timeout must be positive, got -1m0s",
+			},
+		),
+		Entry(
 			"an action twice in --remediation-action-priority",
 			withFlags("--controllers=remediation", "--remediation-action-priority=REBOOT,COMPONENT_RESET,REBOOT"),
 			[]string{"--remediation-action-priority must list each action once, with no empty action"},
@@ -395,6 +433,15 @@ var _ = Describe("The start of the controller-manager", func() {
 				"failed to check the tests of the PipelinePolicies",
 				"start-absent-test/revalidate",
 				"the ValidationTest dcgm-diag-test, which no test file has",
+			},
+		),
+		Entry(
+			"a revalidation rule that names a ValidationTest that needs two nodes, and that one node skips",
+			withSkippedTest,
+			[]string{
+				"failed to check the tests of the PipelinePolicies",
+				"the revalidation of rule start-skipped-test/revalidate names the ValidationTest dcgm-diag-test, which " +
+					"needs 2 nodes in a run and skips one node with the batchFailurePolicy Ignore",
 			},
 		),
 		Entry(

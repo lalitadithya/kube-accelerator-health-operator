@@ -15,38 +15,53 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 )
 
-// Stage gives the section of one stage in a rule, or nil when the rule has no section of the stage.
-type Stage[S any] func(rule *incidentv1alpha1.PipelineRule) *S
+// Stage is one stage of the pipeline: its name in the metrics of the rule sets, and its section in a rule.
+type Stage[S any] struct {
+	// Name names the stage in the metrics of the rule sets.
+	Name string
+	// Section gives the section of the stage in a rule, or nil when the rule has no section of the stage.
+	Section func(rule *incidentv1alpha1.PipelineRule) *S
+}
+
+// IncidentService names the incident service in the metrics of the rule sets: it matches the rules of any stage.
+const IncidentService = "incident-service"
 
 // The stages of the pipeline: the type parameter of each Stage is the type of its section.
 var (
 	// Quarantine gives the quarantine section of a rule.
-	Quarantine Stage[incidentv1alpha1.QuarantineSection] = func(
-		rule *incidentv1alpha1.PipelineRule,
-	) *incidentv1alpha1.QuarantineSection {
-		return rule.Quarantine
+	Quarantine = Stage[incidentv1alpha1.QuarantineSection]{
+		Name: "quarantine",
+		Section: func(rule *incidentv1alpha1.PipelineRule) *incidentv1alpha1.QuarantineSection {
+			return rule.Quarantine
+		},
 	}
 	// Drain gives the drain section of a rule.
-	Drain Stage[incidentv1alpha1.DrainSection] = func(rule *incidentv1alpha1.PipelineRule) *incidentv1alpha1.DrainSection {
-		return rule.Drain
+	Drain = Stage[incidentv1alpha1.DrainSection]{
+		Name: "drainer",
+		Section: func(rule *incidentv1alpha1.PipelineRule) *incidentv1alpha1.DrainSection {
+			return rule.Drain
+		},
 	}
 	// LogCollection gives the log collection section of a rule.
-	LogCollection Stage[incidentv1alpha1.LogCollectionSection] = func(
-		rule *incidentv1alpha1.PipelineRule,
-	) *incidentv1alpha1.LogCollectionSection {
-		return rule.LogCollection
+	LogCollection = Stage[incidentv1alpha1.LogCollectionSection]{
+		Name: "logcollector",
+		Section: func(rule *incidentv1alpha1.PipelineRule) *incidentv1alpha1.LogCollectionSection {
+			return rule.LogCollection
+		},
 	}
 	// Remediation gives the remediation section of a rule.
-	Remediation Stage[incidentv1alpha1.RemediationSection] = func(
-		rule *incidentv1alpha1.PipelineRule,
-	) *incidentv1alpha1.RemediationSection {
-		return rule.Remediation
+	Remediation = Stage[incidentv1alpha1.RemediationSection]{
+		Name: "remediation",
+		Section: func(rule *incidentv1alpha1.PipelineRule) *incidentv1alpha1.RemediationSection {
+			return rule.Remediation
+		},
 	}
 	// Revalidation gives the revalidation section of a rule.
-	Revalidation Stage[incidentv1alpha1.RevalidationSection] = func(
-		rule *incidentv1alpha1.PipelineRule,
-	) *incidentv1alpha1.RevalidationSection {
-		return rule.Revalidation
+	Revalidation = Stage[incidentv1alpha1.RevalidationSection]{
+		Name: "revalidation",
+		Section: func(rule *incidentv1alpha1.PipelineRule) *incidentv1alpha1.RevalidationSection {
+			return rule.Revalidation
+		},
 	}
 )
 
@@ -136,17 +151,34 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 	return &Policies{items: list.Items, evaluator: evaluator}, nil
 }
 
-// CheckTests returns an error that names each rule and test when a revalidation section names a test of no file.
+// CheckTests returns an error for each test of a revalidation section that no file has, or that skips one node.
 func CheckTests(policies *Policies, tests map[string]*incidentv1alpha1.ValidationTest) error {
 	var errs []error
 
 	for _, rule := range Rules(policies, Revalidation) {
 		for _, test := range rule.Section.Tests {
-			if _, ok := tests[test.Name]; !ok {
+			validationTest, found := tests[test.Name]
+			if !found {
 				errs = append(errs, fmt.Errorf(
 					"the revalidation of rule %s names the ValidationTest %s, which no test file has",
 					rule.Name,
 					test.Name,
+				))
+
+				continue
+			}
+
+			spec := validationTest.Spec
+			needsPeers := spec.MinimumNodesPerBatch > 1
+
+			skipsOneNode := needsPeers && spec.BatchFailurePolicy == incidentv1alpha1.BatchFailurePolicyIgnore
+			if skipsOneNode {
+				errs = append(errs, fmt.Errorf(
+					"the revalidation of rule %s names the ValidationTest %s, which needs %d nodes in a run and skips "+
+						"one node with the batchFailurePolicy Ignore",
+					rule.Name,
+					test.Name,
+					spec.MinimumNodesPerBatch,
 				))
 			}
 		}
@@ -160,6 +192,16 @@ func (p *Policies) Items() []incidentv1alpha1.PipelinePolicy {
 	return p.items
 }
 
+// InitStage adds the series of the metrics of the rule sets of stage at 0, for each rule with the section of stage.
+func InitStage[S any](policies *Policies, stage Stage[S]) {
+	policies.evaluator.InitStage(stage.Name, func(item policyRule) bool { return stage.Section(item.rule) != nil })
+}
+
+// InitIncidentService adds the series of the metrics of the rule sets of the incident service at 0, for each rule.
+func InitIncidentService(policies *Policies) {
+	policies.evaluator.InitStage(IncidentService, func(policyRule) bool { return true })
+}
+
 // Decide returns the first rule with the section of stage that matches entry on node, or no section.
 func Decide[S any](
 	ctx context.Context,
@@ -169,9 +211,9 @@ func Decide[S any](
 	node *corev1.Node,
 ) (Decision[S], error) {
 	input := ruleset.Input{Entry: entry, Node: node}
-	hasSection := func(item policyRule) bool { return stage(item.rule) != nil }
+	hasSection := func(item policyRule) bool { return stage.Section(item.rule) != nil }
 
-	winner, matched, err := policies.evaluator.First(ctx, input, hasSection)
+	winner, matched, err := policies.evaluator.First(ctx, stage.Name, input, hasSection)
 	if err != nil {
 		err = fmt.Errorf("failed to evaluate the rules: %w", err)
 	}
@@ -188,7 +230,7 @@ func Rules[S any](policies *Policies, stage Stage[S]) []Rule[S] {
 	var rules []Rule[S]
 
 	for _, item := range policies.evaluator.Items() {
-		if stage(item.rule) != nil {
+		if stage.Section(item.rule) != nil {
 			rules = append(rules, ruleOf(item, stage))
 		}
 	}
@@ -203,7 +245,7 @@ func ruleOf[S any](item policyRule, stage Stage[S]) Rule[S] {
 		Policy:   item.policy,
 		Priority: item.rule.Priority,
 		Match:    item.rule.Match,
-		Section:  stage(item.rule),
+		Section:  stage.Section(item.rule),
 	}
 }
 
@@ -213,7 +255,7 @@ func MatchingPolicies(
 	policies *Policies,
 	entry *incidentv1alpha1.IncidentEntry,
 ) ([]string, error) {
-	matched, _, err := policies.evaluator.Matching(ctx, ruleset.Input{Entry: entry, AnyNode: true}, nil)
+	matched, _, err := policies.evaluator.Matching(ctx, IncidentService, ruleset.Input{Entry: entry, AnyNode: true}, nil)
 	if err != nil {
 		return policyNames(matched), fmt.Errorf("failed to match the rules: %w", err)
 	}
@@ -234,7 +276,7 @@ func AggregatePolicies(
 	}
 	isAggregate := func(_ policyRule, reading celrule.Reading) bool { return reading == celrule.ReadsAggregate }
 
-	matched, _, err := policies.evaluator.Matching(ctx, input, isAggregate)
+	matched, _, err := policies.evaluator.Matching(ctx, IncidentService, input, isAggregate)
 	if err != nil {
 		return policyNames(matched), fmt.Errorf("failed to match the rules: %w", err)
 	}

@@ -90,6 +90,11 @@ func (m *mongoBackend) waitHealthy(ctx context.Context) error {
 	return m.replicaSet.WaitHealthy(ctx)
 }
 
+// unsent implements backend: never, as the driver sends a lost commit again, also on a new connection.
+func (m *mongoBackend) unsent(error) bool {
+	return false
+}
+
 // faults implements backend: the failures of the replica set, in their order.
 func (m *mongoBackend) faults() []fault {
 	return []fault{

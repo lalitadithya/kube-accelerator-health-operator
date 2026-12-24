@@ -30,11 +30,20 @@ spec:
     metadata:
       labels:
         {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 8 }}
+        {{- with .Values.apiserver.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       annotations:
+        {{- with .Values.apiserver.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         checksum/preflight-webhook: {{ include (print $.Template.BasePath "/apiserver/preflight-webhook.yaml") . | sha256sum }}
         checksum/audit-policy: {{ include (print $.Template.BasePath "/apiserver/audit-policy.yaml") . | sha256sum }}
         {{- with .Values.apiserver.overrideRules }}
         checksum/override-rules: {{ toJson . | sha256sum }}
+        {{- end }}
+        {{- if $postgreSQL }}
+        checksum/postgresql-statements: {{ .Files.Get "files/postgresql/statements.yaml" | sha256sum }}
         {{- end }}
     spec:
       # The account of the TokenReviews and the SubjectAccessReviews of the apiserver.
@@ -65,6 +74,10 @@ spec:
       {{- end }}
       {{- with .Values.apiserver.tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.apiserver.affinity }}
+      affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- if .Values.apiserver.topologySpread.enabled }}
@@ -115,6 +128,10 @@ spec:
                 - CHOWN
             seccompProfile:
               type: RuntimeDefault
+          {{- with .Values.apiserver.audit.initContainerResources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: audit-files
               mountPath: {{ $auditDir }}
@@ -137,6 +154,7 @@ spec:
             - --grpc-token-audience={{ required "apiserver.grpc.tokenAudience is necessary" .tokenAudience }}
             - --grpc-auth-review-qps={{ .authReviewQPS }}
             - --grpc-auth-review-burst={{ .authReviewBurst | int }}
+            - --grpc-token-cache-size={{ .tokenCacheSize | int }}
             - --grpc-max-calls-in-flight={{ .maxCallsInFlight | int }}
             - --grpc-primary-rate-limit-enabled={{ .primaryRateLimit.enabled }}
             - --grpc-primary-rate-limit-per-minute={{ .primaryRateLimit.perMinute }}
@@ -157,6 +175,10 @@ spec:
             - --kube-api-burst={{ .Values.apiserver.kubeAPIBurst | int }}
             # The ServiceAccount of the incident controller.
             - --incident-controller-service-account={{ .Release.Namespace }}:{{ ternary "incident-controller" "controller-manager" .Values.controllerManager.useServiceAccountCredentials }}
+            {{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
+            # The webhook of the Incidents in the CRD mode.
+            - --incident-webhook-enabled
+            {{- end }}
             - --v={{ .Values.apiserver.logLevel }}
             - --logging-format={{ .Values.logFormat }}
             {{- if .Values.tracing.enabled }}
@@ -202,6 +224,13 @@ spec:
             - --postgresql-schema={{ required "apiserver.postgresql.schema is necessary with PostgreSQL" .schema }}
             - --postgresql-sslmode={{ required "apiserver.postgresql.sslmode is necessary with PostgreSQL" .sslmode }}
             - --postgresql-timeout={{ required "apiserver.postgresql.timeout is necessary with PostgreSQL" .timeout }}
+            - --postgresql-connect-timeout={{ required "apiserver.postgresql.connectTimeout is necessary with PostgreSQL" .connectTimeout }}
+            - --postgresql-start-timeout={{ int .startTimeoutSeconds }}s
+            - --postgresql-max-open-connections={{ int .maxOpenConnections }}
+            - --postgresql-max-idle-connections={{ int .maxIdleConnections }}
+            - --postgresql-connection-lifetime={{ required "apiserver.postgresql.connectionLifetime is necessary with PostgreSQL" .connectionLifetime }}
+            # The SQL of the PostgreSQL mode, from the ConfigMap apiserver-postgresql-statements.
+            - --postgresql-statements-file=/etc/accelerator-health/postgresql/statements.yaml
             {{- if .tlsSecret.name }}
             # The TLS files of PostgreSQL, from the Secret of apiserver.postgresql.tlsSecret.
             - --postgresql-ca-file=/var/run/apiserver/postgresql/ca.crt
@@ -226,6 +255,9 @@ spec:
             - name: KUBE_WATCHCACHE_CONSISTENCY_CHECKER
               value: "true"
             {{- end }}
+            {{- with .Values.apiserver.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - name: https
               containerPort: {{ .Values.apiserver.port }}
@@ -233,6 +265,19 @@ spec:
             - name: grpc
               containerPort: {{ .Values.apiserver.grpcPort }}
               protocol: TCP
+          # The liveness probe counts only after the start: up to apiserver.startupSeconds, plus
+          # apiserver.postgresql.startTimeoutSeconds in the PostgreSQL mode.
+          {{- $startupSeconds := int .Values.apiserver.startupSeconds }}
+          {{- if $postgreSQL }}
+          {{- $startupSeconds = add $startupSeconds (int .Values.apiserver.postgresql.startTimeoutSeconds) }}
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: https
+              scheme: HTTPS
+            periodSeconds: 10
+            failureThreshold: {{ max 1 (div (add $startupSeconds 9) 10) }}
           # /readyz and /livez are on the secure port, with no credentials. /readyz fails at once after SIGTERM.
           readinessProbe:
             httpGet:
@@ -286,6 +331,9 @@ spec:
             {{- if $postgreSQL }}
             - name: postgresql
               mountPath: /var/run/apiserver/postgresql
+              readOnly: true
+            - name: postgresql-statements
+              mountPath: /etc/accelerator-health/postgresql
               readOnly: true
             {{- end }}
             {{- if .Values.tracing.enabled }}
@@ -379,6 +427,12 @@ spec:
                     {{- end }}
               {{- end }}
               {{- end }}
+        {{- end }}
+        {{- if $postgreSQL }}
+        # The SQL of the PostgreSQL mode.
+        - name: postgresql-statements
+          configMap:
+            name: apiserver-postgresql-statements
         {{- end }}
         {{- if .Values.tracing.enabled }}
         {{- include "kube-accelerator-health-operator.tracingVolume" . | nindent 8 }}

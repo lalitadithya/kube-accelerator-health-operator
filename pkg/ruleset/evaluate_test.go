@@ -10,7 +10,7 @@ import (
 var _ = ginkgo.Describe("First", func() {
 	ginkgo.DescribeTable("gives all and any the result of && and || in CEL",
 		func(ctx ginkgo.SpecContext, ruleSet testRuleSet, wantMatched bool, wantErrRule string) {
-			_, matched, err := compileRuleSets([]testRuleSet{ruleSet}).First(ctx, fullInput(), nil)
+			_, matched, err := compileRuleSets([]testRuleSet{ruleSet}).First(ctx, specStage, fullInput(), nil)
 
 			Expect(matched).To(Equal(wantMatched))
 
@@ -86,7 +86,7 @@ var _ = ginkgo.Describe("Reading", func() {
 				return false
 			}
 
-			_, _, err := compileRuleSets([]testRuleSet{ruleSet}).Matching(ctx, Input{}, recordReading)
+			_, _, err := compileRuleSets([]testRuleSet{ruleSet}).Matching(ctx, specStage, Input{}, recordReading)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(Equal(want))
 		},

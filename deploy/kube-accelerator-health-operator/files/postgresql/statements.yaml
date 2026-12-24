@@ -1,0 +1,157 @@
+# The SQL of the PostgreSQL mode of the apiserver. The ConfigMap apiserver-postgresql-statements holds a copy of this
+# file, and the apiserver reads it at its start. An unknown name, or a name with no statement, stops the start.
+# Before the first write, PostgreSQL must PREPARE each statement that is not DDL. A refusal stops the start.
+# For each resource, the apiserver replaces the names in braces. {schema} is the quoted name of the schema. {meta},
+# {objects} and {events} are the quoted names of the tables of the resource. {eventsKey} is the quoted name of the
+# index of its events.
+apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: PostgreSQLStatements
+metadata:
+  name: postgresql-statements
+spec:
+  # The setup is one transaction under an advisory lock. It runs the statements create* only when a table is absent.
+  setupLock: SELECT pg_advisory_xact_lock($1)
+  tablesExist: |-
+    SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AND to_regclass($3) IS NOT NULL
+      AND to_regclass($4) IS NOT NULL
+  schemaExists: SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)
+  createSchema: CREATE SCHEMA {schema}
+  createMeta: |-
+    CREATE TABLE IF NOT EXISTS {meta} (
+      singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+      revision bigint NOT NULL
+    )
+  # The counter starts at the revision 1 of an empty resource.
+  createCounter: INSERT INTO {meta} (revision) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM {meta})
+  createObjects: |-
+    CREATE TABLE IF NOT EXISTS {objects} (
+      key bytea PRIMARY KEY,
+      value bytea NOT NULL,
+      mod_revision bigint NOT NULL,
+      create_revision bigint NOT NULL
+    )
+  # An event holds the value before and after its write, and its time.
+  createEvents: |-
+    CREATE TABLE IF NOT EXISTS {events} (
+      revision bigint PRIMARY KEY,
+      key bytea NOT NULL,
+      value bytea,
+      create_revision bigint NOT NULL,
+      prev_revision bigint NOT NULL,
+      prev_value bytea,
+      at timestamptz NOT NULL DEFAULT now()
+    )
+  # The reads of an older revision use this index.
+  createEventsKey: CREATE INDEX IF NOT EXISTS {eventsKey} ON {events} (key, revision)
+  readRevision: SELECT revision FROM {meta}
+  # The statistics of PostgreSQL give the estimate, with no scan of the table $1. With no statistics, the estimate is 0.
+  estimateObjects: SELECT coalesce((SELECT n_live_tup FROM pg_stat_user_tables WHERE relid = to_regclass($1)), 0)
+  # One statement reads the counter and the entry of the key $1, in one snapshot.
+  readEntry: |-
+    SELECT meta.revision, objects.value, objects.mod_revision, objects.create_revision
+    FROM {meta} AS meta
+    LEFT JOIN {objects} AS objects ON objects.key = $1
+  # The row lock of the counter holds the next write of the resource until the commit.
+  incrementRevision: UPDATE {meta} SET revision = revision + 1 RETURNING revision
+  # It adds the entry of the key $1 with the value $2 at the revision $3. Then it adds the event and notifies $4.
+  createEntry: |-
+    WITH created AS (
+      INSERT INTO {objects} (key, value, mod_revision, create_revision)
+      VALUES ($1, $2, $3, $3)
+      ON CONFLICT (key) DO NOTHING
+      RETURNING key
+    ), event AS (
+      INSERT INTO {events} (revision, key, value, create_revision, prev_revision)
+      SELECT $3, key, $2, $3, 0 FROM created
+      RETURNING revision
+    )
+    SELECT pg_notify($4, revision::text) FROM event
+  # The entry of the key $1 at the mod revision $4 gets the value $2 at the revision $3. Then it notifies $5.
+  updateEntry: |-
+    WITH previous AS (
+      SELECT key, value, create_revision FROM {objects} WHERE key = $1 AND mod_revision = $4
+    ), updated AS (
+      UPDATE {objects} AS objects SET value = $2, mod_revision = $3
+      FROM previous
+      WHERE objects.key = previous.key
+      RETURNING previous.value AS prev_value, previous.create_revision
+    ), event AS (
+      INSERT INTO {events} (revision, key, value, create_revision, prev_revision, prev_value)
+      SELECT $3, $1, $2, create_revision, $4, prev_value FROM updated
+      RETURNING revision
+    )
+    SELECT pg_notify($5, revision::text) FROM event
+  # It deletes the entry of the key $1 at the mod revision $3 at the revision $2. Then it notifies $4.
+  deleteEntry: |-
+    WITH deleted AS (
+      DELETE FROM {objects} WHERE key = $1 AND mod_revision = $3
+      RETURNING key, value, create_revision
+    ), event AS (
+      INSERT INTO {events} (revision, key, create_revision, prev_revision, prev_value)
+      SELECT $2, key, create_revision, $3, value FROM deleted
+      RETURNING revision
+    )
+    SELECT pg_notify($4, revision::text) FROM event
+  # The current revision and the revision of the oldest kept event, in one snapshot.
+  readRevisions: SELECT revision, (SELECT min(revision) FROM {events}) FROM {meta}
+  # The entries of the keys from $1 to $2 at the revision $3, in key order. With a NULL $2, the range has no end.
+  # It reads at most $4 entries, or all for a NULL $4. An entry that changed after $3 comes from its next event.
+  readRange: |-
+    SELECT key, value, mod_revision, create_revision FROM (
+        SELECT key, value, mod_revision, create_revision
+        FROM {objects}
+        WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
+      UNION ALL
+        SELECT key, prev_value, prev_revision, create_revision
+        FROM (
+          SELECT DISTINCT ON (key) key, prev_value, prev_revision, create_revision
+          FROM {events}
+          WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND revision > $3
+          ORDER BY key, revision
+        ) AS first_events
+        WHERE prev_revision > 0
+    ) AS entries ORDER BY key LIMIT $4
+  # The count of the entries of readRange, with no limit.
+  countRange: |-
+    SELECT count(*) FROM (
+        SELECT key, value, mod_revision, create_revision
+        FROM {objects}
+        WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
+      UNION ALL
+        SELECT key, prev_value, prev_revision, create_revision
+        FROM (
+          SELECT DISTINCT ON (key) key, prev_value, prev_revision, create_revision
+          FROM {events}
+          WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND revision > $3
+          ORDER BY key, revision
+        ) AS first_events
+        WHERE prev_revision > 0
+    ) AS entries
+  # One snapshot gives the current revision and the next $2 events after $1, or one row with no event.
+  readEvents: |-
+    SELECT meta.revision, events.revision, events.key, events.deleted, events.value,
+      events.create_revision, events.prev_revision
+    FROM {meta} AS meta
+    LEFT JOIN LATERAL (
+      SELECT revision, key, value IS NULL AS deleted, coalesce(value, prev_value) AS value, create_revision,
+        prev_revision
+      FROM {events}
+      WHERE revision > $1
+      ORDER BY revision
+      LIMIT $2
+    ) AS events ON true
+    ORDER BY events.revision
+  # The retention runs one transaction for each batch. Only a transaction with the lock $1 of the table $2 deletes.
+  retentionLock: SELECT pg_try_advisory_xact_lock($1, to_regclass($2)::oid::integer)
+  # The oldest event younger than $1 seconds, or the next revision. The retention keeps the events from this revision.
+  readRetentionBoundary: |-
+    SELECT coalesce(
+      (SELECT min(revision) FROM {events} WHERE at >= now() - make_interval(secs => $1)),
+      (SELECT revision + 1 FROM {meta})
+    )
+  # The oldest $2 events before the revision $1. The kept events have no gap.
+  deleteExpiredEvents: |-
+    DELETE FROM {events}
+    WHERE revision IN (SELECT revision FROM {events} WHERE revision < $1 ORDER BY revision LIMIT $2)
+  # The size of the tables $1 and $2, with their indexes and their TOAST data.
+  readTableSizes: SELECT pg_total_relation_size(to_regclass($1)), pg_total_relation_size(to_regclass($2))

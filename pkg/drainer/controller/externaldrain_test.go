@@ -171,6 +171,49 @@ var _ = Describe("A drain with the mode External", func() {
 			Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse())
 		})
 
+	It("waits for the DrainRequest of the older plan when a new plan has no pod of the mode External left, and ends "+
+		"only after the drain plugin completes it",
+		func(ctx SpecContext) {
+			createPolicy(ctx, drainRule(externalPolicy()))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
+			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, gpuKinds())
+
+			mustPass(ctx, reconciler, node.Name)
+
+			first := onlyDrainRequest(ctx, node.Name)
+
+			By("the plugin removes its last pod, and has not set DrainComplete yet")
+			endPod(ctx, namespace, "gpu-0")
+
+			By("a failure of a second GPU changes the scope of the drain")
+			updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
+				spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, gpuImpact("GPU-1"))
+			})
+			catchUp(ctx, node.Name)
+
+			mustPass(ctx, reconciler, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				waitingFor(first),
+			), "the remediation must not start before the plugin ends its drain")
+			Expect(onlyDrainRequest(ctx, node.Name).UID).To(Equal(first.UID), "an empty pod list creates no DrainRequest")
+
+			setDrainComplete(ctx, first, metav1.ConditionTrue)
+			mustPass(ctx, reconciler, node.Name)
+
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionTrue,
+				incidentv1alpha1.ReasonSucceeded,
+				"Drained the pods of gpu GPU-0, gpu GPU-1",
+			))
+			Expect(drainRequestsOf(ctx, node.Name)).To(HaveLen(1))
+		})
+
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_CustomRecordOfAClearedFault_CreatesNothing
 	It("creates no DrainRequest while the node has no pod of the mode External, and creates one for such a pod that "+
 		"comes after the end of the drain",

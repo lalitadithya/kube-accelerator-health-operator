@@ -45,6 +45,7 @@ The parts of the pipeline, in the order of the flow:
 
 ## Operations
 
+- [Runbooks](runbooks/README.md): the symptoms, the checks and the fix of each alert of the pipeline.
 - [Stop the Response](cancelling-breakfix.md): pause an `Incident`, delete it, or keep nodes out of the response.
 - [Storage Modes](external-datastore.md): the CRD, MongoDB and PostgreSQL modes.
 - [Audit Logs](audit-logging.md): the audit events of the apiserver.

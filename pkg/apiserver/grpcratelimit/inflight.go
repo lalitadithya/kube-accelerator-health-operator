@@ -3,39 +3,33 @@ package grpcratelimit
 import (
 	"context"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
+	"google.golang.org/grpc/tap"
 )
 
 // DefaultMaxCallsInFlight is the default limit of the calls that each replica runs at one time.
 const DefaultMaxCallsInFlight = 500
 
-// NewInFlightInterceptor returns an interceptor that refuses a bad token, and runs at most limit calls at one time.
+// NewInFlightTap returns a tap handle that runs at most limit calls, before gRPC reads a request: else Unavailable.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/filters/maxinflight.go: WithMaxInFlightLimit
-func NewInFlightInterceptor(limit int) grpc.UnaryServerInterceptor {
+func NewInFlightTap(limit int) tap.ServerInHandle {
 	RegisterMetrics()
-	grpcauth.RegisterMetrics()
 	limitEnabled.WithLabelValues(limitInFlight).Set(1)
 
 	slots := make(chan struct{}, limit)
+	release := func() { <-slots }
 
-	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if err := grpcauth.CheckToken(ctx); err != nil {
-			return nil, err
-		}
-
+	return func(ctx context.Context, _ *tap.Info) (context.Context, error) {
 		select {
 		case slots <- struct{}{}:
-			defer func() { <-slots }()
+			context.AfterFunc(ctx, release)
 
-			return handler(ctx, req)
+			return ctx, nil
 		default:
 			refusals.WithLabelValues(limitInFlight, "").Inc()
 
-			return nil, status.Errorf(codes.Unavailable, "the apiserver runs %d calls, its limit of calls in flight", limit)
+			return ctx, status.Errorf(codes.Unavailable, "the apiserver runs %d calls, its limit of calls in flight", limit)
 		}
 	}
 }

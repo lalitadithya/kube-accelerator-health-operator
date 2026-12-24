@@ -145,7 +145,7 @@ var _ = Describe("The PostgreSQL driver with faults", func() {
 			start := createPod(ctx, store, "start")
 			watcher := watchFrom(ctx, store, start)
 
-			frozenClient, err := Connect(ctx, server.URI, shortTimeout, ConnectOptions{SSLMode: server.SSLMode})
+			frozenClient, err := Connect(ctx, server.URI, clientOptions(server.SSLMode, shortTimeout))
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { Expect(frozenClient.Close()).To(Succeed()) })
 
@@ -170,7 +170,7 @@ var _ = Describe("The PostgreSQL driver with faults", func() {
 
 			tx, _ := heldWrite(ctx, schemaName, "/pods/ns/held")
 
-			shortClient, err := Connect(ctx, server.URI, shortTimeout, ConnectOptions{SSLMode: server.SSLMode})
+			shortClient, err := Connect(ctx, server.URI, clientOptions(server.SSLMode, shortTimeout))
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { Expect(shortClient.Close()).To(Succeed()) })
 

@@ -30,6 +30,7 @@ The stage has these outcomes:
 | The pod ended, with success or failure. | `True` | `The pod <name> of the log collection ended with the phase <phase>` |
 | The pod ran for 5 minutes. | `True` | `The pod <name> of the log collection timed out after 5m0s` |
 | The API server refused the pod. | `True` | `The API server refused the pod <name> of the log collection: <error>` |
+| Another error, such as a timeout of the API server. The controller tries again. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>: <error>` |
 
 The log collection never stops the remediation. A failed or a refused pod also gives `True`, and the message tells
 why. With no rule on, the stage still sets `LogCollected` to `True`. Thus the remediation needs the logcollector
@@ -121,13 +122,17 @@ controllerManager:
 The pod runs on a quarantined node, so tolerate each taint of your quarantine sections. The pod gets the node only:
 read the failure from the `Incident` of the node, if the pod needs it.
 
+The default pod requests 10m of CPU and 16Mi of memory, with limits of 20m and 64Mi. The CPU limit can slow a large
+collection. To give the pod more CPU, raise the request and the limit together. The controller does not change the
+resources of your pod.
+
 | Flag | Chart value | Default | Description |
 | --- | --- | --- | --- |
 | `--log-collector-pod-file` | `controllerManager.logCollector.podSpec` | The chart pod | The YAML file of the pod: a `v1` `Pod`. |
 | `--log-collector-namespace` | The namespace of the release | The namespace of the pod | The namespace of the log collector pods. |
 | `--logcollector-qps` | `controllerManager.logCollector.qps` | `300` | The QPS of the client of the controller. |
 | `--logcollector-burst` | `controllerManager.logCollector.burst` | `600` | The burst of the client of the controller. |
-| `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `1` | The passes that run at the same time. |
+| `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `4` | The passes that run at the same time. |
 
 ## Key Features
 

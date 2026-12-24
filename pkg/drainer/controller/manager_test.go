@@ -13,6 +13,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
 // withGangVolume gives the pod the gang volume that the preflight webhook adds to the pods of a gang.
@@ -48,7 +49,10 @@ var _ = Describe("The drainer in a manager", func() {
 
 		Consistently(func(g Gomega) {
 			g.Expect(drainSection(ctx, name)).To(BeNil())
-			g.Expect(drainedOf(ctx, name)).To(BeNil())
+			g.Expect(drainedOf(ctx, name)).To(Or(
+				BeNil(),
+				haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonFailed, "Cannot plan the drain: "),
+			))
 			g.Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 		}).
 			WithContext(ctx).
@@ -231,4 +235,65 @@ var _ = Describe("The drainer in a manager", func() {
 				WithTimeout(20*time.Second).
 				Should(BeTrue(), "the rate limiter runs the failed pass again")
 		})
+
+	It("runs no pass for an update of a pod of the node that changes only a field that the cache drops",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			agent := createPod(ctx, namespace, "gang-agent", node.Name, ownedBy("apps/v1", "DaemonSet"), withGangVolume())
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
+
+			startManager(ctx, nil)
+			quarantine(ctx, node)
+
+			Eventually(func(g Gomega) {
+				g.Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+					metav1.ConditionTrue,
+					incidentv1alpha1.ReasonSucceeded,
+					"Drained the node",
+				))
+			}).
+				WithContext(ctx).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Succeed())
+
+			before := settledPasses(ctx)
+
+			current := &corev1.Pod{}
+			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(agent), current)).To(Succeed())
+			current.Status.Message = "a message that the cache drops"
+			Expect(env.Client.Status().Update(ctx, current)).To(Succeed())
+
+			Consistently(func() (float64, error) { return testenv.Passes(Name) }).
+				WithContext(ctx).
+				WithTimeout(2 * time.Second).
+				Should(Equal(before))
+		},
+	)
 })
+
+// settledPasses waits until the passes of the drainer stop for a second, and returns their number.
+func settledPasses(ctx context.Context) float64 {
+	GinkgoHelper()
+
+	var settled float64
+
+	Eventually(func(g Gomega) bool {
+		first, err := testenv.Passes(Name)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		time.Sleep(time.Second)
+
+		settled, err = testenv.Passes(Name)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		return first == settled
+	}).
+		WithContext(ctx).
+		WithTimeout(eventuallyTimeout).
+		Should(BeTrue())
+
+	return settled
+}

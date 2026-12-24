@@ -19,11 +19,9 @@ import (
 )
 
 // ErrOwnerMismatch reports that an object with the name exists, and that another object controls it.
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: ErrMaintenanceCRTargetMismatch
 var ErrOwnerMismatch = errors.New("another object controls the existing object")
 
 // ErrUnverified reports that ApplyControlled cannot read the object with the name to check what controls it.
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: ErrMaintenanceCRUnverified
 var ErrUnverified = errors.New("the existing object could not be verified")
 
 // ErrOtherOwner reports that another object of the kind of the owner, with another name, controls the object.
@@ -40,8 +38,7 @@ type Object[T any] interface {
 }
 
 // ApplyControlled creates obj as fieldOwner with opts, or adopts the object of owner by its name, and reports a create.
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createOrReuseMaintenanceCR
-// NVSentinel: fault-remediation/pkg/remediation/remediation.go: checkExistingMaintenanceCR
+// NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
 func ApplyControlled[T Object[T]](
 	ctx context.Context,
 	kubeClient client.Client,

@@ -12,6 +12,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
+// maxSteps is the most recovery steps of the merged ladder of an entity: the limit of the ladder of one report.
+const maxSteps = 16
+
 // scopes are the scopes of the recovery steps, from the narrowest to the widest.
 var scopes = []incidentv1alpha1.ScopeType{
 	incidentv1alpha1.ScopeDevice,
@@ -23,16 +26,20 @@ var scopes = []incidentv1alpha1.ScopeType{
 type ladder struct {
 	// entity is the entity of the ladder.
 	entity incidentv1alpha1.EntitySelector
-	// steps are a Remediate, a CoolOff and a Validate for each recovery step, up to an Escalate or a Fail, or one Fail.
+	// steps are a Remediate, a CoolOff and a Validate for each recovery step, up to an Escalate or a Fail.
 	steps []steps.Step
 }
 
-// calculateLadders returns the ladder of each entity of plan, in the order of the plan.
+// calculateLadders returns the ladder of each entity of plan, in the order of the plan, or none for no plan.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.candidate
 func (r *Reconciler) calculateLadders(
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.RemediationPlan,
 ) []ladder {
+	if plan == nil {
+		return nil
+	}
+
 	ladders := make([]ladder, 0, len(plan.Targets))
 
 	for _, planned := range plan.Targets {
@@ -42,7 +49,7 @@ func (r *Reconciler) calculateLadders(
 	return ladders
 }
 
-// ladderSteps returns the steps of planned: three for each recovery step, up to an Escalate or a Fail at a wider one.
+// ladderSteps returns the steps of planned: three for each recovery step, up to an Escalate or a Fail after them.
 // NVSentinel: fault-remediation/pkg/common/equivalence_groups.go: GetGroupConfigForEvent
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: targetOf
 func (r *Reconciler) ladderSteps(
@@ -63,6 +70,15 @@ func (r *Reconciler) ladderSteps(
 		return []steps.Step{&steps.Fail{Message: fmt.Sprintf("%s is not node %s or a device of it", entityName, nodeName)}}
 	case len(planned.RecoveryLadder) == 0:
 		return []steps.Step{&steps.Fail{Message: entityName + " has no first recovery action"}}
+	case len(planned.RecoveryLadder) > maxSteps:
+		message := fmt.Sprintf(
+			"The recovery ladders of the impacts of %s have %d steps together, and a ladder has at most %d",
+			entityName,
+			len(planned.RecoveryLadder),
+			maxSteps,
+		)
+
+		return []steps.Step{&steps.Fail{Message: message}}
 	}
 
 	widest := slices.Index(scopes, scopeOf(plan.Type))
@@ -83,7 +99,7 @@ func (r *Reconciler) ladderSteps(
 				incidentv1alpha1.ScopeNodeGroup,
 			)
 
-			return []steps.Step{&steps.Fail{Message: message}}
+			return append(ladderSteps, &steps.Fail{Message: message})
 		case stepWidth > widest:
 			return append(ladderSteps, widerStep(incident, plan.Type, planned, recoveryStep))
 		}
@@ -97,7 +113,7 @@ func (r *Reconciler) ladderSteps(
 				strings.Join(errs, ", "),
 			)
 
-			return []steps.Step{&steps.Fail{Message: message}}
+			return append(ladderSteps, &steps.Fail{Message: message})
 		}
 
 		ladderSteps = append(

@@ -47,6 +47,12 @@ func (s CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--history-max-watches must be positive, got %d", s.HistoryMaxWatches))
 	}
 
+	if s.IncidentWebhookEnabled && !s.CRDMode() {
+		errs = append(errs, errors.New(
+			"--incident-webhook-enabled needs the CRD mode: a database mode checks the Incidents in the apiserver",
+		))
+	}
+
 	return errs
 }
 
@@ -147,7 +153,57 @@ func (s CompletedOptions) validatePostgreSQL() []error {
 		errs = append(errs, fmt.Errorf("--postgresql-timeout must be positive, got %s", s.PostgreSQLTimeout))
 	}
 
+	if s.PostgreSQLStatementsFile == "" {
+		errs = append(errs, errors.New("--postgresql-statements-file is necessary with --postgresql-uri-file"))
+	}
+
+	errs = append(errs, s.validatePostgreSQLPool()...)
+
 	return append(errs, s.validatePostgreSQLTLS()...)
+}
+
+// validatePostgreSQLPool checks the timeouts of the connections to PostgreSQL, and the limits of their pool.
+func (s CompletedOptions) validatePostgreSQLPool() []error {
+	var errs []error
+
+	if s.PostgreSQLConnectTimeout <= 0 {
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-connect-timeout must be positive, got %s",
+			s.PostgreSQLConnectTimeout,
+		))
+	}
+
+	if s.PostgreSQLStartTimeout < 0 {
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-start-timeout must not be negative, got %s",
+			s.PostgreSQLStartTimeout,
+		))
+	}
+
+	if s.PostgreSQLMaxOpenConnections <= 0 {
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-max-open-connections must be positive, got %d",
+			s.PostgreSQLMaxOpenConnections,
+		))
+	}
+
+	idleOutOfRange := s.PostgreSQLMaxIdleConnections < 0 ||
+		s.PostgreSQLMaxIdleConnections > s.PostgreSQLMaxOpenConnections
+	if idleOutOfRange {
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-max-idle-connections must be from 0 to --postgresql-max-open-connections, got %d",
+			s.PostgreSQLMaxIdleConnections,
+		))
+	}
+
+	if s.PostgreSQLConnectionLifetime <= 0 {
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-connection-lifetime must be positive, got %s",
+			s.PostgreSQLConnectionLifetime,
+		))
+	}
+
+	return errs
 }
 
 // validatePostgreSQLTLS checks that a client certificate has its key, and that the TLS files have an sslmode with TLS.
@@ -187,6 +243,10 @@ func (s CompletedOptions) unusedPostgreSQLFlags() []error {
 		errs = append(errs, errors.New(
 			"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need --postgresql-uri-file",
 		))
+	}
+
+	if s.PostgreSQLStatementsFile != "" {
+		errs = append(errs, errors.New("--postgresql-statements-file needs --postgresql-uri-file"))
 	}
 
 	return errs

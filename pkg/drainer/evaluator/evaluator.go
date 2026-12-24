@@ -25,12 +25,18 @@ func NewNodeDrainEvaluator(
 	reader client.Reader,
 	clientset kubernetes.Interface,
 	kinds incidentv1alpha1.DeviceKinds,
+	evictionTimeout time.Duration,
+	notReadyTimeout time.Duration,
+	testNamespace string,
 ) *NodeDrainEvaluator {
 	return &NodeDrainEvaluator{
-		reader:    reader,
-		clientset: clientset,
-		kinds:     kinds,
-		policies:  policies,
+		reader:          reader,
+		clientset:       clientset,
+		kinds:           kinds,
+		policies:        policies,
+		evictionTimeout: evictionTimeout,
+		notReadyTimeout: notReadyTimeout,
+		testNamespace:   testNamespace,
 	}
 }
 
@@ -63,7 +69,7 @@ func (e *NodeDrainEvaluator) PlanSection(
 	}
 }
 
-// EvaluateRecordedDrain returns the step of the first mode with pods left, or ActionUpdateStatus, and can delete pods.
+// EvaluateRecordedDrain returns the step of the first mode with pods left at now, and deletes overdue Evict pods.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateRecordedDrain
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.CheckIfObservedPodsAreEvictedInImmediateMode
@@ -72,6 +78,7 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(
 	nodeName string,
 	podPolicies *PodPolicyMatcher,
 	devices []incidentv1alpha1.EntitySelector,
+	now time.Time,
 ) (*DrainActionResult, error) {
 	logger := klog.FromContext(ctx)
 
@@ -80,40 +87,38 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(
 		return nil, fmt.Errorf("failed to find the namespaces of the pods of the node: %w", err)
 	}
 
-	podsByMode, err := e.listPodsByMode(ctx, allNamespaces, nodeName, podPolicies, devices)
+	podsByMode, err := e.listPodsByMode(ctx, allNamespaces, nodeName, podPolicies, devices, now)
 	if err != nil {
 		return nil, fmt.Errorf("failed to group the pods of the node by mode: %w", err)
 	}
 
-	now := time.Now()
-	deadline := nextDeadline(podsByMode, len(devices) == 0, now)
+	deadline := e.nextDeadline(podsByMode, len(devices) == 0, now)
 	external := podsToDrain(podsByMode[podMode{mode: incidentv1alpha1.DrainModeExternal}])
 
-	for _, candidate := range candidates(podsByMode) {
+	for _, candidate := range e.candidates(podsByMode) {
 		pods := podsByMode[candidate.mode]
 		if len(pods) == 0 {
 			continue
 		}
 
-		evictionOverdue := candidate.mode.mode == incidentv1alpha1.DrainModeEvict &&
-			podutil.EvictionOverdue(pods, candidate.mode.timeout, now)
-		if evictionOverdue {
-			logger.V(2).Info("Pods on node exceeded timeout, attempting force deletion", "node", nodeName)
+		var overduePods []*corev1.Pod
+		if candidate.mode.mode == incidentv1alpha1.DrainModeEvict {
+			overduePods = podutil.OverduePods(pods, candidate.timeout, now)
+		}
 
-			if err := podutil.ForceDeletePods(ctx, e.clientset, pods); err != nil {
-				return nil, fmt.Errorf("failed to force-delete the pods of a step of the mode Evict: %w", err)
+		if len(overduePods) > 0 {
+			logger.V(2).Info("Pods on node exceeded timeout, attempting force deletion",
+				"node", nodeName,
+				"pods", len(overduePods))
+
+			if err := podutil.ForceDeletePods(ctx, e.clientset, overduePods); err != nil {
+				return nil, fmt.Errorf("failed to force-delete the overdue pods of the mode Evict: %w", err)
 			}
-
-			return &DrainActionResult{
-				Action:       ActionWait,
-				NextDeadline: deadline,
-				PodsToDrain:  external,
-			}, nil
 		}
 
 		return &DrainActionResult{
 			Action:       candidate.action,
-			Timeout:      candidate.mode.timeout,
+			Timeout:      candidate.timeout,
 			NextDeadline: deadline,
 			Pods:         pods,
 			PodsToDrain:  external,
@@ -136,12 +141,21 @@ func podsToDrain(pods []*corev1.Pod) map[string][]string {
 }
 
 // nextDeadline returns the first time after now when a pod of podsByMode crosses a time limit, or the zero time.
-func nextDeadline(podsByMode map[podMode][]*corev1.Pod, fullDrain bool, now time.Time) time.Time {
-	var next time.Time
+func (e *NodeDrainEvaluator) nextDeadline(
+	podsByMode map[podMode][]*corev1.Pod,
+	fullDrain bool,
+	now time.Time,
+) time.Time {
+	evictPods := podsByMode[podMode{mode: incidentv1alpha1.DrainModeEvict}]
+	next, _ := podutil.NextOverdueTime(evictPods, e.evictionTimeout, now)
+
+	if !fullDrain {
+		return next
+	}
 
 	for _, pods := range podsByMode {
 		for _, pod := range pods {
-			limit, ok := podutil.NextTimeLimit(pod, fullDrain, now)
+			limit, ok := podutil.NextTimeLimit(pod, e.notReadyTimeout, now)
 
 			comesFirst := ok && (next.IsZero() || limit.Before(next))
 			if comesFirst {
@@ -153,19 +167,25 @@ func nextDeadline(podsByMode map[podMode][]*corev1.Pod, fullDrain bool, now time
 	return next
 }
 
-// candidate is the mode of a group of pods, with its action.
+// candidate is the mode of a group of pods, with its action and the timeout of the action.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
 type candidate struct {
 	// mode is the mode of the pods.
 	mode podMode
 	// action is the step of the mode.
 	action DrainAction
+	// timeout is the eviction timeout for the mode Evict, and the timeout of the pod policy for DeleteAfterTimeout.
+	timeout time.Duration
 }
 
 // candidates returns the modes in the order of the steps: Evict, DeleteAfterTimeout by timeout, WaitForCompletion.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
-func candidates(podsByMode map[podMode][]*corev1.Pod) []candidate {
-	ordered := []candidate{{mode: podMode{mode: incidentv1alpha1.DrainModeEvict}, action: ActionEvictImmediate}}
+func (e *NodeDrainEvaluator) candidates(podsByMode map[podMode][]*corev1.Pod) []candidate {
+	ordered := []candidate{{
+		mode:    podMode{mode: incidentv1alpha1.DrainModeEvict},
+		action:  ActionEvictImmediate,
+		timeout: e.evictionTimeout,
+	}}
 
 	var timeouts []podMode
 
@@ -178,7 +198,11 @@ func candidates(podsByMode map[podMode][]*corev1.Pod) []candidate {
 	slices.SortFunc(timeouts, func(mode, otherMode podMode) int { return cmp.Compare(mode.timeout, otherMode.timeout) })
 
 	for _, mode := range timeouts {
-		ordered = append(ordered, candidate{mode: mode, action: ActionEvictWithTimeout})
+		ordered = append(ordered, candidate{
+			mode:    mode,
+			action:  ActionEvictWithTimeout,
+			timeout: mode.timeout,
+		})
 	}
 
 	return append(ordered, candidate{
@@ -187,7 +211,7 @@ func candidates(podsByMode map[podMode][]*corev1.Pod) []candidate {
 	})
 }
 
-// listPodsByMode reads each namespace once, and groups the pods by the mode of the first pod policy that selects them.
+// listPodsByMode reads each namespace once at now, and groups the pods by the mode of the first pod policy of each.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.listPodsByMode
 func (e *NodeDrainEvaluator) listPodsByMode(
 	ctx context.Context,
@@ -195,6 +219,7 @@ func (e *NodeDrainEvaluator) listPodsByMode(
 	nodeName string,
 	podPolicies *PodPolicyMatcher,
 	devices []incidentv1alpha1.EntitySelector,
+	now time.Time,
 ) (map[podMode][]*corev1.Pod, error) {
 	podsByMode := make(map[podMode][]*corev1.Pod)
 
@@ -206,6 +231,9 @@ func (e *NodeDrainEvaluator) listPodsByMode(
 			namespace,
 			nodeName,
 			devices,
+			e.testNamespace,
+			e.notReadyTimeout,
+			now,
 			podPolicyFilter(podPolicies),
 		)
 		if err != nil {

@@ -1,7 +1,7 @@
 // Package v1alpha1 holds the v1alpha1 API of the accelerator health pipeline.
 //
 // Each kind is a custom resource in the group accelerator-health.node.x-k8s.io, but the DeviceConfiguration,
-// ReadinessConfiguration and ValidationTest are files.
+// OverrideConfiguration, PostgreSQLStatements, ReadinessConfiguration and ValidationTest are files.
 // The apiserver can also serve the Incidents and IncidentReports.
 //
 // Each node has at most one Incident: its entries and the progress of the pipeline. The incident service writes the

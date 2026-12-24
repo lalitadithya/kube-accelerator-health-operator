@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -26,6 +27,9 @@ var Resource = internalversion.IncidentReportsResource
 
 // DefaultMaxWatches is the default of the most watches of the reports that a replica serves at one time.
 const DefaultMaxWatches = 10
+
+// MaxListLimit is the largest page of a list of the reports, and the most reports of a list with no limit.
+const MaxListLimit = 1000
 
 // retryAfterSeconds is the Retry-After of a watch over the limit, in seconds.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/filters/maxinflight.go: retryAfter
@@ -148,9 +152,48 @@ func (r *REST) NewList() runtime.Object {
 	return r.store.NewList()
 }
 
-// List implements rest.Lister, with pages of a limit and a continue token.
+// List implements rest.Lister with at most MaxListLimit reports in a page, and in a list with no limit.
 func (r *REST) List(ctx context.Context, opts *metainternalversion.ListOptions) (runtime.Object, error) {
-	return r.store.List(ctx, opts)
+	paged := opts != nil && opts.Limit > 0
+	if paged {
+		capped := *opts
+		capped.Limit = min(opts.Limit, MaxListLimit)
+
+		return r.store.List(ctx, &capped)
+	}
+
+	return r.listAll(ctx, opts)
+}
+
+// listAll returns the reports of a list with no limit at a revision not older than its resourceVersion, or BadRequest.
+func (r *REST) listAll(ctx context.Context, opts *metainternalversion.ListOptions) (runtime.Object, error) {
+	oneMore := &metainternalversion.ListOptions{}
+	if opts != nil {
+		oneMore = opts.DeepCopy()
+	}
+
+	oneMore.Limit = MaxListLimit + 1
+
+	legacyMatch := oneMore.ResourceVersion != "" && oneMore.ResourceVersionMatch == ""
+	if legacyMatch {
+		oneMore.ResourceVersionMatch = metav1.ResourceVersionMatchNotOlderThan
+	}
+
+	list, err := r.store.List(ctx, oneMore)
+	if err != nil {
+		return nil, err
+	}
+
+	if meta.LenList(list) > MaxListLimit {
+		message := fmt.Sprintf(
+			"the list holds more than %d incidentreports: set a limit and follow the continue token",
+			MaxListLimit,
+		)
+
+		return nil, apierrors.NewBadRequest(message)
+	}
+
+	return list, nil
 }
 
 // Watch implements rest.Watcher with a watch of the storage, while the replica serves fewer watches than its limit.

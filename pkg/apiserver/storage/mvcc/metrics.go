@@ -38,6 +38,21 @@ const (
 	operationWrite = "write"
 )
 
+// The errors of a request of a driver, in the labels of the metrics.
+const (
+	// errorConflict is the error of a write whose expected revision is not the current one.
+	errorConflict = "conflict"
+
+	// errorTooOld is the error of a read or a watch of a revision before the kept events.
+	errorTooOld = "too_old"
+
+	// errorFutureRevision is the error of a read of a revision after the current one.
+	errorFutureRevision = "future_revision"
+
+	// errorOther is any other error.
+	errorOther = "other"
+)
+
 // requestBuckets are the buckets of the duration of a request of a driver, in seconds, from 0.5 ms to 30 s.
 var requestBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
@@ -175,13 +190,13 @@ func WatchProof(resource string) metrics.GaugeMetric {
 func errorKind(err error) string {
 	switch {
 	case errors.Is(err, ErrConflict):
-		return "conflict"
+		return errorConflict
 	case errors.Is(err, ErrTooOld):
-		return "too_old"
+		return errorTooOld
 	case errors.Is(err, ErrFutureRevision):
-		return "future_revision"
+		return errorFutureRevision
 	default:
-		return "other"
+		return errorOther
 	}
 }
 
@@ -193,9 +208,15 @@ type instrumented struct {
 	resource string
 }
 
-// instrument returns driver with the metrics of its requests, for the resource.
+// instrument returns driver with the metrics of its requests, for the resource, with each error series at 0.
 func instrument(driver Driver, resource schema.GroupResource) Driver {
 	RegisterMetrics()
+
+	for _, operation := range []string{operationGet, operationRange, operationRevision, operationWrite} {
+		for _, kind := range []string{errorConflict, errorTooOld, errorFutureRevision, errorOther} {
+			requestErrors.WithLabelValues(resource.String(), operation, kind)
+		}
+	}
 
 	return &instrumented{Driver: driver, resource: resource.String()}
 }

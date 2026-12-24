@@ -72,7 +72,7 @@ func (k opKind) isWrite() bool {
 	return k == opCreate || k == opUpdate || k == opDelete
 }
 
-// outcome is the result of an operation: done, refused with no write, or unknown.
+// outcome is the result of an operation: done, refused with no write, unknown, or unsent.
 type outcome int
 
 // The outcomes of an operation.
@@ -85,7 +85,15 @@ const (
 
 	// outcomeUnknown is a write with an unknown outcome, as after a timeout.
 	outcomeUnknown
+
+	// outcomeUnsent is a write that never got to the database, as after a failed connect: it has no effect.
+	outcomeUnsent
 )
+
+// String returns the name of the outcome.
+func (o outcome) String() string {
+	return [...]string{"done", "refused", "unknown", "unsent"}[o]
+}
 
 // readMode is the guarantee of a read.
 type readMode int
@@ -412,6 +420,8 @@ func checkWrite(write *op, byToken map[string][]commit, byRevision map[int64]com
 		commits = byToken[write.token]
 	}
 
+	noEffect := write.outcome == outcomeRefused || write.outcome == outcomeUnsent
+
 	switch {
 	case len(commits) > 1:
 		return []error{fmt.Errorf(
@@ -421,9 +431,10 @@ func checkWrite(write *op, byToken map[string][]commit, byRevision map[int64]com
 			write.token,
 			len(commits),
 		)}
-	case write.outcome == outcomeRefused && len(commits) > 0:
+	case noEffect && len(commits) > 0:
 		return []error{fmt.Errorf(
-			"the refused %s of %s with the token %q has the commit %d",
+			"the %s %s of %s with the token %q has the commit %d",
+			write.outcome,
 			write.kind,
 			write.key,
 			write.token,

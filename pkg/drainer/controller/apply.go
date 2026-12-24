@@ -34,6 +34,7 @@ func (r *Reconciler) apply(
 	}
 
 	name := incidentv1alpha1.NodeName(&incident.Spec)
+	now := time.Now()
 	running := drainedCondition(incident, reasonRunning, "Draining "+scopeOf(plan))
 
 	podPolicies, err := r.podPolicies(plan)
@@ -42,14 +43,18 @@ func (r *Reconciler) apply(
 			fmt.Errorf("failed to drain node %s: %w", name, err)
 	}
 
-	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, podPolicies, plan.Devices)
+	action, err := r.evaluator.EvaluateRecordedDrain(ctx, name, podPolicies, plan.Devices, now)
 	if err != nil {
-		return running, 0, fmt.Errorf("failed to evaluate the drain of node %s: %w", name, err)
+		err = fmt.Errorf("failed to evaluate the drain of node %s: %w", name, err)
+
+		return drainedCondition(incident, reasonRunning, running.Message+": "+err.Error()), 0, err
 	}
 
 	drainRequest, err := r.runExternalDrain(ctx, incident, plan, action.PodsToDrain)
 	if err != nil {
-		return running, 0, fmt.Errorf("failed to give the pods of node %s to a drain plugin: %w", name, err)
+		err = fmt.Errorf("failed to give the pods of node %s to a drain plugin: %w", name, err)
+
+		return drainedCondition(incident, reasonRunning, running.Message+": "+err.Error()), 0, err
 	}
 
 	switch {
@@ -60,12 +65,14 @@ func (r *Reconciler) apply(
 		return drainedCondition(incident, reasonSucceeded, "Drained "+scopeOf(plan)), 0, nil
 	}
 
-	timeout, err := r.runAction(ctx, action, name, incident.CreationTimestamp.Time)
+	timeout, err := r.runAction(ctx, action, name, incident.CreationTimestamp.Time, now)
 	if err != nil {
-		return running, 0, fmt.Errorf("failed to run the %s step of the drain: %w", action.Action, err)
+		err = fmt.Errorf("failed to run the %s step of the drain: %w", action.Action, err)
+
+		return drainedCondition(incident, reasonRunning, running.Message+": "+err.Error()), 0, err
 	}
 
-	requeueAfter := untilFirst(time.Now(), action.NextDeadline, timeout)
+	requeueAfter := untilFirst(now, action.NextDeadline, timeout)
 
 	logger.V(4).Info("The drain runs", "node", name, "action", action.Action, "requeueAfter", requeueAfter)
 
@@ -96,7 +103,7 @@ func (r *Reconciler) podPolicies(plan *incidentv1alpha1.DrainPlan) (*evaluator.P
 	return matcher, nil
 }
 
-// runAction runs the one action of the step, and returns the timeout of DeleteAfterTimeout from startedAt, or zero.
+// runAction runs the one action of the step at now, and returns the end of the timeout of DeleteAfterTimeout, or zero.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrain
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeCheckCompletion
 // NVSentinel: node-drainer/pkg/reconciler/reconciler.go: Reconciler.executeImmediateEviction
@@ -106,6 +113,7 @@ func (r *Reconciler) runAction(
 	action *evaluator.DrainActionResult,
 	name string,
 	startedAt time.Time,
+	now time.Time,
 ) (_ time.Time, err error) {
 	ctx, span := tracing.Start(
 		ctx,
@@ -119,11 +127,11 @@ func (r *Reconciler) runAction(
 
 	switch action.Action {
 	case evaluator.ActionEvictImmediate:
-		if err := podutil.EvictAllPodsInImmediateMode(ctx, r.clientset, action.Pods); err != nil {
+		if err := podutil.EvictAllPodsInImmediateMode(ctx, r.clientset, action.Pods, action.Timeout); err != nil {
 			return time.Time{}, fmt.Errorf("failed to request the evictions: %w", err)
 		}
 	case evaluator.ActionEvictWithTimeout:
-		err := podutil.DeletePodsAfterTimeout(ctx, r.clientset, action.Pods, action.Timeout, startedAt)
+		err := podutil.DeletePodsAfterTimeout(ctx, r.clientset, action.Pods, action.Timeout, startedAt, now)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("failed to delete the pods after their timeout: %w", err)
 		}

@@ -93,7 +93,7 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 	list := s.newListing(keyPrefix, withRev, continueKey, opts)
 	list.items = items
 	list.newItem = newItemFunc(items)
-	request := listRequest(keyPrefix, continueKey, withRev, opts)
+	request := s.listRequest(keyPrefix, continueKey, withRev, opts)
 	start := request.Start
 
 	startTime := time.Now()
@@ -109,16 +109,9 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 
 	s.pruneVersions(list, request.Revision, start, readEnd(request, lastKey, hasMore))
 
-	continueValue, remainingItemCount, err := storage.PrepareContinueToken(
-		lastKey,
-		keyPrefix,
-		request.Revision,
-		count,
-		hasMore,
-		opts,
-	)
+	continueValue, remainingItemCount, err := s.continueOf(lastKey, keyPrefix, request.Revision, count, hasMore, opts)
 	if err != nil {
-		return fmt.Errorf("failed to prepare the continue token: %w", err)
+		return err
 	}
 
 	if items.IsNil() {
@@ -167,14 +160,43 @@ func (s *Store) pruneVersions(list *listing, revision int64, start, end string) 
 	}
 }
 
+// continueOf returns the continue token of a page, and the count of the rest of the list, or none when immutable.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.GetList
+func (s *Store) continueOf(
+	lastKey string,
+	keyPrefix string,
+	revision int64,
+	count int64,
+	hasMore bool,
+	opts storage.ListOptions,
+) (string, *int64, error) {
+	continueValue, remainingItemCount, err := storage.PrepareContinueToken(
+		lastKey,
+		keyPrefix,
+		revision,
+		count,
+		hasMore,
+		opts,
+	)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to prepare the continue token: %w", err)
+	}
+
+	if s.immutable {
+		return continueValue, nil, nil
+	}
+
+	return continueValue, remainingItemCount, nil
+}
+
 // listRequest returns the request of the first page of a list: the keys with the prefix, or one key, from continueKey.
-func listRequest(keyPrefix, continueKey string, withRev int64, opts storage.ListOptions) RangeRequest {
+func (s *Store) listRequest(keyPrefix, continueKey string, withRev int64, opts storage.ListOptions) RangeRequest {
 	request := RangeRequest{
 		Start:    keyPrefix,
 		End:      prefixEnd(keyPrefix),
 		Revision: withRev,
 		Limit:    opts.Predicate.Limit,
-		Count:    opts.Predicate.Limit > 0 && opts.Predicate.Empty(),
+		Count:    opts.Predicate.Limit > 0 && opts.Predicate.Empty() && !s.immutable,
 	}
 
 	if !opts.Recursive {

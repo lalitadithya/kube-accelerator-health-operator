@@ -158,7 +158,7 @@ webhook matches. Run the apiserver with two or more replicas.
 
 The chart holds the entry template of the webhook in the ConfigMap `preflight-webhook`. At its start, each apiserver
 writes the entry of the `MutatingWebhookConfiguration` from the template and the `Preflight` rules. It tries again after
-a failed write. `/readyz` does not wait for the entry.
+a failed write. `/readyz` fails until a write succeeds.
 
 ## Known Limits
 

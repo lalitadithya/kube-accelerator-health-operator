@@ -18,7 +18,7 @@ func newLogCollectorControllerOptions() *LogCollectorControllerOptions {
 	return &LogCollectorControllerOptions{
 		LogCollectorControllerConfiguration: &config.LogCollectorControllerConfiguration{
 			Client:               config.ClientConfiguration{QPS: 300, Burst: 600},
-			ConcurrentReconciles: 1,
+			ConcurrentReconciles: defaultConcurrentReconciles,
 		},
 	}
 }

@@ -222,8 +222,8 @@ var _ = Describe("The history of the incident service", func() {
 				Status: incidentv1.IncidentStatus_WARNING,
 				Impact: []*incidentv1.Impact{deviceImpact("GPU-0"), nodeImpact(name)},
 				RemediationLadder: []*incidentv1.RemediationStep{
-					{Scope: incidentv1.ScopeType_DEVICE, SuggestedAction: "COMPONENT_RESET"},
 					{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"},
+					{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REPLACE_VM"},
 				},
 				Measurements:    map[string]*anypb.Any{},
 				ValidationTests: []string{"dcgm-diag"},
@@ -267,8 +267,8 @@ var _ = Describe("The history of the incident service", func() {
 				},
 				DryRun: true,
 				RecoveryLadder: []incidentv1alpha1.RecoveryStep{
-					{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"},
 					{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"},
+					{Scope: incidentv1alpha1.ScopeNode, Action: "REPLACE_VM"},
 				},
 				ValidationTests: []string{"dcgm-diag"},
 			}))

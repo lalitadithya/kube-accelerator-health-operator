@@ -35,11 +35,12 @@ var (
 		[]string{labelStage, labelCondition, labelStatus, labelReason},
 	)
 
-	// recoveryDuration is the time from the creation of an Incident to the release of its node.
+	// recoveryDuration is the time from the creation of an Incident to the release of the quarantine of its node.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: NodeRemediationDurationSeconds
 	recoveryDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "accelerator_health_incident_recovery_duration_seconds",
-		Help:    "The time from the creation of an Incident to the release of its node by the quarantine stage.",
+		Name: "accelerator_health_incident_recovery_duration_seconds",
+		Help: "The time from the creation of an Incident to the release of the quarantine of its node by the quarantine " +
+			"stage. A release with no quarantine before it, such as after a circuit breaker, adds no sample.",
 		Buckets: prometheus.ExponentialBuckets(10, 1.5, 28),
 	})
 )
@@ -76,9 +77,10 @@ func observeRecord(stage string, before *incidentv1alpha1.Incident, condition me
 
 	stageTransitions.WithLabelValues(stage, condition.Type, string(condition.Status), condition.Reason).Inc()
 
-	released := condition.Type == incidentv1alpha1.ConditionQuarantined &&
-		condition.Reason == incidentv1alpha1.ReasonUnquarantined
-	if released && !before.CreationTimestamp.IsZero() {
+	releasedHeldQuarantine := condition.Type == incidentv1alpha1.ConditionQuarantined &&
+		condition.Reason == incidentv1alpha1.ReasonUnquarantined &&
+		current != nil && current.Status == metav1.ConditionTrue
+	if releasedHeldQuarantine && !before.CreationTimestamp.IsZero() {
 		recoveryDuration.Observe(now.Sub(before.CreationTimestamp.Time).Seconds())
 	}
 }

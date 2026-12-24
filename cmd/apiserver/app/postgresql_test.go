@@ -21,13 +21,25 @@ import (
 
 // The start of the apiserver in the PostgreSQL mode, with a connection string that has a password.
 var _ = Describe("The start of the apiserver in the PostgreSQL mode", func() {
+	var (
+		uri            string
+		statementsFile string
+	)
+
+	BeforeEach(func() {
+		uri = filepath.Join(GinkgoT().TempDir(), "postgresql-uri")
+		connectionString := []byte("postgres://apiserver:Secret-Password-1@127.0.0.1:1/postgres\n")
+		Expect(os.WriteFile(uri, connectionString, 0o600)).To(Succeed())
+
+		var err error
+
+		statementsFile, err = postgresqltest.StatementsFile()
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("fails when PostgreSQL does not answer, with an error that names the file of the connection string and does "+
 		"not show the password",
 		func(ctx SpecContext) {
-			uri := filepath.Join(GinkgoT().TempDir(), "postgresql-uri")
-			connectionString := []byte("postgres://apiserver:Secret-Password-1@127.0.0.1:1/postgres\n")
-			Expect(os.WriteFile(uri, connectionString, 0o600)).To(Succeed())
-
 			_, err := apiservertesting.StartTestServer(
 				ctx,
 				serverKubeconfig,
@@ -37,6 +49,8 @@ var _ = Describe("The start of the apiserver in the PostgreSQL mode", func() {
 				"--postgresql-schema=accelerator_health",
 				"--postgresql-sslmode=disable",
 				"--postgresql-timeout=1s",
+				"--postgresql-start-timeout=0s",
+				"--postgresql-statements-file="+statementsFile,
 			)
 			Expect(err).To(MatchError(And(
 				ContainSubstring("failed to connect to PostgreSQL with the connection string in "+uri),
@@ -44,6 +58,25 @@ var _ = Describe("The start of the apiserver in the PostgreSQL mode", func() {
 			)))
 		},
 	)
+
+	It("fails before a connection when the statements file is missing", func(ctx SpecContext) {
+		absent := filepath.Join(GinkgoT().TempDir(), "statements.yaml")
+
+		_, err := apiservertesting.StartTestServer(
+			ctx,
+			serverKubeconfig,
+			certDir,
+			apiservertesting.Options{},
+			"--postgresql-uri-file="+uri,
+			"--postgresql-schema=accelerator_health",
+			"--postgresql-sslmode=disable",
+			"--postgresql-statements-file="+absent,
+		)
+		Expect(err).To(MatchError(And(
+			ContainSubstring("failed to load the statements of PostgreSQL"),
+			ContainSubstring(absent),
+		)))
+	})
 })
 
 // The apiserver in the PostgreSQL mode keeps the Incidents and the reports in the tables of its schema.

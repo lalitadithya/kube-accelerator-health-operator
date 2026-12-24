@@ -125,8 +125,8 @@ func callerToken(ctx context.Context, role string, node *corev1.Node) (bearer, s
 	return token, metav1.NamespaceDefault + "/" + account
 }
 
-// tokenReviewCreates returns the number of the TokenReviews that the API server of envtest created.
-func tokenReviewCreates(ctx context.Context) float64 {
+// createsOf returns the number of the creates of the resource that the API server of envtest served.
+func createsOf(ctx context.Context, resource string) float64 {
 	GinkgoHelper()
 
 	raw, err := env.Clientset.CoreV1().
@@ -138,9 +138,9 @@ func tokenReviewCreates(ctx context.Context) float64 {
 
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		bodySizeCount := strings.HasPrefix(line, "apiserver_request_body_size_bytes_count{")
-		tokenReviewCreate := strings.Contains(line, `resource="tokenreviews"`) && strings.Contains(line, `verb="create"`)
+		resourceCreate := strings.Contains(line, `resource="`+resource+`"`) && strings.Contains(line, `verb="create"`)
 
-		if bodySizeCount && tokenReviewCreate {
+		if bodySizeCount && resourceCreate {
 			fields := strings.Fields(line)
 
 			value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
@@ -157,6 +157,8 @@ func tokenReviewCreates(ctx context.Context) float64 {
 const (
 	// ownNodeCall names the node of the token: no node in the metadata, and an impact of that node.
 	ownNodeCall = iota
+	// namedOwnNodeCall names the node of the token in the metadata and in the impact.
+	namedOwnNodeCall
 	// otherNodeCall names another node in the metadata and in the impact.
 	otherNodeCall
 )
@@ -336,7 +338,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		"Unauthenticated before any TokenReview, and a token for another audience after its TokenReview",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
-			before := tokenReviewCreates(ctx)
+			before := createsOf(ctx, "tokenreviews")
 
 			for kind, token := range map[string]bearer{
 				"no token":            "",
@@ -350,11 +352,11 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 				Expect(full.reportAs(ctx, token, node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated), kind)
 			}
 
-			Expect(tokenReviewCreates(ctx)).To(Equal(before), "a malformed token costs no TokenReview")
+			Expect(createsOf(ctx, "tokenreviews")).To(Equal(before), "a malformed token costs no TokenReview")
 
 			otherAudience := accountToken(ctx, agentAccount, "another-service")
 			Expect(full.reportAs(ctx, otherAudience, node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
-			Expect(tokenReviewCreates(ctx)).To(BeNumerically(">", before))
+			Expect(createsOf(ctx, "tokenreviews")).To(BeNumerically(">", before))
 			expectNoIncident(ctx, node.Name)
 		},
 	)
@@ -375,7 +377,10 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			nodeName := own.Name
 			metadataNode := ""
 
-			if call == otherNodeCall {
+			switch call {
+			case namedOwnNodeCall:
+				metadataNode = own.Name
+			case otherNodeCall:
 				nodeName = other.Name
 				metadataNode = other.Name
 			}
@@ -417,10 +422,18 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			codes.OK,
 		),
 		Entry(
-			"the node of its token with admin-incidents-all",
+			"the node of its token with admin-incidents-all and no node in the metadata: InvalidArgument",
 			apiservertesting.AdminAllRole,
 			true,
 			ownNodeCall,
+			incidentv1.IncidentStatus_CRITICAL,
+			codes.InvalidArgument,
+		),
+		Entry(
+			"the node of its token in the metadata with admin-incidents-all",
+			apiservertesting.AdminAllRole,
+			true,
+			namedOwnNodeCall,
 			incidentv1.IncidentStatus_CRITICAL,
 			codes.OK,
 		),

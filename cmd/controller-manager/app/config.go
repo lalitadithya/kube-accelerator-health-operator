@@ -276,6 +276,13 @@ func loadPolicies(
 		return nil, nil, fmt.Errorf("failed to load the LifecyclePolicies: %w", err)
 	}
 
+	pipelinepolicy.InitStage(policies, pipelinepolicy.Quarantine)
+	pipelinepolicy.InitStage(policies, pipelinepolicy.Drain)
+	pipelinepolicy.InitStage(policies, pipelinepolicy.LogCollection)
+	pipelinepolicy.InitStage(policies, pipelinepolicy.Remediation)
+	pipelinepolicy.InitStage(policies, pipelinepolicy.Revalidation)
+	lifecyclepolicy.InitTrigger(lifecyclePolicies, incidentv1alpha1.LifecycleTriggerNewNode)
+
 	return policies, lifecyclePolicies, nil
 }
 

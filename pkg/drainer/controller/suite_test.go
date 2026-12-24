@@ -40,6 +40,7 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 
 	createNamedNamespace(context.Background(), requestNamespace)
+	createNamedNamespace(context.Background(), testNamespace)
 })
 
 var _ = AfterSuite(func() {

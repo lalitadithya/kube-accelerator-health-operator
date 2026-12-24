@@ -1,6 +1,7 @@
 {{- if .Values.metrics.podMonitor.enabled }}
 # The scrapes of the apiserver (port https), the controller-manager (port https-metrics) and the node-agent (port metrics).
 {{- $interval := .Values.metrics.podMonitor.interval }}
+{{- $relabelings := .Values.metrics.podMonitor.relabelings }}
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -20,6 +21,10 @@ spec:
       path: /metrics
       scheme: https
       interval: {{ $interval }}
+      {{- with $relabelings }}
+      relabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       authorization:
         type: Bearer
         credentials:
@@ -35,6 +40,10 @@ spec:
       path: /metrics
       scheme: https
       interval: {{ $interval }}
+      {{- with $relabelings }}
+      relabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       authorization:
         type: Bearer
         credentials:
@@ -45,4 +54,8 @@ spec:
     - port: metrics
       path: /metrics
       interval: {{ $interval }}
+      {{- with $relabelings }}
+      relabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 {{- end }}

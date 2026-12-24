@@ -7,8 +7,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -134,6 +138,57 @@ var _ = Describe("The log collection", func() {
 				HaveField("Message", ContainSubstring(`spec.containers[0].name: Invalid value: "Collector"`)),
 			))
 			Expect(podsOf(ctx, name)).To(BeEmpty())
+		})
+
+	It("shows a create error that is not a refusal in LogCollected while it tries again, and makes the pod later",
+		func(ctx SpecContext) {
+			policies := loadPolicies(ctx, collectRule(true))
+			name := drainedNode(ctx, nodeEntries)
+
+			cachedClient, err := client.NewWithWatch(env.Config, client.Options{
+				Scheme: env.Scheme,
+				Cache:  &client.CacheOptions{Reader: suiteCache},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			busy := true
+			intercepted := interceptor.NewClient(cachedClient, interceptor.Funcs{
+				Create: func(
+					ctx context.Context,
+					wrapped client.WithWatch,
+					obj client.Object,
+					opts ...client.CreateOption,
+				) error {
+					isPod := obj.GetObjectKind().GroupVersionKind().Kind == "Pod"
+					if isPod && busy {
+						return apierrors.NewServiceUnavailable("the API server is busy")
+					}
+
+					return wrapped.Create(ctx, obj, opts...)
+				},
+			})
+			reconciler := NewReconciler(intercepted, policies, loadPodFile(podFile), namespace, clock.RealClock{})
+			podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed)
+
+			_, err = pass(ctx, reconciler, name)
+			Expect(err).To(MatchError(ContainSubstring("the API server is busy")), "the pass tries again")
+			Expect(logCollectedOf(getIncident(ctx, name))).To(And(
+				beCondition(
+					metav1.ConditionFalse,
+					incidentv1alpha1.ReasonInProgress,
+					"Collecting the logs of the node in the pod "+podName+": failed to create the pod "+podName,
+				),
+				HaveField("Message", ContainSubstring("the API server is busy")),
+			), "the condition names the cause while the remediation waits")
+
+			busy = false
+
+			mustPass(ctx, reconciler, name)
+			Expect(logCollectedOf(getIncident(ctx, name))).To(HaveField(
+				"Message",
+				Equal("Collecting the logs of the node in the pod "+podName),
+			))
+			Expect(podsOf(ctx, name)).To(HaveLen(1))
 		})
 
 	DescribeTable("records Succeeded when the pod ends or is older than its deadline, with the end in the message",

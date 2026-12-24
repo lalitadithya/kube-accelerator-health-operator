@@ -61,7 +61,7 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 | `passIf` | | A CEL expression on the variable `status`: the result of the test. A false result fails a passed test. |
 | `supportsBatchingNodes` | `false` | True: one run tests all the nodes of a request. Only for a runner. |
 | `minimumNodesPerBatch` | `1` | The smallest number of nodes in one run. |
-| `batchFailurePolicy` | `Fail` | `Fail` fails the request when it has too few nodes. `Ignore` skips the test, and records it in `status.skipped.tests`. |
+| `batchFailurePolicy` | `Fail` | `Fail` fails the request when it has too few nodes. `Ignore` skips the test, and records it in `status.skipped.tests`. A revalidation section cannot name a test with `Ignore` and more than one node in a run. |
 | `nodesPath` | | The list field under `spec` of a runner that gets the node names. Only for a runner. |
 | `successCondition` | | The condition of a runner that tells that the run passed. Only for a runner. |
 | `failureCondition` | | The condition of a runner that tells that the run failed. Only for a runner. |

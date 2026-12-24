@@ -11,26 +11,40 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
+// Parts are the parts of a quarantine plan that Apply added to a Node, or that Lift removed from it.
+type Parts struct {
+	// Taints are the taints, as key=value:effect.
+	Taints []string `json:"taints,omitempty"`
+	// Cordon tells that the parts hold the cordon.
+	Cordon bool `json:"cordon,omitempty"`
+	// Labels are the labels, as key=value for Apply, and as the key for Lift.
+	Labels []string `json:"labels,omitempty"`
+}
+
+// Empty reports whether parts holds no part.
+func (p Parts) Empty() bool {
+	return len(p.Taints) == 0 && !p.Cordon && len(p.Labels) == 0
+}
+
 // Apply adds to node, in place, the taints, the cordon and the labels of plan that node lacks, and returns them.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.QuarantineNode
-func Apply(ctx context.Context, node *corev1.Node, plan *incidentv1alpha1.QuarantinePlan) []string {
-	var added []string
+func Apply(ctx context.Context, node *corev1.Node, plan *incidentv1alpha1.QuarantinePlan) Parts {
+	var added Parts
 
 	for i := range plan.Taints {
 		if taint := &plan.Taints[i]; addTaint(ctx, node, taint) {
-			added = append(added, fmt.Sprintf("taint %s=%s:%s", taint.Key, taint.Value, taint.Effect))
+			added.Taints = append(added.Taints, fmt.Sprintf("%s=%s:%s", taint.Key, taint.Value, taint.Effect))
 		}
 	}
 
 	if plan.Cordon != nil && !node.Spec.Unschedulable {
 		node.Spec.Unschedulable = true
-
-		added = append(added, "cordon")
+		added.Cordon = true
 	}
 
 	for i := range plan.Labels {
 		if label := &plan.Labels[i]; addLabel(node, label) {
-			added = append(added, fmt.Sprintf("label %s=%s", label.Key, label.Value))
+			added.Labels = append(added.Labels, label.Key+"="+label.Value)
 		}
 	}
 
@@ -81,32 +95,61 @@ func addLabel(node *corev1.Node, label *incidentv1alpha1.QuarantineLabel) bool {
 	return true
 }
 
-// Lift removes from node, in place, the taints, the cordon and the label keys of plan that node has, and returns them.
+// Lift removes from node, in place, the parts of each plan that node has, and returns them; it skips a nil plan.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.UnQuarantineNodeAndRemoveAnnotations
-func Lift(node *corev1.Node, plan *incidentv1alpha1.QuarantinePlan) []string {
+func Lift(node *corev1.Node, plans ...*incidentv1alpha1.QuarantinePlan) Parts {
+	var lifted Parts
+
+	for _, plan := range plans {
+		if plan == nil {
+			continue
+		}
+
+		lifted.Taints = append(lifted.Taints, liftTaints(node, plan.Taints)...)
+		lifted.Cordon = liftCordon(node, plan.Cordon) || lifted.Cordon
+		lifted.Labels = append(lifted.Labels, liftLabels(node, plan.Labels)...)
+	}
+
+	return lifted
+}
+
+// liftTaints removes from node each of taints with its key, effect and value, and returns the removed ones.
+func liftTaints(node *corev1.Node, taints []incidentv1alpha1.QuarantineTaint) []string {
 	var lifted []string
 
-	for _, taint := range plan.Taints {
+	for _, taint := range taints {
 		taintsBefore := len(node.Spec.Taints)
 		node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(onNode corev1.Taint) bool {
 			return onNode.Key == taint.Key && onNode.Effect == taint.Effect && onNode.Value == taint.Value
 		})
 
 		if len(node.Spec.Taints) < taintsBefore {
-			lifted = append(lifted, fmt.Sprintf("taint %s=%s:%s", taint.Key, taint.Value, taint.Effect))
+			lifted = append(lifted, fmt.Sprintf("%s=%s:%s", taint.Key, taint.Value, taint.Effect))
 		}
 	}
 
-	if plan.Cordon != nil && node.Spec.Unschedulable {
-		node.Spec.Unschedulable = false
+	return lifted
+}
 
-		lifted = append(lifted, "cordon")
+// liftCordon removes the cordon of node for a plan with a cordon, and reports whether node had it.
+func liftCordon(node *corev1.Node, cordon *incidentv1alpha1.Cordon) bool {
+	if cordon == nil || !node.Spec.Unschedulable {
+		return false
 	}
 
-	for _, label := range plan.Labels {
+	node.Spec.Unschedulable = false
+
+	return true
+}
+
+// liftLabels removes from node each label key of labels, and returns the removed keys.
+func liftLabels(node *corev1.Node, labels []incidentv1alpha1.QuarantineLabel) []string {
+	var lifted []string
+
+	for _, label := range labels {
 		if _, found := node.Labels[label.Key]; found {
 			delete(node.Labels, label.Key)
-			lifted = append(lifted, "label "+label.Key)
+			lifted = append(lifted, label.Key)
 		}
 	}
 

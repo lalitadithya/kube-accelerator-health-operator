@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -75,6 +76,8 @@ type Validator struct {
 
 	// cache keeps the recent verdicts.
 	cache *verdictCache
+	// reviews shares one TokenReview among the concurrent misses of one token.
+	reviews singleflight.Group
 
 	// retryWindow is the longest time of one TokenReview with its retries.
 	retryWindow time.Duration
@@ -130,12 +133,10 @@ func (v *Validator) Authenticate(ctx context.Context, token string) (*Identity, 
 
 		var err error
 
-		identity, err = v.authenticateUncached(ctx, token)
+		identity, err = v.sharedReview(ctx, token)
 		if err != nil {
 			return nil, err
 		}
-
-		v.cache.put(token, identity)
 	}
 
 	logger := klog.FromContext(ctx)
@@ -146,6 +147,48 @@ func (v *Validator) Authenticate(ctx context.Context, token string) (*Identity, 
 		"cachedVerdict", cached)
 
 	return identity, nil
+}
+
+// sharedReview returns the identity of the token from one TokenReview that the concurrent misses of the token share.
+// NVSentinel: platform-connectors/pkg/transformers/metadata/transformer.go: Augmentor.readMetadata
+func (v *Validator) sharedReview(ctx context.Context, token string) (*Identity, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, tokenReviewError(ctx, err)
+	}
+
+	review := v.reviews.DoChan(token, func() (any, error) {
+		return v.review(context.WithoutCancel(ctx), token)
+	})
+
+	select {
+	case shared := <-review:
+		if shared.Err != nil {
+			return nil, shared.Err
+		}
+
+		identity, _ := shared.Val.(Identity)
+
+		return &identity, nil
+	case <-ctx.Done():
+		return nil, tokenReviewError(ctx, ctx.Err())
+	}
+}
+
+// review returns the identity of the token from the cache, or from a TokenReview whose identity it keeps in the cache.
+// NVSentinel: platform-connectors/pkg/transformers/metadata/transformer.go: Augmentor.readMetadata
+func (v *Validator) review(ctx context.Context, token string) (Identity, error) {
+	if identity, cached := v.cache.get(token); cached {
+		return *identity, nil
+	}
+
+	identity, err := v.authenticateUncached(ctx, token)
+	if err != nil {
+		return Identity{}, err
+	}
+
+	v.cache.put(token, identity)
+
+	return *identity, nil
 }
 
 // authenticateUncached sends the TokenReview.

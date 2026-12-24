@@ -84,6 +84,9 @@ func fullInput() Input {
 // gpuXidError is the reason of the impacts of the specs.
 const gpuXidError = "GpuXidError"
 
+// specStage is the stage of the evaluations of the specs, in the metrics.
+const specStage = "spec"
+
 // gpuAgent is the agent that reports the impacts of the specs.
 const gpuAgent = "monitors/gpu-health-monitor"
 

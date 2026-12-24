@@ -10,7 +10,8 @@ CRD_FILES := accelerator-health.node.x-k8s.io_incidents.yaml accelerator-health.
 # The kinds of the API that are configuration files, not custom resources: the chart gets no CRD of them.
 CONFIG_ONLY_CRDS := accelerator-health.node.x-k8s.io_deviceconfigurations.yaml \
 	accelerator-health.node.x-k8s.io_validationtests.yaml accelerator-health.node.x-k8s.io_readinessconfigurations.yaml \
-	accelerator-health.node.x-k8s.io_overrideconfigurations.yaml
+	accelerator-health.node.x-k8s.io_overrideconfigurations.yaml \
+	accelerator-health.node.x-k8s.io_postgresqlstatements.yaml
 
 .PHONY: gen deepcopy crds
 
@@ -125,9 +126,13 @@ GO_LICENSES ?= go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION)
 YQ_VERSION ?= v4.55.1
 YQ ?= go run github.com/mikefarah/yq/v4@$(YQ_VERSION)
 
-.PHONY: lint lint-fix dependency-licenses-lint
+# The pinned deadcode of the dead-code check: the version of golang.org/x/tools in go.mod.
+DEADCODE_VERSION ?= v0.54.0
+DEADCODE ?= go run golang.org/x/tools/cmd/deadcode@$(DEADCODE_VERSION)
 
-lint: dependency-licenses-lint ## Run go vet, golangci-lint with the configuration of NVSentinel, and the license check
+.PHONY: lint lint-fix dependency-licenses-lint dead-code-lint
+
+lint: dependency-licenses-lint dead-code-lint ## Run go vet, golangci-lint with the configuration of NVSentinel, the license check and the dead-code check
 	go vet ./...
 	go vet -tags e2e ./test/e2e/...
 	$(GOLANGCI_LINT) run --config .golangci.yml
@@ -137,6 +142,9 @@ lint-fix: ## Run golangci-lint, and apply the fixes that it can make itself
 
 dependency-licenses-lint: ## Fail on a dependency whose license .dependency-licenses.yaml does not allow
 	GO_LICENSES="$(GO_LICENSES)" YQ="$(YQ)" ./hack/check-dependency-licenses.sh
+
+dead-code-lint: ## Fail on a function that no binary and no test reaches, and on unused code, also with the tag e2e
+	DEADCODE="$(DEADCODE)" GOLANGCI_LINT="$(GOLANGCI_LINT)" ./hack/check-dead-code.sh
 
 # The development environment: a kind cluster with a local registry (.ctlptl.yaml), and Tilt (Tiltfile).
 .PHONY: dev-env dev-env-clean cluster-create cluster-delete tilt-up tilt-down tilt-ci

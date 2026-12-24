@@ -34,6 +34,11 @@ func RuleName(policy, rule string) string {
 	return policy + "/" + rule
 }
 
+// ActionDNSName returns a recovery action in the form of a DNS name, for the names of the requests of its step.
+func ActionDNSName(action string) string {
+	return strings.ReplaceAll(strings.ToLower(action), "_", "-")
+}
+
 // TargetNodeNames returns the nodes that the ValidationRequest targets by name.
 func (vr *ValidationRequest) TargetNodeNames() []string {
 	var nodeNames []string

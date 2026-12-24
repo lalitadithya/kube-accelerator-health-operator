@@ -2,7 +2,9 @@ package app_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -16,6 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 )
 
 // The media types that the clients of the specs ask for.
@@ -28,8 +31,47 @@ const (
 	incidentReportSchema = "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReport"
 )
 
-// listReports lists the reports as the user of config, with the query parameters.
+// listReports lists the reports as the user of config with params, in pages of the largest limit when params has none.
 func listReports(config *rest.Config, params map[string]string) (*incidentv1alpha1.IncidentReportList, error) {
+	if _, paged := params["limit"]; paged {
+		return listPage(config, params)
+	}
+
+	pageParams := maps.Clone(params)
+	if pageParams == nil {
+		pageParams = map[string]string{}
+	}
+
+	pageParams["limit"] = strconv.Itoa(incidentreport.MaxListLimit)
+
+	all := &incidentv1alpha1.IncidentReportList{}
+
+	for {
+		page, err := listPage(config, pageParams)
+		if err != nil {
+			return page, err
+		}
+
+		if all.ResourceVersion == "" {
+			all.ListMeta = page.ListMeta
+		}
+
+		all.Items = append(all.Items, page.Items...)
+
+		if page.Continue == "" {
+			all.Continue = ""
+
+			return all, nil
+		}
+
+		delete(pageParams, "resourceVersion")
+		delete(pageParams, "resourceVersionMatch")
+		pageParams["continue"] = page.Continue
+	}
+}
+
+// listPage lists one page of the reports as the user of config, with the query parameters.
+func listPage(config *rest.Config, params map[string]string) (*incidentv1alpha1.IncidentReportList, error) {
 	request := groupClient(config).
 		Get().
 		Resource("incidentreports")
@@ -106,9 +148,9 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 		// metrics-server: pkg/api/table_test.go: TestNodeList_ConvertToTable
 		It("returns the table that kubectl asks for, with the metadata of each report, and the pages that kubectl "+
-			"get --chunk-size reads",
+			"get --chunk-size reads, with no count of the rest of the list",
 			func(ctx SpecContext) {
-				code, body := get(ctx, admin, groupVersionPath+"/incidentreports", tableMediaType)
+				code, body := get(ctx, admin, groupVersionPath+"/incidentreports?limit=500", tableMediaType)
 				Expect(code).To(Equal(http.StatusOK), string(body))
 
 				result := table(body)
@@ -152,7 +194,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				page := table(body)
 				Expect(page.Rows).To(HaveLen(1))
 				Expect(page.Continue).NotTo(BeEmpty())
-				Expect(page.RemainingItemCount).To(HaveValue(BeEquivalentTo(1)))
+				Expect(page.RemainingItemCount).To(BeNil(), "a page of the reports counts no rest of the list")
 			},
 		)
 	})

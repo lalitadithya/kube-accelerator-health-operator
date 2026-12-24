@@ -207,6 +207,26 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 			"spec.recoveryLadder[0].action",
 		),
 		Entry(
+			"an action that gives no valid name to the requests of its step",
+			func(report *incidentv1alpha1.IncidentReport) {
+				report.Spec.RecoveryLadder[0].Action = "vendor:repair"
+			},
+			field.ErrorTypeInvalid,
+			"spec.recoveryLadder[0].action",
+		),
+		Entry(
+			"a step on a device in a report with an impact on the node, which has no device to act on",
+			func(report *incidentv1alpha1.IncidentReport) {
+				report.Spec.Impacts[0] = incidentv1alpha1.ReportImpact{
+					Scope:         incidentv1alpha1.ScopeNode,
+					ComponentKind: "node",
+					ID:            "node-1",
+				}
+			},
+			field.ErrorTypeInvalid,
+			"spec.recoveryLadder[0].scope",
+		),
+		Entry(
 			"a validation test with no name",
 			func(report *incidentv1alpha1.IncidentReport) {
 				report.Spec.ValidationTests = []string{""}

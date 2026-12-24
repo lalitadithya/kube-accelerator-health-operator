@@ -14,6 +14,7 @@ import (
 	"k8s.io/apiserver/pkg/audit"
 	"k8s.io/apiserver/pkg/endpoints/openapi"
 	"k8s.io/apiserver/pkg/registry/generic"
+	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/healthz"
@@ -75,6 +76,9 @@ type ExtraConfig struct {
 
 	// HistoryMaxWatches is the most watches of the IncidentReports that the server serves at one time.
 	HistoryMaxWatches int
+
+	// DatabaseProbePeriod is the time between two reads of the database for /readyz, with a storage.
+	DatabaseProbePeriod time.Duration
 }
 
 // countMetricPollPeriod is the period of the count of the objects of each resource.
@@ -176,7 +180,7 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 
 	server.RegisterDestroyFunc(sync.OnceFunc(c.ExtraConfig.Disconnect))
 
-	if err := server.AddReadyzChecks(readinessChecks(storage)...); err != nil {
+	if err := c.addReadinessChecks(server, storage); err != nil {
 		return nil, fmt.Errorf("failed to add the readiness checks of the storage: %w", err)
 	}
 
@@ -194,7 +198,7 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 
 	useStoreFeatures()
 
-	reportOptions := RESTOptions(incidentreport.Resource, c.ExtraConfig.Storage)
+	reportOptions := RESTOptions(incidentreport.Resource, mvcc.Immutable(c.ExtraConfig.Storage))
 	reportOptions.CountMetricPollPeriod = countMetricPollPeriod
 
 	reports, err := incidentreport.NewREST(Scheme, reportOptions, c.ExtraConfig.Clock, c.ExtraConfig.HistoryMaxWatches)
@@ -222,13 +226,36 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 	return storage, nil
 }
 
-// readinessChecks returns the check of /readyz of the Incidents, which fails until the first list of their cache.
+// databaseProbeHook is the name of the post-start hook that starts the reads of the database for /readyz.
+const databaseProbeHook = "start-storage-database-probe"
+
+// addReadinessChecks adds the checks of /readyz of the storage: the first list of the cache, and the database reads.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/storage_readiness_hook.go: StorageReadinessHook.Hook
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go: shouldDelegateListOnNotReadyCache
-func readinessChecks(storage map[string]rest.Storage) []healthz.HealthChecker {
-	incidents, ok := storage["incidents"].(rest.StorageWithReadiness)
+func (c completedConfig) addReadinessChecks(
+	server *genericapiserver.GenericAPIServer,
+	storage map[string]rest.Storage,
+) error {
+	incidents, ok := storage["incidents"].(*genericregistry.Store)
 	if !ok {
 		return nil
+	}
+
+	period := c.ExtraConfig.DatabaseProbePeriod
+	if period <= 0 {
+		return fmt.Errorf("the period of the reads of the database must be positive, got %s", period)
+	}
+
+	probe := newDatabaseProbe(incidents.Storage.Storage, period)
+
+	startProbe := func(hook genericapiserver.PostStartHookContext) error {
+		go probe.run(hook)
+
+		return nil
+	}
+
+	if err := server.AddPostStartHook(databaseProbeHook, startProbe); err != nil {
+		return fmt.Errorf("failed to add the hook %s: %w", databaseProbeHook, err)
 	}
 
 	var listed atomic.Bool
@@ -247,5 +274,11 @@ func readinessChecks(storage map[string]rest.Storage) []healthz.HealthChecker {
 		return nil
 	})
 
-	return []healthz.HealthChecker{incidentsCheck}
+	databaseCheck := healthz.NamedCheck("storage-database", probe.check)
+
+	if err := server.AddReadyzChecks(incidentsCheck, databaseCheck); err != nil {
+		return fmt.Errorf("failed to add the checks: %w", err)
+	}
+
+	return nil
 }

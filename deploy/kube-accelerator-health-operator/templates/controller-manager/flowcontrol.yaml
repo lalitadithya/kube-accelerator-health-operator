@@ -49,6 +49,11 @@ spec:
             name: {{ . }}-controller
             namespace: {{ $.Release.Namespace }}
         {{- end }}
+        # All the node-agent pods use this ServiceAccount, so they share one flow.
+        - kind: ServiceAccount
+          serviceAccount:
+            name: node-agent
+            namespace: {{ $.Release.Namespace }}
       resourceRules:
         - verbs:
             - "*"

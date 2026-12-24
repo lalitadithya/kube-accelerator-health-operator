@@ -20,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -635,9 +634,6 @@ func versionOf(ctx context.Context, g Gomega, reader client.Reader, name string,
 
 	return string(obj.GetUID()) + "/" + obj.GetResourceVersion()
 }
-
-// requestQueue is the work queue of the controller.
-type requestQueue = workqueue.TypedRateLimitingInterface[reconcile.Request]
 
 // requestOf returns the reconcile request of the Incident named name.
 func requestOf(name string) reconcile.Request {

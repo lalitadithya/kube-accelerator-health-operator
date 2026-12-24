@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -121,6 +123,58 @@ var _ = Describe("The reads and the writes of the pod device mapper", func() {
 			WithArguments(ctx, namespace, "workload").
 			Should(haveDevices(`{"nvidia.com/gpu":["GPU-1"]}`))
 	})
+
+	It("start the lists of the kubelet one period apart, also when a list takes a part of the period",
+		func() {
+			const (
+				period   = 1500 * time.Millisecond
+				listTime = 600 * time.Millisecond
+			)
+
+			kubelet := startKubelet()
+
+			var (
+				mu         sync.Mutex
+				listStarts []time.Time
+			)
+
+			kubelet.setPodsHook(func(writer http.ResponseWriter, _ *http.Request) bool {
+				mu.Lock()
+				listStarts = append(listStarts, time.Now())
+				mu.Unlock()
+
+				time.Sleep(listTime)
+
+				_, err := writer.Write([]byte(`{"kind":"PodList","items":[]}`))
+
+				return err == nil
+			})
+
+			startMapper(gpuKinds(), kubelet, chartUser, period)
+
+			startsSoFar := func() []time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+
+				return slices.Clone(listStarts)
+			}
+
+			Eventually(startsSoFar).
+				WithTimeout(10 * time.Second).
+				Should(WithTransform(func(starts []time.Time) int { return len(starts) }, BeNumerically(">=", 3)))
+
+			starts := startsSoFar()
+			previous := starts[0]
+
+			for _, start := range starts[1:3] {
+				Expect(start.Sub(previous)).To(
+					BeNumerically("<", period+listTime/2),
+					"a list starts one period after the start of the last list, not after its end",
+				)
+
+				previous = start
+			}
+		})
 
 	// NVSentinel: pod-device-mapper/pkg/mapper/httpsclient_test.go: TestListPods_HungKubelet_ReturnsWhenTheCallDeadlinePasses
 	It("are not ready when the kubelet does not answer in two thirds of the period, and read it again",

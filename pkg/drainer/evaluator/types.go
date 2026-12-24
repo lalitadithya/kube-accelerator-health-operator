@@ -16,12 +16,20 @@ import (
 type NodeDrainEvaluator struct {
 	// reader reads the pods of the node and their ResourceClaims from the cache.
 	reader client.Reader
-	// clientset force-deletes the pods of the mode Evict that stay too long.
+	// clientset force-deletes the overdue pods of the mode Evict.
 	clientset kubernetes.Interface
 	// kinds are the device kinds of the node-agent, which a partial drain reads.
 	kinds incidentv1alpha1.DeviceKinds
 	// policies are the PipelinePolicies that decide a drain.
 	policies *pipelinepolicy.Policies
+	// evictionTimeout is the grace period of an eviction, and the time after it until a forced deletion.
+	// NVSentinel: node-drainer/pkg/config/config.go: TomlConfig.EvictionTimeoutInSeconds
+	evictionTimeout time.Duration
+	// notReadyTimeout is the time after which a drain of the whole node ignores a pod that is not ready.
+	// NVSentinel: node-drainer/pkg/config/config.go: TomlConfig.NotReadyTimeoutMinutes
+	notReadyTimeout time.Duration
+	// testNamespace is the namespace of the test objects of the ValidationRequests, whose labelled pods the drain leaves.
+	testNamespace string
 }
 
 // DrainAction is the next step of a drain.
@@ -48,7 +56,7 @@ const (
 type DrainActionResult struct {
 	// Action is the next step.
 	Action DrainAction
-	// Timeout is the timeout of the pod policy of the step.
+	// Timeout is the eviction timeout of the mode Evict, or the timeout of the pod policy of DeleteAfterTimeout.
 	Timeout time.Duration
 	// NextDeadline is the first time when a pod of the drain crosses a time limit, or zero for none.
 	NextDeadline time.Time

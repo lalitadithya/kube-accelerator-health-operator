@@ -601,9 +601,8 @@ func (h *harness) passOn(
 ) (reconcile.Result, error) {
 	GinkgoHelper()
 
-	proceed, err := h.reconciler.checkPreconditions(ctx, validationRequest)
-	if err != nil || !proceed {
-		return reconcile.Result{}, err
+	if !h.reconciler.checkPreconditions(validationRequest) {
+		return reconcile.Result{}, nil
 	}
 
 	decision, err := h.reconciler.decide(ctx, validationRequest)
@@ -1263,6 +1262,13 @@ func (h *harness) setJobsUsed(ctx context.Context, used int64) {
 func (h *harness) startController(ctx context.Context, criteria *readiness.Criteria) {
 	GinkgoHelper()
 
+	h.startControllerEvery(ctx, criteria, managerCheckPeriod)
+}
+
+// startControllerEvery runs the validation controller with the readiness criteria and checkPeriod in a manager.
+func (h *harness) startControllerEvery(ctx context.Context, criteria *readiness.Criteria, checkPeriod time.Duration) {
+	GinkgoHelper()
+
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
@@ -1275,7 +1281,7 @@ func (h *harness) startController(ctx context.Context, criteria *readiness.Crite
 
 	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), nil, criteria)).To(Succeed())
 
-	reconciler := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), h.tests, h.namespace, managerCheckPeriod, criteria)
+	reconciler := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), h.tests, h.namespace, checkPeriod, criteria)
 	Expect(reconciler.SetupWithManager(ctx, mgr)).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(context.Background())

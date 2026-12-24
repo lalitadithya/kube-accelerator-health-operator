@@ -31,7 +31,7 @@ a `RoleBinding` in this namespace:
 | --- | --- |
 | `reporter-incidents-info` | Only `INFO` incidents, of the node of its pod. |
 | `reporter-incidents-all` | All the incidents of the node of its pod. |
-| `admin-incidents-all` | All the incidents of each node. The call names the node in the metadata key `accelerator-health-node`. |
+| `admin-incidents-all` | All the incidents of each node. The call names the node in the metadata key `accelerator-health-node`, also its own node. |
 
 The `RoleBinding` can name a service account of another namespace:
 
@@ -232,11 +232,14 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `PERMISSION_DENIED` | `may not report` | Bind the service account to a `Role` of the chart. |
 | `PERMISSION_DENIED` | `may report only for the node` | Remove the metadata key `accelerator-health-node`, or bind the account to `admin-incidents-all`. |
 | `PERMISSION_DENIED` | `allows only INFO incidents` | Bind the service account to `reporter-incidents-all`, or send `INFO`. |
+| `INVALID_ARGUMENT` | `may report for each node` | Name the node of the call in the metadata key `accelerator-health-node`. |
 | `INVALID_ARGUMENT` | `the metadata key accelerator-health-node` | Send one node name in this key. |
 | `INVALID_ARGUMENT` | `the call has` | Send at most 10 incidents. Send the other incidents in more calls. |
 | `INVALID_ARGUMENT` | `the incident has` and `impacts` | Send at most 10 impacts. Report the other entities in more calls. |
 | `INVALID_ARGUMENT` | `the incident has no impact` | Name each entity of the incident in an impact. |
 | `INVALID_ARGUMENT` | `needs a recovery step with an action` | Add a step with an action. Send an incident that needs no remediation as `INFO`. |
+| `INVALID_ARGUMENT` | `gives no valid name to the requests of the step` | Use an action of letters, digits, `_`, `-` and `.`, which starts and ends with a letter or a digit. |
+| `INVALID_ARGUMENT` | `has no device for a step on a device` | Send a step with the scope `DEVICE` only in an incident with no impact on the node. |
 | `INVALID_ARGUMENT` | `a label names a group of nodes` | Name a device by its ID or its name, and the node by its name. |
 | `INVALID_ARGUMENT` | `with the scope NODE has the component kind` | Give the node impact the component kind `node`. |
 | `INVALID_ARGUMENT` | `with the scope NODE names the node` | Name the node of the call in the node impact. |

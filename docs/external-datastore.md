@@ -57,8 +57,13 @@ In the MongoDB and PostgreSQL modes, the apiserver is an aggregated API server f
   `spec.responsePaused`. The apiserver does not check the OpenAPI schema of the CRD.
 - The readiness check of the Incidents fails until the first list of the watch cache. Then it stays ready, also during
   a failover of the database.
+- A second readiness check reads the revision of the database each 10 seconds. After three failed reads in a row, it
+  fails until a read succeeds. Thus a replica that loses the database leaves its Service, and a short failover does
+  not remove it.
 - A lost connection or a missed event ends a watch of the database. The watch cache, or the client of a watch of the
   reports, then lists again.
+- The metric of the number of the `IncidentReport`s is an estimate of the database, with no scan. MongoDB gives it from
+  the metadata of its collection, and PostgreSQL from its statistics.
 - The `IncidentReport`s serve create, get, list and watch, and no update or delete. A watch of the reports is a watch
   of the database, with no watch cache. See [Write an Exporter](event-exporter.md#watch-in-a-database-mode).
 - A change of the mode moves no data. Install the pipeline again in the new mode.
@@ -105,12 +110,13 @@ For the TLS and the X.509 authentication, see [MongoDB Store Configuration](conf
 ### Requirements
 
 - PostgreSQL 14 or later.
-- Up to 27 connections for each apiserver replica, and one more for each watch of the `IncidentReport`s: up to 37
-  with the default `apiserver.history.maxWatches` of 10. Set `max_connections` of the server for
-  `apiserver.autoscaling.maxReplicas`.
+- Up to 37 connections for each apiserver replica with the defaults. Set `max_connections` of the server for
+  `apiserver.autoscaling.maxReplicas`, as [Connections](configuration/postgresql-store.md#connections) tells.
 - The right `CREATE` on the database, or on a schema that exists. At its start, the apiserver makes its schema when
   it is absent, and its tables. From PostgreSQL 15, the schema `public` gives this right only to the owner of the
   database.
+- A server that keeps each acknowledged commit after a failover: for example, CloudNativePG with synchronous
+  replication. See [Run PostgreSQL with CloudNativePG](configuration/postgresql-store.md#run-postgresql-with-cloudnativepg).
 
 ### Configuration
 
@@ -137,7 +143,7 @@ apiserver:
     timeout: 10s
 ```
 
-For the TLS, the `sslmode` and the client certificates, see
+For the TLS, the `sslmode`, the client certificates and the file of the SQL statements, see
 [PostgreSQL Store Configuration](configuration/postgresql-store.md).
 
 ## Monitor a Database Mode
@@ -150,6 +156,7 @@ The `PrometheusRule` of the chart adds these alerts in a database mode:
 | `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. |
 | `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the `Incident`s unavailable for 5 minutes. |
 | `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache of the apiserver failed. |
+| `AcceleratorHealthPostgreSQLRetentionFailures` | The deletes of the expired events fail for 15 minutes. PostgreSQL mode only. |
 
 The metrics of the storage have the prefixes `accelerator_health_storage_`, `accelerator_health_mongodb_` and
 `accelerator_health_postgresql_`. See [Metrics](METRICS.md#storage).
@@ -160,4 +167,8 @@ The metrics of the storage have the prefixes `accelerator_health_storage_`, `acc
   5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.
 - In the database modes, the API has no delete of the `IncidentReport`s. Remove old reports from the database.
-- In the CRD mode, no webhook checks the user writes of an `Incident`.
+- In the database modes, a list of more than 1,000 `IncidentReport`s with no `limit` gets `400 BadRequest`. List in
+  pages of at most 1,000.
+- In the CRD mode, the webhook of the apiserver is off by default. With it off, RBAC alone protects the `Incident`s.
+  Turn on `apiserver.incidentWebhook.enabled` in production. Then a write of a spec fails while no apiserver is
+  ready.

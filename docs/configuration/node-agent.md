@@ -90,11 +90,17 @@ your kubelet when it differs.
 nodeAgent:
   nodeSelector: {}
   tolerations: []
+  affinity: {}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 5%
   resources:
     requests:
       cpu: 10m
       memory: 32Mi
     limits:
+      cpu: 20m
       memory: 128Mi
   logLevel: 2
   metricsPort: 2112
@@ -105,7 +111,9 @@ nodeAgent:
 
 | Value | Flag | Description |
 | --- | --- | --- |
-| `nodeSelector`, `tolerations` | | Where the node-agent runs. Select each node with a device. |
+| `nodeSelector`, `tolerations`, `affinity` | | Where the node-agent runs. Select each node with a device. |
+| `updateStrategy` | | The update strategy of the `DaemonSet`. A rollout replaces up to 5% of the pods at one time. |
+| `resources` | | The CPU and the memory of each node-agent pod. |
 | `logLevel` | `--v` | The log verbosity. At 2, the node-agent logs each change of an annotation. |
 | `metricsPort` | `--metrics-bind-address` | The port of the metrics endpoint, with HTTP. |
 | `healthPort` | `--health-probe-bind-address` | The port of `/healthz` and `/readyz`. |
@@ -114,8 +122,14 @@ nodeAgent:
 The chart also sets `--node-name` and `--kubelet-host` from the node of the pod, and `--device-config` from
 `deviceKinds`.
 
+The CPU limit is two times the CPU request. A burst of pod changes can then slow the node-agent. To give it more CPU,
+raise the request and the limit together.
+
 ## RBAC
 
 The node-agent has the ServiceAccount `node-agent`. It reads the `ResourceSlice`s, and the pods of its node from the
 kubelet with the subresource `nodes/pods`. It patches the pods. The `ValidatingAdmissionPolicy` `<namespace>-node-agent`
 lets it change only the device annotation, and only on the pods of its own node.
+
+The requests of the node-agent pods go to the priority level of the pipeline, in one flow. See
+[API Priority and Fairness](controller-manager.md#api-priority-and-fairness).

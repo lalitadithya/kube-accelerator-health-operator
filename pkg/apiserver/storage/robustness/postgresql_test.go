@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -78,7 +80,23 @@ func (p *postgresBackend) open(ctx context.Context) mvcc.Driver {
 
 	uri := p.server.URI + "?application_name=" + runApplication
 
-	client, err := postgresql.Connect(ctx, uri, timeout(), postgresql.ConnectOptions{SSLMode: p.server.SSLMode})
+	statementsFile, err := postgresqltest.StatementsFile()
+	Expect(err).NotTo(HaveOccurred())
+
+	statements, err := postgresql.LoadStatements(statementsFile)
+	Expect(err).NotTo(HaveOccurred())
+
+	options := postgresql.ConnectOptions{
+		SSLMode:            p.server.SSLMode,
+		Timeout:            timeout(),
+		ConnectTimeout:     timeout(),
+		MaxOpenConnections: postgresql.DefaultMaxOpenConnections,
+		MaxIdleConnections: postgresql.DefaultMaxIdleConnections,
+		ConnectionLifetime: postgresql.DefaultConnectionLifetime,
+		Statements:         statements,
+	}
+
+	client, err := postgresql.Connect(ctx, uri, options)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() { Expect(client.Close()).To(Succeed()) })
 
@@ -92,6 +110,19 @@ func (p *postgresBackend) open(ctx context.Context) mvcc.Driver {
 // waitHealthy implements backend: it waits until the server answers.
 func (p *postgresBackend) waitHealthy(ctx context.Context) error {
 	return p.server.WaitHealthy(ctx)
+}
+
+// unsent implements backend: a failed dial, or a server that refuses new connections, comes before the first statement.
+func (p *postgresBackend) unsent(err error) bool {
+	var (
+		dialErr   *net.OpError
+		serverErr *pq.Error
+	)
+
+	dialFailed := errors.As(err, &dialErr) && dialErr.Op == "dial"
+	connectionRefused := errors.As(err, &serverErr) && serverErr.Code == pqerror.CannotConnectNow
+
+	return dialFailed || connectionRefused
 }
 
 // faults implements backend: the failures of the server, in their order.

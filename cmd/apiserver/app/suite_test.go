@@ -210,7 +210,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	for _, config := range []*rest.Config{admin, reader} {
 		listCode := func() int {
-			code, _ := tryGet(ctx, config, groupVersionPath+"/incidentreports", "")
+			code, _ := tryGet(ctx, config, groupVersionPath+"/incidentreports?limit=1", "")
 
 			return code
 		}

@@ -142,14 +142,14 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 
 	ctx = klog.NewContext(ctx, klog.FromContext(ctx).WithValues("node", nodeName, "agent", agent))
 
-	incidentsReceived.Add(float64(len(call.GetIncidents())))
-
 	incidents, rules, err := s.applyOverrides(ctx, nodeName, agent, call.GetIncidents())
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Call not acknowledged")
 
 		return nil, err
 	}
+
+	incidentsReceived.Add(float64(len(incidents)))
 
 	history := s.startHistory(ctx, nodeName, agent, incidents, rules)
 	err = s.processIncidents(ctx, nodeName, agent, incidents)

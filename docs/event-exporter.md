@@ -34,7 +34,8 @@ The API group of the `Incident`s and the `IncidentReport`s depends on the storag
 With the history on, the apiserver creates one `IncidentReport` for each incident of each call. A report never
 changes, and its name is a new UUID. Thus an exporter sends each report once:
 
-1. List the `IncidentReport`s in pages with `limit`, and keep the `resourceVersion` of the list.
+1. List the `IncidentReport`s in pages with `limit`, and keep the `resourceVersion` of the list. In a database mode,
+   the largest page has 1,000 reports. A list with no `limit` of more than 1,000 reports gets `400 BadRequest`.
 2. Watch the `IncidentReport`s from that `resourceVersion`, and send each new report. The watch gets each report that
    the apiserver creates after the list.
 3. When the watch ends, watch again from the `resourceVersion` of the last report that you got.
@@ -42,11 +43,13 @@ changes, and its name is a new UUID. Thus an exporter sends each report once:
 5. Keep the names of the sent reports, or the time of the newest one. Then a restart does not send them again.
 
 An informer of client-go does the steps 1 to 4. In a database mode, the apiserver refuses the watch list of the
-informer, so the informer lists, then watches.
+informer, so the informer lists, then watches. After a first list of one page, the informer lists again with no
+`limit`. With more than 1,000 reports, that list gets `400 BadRequest`. Thus set a `limit` in each list of the informer,
+with the option `WithTweakListOptions` of the informer factory. A history of 1,000 reports or fewer does not need it.
 
 ### Watch in a Database Mode
 
-In the MongoDB and the PostgreSQL modes, the apiserver serves the watch of the reports from the database, with no
+In the MongoDB and the PostgreSQL modes, the apiserver serves the watch of the reports from the database. It has no
 watch cache:
 
 - The database keeps a short history of the reports. PostgreSQL keeps the events of the last 5 minutes. MongoDB keeps
@@ -97,7 +100,7 @@ Use the name of the report as the `id`. A receiver then drops a report that the 
 ## RBAC
 
 The `ClusterRole` `<namespace>-apiserver-reader` of the chart gives `get`, `list` and `watch` of the
-`IncidentReport`s, in the API group of the mode. The `ClusterRole`s `view`, `edit` and `admin` include it. Bind it to
+`IncidentReport`s. It uses the API group of the mode. The `ClusterRole`s `view`, `edit` and `admin` include it. Bind it to
 the exporter:
 
 ```yaml

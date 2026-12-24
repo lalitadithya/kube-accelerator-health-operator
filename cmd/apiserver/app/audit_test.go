@@ -242,6 +242,26 @@ var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailur
 		},
 	)
 
+	It("writes the decision forbid for a CRITICAL call of a caller with only reporter-incidents-info: the "+
+		"authorization allows self-info, then the validation refuses the call with the code 403",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			token, agent := callerToken(ctx, apiservertesting.ReporterInfoRole, node)
+
+			event := auditedReport(ctx, full, logFile, token, "", nodeFailure(node.Name), codes.PermissionDenied)
+			Expect(event).To(And(
+				HaveField("ObjectRef", Equal(incidentRef(node.Name))),
+				HaveField("ResponseStatus.Code", BeEquivalentTo(403)),
+				HaveField("ResponseStatus.Message", ContainSubstring("allows only INFO incidents")),
+				HaveField("Annotations", Equal(map[string]string{
+					grpcaudit.AgentAnnotation:       agent,
+					grpcaudit.SubresourceAnnotation: "self-info",
+					grpcaudit.DecisionAnnotation:    grpcaudit.DecisionForbid,
+				})),
+			))
+		},
+	)
+
 	It("writes the event of a call with no token: no user, no node, the code 401 with the reason Unauthenticated, "+
 		"and no annotation",
 		func(ctx SpecContext) {
@@ -382,7 +402,14 @@ var _ = Describe("The audit folder of the apiserver", func() {
 				names = append(names, file.Name())
 			}
 
-			Expect(names).To(ConsistOf("new-pod.log", "running-pod.log", "notes.txt", "archive.log.gz", "folder.log"))
+			Expect(names).To(ConsistOf(
+				"new-pod.lock",
+				"new-pod.log",
+				"running-pod.log",
+				"notes.txt",
+				"archive.log.gz",
+				"folder.log",
+			))
 		},
 	)
 })

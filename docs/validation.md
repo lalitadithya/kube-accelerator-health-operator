@@ -25,16 +25,23 @@ The controller does these steps for each `ValidationRequest`:
 
 1. It makes a test group for each test on each node. A test with `supportsBatchingNodes` gets one group for all the
    nodes.
-2. It waits while a node runs another request. A node runs one request at a time.
+2. It waits while a node runs another request. A node runs one request at a time. A request holds only the nodes of
+   its test groups, so a node that it skipped is free.
 3. For a `NewNode` request, it waits for each node to meet the readiness criteria.
-4. It creates the test object of the group: a Job, a Pod, or the custom resource of a runner.
+4. It creates the test object of the group: a Job, a Pod, or the custom resource of a runner. The timeout of the
+   attempt starts at the creation of the object. When the API server refuses the object of a group, the controller
+   starts no other group in that pass.
 5. It checks a test that runs each minute, or at the timeout of the test when that comes first.
 6. It records the outcome of the test on each node of the group. After a failure, it tries again, up to `retries`.
 7. At the end, it sets the phase of the request to `Succeeded` or `Failed`.
 
 The controller deletes the test object of each finished attempt. The request controls its test objects, so the garbage
 collector also deletes them with the request. The controller watches no test object. Thus a test object that ends
-before the next check waits for that check.
+before the next check waits for that check. After the controller finds no test object of an ended request, it reads
+none again until its restart.
+
+A change of the readiness fields of a node starts a pass only of its `NewNode` requests. So does a change of its
+`ResourceSlice`s. The delete of a node starts a pass of each request of the node that has not ended.
 
 ### Test Outcomes
 
@@ -77,7 +84,15 @@ An attempt fails with one of these reasons:
 | `BatchMinimumNotMet` | The test could not get `minimumNodesPerBatch` nodes. |
 
 A test that cannot run fails, and its result says why. For example, a test with `plugin` fails: the controller calls no
-plugin yet. A node that no longer exists goes into `status.skipped.nodes`.
+plugin yet. A node that no longer exists goes into `status.skipped.nodes`. A test that the `batchFailurePolicy`
+`Ignore` skips goes into `status.skipped.tests`, and still fails each target with a node group. A readiness criterion
+on a field outside the cache fails each test of a `NewNode` request. This applies also to a test that the batch policy
+skips.
+
+Each test `Job` and `Pod`, and each pod of a test `Job`, has the label
+`accelerator-health.node.x-k8s.io/validation-test: "true"`. The drain does not move such a pod in the test namespace.
+
+A remediation counts a skipped test as a failure: the revalidation did not test the entity.
 
 When the controller ends an attempt early, the nodes of the attempt stay busy until its test object is gone.
 
@@ -116,6 +131,7 @@ The condition `NewNodeValidated` has these states:
 | `Unknown` | `Request <name>: new node validation requested` |
 | `Unknown` | `Request <name>: the tests passed; waiting for the readiness criterion <name>` |
 | `True` | `Request <name>: the tests passed, and the gate taint is removed` |
+| `True` | `Request <name>: the tests passed, the request skipped the tests <names>, and the gate taint is removed` |
 | `False` | `Request <name>:` and the reason of the failure |
 
 ### The Gate Taint

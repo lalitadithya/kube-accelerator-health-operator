@@ -76,6 +76,7 @@ rules:
       - create
 ---
 # The rights of the incident service: the Nodes, the PipelinePolicies, and in the CRD mode the Incidents and reports.
+# With the webhook of the Incidents, a SelfSubjectReview at the start gives the user of the incident service.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -92,6 +93,14 @@ rules:
       - get
       - create
       - patch
+  {{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
+  - apiGroups:
+      - authentication.k8s.io
+    resources:
+      - selfsubjectreviews
+    verbs:
+      - create
+  {{- end }}
   {{- if .Values.apiserver.history.enabled }}
   - apiGroups:
       - accelerator-health.node.x-k8s.io

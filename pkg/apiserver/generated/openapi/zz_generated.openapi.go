@@ -64,6 +64,8 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.PipelineRule{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineRule(ref),
 		v1alpha1.PodPolicy{}.OpenAPIModelName():                  schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy(ref),
 		v1alpha1.PolicyStatus{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PolicyStatus(ref),
+		v1alpha1.PostgreSQLStatements{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQLStatements(ref),
+		v1alpha1.PostgreSQLStatementsSpec{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQLStatementsSpec(ref),
 		v1alpha1.QuarantineLabel{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineLabel(ref),
 		v1alpha1.QuarantinePlan{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantinePlan(ref),
 		v1alpha1.QuarantineSection{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineSection(ref),
@@ -2510,6 +2512,255 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PolicySta
 	}
 }
 
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQLStatements(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "PostgreSQLStatements is the file of the SQL of the PostgreSQL mode of the apiserver, and no custom resource.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Spec holds the statements.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(v1alpha1.PostgreSQLStatementsSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.PostgreSQLStatementsSpec{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQLStatementsSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "PostgreSQLStatementsSpec holds the statements by name, with the quoted names of a resource in braces.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"setupLock": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SetupLock takes the advisory lock $1 of the setup until the end of its transaction.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"tablesExist": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TablesExist reports whether the tables $1, $2 and $3 and the index $4 exist.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"schemaExists": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SchemaExists reports whether the schema $1 exists.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createSchema": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreateSchema creates the schema.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createMeta": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreateMeta creates the table of the revision counter.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createCounter": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreateCounter creates the row of the counter.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createObjects": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreateObjects creates the table of the current entries.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createEvents": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreateEvents creates the table of the events.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createEventsKey": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreateEventsKey creates the index of the events by key.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"readRevision": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReadRevision reads the current revision.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"estimateObjects": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EstimateObjects estimates the number of the entries of the table $1.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"readEntry": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReadEntry reads the current revision and the entry of the key $1.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"incrementRevision": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IncrementRevision gives a write the next revision.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createEntry": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreateEntry creates an entry and its event, and notifies.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"updateEntry": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UpdateEntry updates an entry, adds its event, and notifies.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"deleteEntry": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DeleteEntry deletes an entry, adds its event, and notifies.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"readRevisions": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReadRevisions reads the current revision and the revision of the oldest kept event.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"readRange": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReadRange reads the entries of a range of keys at a revision.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"countRange": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CountRange counts the entries of a range of keys at a revision.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"readEvents": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReadEvents reads the current revision and the next events after a revision.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"retentionLock": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RetentionLock tries to take the advisory lock of the retention of the events until the end of its transaction.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"readRetentionBoundary": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReadRetentionBoundary reads the oldest revision that the retention keeps.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"deleteExpiredEvents": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DeleteExpiredEvents deletes one batch of the events before the boundary of the retention.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"readTableSizes": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReadTableSizes reads the size of the tables $1 and $2 in bytes.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"setupLock", "tablesExist", "schemaExists", "createSchema", "createMeta", "createCounter", "createObjects", "createEvents", "createEventsKey", "readRevision", "estimateObjects", "readEntry", "incrementRevision", "createEntry", "updateEntry", "deleteEntry", "readRevisions", "readRange", "countRange", "readEvents", "retentionLock", "readRetentionBoundary", "deleteExpiredEvents", "readTableSizes"},
+			},
+		},
+	}
+}
+
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineLabel(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3247,7 +3498,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "RecoveryLadder is the steps of the impacts of the entity, each action once, in the order of the action priority.",
+							Description: "RecoveryLadder is the steps of the impacts of the entity, each step once, the narrowest scope first.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

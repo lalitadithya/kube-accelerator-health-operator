@@ -112,11 +112,20 @@ func (nm *NodeRule) Evaluate(
 	node *corev1.Node,
 	resourceSlices []resourcev1.ResourceSlice,
 ) (bool, error) {
-	klog.V(5).InfoS("Evaluate a Node rule", "node", node.Name)
-
-	nodeInfo, err := nodeToUnstructured(node)
+	activation, err := NodeActivation(node, resourceSlices)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the Node rule: %w", err)
+	}
+
+	return nm.EvaluateActivation(ctx, activation)
+}
+
+// NodeActivation returns the variables of a Node rule for node and its ResourceSlices: convert them once for each rule.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteriaWithSlices
+func NodeActivation(node *corev1.Node, resourceSlices []resourcev1.ResourceSlice) (map[string]any, error) {
+	activation, err := nodeToUnstructured(node)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert the node: %w", err)
 	}
 
 	resourceSliceMaps := make([]map[string]any, 0, len(resourceSlices))
@@ -124,15 +133,23 @@ func (nm *NodeRule) Evaluate(
 	for _, resourceSlice := range resourceSlices {
 		resourceSliceMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&resourceSlice)
 		if err != nil {
-			return false, fmt.Errorf("failed to convert ResourceSlice %s to unstructured: %w", resourceSlice.Name, err)
+			return nil, fmt.Errorf("failed to convert ResourceSlice %s to unstructured: %w", resourceSlice.Name, err)
 		}
 
 		resourceSliceMaps = append(resourceSliceMaps, resourceSliceMap)
 	}
 
-	nodeInfo[ResourceSlicesVar] = resourceSliceMaps
+	activation[ResourceSlicesVar] = resourceSliceMaps
 
-	matched, err := evaluate(ctx, nm.program, nodeInfo)
+	return activation, nil
+}
+
+// EvaluateActivation evaluates the rule against the variables of NodeActivation.
+// NVSentinel: commons/pkg/celrule/celrule.go: NodeRule.Evaluate
+func (nm *NodeRule) EvaluateActivation(ctx context.Context, activation map[string]any) (bool, error) {
+	klog.V(5).InfoS("Evaluate a Node rule")
+
+	matched, err := evaluate(ctx, nm.program, activation)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the Node rule: %w", err)
 	}

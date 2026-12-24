@@ -24,6 +24,8 @@ The drain controller acts on an `Incident` with `Quarantined` `True` at its gene
    of the entry: a partial drain.
 4. With no open entry, the plan is empty. After an older plan, `Drained` gets the reason `Stopped`.
 5. With no rule, or with `enabled: false`, the stage does not write, and the later stages do not start.
+6. When the plan fails, `Drained` becomes `False` with the reason `Failed` and the error. For example, a drain rule
+   can fail to evaluate. The next pass plans again.
 
 Then, on each pass, the controller runs the next step of the plan:
 
@@ -37,24 +39,38 @@ Then, on each pass, the controller runs the next step of the plan:
 The drain ignores these pods:
 
 - A pod that no pod policy selects, and a pod of the mode `Skip`. The drain does not wait for them.
-- The pods of DaemonSets, the pods that ended, and the pods that an `Incident` owns, such as a log collector.
-- In a drain of the whole node: a pod that stays after its grace period, and a pod that is not ready for 5 minutes.
+- The pods of DaemonSets and the pods that ended.
+- The pods of the pipeline. An `Incident` owns its log collector pods. The test pods of a `ValidationRequest` have the
+  label `accelerator-health.node.x-k8s.io/validation-test`, in the namespace of the test objects: the namespace of the
+  release. The drain moves a pod with this label in another namespace.
+- In a drain of the whole node: a pod that stays after its deletion time. The API server sets the deletion time of a
+  pod to the end of its grace period.
+- In a drain of the whole node: a pod that is not ready for longer than the NotReady limit. The flag
+  `--drainer-not-ready-timeout` sets this limit: 5 minutes by default.
 
-No pass waits. A change of a pod or of a `DrainRequest`, or a time limit, starts the next pass.
+No pass waits. A change of a pod or of a `DrainRequest`, or a time limit, starts the next pass. One pass reads the
+clock once. When a step fails, the message of `Drained` shows the error, and the controller tries again. For example, a
+`PodDisruptionBudget` can refuse an eviction.
 
 ### Drain Modes
 
 | Mode | What the drain does | Use |
 | --- | --- | --- |
-| `Evict` | Evicts the pods with the Eviction API, which respects the PodDisruptionBudgets and the grace periods. | Workloads that can move at once. |
+| `Evict` | Evicts the pods with the Eviction API, which respects the PodDisruptionBudgets. The grace period of each pod is the eviction timeout. | Workloads that can move at once. |
 | `DeleteAfterTimeout` | Waits until the pods exit. Deletes the pods that are left at the timeout. | Jobs that need time for a checkpoint. |
 | `WaitForCompletion` | Waits with no time limit until the pods exit. | Jobs that must end by themselves. |
 | `External` | Gives the pods to a drain plugin in a `DrainRequest`, and waits for the plugin. | Workloads of a scheduler of their own, such as Slurm. |
 | `Skip` | Leaves the pods on the node. The drain does not wait for them. | Pods that can stay on a failed node. |
 | `EvictionRequest` | Not supported yet. A drain section with this mode stops the start. | |
 
-The timeout of `DeleteAfterTimeout` counts from the creation of the `Incident`, and is at least `1m`. In a partial
-drain, the drain force-deletes the `Evict` pods when one of them stays after its grace period.
+The timeout of `DeleteAfterTimeout` counts from the creation of the `Incident`, and is at least `1m`.
+
+Each eviction sends the eviction timeout as the grace period of the pod, as NVSentinel does. The flag
+`--drainer-eviction-timeout` sets it: 60 seconds by default. Thus the grace period of the pod spec does not apply to
+a drain. In a partial drain, an `Evict` pod that stays longer than the eviction timeout after its deletion time is
+overdue. The drain force-deletes only the overdue pods, and evicts the other `Evict` pods with the Eviction API. This
+is a deliberate difference from the node-drainer of NVSentinel. When one pod is overdue, NVSentinel force-deletes all
+the `Evict` pods of the node. Thus a pod that runs keeps the protection of its `PodDisruptionBudget`.
 
 > [!WARNING]
 > With `WaitForCompletion`, a pod that does not exit by itself stays on the node. A StatefulSet pod is an example.
@@ -119,7 +135,8 @@ When the device kind of an impact is not in the `DeviceConfiguration`, the drain
 `False` with the reason `Failed`. Add the kind to `nodeAgent.deviceKinds`, or use a component kind of the
 configuration in the agent.
 
-A partial drain keeps a pod that stays after its grace period, because the pod can still hold a device.
+A partial drain keeps a pod that stays after its deletion time, because the pod can still hold a device. After the
+eviction timeout, the drain force-deletes such a pod of the mode `Evict`.
 
 ### External Drain
 
@@ -128,7 +145,8 @@ The drain gives the pods of the mode `External` to a drain plugin:
 1. It creates a `DrainRequest` in the namespace of the release, with the node and the pods by namespace.
 2. The `Incident` controls the `DrainRequest`, so the garbage collector deletes it with the `Incident`.
 3. It waits for the condition `DrainComplete` of the `DrainRequest` to be `True`.
-4. One `DrainRequest` of an `Incident` runs at a time.
+4. One `DrainRequest` of an `Incident` runs at a time. A `DrainRequest` of an older plan holds the drain until it is
+   complete. This applies also when no pod of the mode `External` is left.
 
 See [Write a Drain Plugin](drain-plugin.md).
 
@@ -136,7 +154,8 @@ See [Write a Drain Plugin](drain-plugin.md).
 
 The mode `Evict` uses the Eviction API. A `PodDisruptionBudget` can refuse an eviction. Then the pass fails, and the
 controller tries again with a backoff. The metric `accelerator_health_drainer_pod_evictions_total` counts the
-evictions by result, also `pdb_blocked`.
+evictions by result: `pdb_blocked` for a refusal of a `PodDisruptionBudget`, and `throttled` for another `429`, such as
+the flow control of the kube-apiserver.
 
 Each eviction and each forced deletion has the UID and the `resourceVersion` of the pod as preconditions. Thus the
 drain never deletes a new pod with the same name.

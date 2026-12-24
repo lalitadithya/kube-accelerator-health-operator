@@ -125,11 +125,14 @@ func podNames(list *example.PodList) []string {
 	return names
 }
 
-// deleteAllEvents deletes each event of the driver, as the retention does after eventRetention with no write.
+// deleteAllEvents deletes each event of the driver as the retention does, and tries again while its lock is taken.
 func deleteAllEvents(ctx context.Context, driver *Driver) {
 	GinkgoHelper()
 
-	Expect(driver.deleteExpiredEvents(ctx, 0)).To(Succeed())
+	Eventually(ctx, func(g Gomega) {
+		g.Expect(driver.deleteExpiredEvents(ctx, 0)).To(Succeed())
+		g.Expect(oldestEvent(ctx, driver).Valid).To(BeFalse())
+	}).WithTimeout(eventuallyTimeout).Should(Succeed())
 }
 
 // table returns the quoted name of a table of the resource pods in schemaName, with its schema.

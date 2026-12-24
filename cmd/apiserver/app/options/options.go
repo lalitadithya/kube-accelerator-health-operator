@@ -15,6 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
 
@@ -99,6 +100,24 @@ type ServerRunOptions struct {
 	// PostgreSQLKeyFile is the file of the key of the client certificate for PostgreSQL.
 	PostgreSQLKeyFile string
 
+	// PostgreSQLStatementsFile is the YAML file of the PostgreSQLStatements: the SQL of the PostgreSQL mode.
+	PostgreSQLStatementsFile string
+
+	// PostgreSQLConnectTimeout is the longest time of the start of one connection to PostgreSQL.
+	PostgreSQLConnectTimeout time.Duration
+
+	// PostgreSQLStartTimeout is the longest time of the tries of the first connection to PostgreSQL at the start.
+	PostgreSQLStartTimeout time.Duration
+
+	// PostgreSQLMaxOpenConnections is the most connections of the pool of the connections to PostgreSQL.
+	PostgreSQLMaxOpenConnections int
+
+	// PostgreSQLMaxIdleConnections is the most idle connections that the pool keeps.
+	PostgreSQLMaxIdleConnections int
+
+	// PostgreSQLConnectionLifetime is the longest life of a connection of the pool.
+	PostgreSQLConnectionLifetime time.Duration
+
 	// GRPC holds the options of the gRPC server of the incident service.
 	GRPC *options.SecureServingOptions
 
@@ -111,6 +130,9 @@ type ServerRunOptions struct {
 
 	// HistoryEnabled makes the incident service create an IncidentReport for each incident.
 	HistoryEnabled bool
+
+	// IncidentWebhookEnabled serves the webhook of the Incidents in the CRD mode, after a SelfSubjectReview at the start.
+	IncidentWebhookEnabled bool
 
 	// HistoryMaxWatches is the most watches of the IncidentReports that each replica serves at one time.
 	HistoryMaxWatches int
@@ -174,6 +196,12 @@ const (
 
 	// defaultPostgreSQLTimeout is the default of PostgreSQLTimeout.
 	defaultPostgreSQLTimeout = 10 * time.Second
+
+	// defaultPostgreSQLConnectTimeout is the default of PostgreSQLConnectTimeout, near the 2 to 4 seconds of a failover.
+	defaultPostgreSQLConnectTimeout = 3 * time.Second
+
+	// defaultPostgreSQLStartTimeout is the default of PostgreSQLStartTimeout: longer than a failover.
+	defaultPostgreSQLStartTimeout = 2 * time.Minute
 )
 
 // NewServerRunOptions returns the ServerRunOptions with the default values.
@@ -222,6 +250,12 @@ func NewServerRunOptions() *ServerRunOptions {
 		PrimaryLimits:      grpcratelimit.DefaultPrimaryLimits,
 		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
 		HistoryMaxWatches:  incidentreport.DefaultMaxWatches,
+
+		PostgreSQLConnectTimeout:     defaultPostgreSQLConnectTimeout,
+		PostgreSQLStartTimeout:       defaultPostgreSQLStartTimeout,
+		PostgreSQLMaxOpenConnections: postgresql.DefaultMaxOpenConnections,
+		PostgreSQLMaxIdleConnections: postgresql.DefaultMaxIdleConnections,
+		PostgreSQLConnectionLifetime: postgresql.DefaultConnectionLifetime,
 	}
 }
 
@@ -243,6 +277,7 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.addHistoryFlags(fss.FlagSet("history"))
 	s.addOverrideFlags(fss.FlagSet("overrides"))
 	s.addPreflightFlags(fss.FlagSet("preflight"))
+	s.addIncidentWebhookFlags(fss.FlagSet("incident webhook"))
 	s.addTracingFlags(fss.FlagSet("tracing"))
 	s.addAuditFlags(fss.FlagSet("audit"))
 
@@ -332,6 +367,47 @@ func (s *ServerRunOptions) addPostgreSQLFlags(fs *pflag.FlagSet) {
 		"postgresql-key-file",
 		s.PostgreSQLKeyFile,
 		"Set the file of the key of the client certificate for PostgreSQL.",
+	)
+	fs.StringVar(
+		&s.PostgreSQLStatementsFile,
+		"postgresql-statements-file",
+		s.PostgreSQLStatementsFile,
+		"Set the YAML file of the PostgreSQLStatements: the SQL of the PostgreSQL mode.",
+	)
+	s.addPostgreSQLPoolFlags(fs)
+}
+
+// addPostgreSQLPoolFlags adds the flags of the connections to PostgreSQL to fs: their timeouts and their pool.
+func (s *ServerRunOptions) addPostgreSQLPoolFlags(fs *pflag.FlagSet) {
+	fs.DurationVar(
+		&s.PostgreSQLConnectTimeout,
+		"postgresql-connect-timeout",
+		s.PostgreSQLConnectTimeout,
+		"Set the longest time of the start of one connection to PostgreSQL, in whole seconds.",
+	)
+	fs.DurationVar(
+		&s.PostgreSQLStartTimeout,
+		"postgresql-start-timeout",
+		s.PostgreSQLStartTimeout,
+		"Set the longest time of the tries of the first connection to PostgreSQL at the start, or 0s for one try.",
+	)
+	fs.IntVar(
+		&s.PostgreSQLMaxOpenConnections,
+		"postgresql-max-open-connections",
+		s.PostgreSQLMaxOpenConnections,
+		"Set the most connections of the pool of the connections to PostgreSQL.",
+	)
+	fs.IntVar(
+		&s.PostgreSQLMaxIdleConnections,
+		"postgresql-max-idle-connections",
+		s.PostgreSQLMaxIdleConnections,
+		"Set the most idle connections that the pool of the connections to PostgreSQL keeps.",
+	)
+	fs.DurationVar(
+		&s.PostgreSQLConnectionLifetime,
+		"postgresql-connection-lifetime",
+		s.PostgreSQLConnectionLifetime,
+		"Set the longest life of a connection of the pool of the connections to PostgreSQL.",
 	)
 }
 
@@ -474,6 +550,16 @@ func (s *ServerRunOptions) addPreflightFlags(fs *pflag.FlagSet) {
 		"incident-relay-socket",
 		s.IncidentRelaySocket,
 		"Set the unix socket of the incident relay of the node-agent, which each preflight check gets.",
+	)
+}
+
+// addIncidentWebhookFlags adds the flag of the webhook of the Incidents to fs.
+func (s *ServerRunOptions) addIncidentWebhookFlags(fs *pflag.FlagSet) {
+	fs.BoolVar(
+		&s.IncidentWebhookEnabled,
+		"incident-webhook-enabled",
+		s.IncidentWebhookEnabled,
+		"Serve the webhook of the Incidents and the IncidentReports in the CRD mode at /incidents/validate.",
 	)
 }
 
