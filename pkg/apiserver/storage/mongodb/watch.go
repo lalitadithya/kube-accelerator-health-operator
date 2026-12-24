@@ -61,18 +61,16 @@ type change struct {
 	FullDocument *object `bson:"fullDocument"`
 }
 
-// Watch implements mvcc.Driver with a change stream on <resource>_objects, from a known cluster time of the driver.
+// Watch implements mvcc.Driver with a change stream on <resource>_objects, from a known cluster time.
 func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, error] {
 	return func(yield func(mvcc.Event, error) bool) {
 		proof := mvcc.WatchProof(d.resource)
 
-		start, ok := d.times.at(after)
-		if !ok {
-			tooOld.WithLabelValues(d.resource, tooOldNoClusterTime).Inc()
-			mvcc.CountWatchEnd(d.resource, endTooOld)
-
-			tooOldErr := fmt.Errorf("%w: the storage knows no cluster time at or before the revision %d", mvcc.ErrTooOld, after)
-			yield(mvcc.Event{}, tooOldErr)
+		start, err := d.startTime(ctx, after)
+		if err != nil {
+			if ctx.Err() == nil {
+				yield(mvcc.Event{}, fmt.Errorf("failed to find the start of the change stream: %w", err))
+			}
 
 			return
 		}
@@ -116,6 +114,35 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 			}
 		}
 	}
+}
+
+// startTime returns the newest time at or before the state of after, from the memory or the slots, or mvcc.ErrTooOld.
+func (d *Driver) startTime(ctx context.Context, after int64) (bson.Timestamp, error) {
+	if start, ok := d.times.at(after); ok {
+		return start, nil
+	}
+
+	start, ok, err := d.sharedTimeAt(ctx, after)
+	if err != nil {
+		if ctx.Err() == nil {
+			mvcc.CountWatchEnd(d.resource, endOpenFailed)
+		}
+
+		return bson.Timestamp{}, fmt.Errorf("failed to read the slots of the counter: %w", err)
+	}
+
+	if !ok {
+		tooOld.WithLabelValues(d.resource, tooOldNoClusterTime).Inc()
+		mvcc.CountWatchEnd(d.resource, endTooOld)
+
+		return bson.Timestamp{}, fmt.Errorf(
+			"%w: the storage knows no cluster time at or before the revision %d",
+			mvcc.ErrTooOld,
+			after,
+		)
+	}
+
+	return start, nil
 }
 
 // closeStream closes a change stream, also after the end of the context of its watch.

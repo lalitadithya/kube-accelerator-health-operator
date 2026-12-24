@@ -148,6 +148,7 @@ spec:
             - --grpc-secondary-rate-limit-window={{ .secondaryRateLimit.window }}
             {{- end }}
             - --history-enabled={{ .Values.apiserver.history.enabled }}
+            - --history-max-watches={{ .Values.apiserver.history.maxWatches | int }}
             {{- if .Values.apiserver.overrideRules }}
             # The override rules of the incident service.
             - --override-config=/etc/accelerator-health/overrides/overrides.yaml

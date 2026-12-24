@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/lib/pq"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,20 +49,27 @@ var _ = Describe("The start of the apiserver in the PostgreSQL mode", func() {
 // The apiserver in the PostgreSQL mode keeps the Incidents and the reports in the tables of its schema.
 var _ = Describe("The apiserver in the PostgreSQL mode", Ordered, func() {
 	var (
+		postgreSQL      *postgresqltest.Server
+		schema          string
 		testServer      *apiservertesting.TestServer
 		postgreSQLAdmin *rest.Config
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		postgreSQL, err := postgresqltest.Start(ctx, postgresqltest.Options{})
+		var err error
+
+		postgreSQL, err = postgresqltest.Start(ctx, postgresqltest.Options{})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(postgreSQL.Stop)
+
+		schema = postgreSQL.NewSchema()
 
 		testServer, err = apiservertesting.StartTestServer(
 			ctx,
 			serverKubeconfig,
 			certDir,
 			apiservertesting.Options{PostgreSQL: postgreSQL},
+			"--postgresql-schema="+schema,
 		)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(testServer.Stop)
@@ -105,6 +113,46 @@ var _ = Describe("The apiserver in the PostgreSQL mode", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(reportNames(list)).To(ConsistOf(created.Name))
 	})
+
+	It("sends each report that a writer creates after a list to a watch from the resourceVersion of the list",
+		func(ctx SpecContext) {
+			writerConfig, err := testServer.WriterConfig(ctx, env, "apiserver-postgresql-watch-writer")
+			Expect(err).NotTo(HaveOccurred())
+
+			expectLaterReports(ctx, writerConfig, postgreSQLAdmin)
+		},
+	)
+
+	It("ends a watch from a resourceVersion whose events the retention deleted with 410 Expired, and the reader lists "+
+		"again and watches from the new resourceVersion",
+		func(ctx SpecContext) {
+			writerConfig, err := testServer.WriterConfig(ctx, env, "apiserver-postgresql-retention-writer")
+			Expect(err).NotTo(HaveOccurred())
+
+			list, err := listReports(postgreSQLAdmin, nil)
+			Expect(err).NotTo(HaveOccurred())
+
+			createReports(ctx, writerConfig, "node-retention-deleted")
+
+			events := pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier("incidentreports_events")
+			_, err = postgreSQL.Admin().ExecContext(ctx, "DELETE FROM "+events)
+			Expect(err).NotTo(HaveOccurred())
+
+			event := nextEvent(watchReports(ctx, postgreSQLAdmin, list.ResourceVersion))
+			Expect(event.Type).To(Equal(watch.Error), "%v", event.Object)
+			Expect(event.Object).To(And(
+				HaveField("Code", BeEquivalentTo(http.StatusGone)),
+				HaveField("Reason", metav1.StatusReasonExpired),
+			))
+
+			again, err := listReports(postgreSQLAdmin, nil)
+			Expect(err).NotTo(HaveOccurred())
+
+			watcher := watchReports(ctx, postgreSQLAdmin, again.ResourceVersion)
+			created := createReports(ctx, writerConfig, "node-retention-later")
+			Expect(addedReport(watcher).Name).To(Equal(created[0]))
+		},
+	)
 
 	It("creates an Incident, gets it, watches its change, and lists it from the watch cache", func(ctx SpecContext) {
 		loopbackClient := apiServerClient(postgreSQLAdmin)

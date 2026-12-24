@@ -79,7 +79,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 						HaveField("Scope", apidiscoveryv2.ScopeCluster),
 						HaveField("SingularResource", "incidentreport"),
 						HaveField("ResponseKind.Kind", "IncidentReport"),
-						HaveField("Verbs", ConsistOf("create", "get", "list")),
+						HaveField("Verbs", ConsistOf("create", "get", "list", "watch")),
 						HaveField("ShortNames", ConsistOf("ir")),
 					))),
 				))),

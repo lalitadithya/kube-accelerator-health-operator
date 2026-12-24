@@ -301,6 +301,8 @@ apiserver:
   history:
     # Create an IncidentReport for each incident that the apiserver receives, and in the CRD mode install the CRD of the IncidentReports.
     enabled: false
+    # The most watches of the IncidentReports that each replica serves at one time in a database mode (--history-max-watches).
+    maxWatches: 10
   # The override rules of the incident service, in order (examples/overrideconfiguration.yaml). Each has a name, a CEL expression on report in when, and the status or the recoveryLadder that it sets in override. The chart writes them to the OverrideConfiguration of the ConfigMap apiserver-override-rules (--override-config). The first rule that matches an incident sets its fields.
   overrideRules: []
   # The audit of the apiserver. Each apiserver pod writes its audit events to the file <pod name>.log of the folder logDir on its node.
@@ -375,7 +377,7 @@ apiserver:
     timeout: 10s
   # The PostgreSQL mode: the apiserver keeps the Incidents and the IncidentReports in PostgreSQL, in place of custom resources. Use one database mode at most.
   postgresql:
-    # Use the PostgreSQL mode, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to 27 connections, so set max_connections of the server for autoscaling.maxReplicas.
+    # Use the PostgreSQL mode, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to 27 connections, and one more for each watch of the IncidentReports: up to 27 + history.maxWatches. Set max_connections of the server for autoscaling.maxReplicas.
     enabled: false
     # The Secret with the connection string of PostgreSQL, and its key. The connection string has the host, the database, the user and the password, and no TLS parameter.
     uriSecret:

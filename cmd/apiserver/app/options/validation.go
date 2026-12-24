@@ -43,6 +43,10 @@ func (s CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", s.KubeAPIBurst))
 	}
 
+	if s.HistoryMaxWatches <= 0 {
+		errs = append(errs, fmt.Errorf("--history-max-watches must be positive, got %d", s.HistoryMaxWatches))
+	}
+
 	return errs
 }
 

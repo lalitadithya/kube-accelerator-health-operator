@@ -14,6 +14,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver/options"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
 
@@ -110,6 +111,9 @@ type ServerRunOptions struct {
 
 	// HistoryEnabled makes the incident service create an IncidentReport for each incident.
 	HistoryEnabled bool
+
+	// HistoryMaxWatches is the most watches of the IncidentReports that each replica serves at one time.
+	HistoryMaxWatches int
 
 	// OverrideConfig is the YAML file of the OverrideConfiguration of the incident service, or empty for none.
 	OverrideConfig string
@@ -217,6 +221,7 @@ func NewServerRunOptions() *ServerRunOptions {
 		MaxCallsInFlight:   grpcratelimit.DefaultMaxCallsInFlight,
 		PrimaryLimits:      grpcratelimit.DefaultPrimaryLimits,
 		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
+		HistoryMaxWatches:  incidentreport.DefaultMaxWatches,
 	}
 }
 
@@ -479,6 +484,12 @@ func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 		"history-enabled",
 		s.HistoryEnabled,
 		"Create an IncidentReport for each incident that the incident service receives.",
+	)
+	fs.IntVar(
+		&s.HistoryMaxWatches,
+		"history-max-watches",
+		s.HistoryMaxWatches,
+		"Set the most watches of the IncidentReports that the apiserver serves at one time in a database mode.",
 	)
 }
 

@@ -109,10 +109,11 @@ spec:
             - ssl_key_file=/var/run/postgresql-tls/server.key
             - -c
             - hba_file=/etc/postgresql-config/pg_hba.conf
-            # Each apiserver replica opens at most 27 connections, and the
-            # autoscaler of the chart starts at most 10 replicas.
+            # Each apiserver replica opens at most 37 connections: 27, and
+            # 10 for the watches of the IncidentReports. The autoscaler of
+            # the chart starts at most 10 replicas.
             - -c
-            - max_connections=300
+            - max_connections=400
           env:
             - name: POSTGRES_PASSWORD
               valueFrom:

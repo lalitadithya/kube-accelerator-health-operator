@@ -6,8 +6,25 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/apiserver/pkg/apis/example"
+	"k8s.io/apiserver/pkg/storage"
 )
+
+// labelPool returns an update that gives the Pod the label pool=watched.
+func labelPool(input runtime.Object, _ storage.ResponseMeta) (runtime.Object, *uint64, error) {
+	pod, ok := input.(*example.Pod)
+	if !ok {
+		return nil, nil, fmt.Errorf("the update got a %T", input)
+	}
+
+	pod.Labels = map[string]string{"pool": "watched"}
+
+	return pod, nil, nil
+}
 
 var _ = Describe("The storage layer", func() {
 	It("sends the events of a watch from the revision of a list after 1200 writes: the change stream sends them in "+
@@ -52,5 +69,29 @@ var _ = Describe("The storage layer", func() {
 			Consistently(podWatch.ResultChan()).
 				WithTimeout(1500 * time.Millisecond).
 				ShouldNot(Receive())
+		})
+
+	It("ends a watch with a label selector at an update with 410 Expired: the store does not keep the object before "+
+		"the update, so it cannot tell whether the update changes the selection",
+		func(ctx SpecContext) {
+			store := newStore(ctx)
+			start := create(ctx, store, "pod", 1)
+
+			podWatch, err := store.Watch(ctx, "/pods/", storage.ListOptions{
+				ResourceVersion: start,
+				Recursive:       true,
+				Predicate: storage.SelectionPredicate{
+					Label:    labels.SelectorFromSet(labels.Set{"pool": "watched"}),
+					Field:    fields.Everything(),
+					GetAttrs: storage.DefaultNamespaceScopedAttr,
+				},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(podWatch.Stop)
+
+			err = store.GuaranteedUpdate(ctx, "/pods/ns/pod-0000", &example.Pod{}, false, nil, labelPool, nil)
+			Expect(err).NotTo(HaveOccurred())
+
+			expired(podWatch)
 		})
 })

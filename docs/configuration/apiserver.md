@@ -125,10 +125,15 @@ The QPS and the burst of the client of the incident service to the kube-apiserve
 apiserver:
   history:
     enabled: false
+    maxWatches: 10
 ```
 
 With `history.enabled` (`--history-enabled`), the apiserver creates an `IncidentReport` for each incident of each call.
 In the CRD mode, the chart then installs the CRD of the `IncidentReport`s. See [History](../apiserver.md#history).
+
+In a database mode, each replica serves at most `history.maxWatches` (`--history-max-watches`) watches of the
+`IncidentReport`s at one time. Each watch holds a connection to the database. Over the limit, a watch gets
+`429 TooManyRequests` with a `Retry-After` of 1 second.
 
 ### Override Rules
 

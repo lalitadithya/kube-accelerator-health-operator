@@ -4,6 +4,7 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -42,9 +44,9 @@ func reportsGroupVersion() schema.GroupVersion {
 	return incidentv1alpha1.GroupVersion
 }
 
-// reportsClient writes and reads the IncidentReports of the mode through the kube-apiserver.
+// reportsClient writes, reads and watches the IncidentReports of the mode through the kube-apiserver.
 type reportsClient struct {
-	client.Client
+	client.WithWatch
 
 	// group sends the requests of the API group of the reports that need the status code of the reply.
 	group *rest.RESTClient
@@ -56,7 +58,7 @@ func newReportsClient(config *rest.Config) *reportsClient {
 
 	scheme := kubeclient.NewScheme(f.IncidentsFromAPIServer)
 
-	kubeClient, err := client.New(config, client.Options{Scheme: scheme})
+	kubeClient, err := client.NewWithWatch(config, client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
 
 	groupVersion := reportsGroupVersion()
@@ -68,7 +70,7 @@ func newReportsClient(config *rest.Config) *reportsClient {
 	group, err := rest.RESTClientFor(groupConfig)
 	Expect(err).NotTo(HaveOccurred())
 
-	return &reportsClient{Client: kubeClient, group: group}
+	return &reportsClient{WithWatch: kubeClient, group: group}
 }
 
 // list lists the IncidentReports with the options.
@@ -175,4 +177,42 @@ func impersonated(user string) *rest.Config {
 	config.Impersonate = rest.ImpersonationConfig{UserName: user}
 
 	return config
+}
+
+// reportOfRun returns the first report of the watch with the run in its measurement run. Each event must be ADDED.
+func reportOfRun(watcher watch.Interface, run string) *incidentv1alpha1.IncidentReport {
+	GinkgoHelper()
+
+	for {
+		var event watch.Event
+		Eventually(watcher.ResultChan()).
+			WithTimeout(framework.Timeout).
+			Should(Receive(&event))
+		Expect(event.Type).To(Equal(watch.Added), "%v", event.Object)
+
+		report, ok := event.Object.(*incidentv1alpha1.IncidentReport)
+		Expect(ok).To(BeTrue(), "the event has a %T", event.Object)
+
+		var measurement struct {
+			Value string `json:"value"`
+		}
+
+		err := json.Unmarshal(report.Spec.Measurements["run"].Raw, &measurement)
+		if err == nil && measurement.Value == run {
+			return report
+		}
+	}
+}
+
+// nodeOfCluster returns the name of a Node of the cluster.
+func nodeOfCluster(ctx context.Context) string {
+	GinkgoHelper()
+
+	nodes, err := f.Clientset.CoreV1().
+		Nodes().
+		List(ctx, metav1.ListOptions{Limit: 1})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(nodes.Items).NotTo(BeEmpty(), "the cluster has no Node")
+
+	return nodes.Items[0].Name
 }

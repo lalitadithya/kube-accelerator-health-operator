@@ -698,6 +698,29 @@ func (d *Driver) sharedTimeOf(ctx context.Context, revision int64) (bson.Timesta
 	return slot.At, true, nil
 }
 
+// sharedTimeAt returns the time of the newest slot at or before the state of revision, and whether a slot has one.
+func (d *Driver) sharedTimeAt(ctx context.Context, revision int64) (bson.Timestamp, bool, error) {
+	allSlots := options.FindOne().SetProjection(bson.D{{Key: fieldTimes, Value: 1}})
+
+	var document timesDocument
+
+	err := d.meta.FindOne(ctx, counterFilter, allSlots).Decode(&document)
+	if err != nil {
+		return bson.Timestamp{}, false, fmt.Errorf("failed to read the slots of the cluster times: %w", err)
+	}
+
+	var newest sharedTime
+
+	for _, slot := range document.Times {
+		atOrBefore := slot.Rev > 0 && slot.Rev <= revision
+		if atOrBefore && slot.Rev > newest.Rev {
+			newest = slot
+		}
+	}
+
+	return newest.At, newest.Rev > 0, nil
+}
+
 // create inserts the entry of a new key. A duplicate key tells that the key has an entry.
 func (d *Driver) create(ctx context.Context, id string, value []byte, revision int64) error {
 	_, err := d.objects.InsertOne(ctx, document(id, value, revision, revision, false))

@@ -122,6 +122,8 @@ the steps 3 to 10:
   `accelerator_health_incident_service_lost_reports_total` counts the reports that the apiserver did not create.
 - No component deletes the reports. In the CRD mode, delete old reports yourself. In a database mode, the API has no
   delete: remove old reports from the database.
+- A reader lists the reports, and watches them from the `resourceVersion` of the list. See
+  [Write an Exporter](event-exporter.md).
 
 ### The Preflight Webhook
 
@@ -199,4 +201,6 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 - An `Incident` holds at most 8 impacts, and its impacts stay until its delete. A ninth impact gets `UNAVAILABLE`.
 - In the CRD mode, no webhook checks the user writes of an `Incident`. A user who can patch Incidents can change
   impacts. Give the right to patch Incidents only to the operators.
-- In a database mode, the IncidentReports serve no watch and no delete.
+- In a database mode, the IncidentReports serve no delete. A watch of the reports needs the `resourceVersion` of a
+  list: a watch with no `resourceVersion`, or with `0`, gets `400 BadRequest`. `kubectl get --watch` works, because it
+  lists first.

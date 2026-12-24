@@ -45,8 +45,8 @@ The storage metrics have values only in a database mode.
 | `accelerator_health_storage_request_errors_total` | Counter | `resource`, `operation`, `error` | The failed requests: `conflict`, `too_old`, `future_revision` or `other`. |
 | `accelerator_health_storage_write_lock_wait_seconds` | Histogram | `resource` | The wait of a write for the lock that orders the writes of its resource. |
 | `accelerator_health_storage_revision` | Gauge | `resource` | The last revision that the storage wrote or read. |
-| `accelerator_health_storage_watch_ends_total` | Counter | `resource`, `reason` | The watches of the database that ended with an error. The watch cache then lists again. |
-| `accelerator_health_storage_watch_proof_time_seconds` | Gauge | `resource` | The Unix time of the last proof that a watch was caught up, or 0 before the first proof. |
+| `accelerator_health_storage_watch_ends_total` | Counter | `resource`, `reason` | The watches of the database that ended with an error. The watch cache, or the client of a watch of the reports, then lists again. |
+| `accelerator_health_storage_watch_proof_time_seconds` | Gauge | `resource` | The Unix time of the last proof that a watch was caught up, or 0 before the first proof. For `incidentreports`, the last proof of any watch of a client. |
 
 The reasons of `accelerator_health_storage_watch_ends_total`:
 
@@ -54,6 +54,11 @@ The reasons of `accelerator_health_storage_watch_ends_total`:
 | --- | --- |
 | MongoDB | `too_old`, `open_failed`, `closed_cursor`, `new_cursor`, `stream_error` |
 | PostgreSQL | `too_old`, `open_failed`, `connection_lost`, `read_failed` |
+
+The generic API server counts the watches of the `IncidentReport`s. The gauge
+`apiserver_longrunning_requests{resource="incidentreports",verb="WATCH"}` holds the open watches of a replica. The
+counter `apiserver_request_total{resource="incidentreports",verb="WATCH",code="429"}` counts the watches over the
+limit `apiserver.history.maxWatches`.
 
 ### MongoDB
 
@@ -171,8 +176,8 @@ With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with
 | `AcceleratorHealthReportsLost` | `info` | The history lost `IncidentReport`s in 10 minutes. |
 | `AcceleratorHealthAPIServiceUnavailable` | `critical` | The kube-apiserver marks the `APIService` of the `Incident`s unavailable for 5 minutes. Database modes only. |
 | `AcceleratorHealthCacheInconsistent` | `critical` | A consistency check of the watch cache of the apiserver failed. Database modes only. |
-| `AcceleratorHealthWatchBehind` | `warning` | A watch of the database is not caught up. Database modes only. |
-| `AcceleratorHealthWatchLagUnknown` | `warning` | A watch of the database has no known lag. Database modes only. |
+| `AcceleratorHealthWatchBehind` | `warning` | The watch of the `Incident`s in the database is not caught up. Database modes only. |
+| `AcceleratorHealthWatchLagUnknown` | `warning` | The watch of the `Incident`s in the database has no known lag. Database modes only. |
 
 ## Metrics Configuration
 

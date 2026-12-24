@@ -57,8 +57,10 @@ In the MongoDB and PostgreSQL modes, the apiserver is an aggregated API server f
   `spec.responsePaused`. The apiserver does not check the OpenAPI schema of the CRD.
 - The readiness check of the Incidents fails until the first list of the watch cache. Then it stays ready, also during
   a failover of the database.
-- A lost connection or a missed event ends a watch of the database. The watch cache then lists again.
-- The `IncidentReport`s serve create, get and list, and no watch, update or delete.
+- A lost connection or a missed event ends a watch of the database. The watch cache, or the client of a watch of the
+  reports, then lists again.
+- The `IncidentReport`s serve create, get, list and watch, and no update or delete. A watch of the reports is a watch
+  of the database, with no watch cache. See [Write an Exporter](event-exporter.md#watch-in-a-database-mode).
 - A change of the mode moves no data. Install the pipeline again in the new mode.
 
 ## MongoDB Mode
@@ -67,6 +69,8 @@ In the MongoDB and PostgreSQL modes, the apiserver is an aggregated API server f
 
 - A replica set of MongoDB 8.0 or later. The apiserver uses transactions and change streams.
 - A user with the role `readWrite` on the database, with the action `changeStream`.
+- A change stream for each watch: one for the watch cache of the `Incident`s, and one for each watch of the
+  `IncidentReport`s. Each replica serves at most `apiserver.history.maxWatches` watches of the reports.
 - A primary that the apiserver can reach. The apiserver reads and writes on the primary, with the concern `majority`.
 
 The chart has no MongoDB server, because the server has the SSPL license.
@@ -101,7 +105,8 @@ For the TLS and the X.509 authentication, see [MongoDB Store Configuration](conf
 ### Requirements
 
 - PostgreSQL 14 or later.
-- Up to 27 connections for each apiserver replica. Set `max_connections` of the server for
+- Up to 27 connections for each apiserver replica, and one more for each watch of the `IncidentReport`s: up to 37
+  with the default `apiserver.history.maxWatches` of 10. Set `max_connections` of the server for
   `apiserver.autoscaling.maxReplicas`.
 - The right `CREATE` on the database, or on a schema that exists. At its start, the apiserver makes its schema when
   it is absent, and its tables. From PostgreSQL 15, the schema `public` gives this right only to the owner of the
@@ -141,8 +146,8 @@ The `PrometheusRule` of the chart adds these alerts in a database mode:
 
 | Alert | Description |
 | --- | --- |
-| `AcceleratorHealthWatchBehind` | A watch of the database has no proof that it is caught up for 25 minutes. |
-| `AcceleratorHealthWatchLagUnknown` | A watch of the database did not prove that it is caught up since its start. |
+| `AcceleratorHealthWatchBehind` | The watch of the `Incident`s has no proof that it is caught up for 25 minutes. |
+| `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. |
 | `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the `Incident`s unavailable for 5 minutes. |
 | `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache of the apiserver failed. |
 
@@ -151,7 +156,8 @@ The metrics of the storage have the prefixes `accelerator_health_storage_`, `acc
 
 ## Known Limits
 
-- In the database modes, the `IncidentReport`s serve no watch. An exporter can watch them only in the CRD mode. In a
-  database mode, an exporter lists them.
+- In the database modes, a watch of the `IncidentReport`s needs the `resourceVersion` of a recent list: the events of
+  5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
+  `400 BadRequest`. `kubectl get --watch` works, because it lists first.
 - In the database modes, the API has no delete of the `IncidentReport`s. Remove old reports from the database.
 - In the CRD mode, no webhook checks the user writes of an `Incident`.

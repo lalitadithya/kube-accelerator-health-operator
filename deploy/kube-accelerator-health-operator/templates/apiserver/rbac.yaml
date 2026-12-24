@@ -58,6 +58,7 @@ rules:
     verbs:
       - get
       - list
+      - watch
 ---
 # The rights of the other writers of the IncidentReports. The chart binds this role to no one.
 apiVersion: rbac.authorization.k8s.io/v1

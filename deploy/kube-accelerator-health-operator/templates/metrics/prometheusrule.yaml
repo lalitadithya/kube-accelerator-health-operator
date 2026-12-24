@@ -69,11 +69,12 @@ spec:
               counts the refusals by gRPC code. The line "gRPC call" of the log
               of the apiserver gives the message of each refusal.
         {{- if $databaseMode }}
-        # A watch of the database is late, so the watch cache of the apiserver is late.
+        # The watch of the Incidents in the database is late, so the watch cache of the apiserver is late. The alerts
+        # leave out the watches of the IncidentReports: each one ends with its client, and its last proof stays.
         - alert: AcceleratorHealthWatchBehind
           expr: |
-            time() - accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}} > 900
-              and accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}} > 0
+            time() - accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}, resource="incidents"} > 900
+              and accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}, resource="incidents"} > 0
           for: 10m
           labels:
             severity: warning
@@ -83,10 +84,10 @@ spec:
               The database watch of {{`{{ $labels.resource }}`}} on
               {{`{{ $labels.pod }}`}} has no proof that it is caught up since
               {{`{{ $value | humanizeDuration }}`}}.
-        # A watch of the database that never proved that it is caught up.
+        # The watch of the Incidents in the database never proved that it is caught up.
         - alert: AcceleratorHealthWatchLagUnknown
           expr: |
-            accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}} == 0
+            accelerator_health_storage_watch_proof_time_seconds{ {{- $ns }}, resource="incidents"} == 0
           for: 10m
           labels:
             severity: warning

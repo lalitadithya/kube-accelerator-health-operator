@@ -72,6 +72,9 @@ type ExtraConfig struct {
 
 	// AuditPolicy decides the level of the audit event of each call of the incident gRPC API, or is nil for no audit.
 	AuditPolicy audit.PolicyRuleEvaluator
+
+	// HistoryMaxWatches is the most watches of the IncidentReports that the server serves at one time.
+	HistoryMaxWatches int
 }
 
 // countMetricPollPeriod is the period of the count of the objects of each resource.
@@ -194,7 +197,7 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 	reportOptions := RESTOptions(incidentreport.Resource, c.ExtraConfig.Storage)
 	reportOptions.CountMetricPollPeriod = countMetricPollPeriod
 
-	reports, err := incidentreport.NewREST(Scheme, reportOptions, c.ExtraConfig.Clock)
+	reports, err := incidentreport.NewREST(Scheme, reportOptions, c.ExtraConfig.Clock, c.ExtraConfig.HistoryMaxWatches)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the storage of the IncidentReports: %w", err)
 	}

@@ -323,7 +323,11 @@ func NewAPIServerConfig(
 
 	config.LoopbackClientConfig.Wrap(componenttracing.WrapperFor(config.TracerProvider))
 
-	extra := server.ExtraConfig{Clock: clock.RealClock{}, Disconnect: func() {}}
+	extra := server.ExtraConfig{
+		Clock:             clock.RealClock{},
+		Disconnect:        func() {},
+		HistoryMaxWatches: opts.HistoryMaxWatches,
+	}
 
 	if namespace, name, found := strings.Cut(opts.IncidentControllerServiceAccount, ":"); found {
 		extra.IncidentController = namespace + "/" + name

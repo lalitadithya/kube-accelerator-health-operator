@@ -15,7 +15,7 @@ exporter of its own. It keeps its data in Kubernetes objects, and an exporter re
 
 | Source | What it holds | How to read it |
 | --- | --- | --- |
-| `IncidentReport`s | Each incident of each call, as the agent sent it, after the override rules. Turn the history on. | Watch in the CRD mode. List in a database mode. |
+| `IncidentReport`s | Each incident of each call, as the agent sent it, after the override rules. Turn the history on. | List, then watch from the `resourceVersion` of the list. |
 | `Incident`s | The current failures of each node, and the progress of each stage. | Watch in each mode. |
 | Node conditions | The open failures of each node, such as `NodeFailed`. | Watch the `Node`s, or use kube-state-metrics. |
 | Events | A `Warning` Event of each failed pass of a stage, on the `Incident`. | Watch the Events of the namespace `default`. |
@@ -34,10 +34,31 @@ The API group of the `Incident`s and the `IncidentReport`s depends on the storag
 With the history on, the apiserver creates one `IncidentReport` for each incident of each call. A report never
 changes, and its name is a new UUID. Thus an exporter sends each report once:
 
-1. In the CRD mode, watch the `IncidentReport`s, and send each new report.
-2. In a database mode, the `IncidentReport`s serve no watch. List them in pages at a period, and send each report
-   that you did not send before.
-3. Keep the names of the sent reports, or the time of the newest one. Then a restart does not send them again.
+1. List the `IncidentReport`s in pages with `limit`, and keep the `resourceVersion` of the list.
+2. Watch the `IncidentReport`s from that `resourceVersion`, and send each new report. The watch gets each report that
+   the apiserver creates after the list.
+3. When the watch ends, watch again from the `resourceVersion` of the last report that you got.
+4. When the watch gets `410 Gone` with the reason `Expired`, list again, and watch from the new `resourceVersion`.
+5. Keep the names of the sent reports, or the time of the newest one. Then a restart does not send them again.
+
+An informer of client-go does the steps 1 to 4. In a database mode, the apiserver refuses the watch list of the
+informer, so the informer lists, then watches.
+
+### Watch in a Database Mode
+
+In the MongoDB and the PostgreSQL modes, the apiserver serves the watch of the reports from the database, with no
+watch cache:
+
+- The database keeps a short history of the reports. PostgreSQL keeps the events of the last 5 minutes. MongoDB keeps
+  the cluster times of the last 1024 revisions. A watch from an older `resourceVersion` gets `410 Gone`.
+- A watch needs the `resourceVersion` of a list. A watch with no `resourceVersion`, with `0`, or with
+  `sendInitialEvents` gets `400 BadRequest`, because it asks for initial events. The history has no retention, so the
+  initial events could send each report. `kubectl get incidentreports --watch` works, because it lists first.
+- A watch sends no bookmarks.
+- A watch with a label or field selector sends only the reports that the selector selects.
+- Each watch holds a connection to the database. Each replica of the apiserver serves at most
+  `apiserver.history.maxWatches` watches of the reports, 10 by default. Over the limit, a watch gets
+  `429 TooManyRequests` with a `Retry-After` of 1 second.
 
 ### Export the State
 
@@ -75,7 +96,27 @@ Use the name of the report as the `id`. A receiver then drops a report that the 
 
 ## RBAC
 
-In the CRD mode:
+The `ClusterRole` `<namespace>-apiserver-reader` of the chart gives `get`, `list` and `watch` of the
+`IncidentReport`s, in the API group of the mode. The `ClusterRole`s `view`, `edit` and `admin` include it. Bind it to
+the exporter:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: incident-exporter-reports
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kube-accelerator-health-operator-apiserver-reader
+subjects:
+- kind: ServiceAccount
+  name: incident-exporter
+  namespace: incident-exporter
+```
+
+To watch the `Incident`s, add a `ClusterRole` of your own. In a database mode, use the group
+`api.accelerator-health.node.x-k8s.io`:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -84,11 +125,9 @@ metadata:
   name: incident-exporter
 rules:
 - apiGroups: ["accelerator-health.node.x-k8s.io"]
-  resources: ["incidents", "incidentreports"]
+  resources: ["incidents"]
   verbs: ["get", "list", "watch"]
 ```
-
-In a database mode, use the group `api.accelerator-health.node.x-k8s.io`.
 
 ## Rules of an Exporter
 
@@ -96,9 +135,11 @@ In a database mode, use the group `api.accelerator-health.node.x-k8s.io`.
 - **Send at least once**: send a report again after a failed send. Use the name of the report so that the receiver can
   drop a copy.
 - **Back off**: wait longer after each failed send to your system.
-- **Watch the cost**: a list of all the reports of a large cluster is large. List in pages with `limit`.
+- **Watch the cost**: a list of all the reports of a large cluster is large. List in pages with `limit`, and keep one
+  watch open.
 
 ## Known Limits
 
-- In a database mode, the `IncidentReport`s serve no watch. An exporter lists them at a period.
+- In a database mode, a watch of the `IncidentReport`s needs the `resourceVersion` of a list, and sends no initial
+  events. A watch from a `resourceVersion` that the database no longer keeps gets `410 Gone`.
 - No component deletes the reports. In the CRD mode, delete the old reports after their export.

@@ -145,7 +145,9 @@ The prototype has these limits. They are not promises of later work.
 - The lifecycle stage calls no test plugin. A `ValidationTest` with `plugin` fails.
 - The lifecycle stage does not publish or localize the failures of a `ValidationRequest`.
 - In the CRD mode, no webhook checks the user writes of an `Incident`. RBAC alone protects the impacts.
-- In the database modes, the IncidentReports serve no watch. An exporter can watch them only in the CRD mode.
+- In the database modes, a watch of the IncidentReports needs the `resourceVersion` of a recent list: the events of
+  5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
+  `400 BadRequest`. `kubectl get --watch` works, because it lists first.
 - A circuit breaker counts all the nodes of the cluster. A breaker with `match` stops the start.
 - The drain mode `EvictionRequest` stops the start.
 - No component writes a status into a `PipelinePolicy` or a `LifecyclePolicy`.

@@ -10,6 +10,8 @@ database modes work.
 
 - A replica set of MongoDB 8.0 or later. The apiserver uses transactions and change streams.
 - A user with the role `readWrite` on the database of the apiserver, with the action `changeStream`.
+- A change stream for each watch: one for the watch cache of the `Incident`s, and one for each watch of the
+  `IncidentReport`s. Each replica serves at most `apiserver.history.maxWatches` watches of the reports.
 - A network path from the apiserver pods to each member of the replica set.
 
 The chart has no MongoDB server, because the server has the SSPL license.

@@ -9,7 +9,8 @@ how the database modes work.
 ## Requirements
 
 - PostgreSQL 14 or later.
-- Up to 27 connections for each apiserver replica. Set `max_connections` of the server for
+- Up to 27 connections for each apiserver replica, and one more for each watch of the `IncidentReport`s: up to 37
+  with the default `apiserver.history.maxWatches` of 10. Set `max_connections` of the server for
   `apiserver.autoscaling.maxReplicas`.
 - The right `CREATE` on the database, or on a schema that exists.
 
@@ -94,8 +95,8 @@ Each resource has three tables in the schema of the apiserver:
 | `<resource>_events` | One event for each write, for the watches. |
 
 Each write is one transaction: it increments the counter, compares and swaps the object, adds its event and notifies.
-A watch waits for a notification on a `LISTEN` connection of its own, with no poll. Each apiserver deletes the events
-older than 5 minutes once a minute.
+A watch waits for a notification on a `LISTEN` connection of its own, with no poll: the watch cache of the `Incident`s,
+and each watch of the `IncidentReport`s. Each apiserver deletes the events older than 5 minutes once a minute.
 
 PostgreSQL ends the transaction of a frozen apiserver after the timeout of the client.
 

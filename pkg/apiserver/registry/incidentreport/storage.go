@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -22,7 +24,14 @@ import (
 // Resource is the group and the resource of the IncidentReports.
 var Resource = internalversion.IncidentReportsResource
 
-// REST is the storage of the resource incidentreports: a cluster-scoped resource with the verbs create, get and list.
+// DefaultMaxWatches is the default of the most watches of the reports that a replica serves at one time.
+const DefaultMaxWatches = 10
+
+// retryAfterSeconds is the Retry-After of a watch over the limit, in seconds.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/filters/maxinflight.go: retryAfter
+const retryAfterSeconds = 1
+
+// REST is the storage of the resource incidentreports: cluster-scoped, with the verbs create, get, list and watch.
 // metrics-server: pkg/api/node.go: nodeMetrics
 type REST struct {
 	// store is the generic registry of the reports. REST serves only some of its verbs.
@@ -30,6 +39,9 @@ type REST struct {
 
 	// clock gives the creation time of a report, and its age in the table.
 	clock clock.PassiveClock
+
+	// watches holds one slot for each watch that the replica serves, up to the limit of the watches.
+	watches chan struct{}
 }
 
 var (
@@ -41,17 +53,22 @@ var (
 	_ rest.Creater              = &REST{} //nolint:misspell // k8s.io/apiserver names the interface so.
 	_ rest.Getter               = &REST{}
 	_ rest.Lister               = &REST{}
+	_ rest.Watcher              = &REST{}
 	_ rest.TableConvertor       = &REST{}
 )
 
-// NewREST returns the storage of the reports, with the storage.Interface of optsGetter and reportClock for their times.
+// NewREST returns the storage of the reports over optsGetter, with reportClock, and at most maxWatches watches.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/registry/wardle/flunder/etcd.go: NewREST
 func NewREST(
 	typer runtime.ObjectTyper,
 	optsGetter generic.RESTOptionsGetter,
 	reportClock clock.PassiveClock,
+	maxWatches int,
 ) (*REST, error) {
-	storage := &REST{clock: reportClock}
+	storage := &REST{
+		clock:   reportClock,
+		watches: make(chan struct{}, maxWatches),
+	}
 	reportStrategy := strategy{
 		ObjectTyper:   typer,
 		NameGenerator: names.SimpleNameGenerator,
@@ -134,4 +151,32 @@ func (r *REST) NewList() runtime.Object {
 // List implements rest.Lister, with pages of a limit and a continue token.
 func (r *REST) List(ctx context.Context, opts *metainternalversion.ListOptions) (runtime.Object, error) {
 	return r.store.List(ctx, opts)
+}
+
+// Watch implements rest.Watcher with a watch of the storage, while the replica serves fewer watches than its limit.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/filters/maxinflight.go: WithMaxInFlightLimit
+func (r *REST) Watch(ctx context.Context, opts *metainternalversion.ListOptions) (watch.Interface, error) {
+	select {
+	case r.watches <- struct{}{}:
+	default:
+		message := fmt.Sprintf("the apiserver serves %d watches of IncidentReports, its limit", cap(r.watches))
+
+		return nil, apierrors.NewTooManyRequests(message, retryAfterSeconds)
+	}
+
+	reportWatch, err := r.store.Watch(ctx, opts)
+	if err != nil {
+		r.releaseWatch()
+
+		return nil, err
+	}
+
+	context.AfterFunc(ctx, r.releaseWatch)
+
+	return reportWatch, nil
+}
+
+// releaseWatch frees the slot of a watch: the request of the watch ended, or the watch did not start.
+func (r *REST) releaseWatch() {
+	<-r.watches
 }

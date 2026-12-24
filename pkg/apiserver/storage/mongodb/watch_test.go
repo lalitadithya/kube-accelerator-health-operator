@@ -120,6 +120,24 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 			Expect(names).To(Equal(created))
 		})
 
+	It("starts the watch of another apiserver from the revision of a list: a driver with no cluster time of that "+
+		"revision in its memory takes the time from the slots of the counter",
+		func(ctx SpecContext) {
+			database := server.NewDatabase()
+			store, _ := newStore(ctx, client, database)
+			start := listAll(ctx, store)
+			created := []int64{createPod(ctx, store, "a"), createPod(ctx, store, "b")}
+
+			other, _ := newStore(ctx, connect(ctx), database)
+			watcher := watchFrom(ctx, other, start)
+
+			for _, revision := range created {
+				event := nextEvent(watcher)
+				Expect(event.Type).To(Equal(watch.Added), "%v", event.Object)
+				Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(revision)))
+			}
+		})
+
 	It("sends DELETED, then ADDED, for a delete and a create of the same name", func(ctx SpecContext) {
 		store, _ := newStore(ctx, client, server.NewDatabase())
 		createPod(ctx, store, "a")

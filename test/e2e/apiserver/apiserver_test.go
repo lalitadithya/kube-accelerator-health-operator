@@ -8,11 +8,15 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/restmapper"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -20,6 +24,8 @@ import (
 const (
 	// viewerUser has only a binding to the ClusterRole view.
 	viewerUser = "e2e-apiserver-viewer"
+	// readerUser has only a binding to the reader ClusterRole of the chart.
+	readerUser = "e2e-apiserver-reader"
 	// writerUser has only a binding to the writer ClusterRole of the chart.
 	writerUser = "e2e-apiserver-writer"
 	// nobodyUser has no binding.
@@ -109,5 +115,45 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 
 			_, err = newReportsClient(impersonated(nobodyUser)).list(ctx)
 			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		})
+
+	It("lets a user that the reader ClusterRole of the chart binds list the reports, watch them from the "+
+		"resourceVersion of the list, and get the report of a later call of the incident gRPC API",
+		func(ctx SpecContext) {
+			bind(ctx, readerUser, framework.Namespace+"-apiserver-reader")
+			reader := newReportsClient(impersonated(readerUser))
+
+			var list *incidentv1alpha1.IncidentReportList
+
+			Eventually(ctx, func() error {
+				var err error
+				list, err = reader.list(ctx)
+
+				return err
+			}).
+				WithTimeout(framework.Timeout).
+				WithPolling(framework.Interval).
+				Should(Succeed())
+
+			fromList := &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: list.ResourceVersion}}
+			watcher, err := reader.Watch(ctx, &incidentv1alpha1.IncidentReportList{}, fromList)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(watcher.Stop)
+
+			run := string(uuid.NewUUID())
+			incident := framework.NewIncident(nodeOfCluster(ctx)).
+				WithMeasurement("run", wrapperspb.String(run)).
+				Info()
+			f.Report(ctx, incident)
+
+			watched := reportOfRun(watcher, run)
+			Expect(watched.Spec).To(And(
+				HaveField("Agent", framework.Agent),
+				HaveField("Status", incidentv1alpha1.ReportStatusInfo),
+			))
+
+			got := &incidentv1alpha1.IncidentReport{}
+			Expect(reader.Get(ctx, client.ObjectKeyFromObject(watched), got)).To(Succeed())
+			Expect(got.Spec).To(BeComparableTo(watched.Spec))
 		})
 })

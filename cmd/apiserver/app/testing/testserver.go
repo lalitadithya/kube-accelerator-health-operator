@@ -97,7 +97,7 @@ func AddServerUser(ctx context.Context, env *testenv.Environment, dir string) (s
 	}
 
 	for _, role := range []*rbacv1.ClusterRole{
-		{ObjectMeta: metav1.ObjectMeta{Name: ReaderRole}, Rules: reportRules(verbGet, verbList)},
+		{ObjectMeta: metav1.ObjectMeta{Name: ReaderRole}, Rules: reportRules(verbGet, verbList, verbWatch)},
 		{ObjectMeta: metav1.ObjectMeta{Name: WriterRole}, Rules: reportRules(verbCreate)},
 		{ObjectMeta: metav1.ObjectMeta{Name: incidentServiceRole}, Rules: incidentServiceRules},
 		{ObjectMeta: metav1.ObjectMeta{Name: preflightRole}, Rules: preflightRules},
@@ -329,6 +329,8 @@ const (
 	verbGet = "get"
 	// verbList is the verb of the reads of a list.
 	verbList = "list"
+	// verbWatch is the verb of the watches.
+	verbWatch = "watch"
 	// verbCreate is the verb of the creates.
 	verbCreate = "create"
 	// verbPatch is the verb of the patches.

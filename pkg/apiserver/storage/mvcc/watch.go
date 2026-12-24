@@ -20,13 +20,13 @@ import (
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: outgoingBufSize
 const resultBuffer = 100
 
-// The messages of the refusals of a watch: the store serves only the watch of the reflector of the watch cache.
+// The messages of the errors of a watch that the store does not serve.
 const (
-	// selectorRefused is the message of a watch with a label or field selector.
-	selectorRefused = "a watch of the storage cannot have a label or field selector"
+	// listNeeded is the message of a watch that asks for initial events, which the store does not send.
+	listNeeded = "a watch of %s needs the resourceVersion of a list"
 
-	// initialEventsRefused is the message of a watch that asks for initial events.
-	initialEventsRefused = "a watch of the storage sends no initial events"
+	// selectedUpdate is the message of a watch with a selector at an update: the store has no object before the update.
+	selectedUpdate = "a watch of the storage with a selector cannot select an update"
 )
 
 // watcher sends the events of one watch to its client, in the order of their revisions.
@@ -41,6 +41,12 @@ type watcher struct {
 	// recursive tells that the watch sends the events of each key with the prefix key.
 	recursive bool
 
+	// predicate selects the objects of the events that the watch sends.
+	predicate storage.SelectionPredicate
+
+	// feedsCache tells that the watch is the watch of a watch cache.
+	feedsCache bool
+
 	// ctx ends when the watch stops.
 	ctx context.Context
 
@@ -51,7 +57,7 @@ type watcher struct {
 	result chan watch.Event
 }
 
-// Watch implements storage.Interface for the reflector of the watch cache: each event after the resourceVersion.
+// Watch implements storage.Interface: each selected event after the resourceVersion of a list.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watcher.Watch
 func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions) (watch.Interface, error) {
 	select {
@@ -70,7 +76,7 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 		return nil, err
 	}
 
-	if err := refused(revision, opts); err != nil {
+	if err := s.refused(revision, opts); err != nil {
 		return nil, err
 	}
 
@@ -85,10 +91,12 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 	}
 
 	storeWatch := &watcher{
-		store:     s,
-		key:       preparedKey,
-		recursive: opts.Recursive,
-		result:    make(chan watch.Event, resultBuffer),
+		store:      s,
+		key:        preparedKey,
+		recursive:  opts.Recursive,
+		predicate:  opts.Predicate,
+		feedsCache: opts.ProgressNotify,
+		result:     make(chan watch.Event, resultBuffer),
 	}
 	storeWatch.ctx, storeWatch.cancel = context.WithCancel(ctx)
 	stopOnClose := context.AfterFunc(s.ctx, storeWatch.cancel)
@@ -109,16 +117,15 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 	return storeWatch, nil
 }
 
-// refused returns BadRequest for a watch with a selector, or with initial events from sendInitialEvents or from 0.
-func refused(revision uint64, opts storage.ListOptions) error {
-	switch {
-	case !opts.Predicate.Empty():
-		return apierrors.NewBadRequest(selectorRefused)
-	case opts.SendInitialEvents != nil || revision == 0:
-		return apierrors.NewBadRequest(initialEventsRefused)
-	default:
-		return nil
+// refused returns BadRequest for a watch that asks for initial events: from resourceVersion 0 or none, or with them.
+func (s *Store) refused(revision uint64, opts storage.ListOptions) error {
+	asksInitialEvents := opts.SendInitialEvents != nil && *opts.SendInitialEvents
+
+	if revision == 0 || asksInitialEvents {
+		return apierrors.NewBadRequest(fmt.Sprintf(listNeeded, s.groupResource.Resource))
 	}
+
+	return nil
 }
 
 // ended returns the result of a watch whose start failed with err: an empty watch when ctx ended, else err.
@@ -172,23 +179,7 @@ func (w *watcher) run(after int64, startErr error) {
 
 		next++
 
-		w.remember(event)
-
-		if !w.selects(event.Key) {
-			continue
-		}
-
-		etcd3metrics.RecordEtcdEvent(w.store.groupResource)
-
-		obj, err := w.decode(event.Value, event.Revision)
-		if err != nil {
-			etcd3metrics.RecordDecodeError(w.store.groupResource)
-			w.sendError(err)
-
-			return
-		}
-
-		if !w.send(watch.Event{Type: event.Type, Object: obj}) {
+		if !w.sendSelected(event) {
 			return
 		}
 	}
@@ -196,6 +187,53 @@ func (w *watcher) run(after int64, startErr error) {
 	if w.ctx.Err() == nil {
 		w.sendError(expired(errors.New("the watch of the driver ended")))
 	}
+}
+
+// sendSelected sends the event of a write when the watch selects its key and object, and reports whether it still runs.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watchChan.transform
+func (w *watcher) sendSelected(event Event) bool {
+	if w.feedsCache {
+		w.remember(event)
+	}
+
+	if !w.selects(event.Key) {
+		return true
+	}
+
+	updateWithSelector := event.Type == watch.Modified && !w.predicate.Empty()
+	if updateWithSelector {
+		w.sendError(apierrors.NewResourceExpired(selectedUpdate))
+
+		return false
+	}
+
+	etcd3metrics.RecordEtcdEvent(w.store.groupResource)
+
+	obj, err := w.decode(event.Value, event.Revision)
+	if err != nil {
+		etcd3metrics.RecordDecodeError(w.store.groupResource)
+		w.sendError(err)
+
+		return false
+	}
+
+	if !w.matches(obj) {
+		return true
+	}
+
+	return w.send(watch.Event{Type: event.Type, Object: obj})
+}
+
+// matches reports whether the predicate of the watch selects obj. An error of the predicate selects nothing.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watchChan.filter
+func (w *watcher) matches(obj runtime.Object) bool {
+	if w.predicate.Empty() {
+		return true
+	}
+
+	matched, err := w.predicate.Matches(obj)
+
+	return err == nil && matched
 }
 
 // remember keeps the version of the key of an event, so that a write with that version needs no read of the driver.
