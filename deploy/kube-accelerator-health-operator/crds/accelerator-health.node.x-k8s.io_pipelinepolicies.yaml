@@ -22,7 +22,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: PipelinePolicy is the rules of the stages of the pipeline for
-          the entries of an Incident, and the circuit breakers.
+          the entries of an Incident.
         properties:
           apiVersion:
             description: |-
@@ -42,160 +42,66 @@ spec:
           metadata:
             type: object
           spec:
-            description: Spec is the rules and the circuit breakers.
+            description: Spec is the rules.
             properties:
-              circuitBreakers:
-                description: CircuitBreakers are the limits of the number of nodes
-                  that the quarantine stage quarantines.
-                items:
-                  description: CircuitBreaker stops the quarantines when too many
-                    nodes fail at the same time.
-                  properties:
-                    match:
-                      description: 'Match selects the pool of the breaker with Node
-                        rules: the nodes that it counts and limits. None is all the
-                        nodes.'
-                      properties:
-                        all:
-                          description: All matches when every rule matches.
-                          items:
-                            description: Rule is one condition of a policy rule, as
-                              a CEL expression.
-                            properties:
-                              expression:
-                                description: Expression is a CEL expression that returns
-                                  a bool, such as `incident.type == 'NodeFailed'`.
-                                maxLength: 4096
-                                minLength: 1
-                                type: string
-                              kind:
-                                description: Kind is the kind of object that the expression
-                                  reads.
-                                enum:
-                                - Incident
-                                - Node
-                                - Pod
-                                type: string
-                              namespace:
-                                description: Namespace is a glob of the namespaces
-                                  of the pods that a Pod rule reads, with the wildcards
-                                  `*` and `?`.
-                                maxLength: 253
-                                pattern: ^[-a-z0-9*?]+$
-                                type: string
-                            required:
-                            - expression
-                            - kind
-                            type: object
-                            x-kubernetes-validations:
-                            - message: namespace applies only to Pod rules
-                              rule: '!has(self.__namespace__) || self.kind == ''Pod'''
-                          maxItems: 16
-                          minItems: 1
-                          type: array
-                          x-kubernetes-list-type: atomic
-                        any:
-                          description: Any matches when one of the rules matches.
-                          items:
-                            description: Rule is one condition of a policy rule, as
-                              a CEL expression.
-                            properties:
-                              expression:
-                                description: Expression is a CEL expression that returns
-                                  a bool, such as `incident.type == 'NodeFailed'`.
-                                maxLength: 4096
-                                minLength: 1
-                                type: string
-                              kind:
-                                description: Kind is the kind of object that the expression
-                                  reads.
-                                enum:
-                                - Incident
-                                - Node
-                                - Pod
-                                type: string
-                              namespace:
-                                description: Namespace is a glob of the namespaces
-                                  of the pods that a Pod rule reads, with the wildcards
-                                  `*` and `?`.
-                                maxLength: 253
-                                pattern: ^[-a-z0-9*?]+$
-                                type: string
-                            required:
-                            - expression
-                            - kind
-                            type: object
-                            x-kubernetes-validations:
-                            - message: namespace applies only to Pod rules
-                              rule: '!has(self.__namespace__) || self.kind == ''Pod'''
-                          maxItems: 16
-                          minItems: 1
-                          type: array
-                          x-kubernetes-list-type: atomic
-                      type: object
-                      x-kubernetes-validations:
-                      - message: set exactly one of all and any
-                        rule: has(self.all) != has(self.any)
-                    maxQuarantined:
-                      anyOf:
-                      - type: integer
-                      - type: string
-                      description: 'MaxQuarantined is the limit of the nodes in quarantine
-                        at the same time: a number, or a percentage of the pool.'
-                      maxLength: 4
-                      x-kubernetes-int-or-string: true
-                      x-kubernetes-validations:
-                      - message: must be a number of nodes from 1, or a percentage
-                          from 1% to 100%
-                        rule: 'type(self) == int ? self >= 1 : self.matches(''^(100|[1-9][0-9]?)%$'')'
-                    maxQuarantinedInWindow:
-                      anyOf:
-                      - type: integer
-                      - type: string
-                      description: 'MaxQuarantinedInWindow is the limit of the quarantines
-                        in the window: a number, or a percentage of the pool.'
-                      maxLength: 4
-                      x-kubernetes-int-or-string: true
-                      x-kubernetes-validations:
-                      - message: must be a number of nodes from 1, or a percentage
-                          from 1% to 100%
-                        rule: 'type(self) == int ? self >= 1 : self.matches(''^(100|[1-9][0-9]?)%$'')'
-                    name:
-                      description: Name identifies the breaker in the name of its
-                        ConfigMap, in the logs and in the metric labels.
-                      maxLength: 63
-                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                      type: string
-                    window:
-                      default: 5m
-                      description: Window is the period before now in which `maxQuarantinedInWindow`
-                        counts the quarantines.
-                      type: string
-                      x-kubernetes-validations:
-                      - message: must be from 1s to 10m
-                        rule: duration(self) >= duration('1s') && duration(self) <=
-                          duration('10m')
-                  required:
-                  - name
-                  type: object
-                  x-kubernetes-validations:
-                  - message: match can use only Node rules
-                    rule: '!has(self.match) || ((!has(self.match.all) || self.match.all.all(r,
-                      r.kind == ''Node'')) && (!has(self.match.any) || self.match.any.all(r,
-                      r.kind == ''Node'')))'
-                  - message: set at least one of maxQuarantinedInWindow and maxQuarantined
-                    rule: has(self.maxQuarantinedInWindow) || has(self.maxQuarantined)
-                maxItems: 8
-                type: array
-                x-kubernetes-list-map-keys:
-                - name
-                x-kubernetes-list-type: map
               rules:
                 description: Rules are the rules of the stages of the pipeline.
                 items:
                   description: 'PipelineRule is a rule of the stages of the pipeline:
-                    a match, and a section for each stage that it decides.'
+                    a match, a section for each stage that it decides, and a limit.'
                   properties:
+                    circuitBreaker:
+                      description: 'CircuitBreaker is the circuit breaker of the rule:
+                        the limit of the quarantines of its quarantine section.'
+                      properties:
+                        enabled:
+                          description: Enabled is true when the breaker limits the
+                            quarantines of the rule, and false when the rule has no
+                            breaker.
+                          type: boolean
+                        maxQuarantined:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          description: 'MaxQuarantined is the limit of the nodes in
+                            quarantine at the same time: a number, or a percentage
+                            of the pool.'
+                          maxLength: 4
+                          x-kubernetes-int-or-string: true
+                          x-kubernetes-validations:
+                          - message: must be a number of nodes from 1, or a percentage
+                              from 1% to 100%
+                            rule: 'type(self) == int ? self >= 1 : self.matches(''^(100|[1-9][0-9]?)%$'')'
+                        maxQuarantinedInWindow:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          description: 'MaxQuarantinedInWindow is the limit of the
+                            quarantines in the window: a number, or a percentage of
+                            the pool.'
+                          maxLength: 4
+                          x-kubernetes-int-or-string: true
+                          x-kubernetes-validations:
+                          - message: must be a number of nodes from 1, or a percentage
+                              from 1% to 100%
+                            rule: 'type(self) == int ? self >= 1 : self.matches(''^(100|[1-9][0-9]?)%$'')'
+                        window:
+                          default: 5m
+                          description: Window is the period before now in which `maxQuarantinedInWindow`
+                            counts the quarantines.
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be from 1s to 10m
+                            rule: duration(self) >= duration('1s') && duration(self)
+                              <= duration('10m')
+                      required:
+                      - enabled
+                      type: object
+                      x-kubernetes-validations:
+                      - message: an enabled circuitBreaker sets at least one of maxQuarantinedInWindow
+                          and maxQuarantined, and a disabled circuitBreaker sets neither
+                        rule: self.enabled == (has(self.maxQuarantinedInWindow) ||
+                          has(self.maxQuarantined))
                     drain:
                       description: 'Drain is the drain section: how the workloads
                         leave the quarantined node.'
@@ -569,6 +475,10 @@ spec:
                       remediation and revalidation
                     rule: has(self.quarantine) || has(self.drain) || has(self.logCollection)
                       || has(self.remediation) || has(self.revalidation)
+                  - message: an enabled circuitBreaker needs an enabled quarantine
+                      in its rule
+                    rule: '!has(self.circuitBreaker) || !self.circuitBreaker.enabled
+                      || (has(self.quarantine) && self.quarantine.enabled)'
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

@@ -45,7 +45,7 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 			},
 		}
 
-		// needed by the Node rules of quarantine, drainer, remediation and lifecycle: the metadata that a rule can read
+		// needed by the Node rules of quarantine, drainer, remediation and newnode: the metadata that a rule can read
 		if keys.HasNodeRule() {
 			kept.ObjectMeta = node.ObjectMeta
 			kept.ManagedFields = nil
@@ -60,7 +60,7 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 			keys.HasNodeRule(),
 		)
 
-		// needed by quarantine (the cordon and the taints), lifecycle (the gate taint) and the Node rules
+		// needed by quarantine (the cordon and the taints), newnode and newnodegate (the gate taint) and the Node rules
 		kept.Spec = node.Spec
 
 		status, err := keptStatus(&node.Status, keys)
@@ -78,7 +78,7 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 func keptStatus(status *corev1.NodeStatus, keys nodecache.Keys) (corev1.NodeStatus, error) {
 	var kept corev1.NodeStatus
 
-	// needed by the NewNode rules of lifecycle: the fields of the status that they read
+	// needed by the NewNode rules of newnode: the fields of the status that they read
 	if keys.ReadsStatus() {
 		content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(status)
 		if err != nil {
@@ -100,7 +100,7 @@ func keptStatus(status *corev1.NodeStatus, keys nodecache.Keys) (corev1.NodeStat
 		return kept, nil
 	}
 
-	// needed by incident: the conditions of the entry types; by lifecycle: the condition NewNodeValidated
+	// needed by incident: the conditions of the entry types; by newnode and newnodegate: the condition NewNodeValidated
 	for _, condition := range status.Conditions {
 		entryCondition := slices.Contains(entryTypes, incidentv1alpha1.IncidentType(condition.Type))
 		newNodeCondition := condition.Type == incidentv1alpha1.NodeConditionNewNodeValidated

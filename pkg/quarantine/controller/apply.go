@@ -21,13 +21,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// apply moves from the stored plan to newPlan of planPolicy on the cached Node; true: a lower type holds the old plan.
+// apply moves from the stored plan to newPlan of planRule on the cached Node; true: a lower type holds the old plan.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.runSteps2And3
 func (r *Reconciler) apply(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	newPlan *incidentv1alpha1.QuarantinePlan,
-	planPolicy string,
+	planRule string,
 ) (metav1.Condition, bool, error) {
 	oldPlan, _ := storedPlan(incident)
 
@@ -60,7 +60,7 @@ func (r *Reconciler) apply(
 		return condition, false, nil
 	}
 
-	condition, err := r.quarantine(ctx, incident, node, newPlan, planPolicy)
+	condition, err := r.quarantine(ctx, incident, node, newPlan, planRule)
 	if err != nil {
 		return metav1.Condition{}, false, fmt.Errorf("failed to quarantine node %s: %w", name, err)
 	}
@@ -141,14 +141,14 @@ func (r *Reconciler) holdForDeescalation(
 	return condition, true, nil
 }
 
-// quarantine admits a first quarantine in policy, adds the parts of newPlan that the node lacks, and lifts old parts.
+// quarantine admits a first quarantine in the breaker of rule, adds the parts that the node lacks, and lifts old parts.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.startOnNode
 func (r *Reconciler) quarantine(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	node *corev1.Node,
 	newPlan *incidentv1alpha1.QuarantinePlan,
-	policy string,
+	rule string,
 ) (metav1.Condition, error) {
 	oldPlan, _ := storedPlan(incident)
 	quarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
@@ -158,7 +158,7 @@ func (r *Reconciler) quarantine(
 	missing := nodequarantine.Apply(ctx, desired, newPlan)
 
 	if !quarantined {
-		admitted, err := breaker.Admit(ctx, policy, node)
+		admitted, err := breaker.Admit(ctx, rule, node)
 		if err != nil {
 			return metav1.Condition{}, fmt.Errorf("failed to admit the quarantine in the circuit breakers: %w", err)
 		}
@@ -243,7 +243,7 @@ func (r *Reconciler) release(
 
 	quarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
 	if quarantined {
-		if err := breaker.Release(ctx, storedPolicy(incident), node.Name); err != nil {
+		if err := breaker.Release(ctx, storedRule(incident).policy, node.Name); err != nil {
 			return metav1.Condition{}, fmt.Errorf("failed to release the quarantine in the circuit breakers: %w", err)
 		}
 	}

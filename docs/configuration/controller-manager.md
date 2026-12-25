@@ -15,8 +15,8 @@ controllerManager:
 ```
 
 The value sets `--controllers`: `*` runs each controller, `<name>` runs one controller, and `-<name>` stops one
-controller. The controllers are `quarantine`, `drainer`, `logcollector`, `remediation`, `lifecycle`, `preflight` and
-`incident`.
+controller. The controllers are `quarantine`, `drainer`, `logcollector`, `remediation`, `validation`, `newnode`,
+`newnodegate`, `preflight` and `incident`.
 
 Keep the controllers together:
 
@@ -24,7 +24,8 @@ Keep the controllers together:
   because it keeps the circuit breakers. Without it, the start stops with an error.
 - The remediation starts only after the log collection, so it needs the `logcollector` controller.
 - The `incident` controller removes the records of the deleted `Incident`s from the memory of the other controllers.
-- The `lifecycle` controller runs the tests of the remediation.
+- The `validation` controller runs the tests of the remediation and of the `newnode` controller.
+- The `newnodegate` controller removes the gate taint of the new nodes of the `newnode` controller.
 
 ### Replicas and Leader Election
 
@@ -39,8 +40,12 @@ seconds for the passes that run. Thus the termination grace period of the pod mu
 
 The long defaults keep the leader during a slow API. A renewal reads and writes the `Lease`. During a backlog of 10,000
 `Incident`s, a measurement saw each call take up to 7.5 seconds. Two renewals then fit in the renew deadline of 40
-seconds. With a renew deadline of 10 seconds, the leader lost its lease, and all the controllers stopped. The cost: when
-the leader stops with no release of the lease, such as at a crash, another replica takes over after up to 60 seconds.
+seconds. With a renew deadline of 10 seconds, the leader lost its lease, and all the controllers stopped.
+
+The cost: a leader can stop with no release of the lease, such as at a crash. Then another replica takes over 55 to 82
+seconds later. The leader renews the lease each 5 seconds. Another replica reads the lease each 5 to 11 seconds: the
+retry period of 5 seconds, plus a random part of up to 1.2 times that period. It takes the lease at its first read 60
+seconds or more after it saw the last renewal.
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -74,14 +79,17 @@ controller keeps up with 100 nodes a second:
 | `drainer` | `drainer.qps` | `drainer.burst` | `500` | `1000` | `drainer.concurrentReconciles` |
 | `logcollector` | `logCollector.qps` | `logCollector.burst` | `300` | `600` | `logCollector.concurrentReconciles` |
 | `remediation` | `remediation.qps` | `remediation.burst` | `500` | `1000` | `remediation.concurrentReconciles` |
-| `lifecycle` | `lifecycle.qps` | `lifecycle.burst` | `700` | `1400` | 1, no flag |
+| `validation` | `validation.qps` | `validation.burst` | `700` | `1400` | `validation.concurrentReconciles` |
+| `newnode` | `newNode.qps` | `newNode.burst` | `200` | `400` | 1, no flag |
+| `newnodegate` | `newNodeGate.qps` | `newNodeGate.burst` | `300` | `600` | `newNodeGate.concurrentReconciles` |
 | `preflight` | `preflight.qps` | `preflight.burst` | `200` | `400` | `preflight.concurrentReconciles` |
 | `incident` | `incident.qps` | `incident.burst` | `200` | `400` | `incident.concurrentReconciles` |
 
 The values are under `controllerManager`. The shared client serves the informers, the leader election and the token
-requests. Each controller with a flag of concurrent passes runs 4 passes at the same time by default. The passes of the
-lifecycle controller are not safe at the same time. Thus it has no flag of concurrent passes. Near a bound of a circuit
-breaker, the order of the quarantine passes decides which nodes the breaker admits. The order of the reports does not.
+requests. Each controller with a flag of concurrent passes runs 4 passes at the same time by default. The newnode
+controller keeps its batches of new nodes in memory. Thus it runs one pass at a time, with no flag of concurrent passes.
+Near a bound of a circuit breaker, the order of the quarantine passes decides which nodes the breaker admits. The order
+of the reports does not.
 
 ### API Priority and Fairness
 
@@ -123,8 +131,8 @@ controllerManager:
 ```
 
 The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. The 9% is an
-input of the size only: a policy has no circuit breaker by default, so nothing keeps the quarantines below it. Set
-`maxQuarantined` or `maxQuarantinedInWindow` in the circuit breakers of each policy. See
+input of the size only: a rule has no circuit breaker by default, so nothing keeps the quarantines below it. Set
+`maxQuarantined` or `maxQuarantinedInWindow` in the circuit breaker of each rule that quarantines nodes. See
 [Circuit Breakers](../circuit-breaker.md). The CPU limit is two times the request, because its size is not known.
 
 When the cluster serves the API `autoscaling.k8s.io/v1` `VerticalPodAutoscaler`, the chart creates one for the
@@ -183,7 +191,7 @@ The flags of each controller are on the pages of the controllers:
 - Drain: [Drain Configuration](drainer.md#flags).
 - Log collection: [Log Collection](../log-collection.md#configuration).
 - Remediation: [Remediation Configuration](remediation.md#flags).
-- Lifecycle: [Lifecycle Configuration](lifecycle.md#flags).
+- Validation and new nodes: [Lifecycle Configuration](lifecycle.md#flags).
 - Preflight: [Preflight Configuration](preflight.md#flags).
 - Incident controller: [Incident Controller](../incident-controller.md#configuration).
 

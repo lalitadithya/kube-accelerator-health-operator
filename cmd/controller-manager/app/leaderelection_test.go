@@ -74,10 +74,10 @@ func breakerPolicy(name string) *incidentv1alpha1.PipelinePolicy {
 					Enabled: true,
 					Cordon:  &incidentv1alpha1.Cordon{},
 				},
-			}},
-			CircuitBreakers: []incidentv1alpha1.CircuitBreaker{{
-				Name:                   "nodes",
-				MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1)),
+				CircuitBreaker: &incidentv1alpha1.CircuitBreaker{
+					Enabled:                true,
+					MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1)),
+				},
 			}},
 		},
 	}
@@ -142,7 +142,7 @@ func breakerState(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) 
 
 	Expect(err).NotTo(HaveOccurred())
 
-	return configMap.Data[breaker.StateKey(policy.Spec.CircuitBreakers[0].Name)]
+	return configMap.Data[breaker.StateKey(policy.Spec.Rules[0].Name)]
 }
 
 // The leader election of the replicas, with one lease that the leader releases when it stops.

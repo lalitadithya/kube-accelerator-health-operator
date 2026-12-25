@@ -83,7 +83,7 @@ func NewTests(
 
 		if validationTest.unsupported != "" {
 			logger := klog.FromContext(ctx)
-			logger.Info("The lifecycle controller cannot run a ValidationTest; a request that names it fails it",
+			logger.Info("The validation controller cannot run a ValidationTest; a request that names it fails it",
 				"test", validationTest.name,
 				"reason", validationTest.unsupported)
 		}
@@ -109,7 +109,7 @@ func newTest(validationTest *incidentv1alpha1.ValidationTest, mapper meta.RESTMa
 
 	if loaded.spec.Plugin != "" {
 		loaded.unsupported = fmt.Sprintf(
-			"the test needs the plugin %s, and the lifecycle controller calls no plugin yet",
+			"the test needs the plugin %s, and the validation controller calls no plugin yet",
 			loaded.spec.Plugin,
 		)
 
@@ -167,7 +167,7 @@ func (t *test) readRunner(mapper meta.RESTMapper) error {
 
 	if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
 		t.unsupported = fmt.Sprintf(
-			"%s is cluster-scoped, and the lifecycle controller creates the resources of the tests in its namespace",
+			"%s is cluster-scoped, and the validation controller creates the resources of the tests in its namespace",
 			t.gvk,
 		)
 

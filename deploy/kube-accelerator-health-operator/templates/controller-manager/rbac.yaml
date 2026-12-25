@@ -366,12 +366,66 @@ subjects:
     name: {{ ternary "remediation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the lifecycle controller: the ValidationRequests, which it also creates for the new nodes, the Nodes,
-# the condition NewNodeValidated of a new Node, and the Pods. It removes the gate taint of a new Node.
+# The rights of the validation controller: the ValidationRequests and their status, the Nodes of the tests, and the
+# pods of the test Jobs.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ .Release.Namespace }}-lifecycle-controller
+  name: {{ .Release.Namespace }}-validation-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationrequests
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationrequests/status
+    verbs:
+      - patch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-validation-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-validation-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "validation-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the newnode controller: it creates the ValidationRequests of the new Nodes, and applies the condition
+# NewNodeValidated Unknown to each Node of a request.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-newnode-controller
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 rules:
@@ -385,11 +439,52 @@ rules:
       - watch
       - create
   - apiGroups:
-      - accelerator-health.node.x-k8s.io
+      - ""
     resources:
-      - validationrequests/status
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - nodes/status
     verbs:
       - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-newnode-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-newnode-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "newnode-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+---
+# The rights of the newnodegate controller: it reads the ValidationRequests of the new Nodes, removes the gate taint of
+# a Node, and applies the result to the condition NewNodeValidated.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-newnodegate-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - validationrequests
+    verbs:
+      - get
+      - list
+      - watch
   - apiGroups:
       - ""
     resources:
@@ -405,27 +500,20 @@ rules:
       - nodes/status
     verbs:
       - patch
-  - apiGroups:
-      - ""
-    resources:
-      - pods
-    verbs:
-      - get
-      - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ .Release.Namespace }}-lifecycle-controller
+  name: {{ .Release.Namespace }}-newnodegate-controller
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ .Release.Namespace }}-lifecycle-controller
+  name: {{ .Release.Namespace }}-newnodegate-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
+    name: {{ ternary "newnodegate-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
 # The rights of the preflight controller: it creates the gang ConfigMap of each gang, and applies the size and the peers
@@ -632,11 +720,11 @@ subjects:
     name: {{ ternary "logcollector-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The Jobs and the Pods of the validation tests of the lifecycle controller, in the namespace of the release.
+# The Jobs and the Pods of the validation tests of the validation controller, in the namespace of the release.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: lifecycle-controller
+  name: validation-controller
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
@@ -662,45 +750,45 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: lifecycle-controller
+  name: validation-controller
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: lifecycle-controller
+  name: validation-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
+    name: {{ ternary "validation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
 # The custom resources of the test runners: a ClusterRole with the label of the aggregation rule adds its rules.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ .Release.Namespace }}-lifecycle-test-runners
+  name: {{ .Release.Namespace }}-validation-test-runners
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 aggregationRule:
   clusterRoleSelectors:
     - matchLabels:
-        accelerator-health.node.x-k8s.io/aggregate-to-lifecycle: "true"
+        accelerator-health.node.x-k8s.io/aggregate-to-validation: "true"
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: lifecycle-test-runners
+  name: validation-test-runners
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ .Release.Namespace }}-lifecycle-test-runners
+  name: {{ .Release.Namespace }}-validation-test-runners
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "lifecycle-controller" "controller-manager" $credentials }}
+    name: {{ ternary "validation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
 # The `Warning` Event of each failed pass of the five controllers that reconcile Incidents. An Incident has no

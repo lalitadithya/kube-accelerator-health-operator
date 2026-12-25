@@ -16,12 +16,12 @@ import (
 // matchStage names the matches of the breakers in the metrics of the rule sets.
 const matchStage = "circuit-breaker"
 
-// breakerMatch is the match of a breaker as package ruleset compiles it.
+// breakerMatch is the match of the rule of a breaker as package ruleset compiles it.
 type breakerMatch struct {
-	// name is the name of the policy and of the breaker, such as gpu-nodes/fleet.
+	// name is the name of the rule as policy/rule, such as gpu-nodes/default.
 	name string
 
-	// match is the match of the breaker.
+	// match is the match of the rule.
 	match incidentv1alpha1.Match
 }
 
@@ -45,12 +45,12 @@ const (
 	unknown
 )
 
-// pool counts the Nodes that a breaker guards: the Nodes that its match selects, or all the Nodes with no match.
+// pool counts the Nodes that the rule of a breaker can quarantine: the Nodes that the Node rules of its match select.
 type pool struct {
-	// name is the name of the policy and of the breaker, such as gpu-nodes/fleet.
+	// name is the name of the rule as policy/rule, such as gpu-nodes/default.
 	name string
 
-	// match evaluates the match of the breaker, or is nil for a breaker with no match.
+	// match evaluates the match of the rule, with each Incident rule as a match.
 	match *ruleset.Evaluator[breakerMatch]
 
 	// nodes counts the Nodes of the informer that the pool has.
@@ -60,30 +60,21 @@ type pool struct {
 	failed atomic.Int64
 }
 
-// newPool returns the empty pool of circuitBreaker of policy, with its match compiled.
-func newPool(policy string, circuitBreaker incidentv1alpha1.CircuitBreaker) (*pool, error) {
-	nodePool := &pool{name: incidentv1alpha1.RuleName(policy, circuitBreaker.Name)}
-	if circuitBreaker.Match == nil {
-		return nodePool, nil
-	}
+// newPool returns the empty pool of rule of policy, with the match of the rule compiled.
+func newPool(policy string, rule *incidentv1alpha1.PipelineRule) (*pool, error) {
+	name := incidentv1alpha1.RuleName(policy, rule.Name)
 
-	match, err := ruleset.Compile([]breakerMatch{{name: nodePool.name, match: *circuitBreaker.Match}})
+	match, err := ruleset.Compile([]breakerMatch{{name: name, match: rule.Match}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to compile the match: %w", err)
 	}
 
-	nodePool.match = match
-
-	return nodePool, nil
+	return &pool{name: name, match: match}, nil
 }
 
-// selects reports whether the pool has node: each Node for no match, else the Nodes that the match selects.
+// selects reports whether the pool has node: the match of the rule selects node when each Incident rule matches.
 func (p *pool) selects(ctx context.Context, node *corev1.Node) (bool, error) {
-	if p.match == nil {
-		return true, nil
-	}
-
-	matched, _, err := p.match.Matching(ctx, matchStage, ruleset.Input{Node: node}, nil)
+	matched, _, err := p.match.Matching(ctx, matchStage, ruleset.Input{Node: node, AnyEntry: true}, nil)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the match on node %s: %w", node.Name, err)
 	}
@@ -131,9 +122,9 @@ func (p *pool) change(ctx context.Context, oldNode, newNode *corev1.Node) {
 	p.add(newPlace, 1)
 
 	if err != nil {
-		klog.FromContext(ctx).Error(err, "The match of a circuit breaker fails on a Node: the breaker refuses the "+
-			"new quarantines",
-			"breaker", p.name,
+		klog.FromContext(ctx).Error(err, "The match of the rule of a circuit breaker fails on a Node: the breaker "+
+			"refuses the new quarantines",
+			"rule", p.name,
 			"node", newNode.Name)
 	}
 }

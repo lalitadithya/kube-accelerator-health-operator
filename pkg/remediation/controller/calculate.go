@@ -120,7 +120,6 @@ func (r *Reconciler) ladderSteps(
 			ladderSteps,
 			&steps.Remediate{
 				Client:     r.client,
-				Requests:   r.remediationRequests,
 				Incident:   incident,
 				Entity:     planned.Entity,
 				Action:     recoveryStep.Action,
@@ -138,7 +137,6 @@ func (r *Reconciler) ladderSteps(
 			},
 			&steps.Validate{
 				Client:   r.client,
-				Requests: r.validationRequests,
 				Incident: incident,
 				Type:     plan.Type,
 				Entity:   planned.Entity,

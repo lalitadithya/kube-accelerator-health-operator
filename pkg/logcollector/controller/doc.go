@@ -1,6 +1,6 @@
 // Package controller collects the logs of the node of a drained Incident in a pod, with the condition LogCollected.
 //
-// A pass is level triggered, trusts the cache, and holds the lock of package incidentlock. It acts when the Incident
+// A pass is level triggered, trusts the cache, and holds the lock of pkg/incident/lock. It acts when the Incident
 // is not deleted or paused, and Drained is Succeeded at the generation. When the generation changed, plan keeps the
 // type of stage.SelectedEntry when its rule is on.
 //

@@ -64,7 +64,7 @@ var _ = Describe("The readiness criteria of the ValidationRequests", func() {
 			nodeName, otherNodeName := harness.name("node"), harness.name("other-node")
 			harness.createNodes(ctx, nodeName, otherNodeName)
 
-			exampleCriteria := loadCriteriaFile(filepath.Join("..", "..", "..", "examples", "readinessconfiguration.yaml"))
+			exampleCriteria := loadCriteriaFile(filepath.Join("..", "..", "examples", "readinessconfiguration.yaml"))
 			harness.startController(ctx, exampleCriteria)
 			harness.createRequestFor(
 				ctx,

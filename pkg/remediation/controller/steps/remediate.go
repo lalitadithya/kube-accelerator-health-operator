@@ -19,10 +19,8 @@ import (
 
 // Remediate is the Remediate of a recovery step: it creates the RemediationRequest of its action, and follows it.
 type Remediate struct {
-	// Client reads the RemediationRequests from the cache.
+	// Client reads the RemediationRequests from the cache, and creates them.
 	Client client.Client
-	// Requests creates the RemediationRequests.
-	Requests *remediationrequests.Client
 	// Incident is the Incident that controls the request.
 	Incident *incidentv1alpha1.Incident
 	// Entity is the entity that the action acts on.
@@ -81,7 +79,14 @@ func (s *Remediate) find(ctx context.Context) (*incidentv1alpha1.RemediationRequ
 
 	switch {
 	case apierrors.IsNotFound(err):
-		created, err := s.Requests.Create(ctx, s.Incident, s.Entity, s.Action, maps.Clone(s.Parameters))
+		created, err := remediationrequests.Create(
+			ctx,
+			s.Client,
+			s.Incident,
+			s.Entity,
+			s.Action,
+			maps.Clone(s.Parameters),
+		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create the RemediationRequest %s: %w", s.Name, err)
 		}

@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/gang"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 )
 

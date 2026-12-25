@@ -23,7 +23,7 @@ func (p *policyBreakers) data() map[string]string {
 	data := map[string]string{}
 
 	for _, breaker := range p.breakers {
-		data[StateKey(breaker.circuitBreaker.Name)] = string(breaker.state)
+		data[StateKey(breaker.rule)] = string(breaker.state)
 	}
 
 	return data
@@ -65,13 +65,13 @@ func (p *policyBreakers) checkStates(configMap *corev1.ConfigMap) error {
 	}
 
 	for _, breaker := range p.breakers {
-		stored := State(configMap.Data[StateKey(breaker.circuitBreaker.Name)])
+		stored := State(configMap.Data[StateKey(breaker.rule)])
 
 		knownState := stored == breaker.storedState || stored == breaker.state
 		if !knownState {
 			return fmt.Errorf(
 				"the state of breaker %s in ConfigMap %s changed to %q",
-				breaker.circuitBreaker.Name,
+				breaker.rule,
 				p.policy,
 				stored,
 			)

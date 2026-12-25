@@ -25,8 +25,8 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/gang"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
 )
 
 // preflightEntryCheck is the check of /readyz that waits for the entry of the preflight webhook.

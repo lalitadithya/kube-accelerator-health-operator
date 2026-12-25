@@ -15,7 +15,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
-	"k8s.io/client-go/tools/record"
 	componenttracing "k8s.io/component-base/tracing"
 	tracingapi "k8s.io/component-base/tracing/api/v1"
 	"k8s.io/controller-manager/pkg/clientbuilder"
@@ -35,17 +34,18 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/gang"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
 
@@ -118,10 +118,20 @@ func settingsOf(opts options.CompletedOptions) map[string]controllerSettings {
 			concurrentReconciles: opts.Remediation.ConcurrentReconciles,
 			fieldManager:         remediationcontroller.Name,
 		},
-		options.Lifecycle: {
-			client:               opts.Lifecycle.Client,
+		options.Validation: {
+			client:               opts.Validation.Client,
+			concurrentReconciles: opts.Validation.ConcurrentReconciles,
+			fieldManager:         validation.Name,
+		},
+		options.NewNode: {
+			client:               opts.NewNode.Client,
 			concurrentReconciles: 1,
-			fieldManager:         options.Lifecycle,
+			fieldManager:         newnode.Name,
+		},
+		options.NewNodeGate: {
+			client:               opts.NewNodeGate.Client,
+			concurrentReconciles: opts.NewNodeGate.ConcurrentReconciles,
+			fieldManager:         newnode.GateName,
 		},
 		options.Preflight: {
 			client:               opts.Preflight.Client,
@@ -306,7 +316,7 @@ func loadFiles(
 		return nil, nil, nil, fmt.Errorf("failed to check the tests of the PipelinePolicies: %w", err)
 	}
 
-	criteria, err := readiness.Load(opts.Lifecycle.ReadinessConfig)
+	criteria, err := readiness.Load(opts.NewNode.ReadinessConfig)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to load the readiness criteria: %w", err)
 	}
@@ -395,35 +405,30 @@ func newControllers(
 	var running []*RunningController
 
 	for _, name := range controllerContext.Options.EnabledControllers() {
-		settings := settingsByName[name]
-
-		clients, err := newControllerClients(shared, name, settings.client)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create the clients of controller %s: %w", name, err)
-		}
-
 		controllerLog := controllerLogger(logger, name)
 		controllerCtx := klog.NewContext(ctx, controllerLog)
 
-		controllerContext.Clientset = clients.clientset
+		controllerMgr, err := newControllerManager(mgr, shared, name, settingsByName[name], controllerLog)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create the manager of controller %s: %w", name, err)
+		}
+
+		controllerContext.Clientset = controllerMgr.clientset
 
 		controller, err := descriptors[name](controllerCtx, controllerContext)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create controller %s: %w", name, err)
 		}
 
-		var (
-			events     record.EventRecorderLogger
-			stopEvents func()
-		)
+		var stopEvents func()
 
 		if slices.Contains(options.EventControllers, name) {
-			events, stopEvents = failevent.NewRecorder(controllerCtx, clients.clientset, shared.scheme, ServiceAccountName(name))
-		}
-
-		controllerMgr, err := newControllerManager(mgr, clients, events, settings, controllerLog)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create the manager of controller %s: %w", name, err)
+			controllerMgr.events, stopEvents = failevent.NewRecorder(
+				controllerCtx,
+				controllerMgr.clientset,
+				shared.scheme,
+				ServiceAccountName(name),
+			)
 		}
 
 		running = append(running, &RunningController{

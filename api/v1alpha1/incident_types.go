@@ -463,10 +463,15 @@ type QuarantineStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Policy is the PipelinePolicy whose circuit breakers count the quarantine.
+	// Policy is the PipelinePolicy of the rule of the plan, whose circuit breakers pause the stage.
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	Policy string `json:"policy,omitempty"`
+
+	// Rule is the rule of the plan as policy/rule, whose circuit breaker counts the quarantine.
+	// +kubebuilder:validation:MaxLength=317
+	// +optional
+	Rule string `json:"rule,omitempty"`
 
 	// Requests are the requests of the stage for work outside the stage; the list only grows.
 	// +kubebuilder:validation:MaxItems=8

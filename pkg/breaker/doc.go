@@ -2,17 +2,15 @@
 //
 // One RWMutex guards the state, and the stages call only functions.
 //
-// Each breaker guards a pool: the Nodes that its match selects, or all the Nodes. A handler of the Node informer counts
-// each pool out of the lock. The match of the old and of the new Node decide an update. While the match fails on a
-// Node, Admit returns an error.
+// Each rule with an enabled circuit breaker has a breaker. Its pool is the Nodes that the match of the rule selects
+// when each Incident rule matches. A handler of the Node informer counts each pool out of the lock. While the match
+// fails on a Node, Admit returns an error.
 //
-// Each policy with breakers has a ConfigMap with its name, ConfigMapLabel and the policy as owner, which keeps only the
-// states. Load runs at the start of the leader: it creates an absent ConfigMap, refuses one with no label or owner, and
-// waits for the first list of the handler. The quarantines that hold fill the slots, and each window starts empty.
-// Until the load ends, the functions fail.
+// Each policy with breakers has a ConfigMap with its name, ConfigMapLabel and the policy as owner. The ConfigMap keeps
+// only the state of the breaker of each rule. Load runs at the start of the leader: it creates an absent ConfigMap,
+// refuses one with no label or owner, and waits for the first list of the handler. A quarantine that holds fills a
+// slot of the breaker of its rule, and each window starts empty. Until the load ends, the functions fail.
 //
-// Admit counts the node once in each breaker that guards it. At a bound, it trips the breaker, writes TRIPPED and
-// refuses. A failed write refuses too. With Tripped, the stages pause the work of the policy.
-//
-// To reset a TRIPPED breaker, set its state to CLOSED, and restart the controller-manager.
+// Admit counts a new quarantine in the breaker of its rule. At a bound, it trips the breaker, writes TRIPPED and
+// refuses. A failed write refuses too. A trip pauses each stage of the policy, through Tripped, until a reset.
 package breaker

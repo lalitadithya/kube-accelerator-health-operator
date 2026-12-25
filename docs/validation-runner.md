@@ -3,7 +3,7 @@
 ## Overview
 
 A test runner runs a validation test that a Job or a Pod cannot run, such as a rack test. The
-runner is a controller of your own with a custom resource. The lifecycle controller creates one object of the
+runner is a controller of your own with a custom resource. The validation controller creates one object of the
 custom resource for each attempt of a test. Your runner runs the test, and reports the outcome in the conditions of the
 object.
 
@@ -11,17 +11,17 @@ object.
 
 - **Tests of many nodes**: a collective test runs once on all the nodes of a batch, not once on each node.
 - **Tests of your own tools**: a certification suite can run in your own controller.
-- **One contract**: the lifecycle controller creates, checks and deletes the objects in the same way for each runner.
+- **One contract**: the validation controller creates, checks and deletes the objects in the same way for each runner.
 
 ## How It Works
 
 1. A `ValidationTest` has the template of your custom resource, and the fields of a runner.
-2. For each attempt, the lifecycle controller copies the template, and sets the nodes of the attempt at `nodesPath`.
+2. For each attempt, the validation controller copies the template, and sets the nodes of the attempt at `nodesPath`.
 3. It creates the object in the namespace of the release, with the `ValidationRequest` as its controller.
 4. Your runner runs the test on the nodes, and sets a condition of the object.
-5. The lifecycle controller checks the object each minute. The `successCondition` gives `Passed`, and the
+5. The validation controller checks the object each minute. The `successCondition` gives `Passed`, and the
    `failureCondition` gives `Failed`.
-6. At the end of the attempt or at its timeout, the lifecycle controller deletes the object.
+6. At the end of the attempt or at its timeout, the validation controller deletes the object.
 
 The name of an object is `<request>-<group>-<attempt>`. The message of the condition becomes the message of the result.
 
@@ -76,30 +76,30 @@ A runner template needs `nodesPath`, `successCondition` and `failureCondition`. 
 
 ## Rules of a Runner
 
-- **Use a CRD with a schema**: the lifecycle controller creates each object with strict field validation. A field of
+- **Use a CRD with a schema**: the validation controller creates each object with strict field validation. A field of
   the template that your CRD does not have fails the test.
 - **Report once**: set the success condition or the failure condition once, at the end of the test.
-- **Handle a delete**: the lifecycle controller deletes the object at the timeout, or when it ends the attempt early.
+- **Handle a delete**: the validation controller deletes the object at the timeout, or when it ends the attempt early.
   Stop the test, and free the nodes.
 - **Use the namespace of the release**: the objects are in the namespace of the release, the flag `--test-namespace` of
   the controller-manager.
 
-The nodes of an attempt stay busy until its object is gone. Thus a runner that keeps the object with a finalizer holds
-the nodes.
+The request does not use the nodes of an attempt again, and does not end, until its object is gone. Thus a runner that
+keeps the object with a finalizer holds the request.
 
 ## RBAC
 
-The lifecycle controller needs the rights to create, read and delete your objects. Give them with a `ClusterRole` with
-the label `accelerator-health.node.x-k8s.io/aggregate-to-lifecycle: "true"`. The chart binds the aggregated rules to the
-lifecycle controller in the namespace of the release:
+The validation controller needs the rights to create, read and delete your objects. Give them with a `ClusterRole`
+with the label `accelerator-health.node.x-k8s.io/aggregate-to-validation: "true"`. The chart binds the aggregated rules
+to the validation controller in the namespace of the release:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: lifecycle-certification-runner
+  name: validation-certification-runner
   labels:
-    accelerator-health.node.x-k8s.io/aggregate-to-lifecycle: "true"
+    accelerator-health.node.x-k8s.io/aggregate-to-validation: "true"
 rules:
 - apiGroups: ["certification.example.com"]
   resources: ["certifications"]
@@ -110,6 +110,6 @@ Your runner itself needs the rights to read the objects, and to write their stat
 
 ## Known Limits
 
-- The lifecycle controller calls no plugin of a `ValidationTest`. The field `plugin` makes the test fail.
-- The lifecycle controller does not use the conditions `EnvironmentReady` and `EnvironmentReleased` of a test group.
+- The validation controller calls no plugin of a `ValidationTest`. The field `plugin` makes the test fail.
+- The validation controller does not use the conditions `EnvironmentReady` and `EnvironmentReleased` of a test group.
   It does not use the `patch` of a test group.

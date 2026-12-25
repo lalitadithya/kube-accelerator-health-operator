@@ -35,7 +35,7 @@ var _ = Describe("New nodes after their tests", Ordered, func() {
 		gate = gateTaint(ctx)
 
 		f.InstallCRD(ctx, runnerGVK)
-		allowLifecycle(ctx, runnerGVK)
+		allowValidation(ctx, runnerGVK)
 
 		f.UsePolicies(ctx, gatePolicy(), smokeTest(), runnerTest())
 

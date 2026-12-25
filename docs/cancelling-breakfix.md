@@ -43,7 +43,7 @@ While the pause holds, the stages do not act:
 The work of the open requests continues:
 
 - A plugin can still accept and run a `RemediationRequest`, such as a reboot. Ask the owner of the plugin to stop it.
-- The lifecycle controller still runs the tests of a `ValidationRequest` on the node. To stop the tests, delete the
+- The validation controller still runs the tests of a `ValidationRequest` on the node. To stop the tests, delete the
   `ValidationRequest`. After the resume, the remediation stage creates it again.
 - A drain plugin can still move the pods of a `DrainRequest`.
 

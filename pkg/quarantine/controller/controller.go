@@ -21,7 +21,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
+	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
@@ -133,12 +133,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	oldPlan, observedGeneration := storedPlan(incident)
-	newPlan, planPolicy := oldPlan, storedPolicy(incident)
+	newPlan, planRule := oldPlan, storedRule(incident)
 
 	if observedGeneration != incident.Generation {
 		ctx = tracing.Step(ctx, tracing.StepDecide)
 
-		plan, policy, enabled, err := r.plan(ctx, incident)
+		plan, rule, enabled, err := r.plan(ctx, incident)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf(
 				"failed to plan the quarantine of node %s: %w",
@@ -151,7 +151,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, nil
 		}
 
-		newPlan, planPolicy = plan, policy
+		newPlan, planRule = plan, rule
 	}
 
 	paused, err := breakerPauses(ctx, incident)
@@ -165,7 +165,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
-	condition, previous, err := r.apply(ctx, incident, newPlan, planPolicy)
+	condition, previous, err := r.apply(ctx, incident, newPlan, planRule.name)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to apply the plan: %w", err)
 	}
@@ -177,7 +177,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	reply, err := r.persist(ctx, incident, recorded, planPolicy, generation, condition)
+	reply, err := r.persist(ctx, incident, recorded, planRule, generation, condition)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to record the plan: %w", err)
 	}
@@ -195,7 +195,7 @@ func breakerPauses(ctx context.Context, incident *incidentv1alpha1.Incident) (bo
 		return false, nil
 	}
 
-	policy := storedPolicy(incident)
+	policy := storedRule(incident).policy
 
 	tripped, err := breaker.Tripped(policy)
 	if err != nil {
@@ -220,25 +220,37 @@ func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.Quaranti
 	return nil, 0
 }
 
-// storedPolicy returns the policy in the quarantine section of incident, or "".
-func storedPolicy(incident *incidentv1alpha1.Incident) string {
-	if quarantine := incident.Status.Quarantine; quarantine != nil {
-		return quarantine.Policy
-	}
-
-	return ""
+// quarantineRule is the rule that decides a Quarantine plan: its policy, and its name as policy/rule.
+type quarantineRule struct {
+	// policy is the name of the PipelinePolicy of the rule.
+	policy string
+	// name is the name of the rule as policy/rule.
+	name string
 }
 
-// quarantinePolicy returns the policy to record: the stored policy while the quarantine holds, else planPolicy.
-func quarantinePolicy(incident *incidentv1alpha1.Incident, planPolicy string, condition metav1.Condition) string {
+// storedRule returns the rule in the quarantine section of incident, or no rule.
+func storedRule(incident *incidentv1alpha1.Incident) quarantineRule {
+	if quarantine := incident.Status.Quarantine; quarantine != nil {
+		return quarantineRule{policy: quarantine.Policy, name: quarantine.Rule}
+	}
+
+	return quarantineRule{}
+}
+
+// recordedRule returns the rule to record: the stored rule while the quarantine holds, else planRule.
+func recordedRule(
+	incident *incidentv1alpha1.Incident,
+	planRule quarantineRule,
+	condition metav1.Condition,
+) quarantineRule {
 	wasQuarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
 
 	quarantineHolds := wasQuarantined && condition.Status == metav1.ConditionTrue
 	if quarantineHolds {
-		return storedPolicy(incident)
+		return storedRule(incident)
 	}
 
-	return planPolicy
+	return planRule
 }
 
 // quarantinedCondition returns the condition Quarantined with reason and message: True for success, else False.
@@ -251,21 +263,21 @@ func quarantinedCondition(incident *incidentv1alpha1.Incident, reason, message s
 	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, its policy, the condition and generation when one changed, and returns the reply, or nil.
+// persist writes plan, its rule, the condition and generation when one changed, and returns the reply, or nil.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordQuarantine
 func (r *Reconciler) persist(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.QuarantinePlan,
-	planPolicy string,
+	planRule quarantineRule,
 	generation int64,
 	condition metav1.Condition,
 ) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
-	policy := quarantinePolicy(incident, planPolicy, condition)
+	rule := recordedRule(incident, planRule, condition)
 	condition.ObservedGeneration = generation
 
-	sameSection := generation == observedGeneration && policy == storedPolicy(incident)
+	sameSection := generation == observedGeneration && rule == storedRule(incident)
 
 	nothingChanged := sameSection && !stage.ConditionChanged(incident, condition)
 	if nothingChanged {
@@ -276,7 +288,8 @@ func (r *Reconciler) persist(
 		Quarantine: &incidentv1alpha1.QuarantineStatus{
 			Plan:               plan,
 			ObservedGeneration: generation,
-			Policy:             policy,
+			Policy:             rule.policy,
+			Rule:               rule.name,
 		},
 	}
 

@@ -62,20 +62,36 @@ type RemediationControllerConfiguration struct {
 	ActionPriority []string
 }
 
-// LifecycleControllerConfiguration is the configuration of the lifecycle controller.
-type LifecycleControllerConfiguration struct {
+// ValidationControllerConfiguration is the configuration of the validation controller.
+type ValidationControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
+	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	ConcurrentReconciles int
 	// TestNamespace is the namespace of the test objects of the validation tests.
 	TestNamespace string
 	// TestCheckPeriod is the time between two checks of a running validation test.
 	TestCheckPeriod time.Duration
-	// NewNodeGateTaint is the taint that the kubelet sets on a new Node, or nil.
-	NewNodeGateTaint *corev1.Taint
-	// NewNodeBatchPeriod is the time that a batch of new Nodes collects nodes, or 0 for a batch of one Node.
-	NewNodeBatchPeriod time.Duration
+}
+
+// NewNodeControllerConfiguration is the configuration of the newnode controller.
+type NewNodeControllerConfiguration struct {
+	// Client is the rate limit of the client of the controller.
+	Client ClientConfiguration
+	// GateTaint is the taint that the kubelet sets on a new Node, or nil.
+	GateTaint *corev1.Taint
+	// BatchPeriod is the time that a batch of new Nodes collects nodes, or 0 for a batch of one Node.
+	BatchPeriod time.Duration
 	// ReadinessConfig is the YAML file of the ReadinessConfiguration of the new Nodes, or empty for no criterion.
 	ReadinessConfig string
+}
+
+// NewNodeGateControllerConfiguration is the configuration of the newnodegate controller.
+type NewNodeGateControllerConfiguration struct {
+	// Client is the rate limit of the client of the controller.
+	Client ClientConfiguration
+	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	ConcurrentReconciles int
 }
 
 // PreflightControllerConfiguration is the configuration of the preflight controller.

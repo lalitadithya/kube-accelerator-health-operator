@@ -51,7 +51,7 @@ Do these steps in this order.
 ### 1. Stop the Gate of the New Nodes
 
 After the uninstall, no controller removes the gate taint of the new nodes, so a new node with the gate taint takes no
-pods. The chart value `controllerManager.lifecycle.newNodeGateTaint` names the gate taint. For each pool of nodes that
+pods. The chart value `controllerManager.newNode.gateTaint` names the gate taint. For each pool of nodes that
 gets this taint at its registration, do these steps:
 
 1. Find the nodes with the gate taint:
@@ -254,7 +254,7 @@ The pipeline reads two kinds of policies as custom resources, and four kinds of 
 | `LifecyclePolicy` | Custom resource | apiserver, controller-manager | [Lifecycle](lifecycle.md), [Preflight](preflight.md) |
 | `ValidationTest` | YAML file in a ConfigMap | apiserver, controller-manager | [ValidationTest](validation-tests.md) |
 | `DeviceConfiguration` | YAML file, from `nodeAgent.deviceKinds` | node-agent, controller-manager | [Node-agent](node-agent.md) |
-| `ReadinessConfiguration` | YAML file, from `controllerManager.lifecycle.readinessCriteria` | controller-manager | [Lifecycle](lifecycle.md) |
+| `ReadinessConfiguration` | YAML file, from `controllerManager.newNode.readinessCriteria` | controller-manager | [Lifecycle](lifecycle.md) |
 | `OverrideConfiguration` | YAML file, from `apiserver.overrideRules` | apiserver | [Apiserver](apiserver.md#override-rules) |
 
 Each process reads its policies and files once, at its start. A bad rule or a bad file stops the start. After a change
@@ -272,7 +272,7 @@ No component writes a status into a policy.
 - [Authentication](authentication.md): the tokens, the `Role`s and the `NetworkPolicy` of the callers.
 - [Controller-manager](controller-manager.md): the controllers, their clients and the leader election.
 - [PipelinePolicy](pipeline-policy.md): the rules of the stages.
-- [Quarantine](quarantine.md): the quarantine section and the circuit breakers.
+- [Quarantine](quarantine.md): the quarantine section and the circuit breaker of a rule.
 - [Drain](drainer.md): the drain section, the pod policies and the device kinds.
 - [Remediation](remediation.md): the remediation and revalidation sections, the cool-down and the action priority.
 - [Lifecycle](lifecycle.md): the `LifecyclePolicy`, the new nodes and the readiness criteria.

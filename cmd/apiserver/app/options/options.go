@@ -17,7 +17,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
 )
 
 // DefaultTokenAudience is the default audience of the tokens of the callers of the incident gRPC API.

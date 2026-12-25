@@ -3,15 +3,12 @@ package validation
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
@@ -19,40 +16,6 @@ import (
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 func (r *Reconciler) checkPreconditions(validationRequest *incidentv1alpha1.ValidationRequest) bool {
 	return validationRequest.DeletionTimestamp.IsZero()
-}
-
-// nodeHeld reports whether another request runs on the node.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
-func (r *Reconciler) nodeHeld(
-	ctx context.Context,
-	validationRequest *incidentv1alpha1.ValidationRequest,
-	nodeName string,
-) (bool, error) {
-	list := &incidentv1alpha1.ValidationRequestList{}
-	nodeField := client.MatchingFields{healthcache.ValidationRequestNodeField: nodeName}
-
-	if err := r.List(ctx, list, nodeField); err != nil {
-		return false, fmt.Errorf("failed to list the ValidationRequests of node %s: %w", nodeName, err)
-	}
-
-	claimed := r.claimOf(nodeName)
-
-	for _, other := range list.Items {
-		if other.UID == validationRequest.UID || other.DeletionTimestamp != nil {
-			continue
-		}
-
-		if holdsNode(&other, nodeName, claimed) {
-			logger := klog.FromContext(ctx)
-			logger.Info("Node claimed by another validation request, waiting",
-				"node", nodeName,
-				"activeValidationRequest", other.Name)
-
-			return true, nil
-		}
-	}
-
-	return false, nil
 }
 
 // classifyPendingNodes splits the target nodes into ready and deleted nodes, and reports whether all others are ready.
@@ -84,7 +47,7 @@ func (r *Reconciler) classifyPendingNodes(
 	return existingNodes, deletedNodes, allReady, nil
 }
 
-// checkEligibility reports whether the node exists, and whether no other request holds it and it meets the criteria.
+// checkEligibility reports whether the node exists, and whether it meets the readiness criteria of the request.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
 func (r *Reconciler) checkEligibility(
 	ctx context.Context,
@@ -102,15 +65,6 @@ func (r *Reconciler) checkEligibility(
 		return false, false, nil
 	}
 
-	held, err := r.nodeHeld(ctx, validationRequest, nodeName)
-	if err != nil {
-		return true, false, fmt.Errorf("failed to check the claims of the node: %w", err)
-	}
-
-	if held {
-		return true, false, nil
-	}
-
 	failedCriterion, err := r.evaluateCriteria(ctx, validationRequest, node)
 	if err != nil {
 		return true, false, fmt.Errorf("failed to check the readiness of the node: %w", err)
@@ -125,86 +79,12 @@ func (r *Reconciler) checkEligibility(
 	return true, true, nil
 }
 
-// holdsNode reports whether other holds the node: a test group of other runs on it, or it is the claimed request.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.addToSessionAndCheckEligibility
-func holdsNode(other *incidentv1alpha1.ValidationRequest, nodeName string, claimed types.UID) bool {
-	switch other.Status.Phase {
-	case incidentv1alpha1.ValidationPhaseRunning:
-		return groupsUse(other, nodeName)
-	case incidentv1alpha1.ValidationPhaseSucceeded, incidentv1alpha1.ValidationPhaseFailed:
-		return false
-	case incidentv1alpha1.ValidationPhasePending:
-		fallthrough
-	default:
-		return other.UID == claimed
-	}
-}
-
-// groupsUse reports whether a test group of the request runs on the node: a skipped node is in no group.
-func groupsUse(validationRequest *incidentv1alpha1.ValidationRequest, nodeName string) bool {
-	for _, group := range validationRequest.Status.TestGroups {
-		if slices.Contains(group.Nodes, nodeName) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// claimant is the request that the controller started last on a node.
-type claimant struct {
-	// uid is the UID of the request.
-	uid types.UID
-	// name is the name of the request.
-	name string
-}
-
-// claim records that the request runs on the nodes of its test groups.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.setActiveValidationRequest
-func (r *Reconciler) claim(validationRequest *incidentv1alpha1.ValidationRequest) {
-	r.claimsMu.Lock()
-	defer r.claimsMu.Unlock()
-
-	for _, group := range validationRequest.Status.TestGroups {
-		for _, nodeName := range group.Nodes {
-			r.claims[nodeName] = claimant{uid: validationRequest.UID, name: validationRequest.Name}
-		}
-	}
-}
-
-// claimOf returns the UID of the request that the controller started last on node.
-func (r *Reconciler) claimOf(nodeName string) types.UID {
-	r.claimsMu.Lock()
-	defer r.claimsMu.Unlock()
-
-	return r.claims[nodeName].uid
-}
-
-// release removes the claims of the request that ended, so that the claims do not grow with the node names.
-func (r *Reconciler) release(validationRequest *incidentv1alpha1.ValidationRequest) {
-	r.claimsMu.Lock()
-	defer r.claimsMu.Unlock()
-
-	for nodeName, owner := range r.claims {
-		if owner.uid == validationRequest.UID {
-			delete(r.claims, nodeName)
-		}
-	}
-}
-
-// forget removes the claims and the cleanup record of the deleted request name.
+// forget removes the cleanup record of the deleted request name.
 func (r *Reconciler) forget(name string) {
-	r.claimsMu.Lock()
-	for nodeName, owner := range r.claims {
-		if owner.name == name {
-			delete(r.claims, nodeName)
-		}
-	}
-	r.claimsMu.Unlock()
-
 	r.cleanedMu.Lock()
+	defer r.cleanedMu.Unlock()
+
 	delete(r.cleaned, name)
-	r.cleanedMu.Unlock()
 }
 
 // nodeState is what one pass knows of a node: whether it exists, and the first readiness criterion that it misses.

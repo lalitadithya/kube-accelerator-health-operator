@@ -207,7 +207,7 @@ func (r *GateReconciler) patchNode(ctx context.Context, cached, released *corev1
 
 	rawPatch := client.RawPatch(types.MergePatchType, patch)
 
-	err = r.client.Patch(ctx, released, rawPatch, client.FieldOwner(Name))
+	err = r.client.Patch(ctx, released, rawPatch, client.FieldOwner(GateName))
 	if err != nil {
 		return fmt.Errorf("failed to remove the gate taint of the Node: %w", err)
 	}

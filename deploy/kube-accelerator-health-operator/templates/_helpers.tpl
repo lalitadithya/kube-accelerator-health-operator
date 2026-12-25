@@ -36,7 +36,7 @@ app.kubernetes.io/component: controller-manager
 The names of the controllers of the controller-manager. The ServiceAccount of a controller is <name>-controller.
 */}}
 {{- define "kube-accelerator-health-operator.controllers" -}}
-quarantine drainer logcollector remediation lifecycle preflight incident
+quarantine drainer logcollector remediation validation newnode newnodegate preflight incident
 {{- end }}
 
 {{/*

@@ -44,9 +44,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )

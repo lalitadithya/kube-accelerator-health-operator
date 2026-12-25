@@ -30,7 +30,6 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
@@ -157,16 +156,12 @@ func breakerConfig(policies *pipelinepolicy.Policies, cache ctrlcache.Cache) bre
 	}
 }
 
-// createBreakerPolicy creates a PipelinePolicy with rules and the breaker nodes, deleted with its ConfigMap at the end.
+// createBreakerPolicy creates a PipelinePolicy with rules and the rule nodes, deleted with its ConfigMap at the end.
 func createBreakerPolicy(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) *incidentv1alpha1.PipelinePolicy {
 	policy := &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("breaker-policy")},
 		Spec: incidentv1alpha1.PipelinePolicySpec{
-			Rules: rules,
-			CircuitBreakers: []incidentv1alpha1.CircuitBreaker{{
-				Name:           "nodes",
-				MaxQuarantined: ptr.To(intstr.FromInt32(1)),
-			}},
+			Rules: append(rules, breakerRule()),
 		},
 	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
@@ -185,7 +180,28 @@ func createBreakerPolicy(ctx context.Context, rules ...incidentv1alpha1.Pipeline
 	return policy
 }
 
-// tripBreaker creates the ConfigMap of the policy with the breaker nodes TRIPPED, as an earlier trip left it.
+// breakerRule is the rule nodes of a breaker policy: it matches no entry, and its breaker allows one quarantine.
+func breakerRule() incidentv1alpha1.PipelineRule {
+	return incidentv1alpha1.PipelineRule{
+		Name: "nodes",
+		Match: incidentv1alpha1.Match{
+			All: []incidentv1alpha1.Rule{{
+				Kind:       incidentv1alpha1.RuleKindIncident,
+				Expression: "false",
+			}},
+		},
+		Quarantine: &incidentv1alpha1.QuarantineSection{
+			Enabled: true,
+			Cordon:  &incidentv1alpha1.Cordon{},
+		},
+		CircuitBreaker: &incidentv1alpha1.CircuitBreaker{
+			Enabled:        true,
+			MaxQuarantined: ptr.To(intstr.FromInt32(1)),
+		},
+	}
+}
+
+// tripBreaker creates the ConfigMap of the policy with the breaker of the rule nodes TRIPPED, as a trip left it.
 func tripBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) {
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -204,7 +220,7 @@ func tripBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) {
 	Expect(env.Client.Create(ctx, configMap)).To(Succeed())
 }
 
-// setBreakerState sets the breaker nodes of the policy to state in its ConfigMap, as an operator does before a restart.
+// setBreakerState sets the breaker of the rule nodes to state in the ConfigMap, as an operator does before a restart.
 func setBreakerState(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy, state breaker.State) {
 	configMap := &corev1.ConfigMap{}
 	key := client.ObjectKey{Namespace: metav1.NamespaceDefault, Name: policy.Name}
@@ -241,8 +257,6 @@ func newRemediation(
 	return NewReconciler(
 		kubeClient,
 		policies,
-		remediationrequests.NewClient(kubeClient),
-		validationrequests.NewClient(kubeClient),
 		coolDown,
 		priority,
 		passiveClock,
@@ -261,8 +275,6 @@ func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	reconciler := NewReconciler(
 		mgr.GetClient(),
 		policies,
-		remediationrequests.NewClient(mgr.GetClient()),
-		validationrequests.NewClient(mgr.GetClient()),
 		coolDown,
 		nil,
 		clock.RealClock{},

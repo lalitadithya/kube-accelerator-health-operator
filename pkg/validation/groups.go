@@ -129,7 +129,7 @@ func failedNodeGroupTestGroups(
 }
 
 // nodeGroupsUnsupported is the message of the result of a test on a node group.
-const nodeGroupsUnsupported = "the lifecycle controller tests only nodes yet, not node groups"
+const nodeGroupsUnsupported = "the validation controller tests only nodes yet, not node groups"
 
 // nodeGroupTargets returns the node groups that the request targets, each as the label of its nodes.
 func nodeGroupTargets(validationRequest *incidentv1alpha1.ValidationRequest) []string {

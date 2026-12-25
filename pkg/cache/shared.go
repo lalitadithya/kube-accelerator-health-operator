@@ -120,13 +120,14 @@ func shareIncident(incident *incidentv1alpha1.Incident) {
 	shareRemediation(incident.Status.Remediation)
 }
 
-// shareQuarantine shares the plan, the policy and the requests of the quarantine section, with the taints and labels.
+// shareQuarantine shares the plan, the policy, the rule and the requests of the quarantine section, with its parts.
 func shareQuarantine(quarantine *incidentv1alpha1.QuarantineStatus) {
 	if quarantine == nil {
 		return
 	}
 
 	quarantine.Policy = share(quarantine.Policy)
+	quarantine.Rule = share(quarantine.Rule)
 	shareRequests(quarantine.Requests)
 
 	plan := quarantine.Plan

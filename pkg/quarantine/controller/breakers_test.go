@@ -23,9 +23,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// breakerName is the name of the breaker of each policy of the specs.
-const breakerName = "nodes"
-
 // waitingMessage is the message of Quarantined while a new quarantine waits for a circuit breaker.
 const waitingMessage = "Waiting for a circuit breaker"
 
@@ -52,7 +49,7 @@ func checkErrorRule(name, check string) incidentv1alpha1.PipelineRule {
 	return rule
 }
 
-// breakerPolicy returns a PipelinePolicy with the rules and circuitBreaker, and deletes its ConfigMap after the spec.
+// breakerPolicy returns a PipelinePolicy with the rules, the first with circuitBreaker, and deletes its ConfigMap later.
 func breakerPolicy(
 	circuitBreaker incidentv1alpha1.CircuitBreaker,
 	rules ...incidentv1alpha1.PipelineRule,
@@ -60,18 +57,28 @@ func breakerPolicy(
 	return namedBreakerPolicy(uniqueName("breaker"), circuitBreaker, rules...)
 }
 
-// namedBreakerPolicy returns the policy of breakerPolicy with the name, and the breaker name breakerName.
+// namedBreakerPolicy returns the policy of breakerPolicy with the name.
 func namedBreakerPolicy(
 	name string,
 	circuitBreaker incidentv1alpha1.CircuitBreaker,
 	rules ...incidentv1alpha1.PipelineRule,
 ) *incidentv1alpha1.PipelinePolicy {
-	circuitBreaker.Name = breakerName
+	rules[0] = withBreaker(rules[0], circuitBreaker)
 	policy := pipelinePolicy(name, rules...)
-	policy.Spec.CircuitBreakers = []incidentv1alpha1.CircuitBreaker{circuitBreaker}
 	DeferCleanup(deleteObject, breakerConfigMap(policy))
 
 	return policy
+}
+
+// withBreaker returns rule with circuitBreaker, enabled.
+func withBreaker(
+	rule incidentv1alpha1.PipelineRule,
+	circuitBreaker incidentv1alpha1.CircuitBreaker,
+) incidentv1alpha1.PipelineRule {
+	circuitBreaker.Enabled = true
+	rule.CircuitBreaker = &circuitBreaker
+
+	return rule
 }
 
 // breakerConfigMap returns the ConfigMap of the breakers of the policy, with only its name and its namespace.
@@ -109,14 +116,21 @@ func getBreakerConfigMap(ctx context.Context, policy *incidentv1alpha1.PipelineP
 	return configMap
 }
 
-// breakerState returns the state of the first breaker of the policy, from the ConfigMap of the policy.
+// breakerState returns the state of the breaker of the first rule of the policy, from the ConfigMap of the policy.
 func breakerState(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) string {
 	GinkgoHelper()
 
-	return getBreakerConfigMap(ctx, policy).Data[breaker.StateKey(policy.Spec.CircuitBreakers[0].Name)]
+	return ruleBreakerState(ctx, policy, policy.Spec.Rules[0].Name)
 }
 
-// resetBreaker sets the state of the breaker of the policy to CLOSED, as an operator does before a restart.
+// ruleBreakerState returns the state of the breaker of the rule of the policy, from the ConfigMap of the policy.
+func ruleBreakerState(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy, rule string) string {
+	GinkgoHelper()
+
+	return getBreakerConfigMap(ctx, policy).Data[breaker.StateKey(rule)]
+}
+
+// resetBreaker sets the state of the breaker of the first rule of the policy to CLOSED, as an operator does.
 func resetBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) {
 	GinkgoHelper()
 
@@ -126,7 +140,7 @@ func resetBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) 
 			return err
 		}
 
-		configMap.Data[breaker.StateKey(breakerName)] = string(breaker.StateClosed)
+		configMap.Data[breaker.StateKey(policy.Spec.Rules[0].Name)] = string(breaker.StateClosed)
 
 		return env.Client.Update(ctx, configMap)
 	})).To(Succeed())
@@ -162,19 +176,27 @@ func inPool(pool string) func(*corev1.Node) {
 	return withLabels(map[string]string{poolLabel: pool})
 }
 
-// poolMatch returns the match of a breaker with the Node rule expression.
-func poolMatch(expression string) *incidentv1alpha1.Match {
-	return &incidentv1alpha1.Match{
-		All: []incidentv1alpha1.Rule{{
-			Kind:       incidentv1alpha1.RuleKindNode,
-			Expression: expression,
-		}},
-	}
-}
+// gpuExpression is the expression of a Node rule that selects the nodes with the pool label gpu, and fails on none.
+const gpuExpression = "'" + poolLabel + "' in node.metadata.labels && node.metadata.labels['" + poolLabel + "'] == 'gpu'"
 
-// gpuPool returns the match of the nodes with the pool label gpu, which no node fails.
-func gpuPool() *incidentv1alpha1.Match {
-	return poolMatch("'" + poolLabel + "' in node.metadata.labels && node.metadata.labels['" + poolLabel + "'] == 'gpu'")
+// poolRule returns errorRule for the entries of each Node that the Node rule expression selects.
+func poolRule(expression string) incidentv1alpha1.PipelineRule {
+	rule := errorRule()
+	rule.Name = "pool"
+	rule.Match = incidentv1alpha1.Match{
+		All: []incidentv1alpha1.Rule{
+			{
+				Kind:       incidentv1alpha1.RuleKindIncident,
+				Expression: "true",
+			},
+			{
+				Kind:       incidentv1alpha1.RuleKindNode,
+				Expression: expression,
+			},
+		},
+	}
+
+	return rule
 }
 
 // nodeListCounter is a cache that counts the lists of the Nodes.
@@ -516,37 +538,181 @@ var _ = Describe("The circuit breakers", func() {
 		}),
 	)
 
-	It("count, admit and reserve only the nodes that the match of a breaker selects", func(ctx context.Context) {
-		circuitBreaker := incidentv1alpha1.CircuitBreaker{
-			Match:                  gpuPool(),
-			MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%")),
-		}
-		policy := breakerPolicy(circuitBreaker, errorRule())
-		testStage := newStage(ctx, policy)
-		otherNodes := failingNodes(ctx, "pool-other", 6)
-		gpuNodes := failingNodes(ctx, "pool-gpu", 2, inPool("gpu"))
+	It("count, admit and reserve only the nodes that the Node rules of the match of its rule select",
+		func(ctx context.Context) {
+			circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%"))}
+			policy := breakerPolicy(circuitBreaker, withPriority(poolRule(gpuExpression), 10), errorRule())
+			testStage := newStage(ctx, policy)
+			otherNodes := failingNodes(ctx, "pool-other", 6)
+			gpuNodes := failingNodes(ctx, "pool-gpu", 2, inPool("gpu"))
 
-		for _, name := range otherNodes {
-			testStage.settle(ctx, name)
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
-		}
+			for _, name := range otherNodes {
+				testStage.settle(ctx, name)
+				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+			}
 
-		testStage.settle(ctx, gpuNodes[0])
-		Expect(getNode(ctx, gpuNodes[0]).Spec.Unschedulable).To(BeTrue(), "half of the 2 nodes of the pool is 1 node")
+			testStage.settle(ctx, gpuNodes[0])
+			Expect(getNode(ctx, gpuNodes[0]).Spec.Unschedulable).To(BeTrue(), "half of the 2 nodes of the pool is 1 node")
 
-		testStage.settle(ctx, gpuNodes[1])
+			testStage.settle(ctx, gpuNodes[1])
 
-		expectNotQuarantined(ctx, gpuNodes[1])
-		expectWaiting(ctx, gpuNodes[1])
-		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
-	})
+			expectNotQuarantined(ctx, gpuNodes[1])
+			expectWaiting(ctx, gpuNodes[1])
+			Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+		})
+
+	DescribeTable("count in the pool of the breaker of a rule the nodes that the Node rules of its match select, "+
+		"with each Incident rule as a match",
+		func(ctx context.Context, match incidentv1alpha1.Match, admitted int) {
+			rule := errorRule()
+			rule.Match = match
+			circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%"))}
+			testStage := newStage(ctx, breakerPolicy(circuitBreaker, rule))
+			gpuNodes := failingNodes(ctx, "match-gpu", 2, inPool("gpu"))
+			names := append(gpuNodes, failingNodes(ctx, "match-cpu", 2, inPool("cpu"))...)
+
+			for _, name := range names[:admitted] {
+				testStage.settle(ctx, name)
+				Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+			}
+
+			testStage.settle(ctx, names[admitted])
+
+			expectWaiting(ctx, names[admitted])
+		},
+		Entry(
+			"all of an Incident rule and a Node rule: the pool is the 2 nodes of the Node rule",
+			poolRule(gpuExpression).Match,
+			1,
+		),
+		Entry(
+			"any of an Incident rule and a Node rule: the pool is the 4 nodes, because each node can match",
+			incidentv1alpha1.Match{
+				Any: []incidentv1alpha1.Rule{
+					{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: checkExpression("TestCheck"),
+					},
+					{
+						Kind:       incidentv1alpha1.RuleKindNode,
+						Expression: gpuExpression,
+					},
+				},
+			},
+			2,
+		),
+	)
+
+	It("count a quarantine only in the breaker of the rule that decides it, also after a restart",
+		func(ctx context.Context) {
+			ruleA := withBreaker(checkErrorRule("check-a", "CheckA"), incidentv1alpha1.CircuitBreaker{
+				MaxQuarantined: ptr.To(intstr.FromInt32(1)),
+			})
+			circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantined: ptr.To(intstr.FromInt32(2))}
+			policy := breakerPolicy(circuitBreaker, checkErrorRule("check-b", "CheckB"), ruleA)
+			testStage := newStage(ctx, policy)
+			nodeA := checkNodes(ctx, "rule-a", "CheckA", 1)[0]
+			nodesB := checkNodes(ctx, "rule-b", "CheckB", 3)
+			testStage.settle(ctx, nodeA)
+			testStage.settle(ctx, nodesB[0])
+			Expect(getIncident(ctx, nodeA).Status.Quarantine.Rule).To(Equal(incidentv1alpha1.RuleName(policy.Name, "check-a")))
+
+			restarted := startStage(ctx)
+			restarted.settle(ctx, nodesB[1])
+			expectQuarantined(ctx, nodesB[1], metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+
+			restarted.settle(ctx, nodesB[2])
+
+			expectWaiting(ctx, nodesB[2])
+			Expect(ruleBreakerState(ctx, policy, "check-b")).To(Equal(string(breaker.StateTripped)))
+			Expect(ruleBreakerState(ctx, policy, "check-a")).To(Equal(string(breaker.StateClosed)))
+		})
+
+	It("admit the quarantines of a rule with no enabled breaker, and pause them while a breaker of the policy is TRIPPED",
+		func(ctx context.Context) {
+			disabled := checkErrorRule("disabled", "CheckC")
+			disabled.CircuitBreaker = &incidentv1alpha1.CircuitBreaker{Enabled: false}
+			circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1))}
+			policy := breakerPolicy(
+				circuitBreaker,
+				checkErrorRule("limited", "CheckA"),
+				disabled,
+				checkErrorRule("unlimited", "CheckD"),
+			)
+			testStage := newStage(ctx, policy)
+			disabledNodes := checkNodes(ctx, "rule-disabled", "CheckC", 2)
+			limitedNodes := checkNodes(ctx, "rule-limited", "CheckA", 2)
+			unlimitedNode := checkNodes(ctx, "rule-unlimited", "CheckD", 1)[0]
+
+			for _, name := range disabledNodes {
+				testStage.settle(ctx, name)
+				expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+			}
+
+			testStage.settle(ctx, limitedNodes[0])
+			testStage.settle(ctx, limitedNodes[1])
+			expectWaiting(ctx, limitedNodes[1])
+
+			testStage.settle(ctx, unlimitedNode)
+
+			expectWaiting(ctx, unlimitedNode)
+			Expect(getBreakerConfigMap(ctx, policy).Data).To(Equal(map[string]string{
+				breaker.StateKey("limited"): string(breaker.StateTripped),
+			}))
+		})
+
+	DescribeTable("refuse a policy with a circuit breaker that cannot work",
+		func(ctx context.Context, rule incidentv1alpha1.PipelineRule, message string) {
+			policy := pipelinePolicy(uniqueName("invalid-breaker"), rule)
+			DeferCleanup(deleteObject, policy)
+
+			err := env.Client.Create(ctx, policy)
+
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "want an invalid policy, got %v", err)
+			Expect(err).To(MatchError(ContainSubstring(message)))
+		},
+		Entry(
+			"an enabled breaker with no bound",
+			withBreaker(errorRule(), incidentv1alpha1.CircuitBreaker{}),
+			"an enabled circuitBreaker sets at least one of maxQuarantinedInWindow and maxQuarantined",
+		),
+		Entry(
+			"a disabled breaker with a bound",
+			incidentv1alpha1.PipelineRule{
+				Name:       "disabled",
+				Match:      matchAll(),
+				Quarantine: errorRule().Quarantine,
+				CircuitBreaker: &incidentv1alpha1.CircuitBreaker{
+					MaxQuarantined: ptr.To(intstr.FromInt32(1)),
+				},
+			},
+			"a disabled circuitBreaker sets neither",
+		),
+		Entry(
+			"an enabled breaker in a rule with no quarantine section",
+			incidentv1alpha1.PipelineRule{
+				Name:  "drain-only",
+				Match: matchAll(),
+				Drain: &incidentv1alpha1.DrainSection{},
+				CircuitBreaker: &incidentv1alpha1.CircuitBreaker{
+					Enabled:        true,
+					MaxQuarantined: ptr.To(intstr.FromInt32(1)),
+				},
+			},
+			"an enabled circuitBreaker needs an enabled quarantine in its rule",
+		),
+		Entry(
+			"an enabled breaker in a rule whose quarantine is off",
+			withBreaker(optOutRule("opt-out", matchAll()), incidentv1alpha1.CircuitBreaker{
+				MaxQuarantined: ptr.To(intstr.FromInt32(1)),
+			}),
+			"an enabled circuitBreaker needs an enabled quarantine in its rule",
+		),
+	)
 
 	It("count a node that a label change moves into the pool of a breaker", func(ctx context.Context) {
-		circuitBreaker := incidentv1alpha1.CircuitBreaker{
-			Match:                  gpuPool(),
-			MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%")),
-		}
-		policy := breakerPolicy(circuitBreaker, errorRule())
+		circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%"))}
+		policy := breakerPolicy(circuitBreaker, poolRule(gpuExpression))
 		testStage := newStage(ctx, policy)
 		gpuNode := failingNodes(ctx, "joined-gpu", 1, inPool("gpu"))[0]
 		joined := failingNodes(ctx, "joined", 2, inPool("cpu"))
@@ -565,13 +731,10 @@ var _ = Describe("The circuit breakers", func() {
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 	})
 
-	It("refuse the quarantines of a policy with an error while the match of a breaker fails on a node",
+	It("refuse the quarantines of a policy with an error while the match of the rule of a breaker fails on a node",
 		func(ctx context.Context) {
-			circuitBreaker := incidentv1alpha1.CircuitBreaker{
-				Match:                  poolMatch("node.metadata.labels['" + poolLabel + "'] == 'gpu'"),
-				MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1)),
-			}
-			policy := breakerPolicy(circuitBreaker, errorRule())
+			circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1))}
+			policy := breakerPolicy(circuitBreaker, poolRule("node.metadata.labels['"+poolLabel+"'] == 'gpu'"))
 			testStage := newStage(ctx, policy)
 			unlabeled := uniqueName("failed-match-unlabeled")
 			createNode(ctx, unlabeled)
@@ -657,7 +820,10 @@ var _ = Describe("The circuit breakers", func() {
 			names := failingNodes(ctx, "restart", 4)
 			testStage.settle(ctx, names[0])
 			testStage.settle(ctx, names[1])
-			Expect(getIncident(ctx, names[0]).Status.Quarantine.Policy).To(Equal(policy.Name))
+			Expect(getIncident(ctx, names[0]).Status.Quarantine).To(And(
+				HaveField("Policy", policy.Name),
+				HaveField("Rule", incidentv1alpha1.RuleName(policy.Name, policy.Spec.Rules[0].Name)),
+			))
 
 			restarted := startStage(ctx)
 			restarted.settle(ctx, names[2])
@@ -721,11 +887,9 @@ var _ = Describe("The circuit breakers", func() {
 		func(ctx context.Context) {
 			prefix := uniqueName("split")
 			circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1))}
-			westPolicy := namedBreakerPolicy(prefix+"-prod", circuitBreaker, checkErrorRule("check-a", "CheckA"))
-			westPolicy.Spec.CircuitBreakers[0].Name = "west"
+			westPolicy := namedBreakerPolicy(prefix+"-prod", circuitBreaker, checkErrorRule("west", "CheckA"))
 			circuitBreaker.MaxQuarantinedInWindow = ptr.To(intstr.FromInt32(2))
-			prodWestPolicy := namedBreakerPolicy(prefix, circuitBreaker, checkErrorRule("check-b", "CheckB"))
-			prodWestPolicy.Spec.CircuitBreakers[0].Name = "prod-west"
+			prodWestPolicy := namedBreakerPolicy(prefix, circuitBreaker, checkErrorRule("prod-west", "CheckB"))
 			testStage := newStage(ctx, westPolicy, prodWestPolicy)
 			westNodes := checkNodes(ctx, "split-a", "CheckA", 3)
 			prodWestNodes := checkNodes(ctx, "split-b", "CheckB", 2)
@@ -802,14 +966,16 @@ var _ = Describe("The circuit breakers", func() {
 				Controller:         ptr.To(true),
 				BlockOwnerDeletion: ptr.To(false),
 			}))
-			Expect(configMap.Data).To(Equal(map[string]string{breaker.StateKey(breakerName): string(breaker.StateClosed)}))
+			Expect(configMap.Data).To(Equal(map[string]string{
+				breaker.StateKey(policy.Spec.Rules[0].Name): string(breaker.StateClosed),
+			}))
 		})
 
 	It("keep the TRIPPED state of a ConfigMap from an earlier start", func(ctx context.Context) {
 		circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%"))}
 		policy := breakerPolicy(circuitBreaker, errorRule())
 		createPolicies(ctx, policy)
-		tripped := map[string]string{breaker.StateKey(breakerName): string(breaker.StateTripped)}
+		tripped := map[string]string{breaker.StateKey(policy.Spec.Rules[0].Name): string(breaker.StateTripped)}
 		Expect(env.Client.Create(ctx, earlierConfigMap(policy, tripped))).To(Succeed())
 		testStage := startStage(ctx)
 		name := failingNodes(ctx, "earlier-trip", 1)[0]
@@ -843,7 +1009,7 @@ var _ = Describe("The circuit breakers", func() {
 		circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%"))}
 		policy := breakerPolicy(circuitBreaker, errorRule())
 		createPolicies(ctx, policy)
-		configMap := earlierConfigMap(policy, map[string]string{breaker.StateKey(breakerName): "OPEN"})
+		configMap := earlierConfigMap(policy, map[string]string{breaker.StateKey(policy.Spec.Rules[0].Name): "OPEN"})
 		Expect(env.Client.Create(ctx, configMap)).To(Succeed())
 
 		policies, err := pipelinepolicy.Load(ctx, env.Client)

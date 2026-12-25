@@ -67,7 +67,7 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 | `failureCondition` | | The condition of a runner that tells that the run failed. Only for a runner. |
 | `envPatterns` | | The glob patterns of the variables of a workload that a preflight check copies. |
 | `volumeMountPatterns` | | The glob patterns of the volume mounts of a workload that a preflight check copies. |
-| `plugin` | | The plugin of a test that is not Kubernetes native. The lifecycle controller calls no plugin yet, so the test fails. |
+| `plugin` | | The plugin of a test that is not Kubernetes native. The validation controller calls no plugin yet, so the test fails. |
 
 ### Job and Pod Tests
 

@@ -21,7 +21,7 @@ var (
 	// NVSentinel: lifecycle-manager/pkg/metrics/metrics.go: ValidationRequestsTotal
 	requestsStarted = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "accelerator_health_validation_requests_total",
-		Help: "The ValidationRequests that the lifecycle controller started: the record of their first phase.",
+		Help: "The ValidationRequests that the validation controller started: the record of their first phase.",
 	})
 
 	// requestsCompleted counts the ValidationRequests that ended, by status: success or failure.

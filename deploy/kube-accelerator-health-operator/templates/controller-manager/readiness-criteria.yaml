@@ -1,5 +1,5 @@
-{{- with .Values.controllerManager.lifecycle.readinessCriteria }}
-# The ReadinessConfiguration of the lifecycle controller: the readiness criteria of the new nodes, from controllerManager.lifecycle.readinessCriteria.
+{{- with .Values.controllerManager.newNode.readinessCriteria }}
+# The ReadinessConfiguration of the newnode and validation controllers: the readiness criteria of the new nodes, from controllerManager.newNode.readinessCriteria.
 apiVersion: v1
 kind: ConfigMap
 metadata:

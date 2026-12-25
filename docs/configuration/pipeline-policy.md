@@ -3,8 +3,8 @@
 ## Overview
 
 A `PipelinePolicy` tells each stage of the pipeline what to do with the failures of a node. It is a cluster-scoped
-custom resource with a list of rules and a list of circuit breakers. A rule matches an entry of an `Incident` and the
-`Node`, and has a section for one or more stages.
+custom resource with a list of rules. A rule matches an entry of an `Incident` and the `Node`, and has a section for one
+or more stages. A rule can also have a circuit breaker of its quarantines.
 
 With no `PipelinePolicy`, the stages act on no node, and the apiserver keeps no impact in an `Incident`.
 
@@ -28,6 +28,9 @@ spec:
     quarantine:
       enabled: true
       cordon: {}
+    circuitBreaker:
+      enabled: true
+      maxQuarantinedInWindow: 10%
     drain:
       enabled: true
       policies:
@@ -49,12 +52,14 @@ spec:
 | `priority` | The priority of the rule. Of the rules that match, the rule with the highest priority decides. |
 | `match` | The condition of the rule: `all` or `any` of a list of CEL expressions. |
 | `quarantine` | The quarantine section. See [Quarantine Configuration](quarantine.md). |
+| `circuitBreaker` | The limit of the quarantines of the rule. See [Quarantine Configuration](quarantine.md#circuit-breakers). |
 | `drain` | The drain section. See [Drain Configuration](drainer.md). |
 | `logCollection` | The log collection section. See [Log Collection](../log-collection.md#configuration). |
 | `remediation` | The remediation section. See [Remediation Configuration](remediation.md). |
 | `revalidation` | The revalidation section: the tests after a repair. See [Remediation Configuration](remediation.md). |
 
-A rule needs at least one section. A policy has at most 64 rules.
+A rule needs at least one section. A circuit breaker is no section: an enabled breaker needs an enabled quarantine
+section in its rule. A policy has at most 64 rules.
 
 ## Match
 

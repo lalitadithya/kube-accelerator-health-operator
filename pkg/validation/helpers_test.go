@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -268,6 +270,10 @@ type harness struct {
 	reconciler *Reconciler
 	// holdDeletions keeps the deleted test objects in their foreground deletion, as a slow garbage collector does.
 	holdDeletions bool
+	// workers is the number of passes that the controller of startController runs at the same time, or 0 for one.
+	workers int
+	// liveReader wraps the live reader of the controller of startController, or is nil for the reader of the manager.
+	liveReader func(client.Reader) client.Reader
 }
 
 // newHarness creates a test namespace, and loads the ValidationTests tests as the controller-manager does.
@@ -429,7 +435,7 @@ func createPriorityClass(ctx context.Context, name string) string {
 func exampleTest(ctx context.Context, name string) *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "validationtest.yaml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "validationtest.yaml"))
 	Expect(err).NotTo(HaveOccurred())
 
 	configMap := &corev1.ConfigMap{}
@@ -1274,6 +1280,7 @@ func (h *harness) startControllerEvery(ctx context.Context, criteria *readiness.
 
 	options := env.ManagerOptions()
 	options.Cache = healthcache.Options(policies, nil, criteria, nil)
+	options.Controller.MaxConcurrentReconciles = h.workers
 
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
@@ -1281,7 +1288,12 @@ func (h *harness) startControllerEvery(ctx context.Context, criteria *readiness.
 
 	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), nil, criteria)).To(Succeed())
 
-	reconciler := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), h.tests, h.namespace, checkPeriod, criteria)
+	apiReader := mgr.GetAPIReader()
+	if h.liveReader != nil {
+		apiReader = h.liveReader(apiReader)
+	}
+
+	reconciler := NewReconciler(mgr.GetClient(), apiReader, h.tests, h.namespace, checkPeriod, criteria)
 	Expect(reconciler.SetupWithManager(ctx, mgr)).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -1314,4 +1326,89 @@ func (h *harness) startControllerEvery(ctx context.Context, criteria *readiness.
 		<-managerDone
 		<-collectorDone
 	})
+}
+
+// heldReadLimit is the longest wait of a read that heldReads holds.
+const heldReadLimit = 5 * time.Second
+
+// heldReads is a live reader that holds each read of a test object of the named requests, until each request waits.
+type heldReads struct {
+	client.Reader
+
+	// prefixes start the names of the test objects of the requests: the name of each request, and a dash.
+	prefixes []string
+	// mu guards held and most.
+	mu sync.Mutex
+	// held are the prefixes of the reads that wait now.
+	held map[string]bool
+	// most is the most prefixes whose reads waited at the same time.
+	most int
+	// opening closes opened once.
+	opening sync.Once
+	// opened closes when a read of each request waits.
+	opened chan struct{}
+}
+
+// holdReads returns the reader that holds the reads of the test objects of the requests validationRequestNames.
+func holdReads(validationRequestNames ...string) *heldReads {
+	reads := &heldReads{
+		held:   map[string]bool{},
+		opened: make(chan struct{}),
+	}
+
+	for _, validationRequestName := range validationRequestNames {
+		reads.prefixes = append(reads.prefixes, validationRequestName+"-")
+	}
+
+	return reads
+}
+
+// wrap returns the held reads on reader, as the live reader of a controller.
+func (h *heldReads) wrap(reader client.Reader) client.Reader {
+	h.Reader = reader
+
+	return h
+}
+
+// Get reads the object of key, after it holds a read of a test object of a named request.
+func (h *heldReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	for _, prefix := range h.prefixes {
+		if strings.HasPrefix(key.Name, prefix) {
+			h.hold(ctx, prefix)
+
+			break
+		}
+	}
+
+	return h.Reader.Get(ctx, key, obj, opts...)
+}
+
+// hold waits until a read of each request waits, at most heldReadLimit.
+func (h *heldReads) hold(ctx context.Context, prefix string) {
+	h.mu.Lock()
+	h.held[prefix] = true
+	h.most = max(h.most, len(h.held))
+
+	if len(h.held) == len(h.prefixes) {
+		h.opening.Do(func() { close(h.opened) })
+	}
+	h.mu.Unlock()
+
+	select {
+	case <-h.opened:
+	case <-time.After(heldReadLimit):
+	case <-ctx.Done():
+	}
+
+	h.mu.Lock()
+	delete(h.held, prefix)
+	h.mu.Unlock()
+}
+
+// mostWaiting returns the most requests whose reads waited at the same time.
+func (h *heldReads) mostWaiting() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.most
 }

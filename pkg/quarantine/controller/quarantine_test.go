@@ -137,6 +137,7 @@ var _ = Describe("The quarantine of a node", func() {
 				},
 				ObservedGeneration: incident.Generation,
 				Policy:             policy,
+				Rule:               incidentv1alpha1.RuleName(policy, rule.Name),
 			}))
 
 			setEntries(ctx, name, resolvedEntry(entry))

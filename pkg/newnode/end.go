@@ -32,7 +32,7 @@ const conditionMessagePrefix = "Request "
 const BatchSpanName = Name + ".batch"
 
 // tracerName is the name of the tracer of the ends of the batches.
-const tracerName = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
+const tracerName = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/newnode"
 
 // flushExpiredBatches ends each batch whose end time is past, and freezes a batch whose end fails until its retry.
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler.flushExpiredBatches

@@ -2,15 +2,14 @@
 
 ## Overview
 
-The lifecycle controller runs active tests on nodes. A `ValidationRequest` names the tests and the nodes. The
+The validation controller runs active tests on nodes. A `ValidationRequest` names the tests and the nodes. The
 controller runs each test in a Job, a Pod, or the custom resource of a test runner. It records the outcome of each test
 on each node in the status of the request.
 
 Three parts of the pipeline create `ValidationRequest`s:
 
 - **The remediation stage** tests an entity after its repair. See [Remediation](remediation.md#validation).
-- **The lifecycle controller** tests each new node before the node accepts workloads. See
-  [New Nodes](#new-nodes).
+- **The newnode controller** tests each new node before the node accepts workloads. See [New Nodes](#new-nodes).
 - **An operator** can create a request by hand, with the trigger `OnDemand`.
 
 ### Why Do You Need This?
@@ -25,15 +24,17 @@ The controller does these steps for each `ValidationRequest`:
 
 1. It makes a test group for each test on each node. A test with `supportsBatchingNodes` gets one group for all the
    nodes.
-2. It waits while a node runs another request. A node runs one request at a time. A request holds only the nodes of
-   its test groups, so a node that it skipped is free.
-3. For a `NewNode` request, it waits for each node to meet the readiness criteria.
-4. It creates the test object of the group: a Job, a Pod, or the custom resource of a runner. The timeout of the
+2. For a `NewNode` request, it waits for each node to meet the readiness criteria.
+3. It creates the test object of the group: a Job, a Pod, or the custom resource of a runner. The timeout of the
    attempt starts at the creation of the object. When the API server refuses the object of a group, the controller
    starts no other group in that pass.
-5. It checks a test that runs each minute, or at the timeout of the test when that comes first.
-6. It records the outcome of the test on each node of the group. After a failure, it tries again, up to `retries`.
-7. At the end, it sets the phase of the request to `Succeeded` or `Failed`.
+4. It checks a test that runs each minute, or at the timeout of the test when that comes first.
+5. It records the outcome of the test on each node of the group. After a failure, it tries again, up to `retries`.
+6. At the end, it sets the phase of the request to `Succeeded` or `Failed`.
+
+A request does not wait for the other requests of its nodes. The controller has 4 workers by default, so the passes of
+4 requests run at the same time. The remediation runs one request of a node at a time. The test groups of one request
+that share a node run one after the other.
 
 The controller deletes the test object of each finished attempt. The request controls its test objects, so the garbage
 collector also deletes them with the request. The controller watches no test object. Thus a test object that ends
@@ -94,13 +95,14 @@ Each test `Job` and `Pod`, and each pod of a test `Job`, has the label
 
 A remediation counts a skipped test as a failure: the revalidation did not test the entity.
 
-When the controller ends an attempt early, the nodes of the attempt stay busy until its test object is gone.
+When the controller ends an attempt early, the request waits until the test object of the attempt is gone. Then it
+starts the next attempt on the nodes, or it ends.
 
 ### Restarts with a Changed Test
 
 The controller-manager reads the `ValidationTest`s at its start. After a restart, an attempt can need a test that no
-longer loads, or that now has another kind. Then the controller cannot check the attempt. It keeps the nodes of the
-attempt busy, and the pass fails with an error. To free the nodes, do one of these steps:
+longer loads, or that now has another kind. Then the controller cannot check the attempt. It keeps the attempt, and
+each pass of the request fails with an error. To end the request, do one of these steps:
 
 - Restore the test as it was, and restart the controller-manager.
 - Delete the `ValidationRequest`.
@@ -108,7 +110,7 @@ attempt busy, and the pass fails with an error. To free the nodes, do one of the
 ## New Nodes
 
 A `NewNode` rule of a `LifecyclePolicy` tests the new nodes that it matches, before they accept workloads. A new node
-joins the cluster with a gate taint, which the kubelet sets at its registration. The lifecycle controller removes the
+joins the cluster with a gate taint, which the kubelet sets at its registration. The newnodegate controller removes the
 taint after the tests pass.
 
 ### How It Works
@@ -169,12 +171,10 @@ the request does not start a new test. To test the node again after a repair:
 The gate taint tells a new node from an old node. Set it in two places:
 
 1. In the kubelet of the new nodes, as a registration taint, such as `--register-with-taints`.
-2. In the chart value `controllerManager.lifecycle.newNodeGateTaint`, such as
-   `example.com/new-node=pending:NoSchedule`.
+2. In the chart value `controllerManager.newNode.gateTaint`, such as `example.com/new-node=pending:NoSchedule`.
 
 A `NewNode` rule needs the gate taint. With no gate taint, a `NewNode` rule stops the start of the controller-manager.
-A `NewNode` rule with `groupBy` also needs a batch period, the chart value
-`controllerManager.lifecycle.newNodeBatchPeriod`.
+A `NewNode` rule with `groupBy` also needs a batch period, the chart value `controllerManager.newNode.batchPeriod`.
 
 Set the registration taint only in the pools that a `NewNode` rule selects. A node with the gate taint that no
 `NewNode` rule selects gets no request, so it keeps the taint. When a node keeps the gate taint with no condition
@@ -205,7 +205,7 @@ only when the node meets each criterion. The gate taint goes only when the node 
 
 ```yaml
 controllerManager:
-  lifecycle:
+  newNode:
     readinessCriteria:
     - name: gpu-allocatable
       expression: "resourceSlices.exists(s, s.spec.driver == 'gpu.example.com' && has(s.spec.devices) && size(s.spec.devices) > 0)"
@@ -216,7 +216,7 @@ criterion on a field outside the cache, such as the managed fields, fails the re
 
 ## Configuration
 
-- For the `LifecyclePolicy` and the flags of the lifecycle controller, see
+- For the `LifecyclePolicy` and the flags of the validation, newnode and newnodegate controllers, see
   [Lifecycle Configuration](configuration/lifecycle.md).
 - For the `ValidationTest` files, see [ValidationTest Configuration](configuration/validation-tests.md).
 
@@ -228,3 +228,7 @@ criterion on a field outside the cache, such as the managed fields, fails the re
 - The controller does not publish or localize the failures of a request: `publishIncident`, `localizeFaults` and
   `localizeBy` have no effect.
 - The controller runs no `Periodic` or `Postflight` rule.
+- A node can run the tests of two requests at the same time. For example, a new node in its `NewNode` request can also
+  get an `Incident`. Then its remediation starts a request of the node. The kubelet does not start a test pod that
+  requests the devices of a test that runs. That attempt fails. A runner test can load the devices of another test. A
+  request that an operator creates can also overlap with another request.

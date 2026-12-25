@@ -46,6 +46,9 @@ type Input struct {
 	// AnyNode makes each Node rule match when Node is nil.
 	AnyNode bool
 
+	// AnyEntry makes each Incident rule match when Entry is nil.
+	AnyEntry bool
+
 	// TypeOnly makes each Incident rule read only the type of Entry and a set selector, and match when it needs more.
 	TypeOnly bool
 }
@@ -401,15 +404,7 @@ func (r compiledRule) evaluate(ctx context.Context, input Input) (bool, error) {
 	}
 
 	if r.incident != nil {
-		if input.Entry == nil {
-			return false, fmt.Errorf("%w: an %s rule needs the entry", ErrMissingInput, incidentv1alpha1.RuleKindIncident)
-		}
-
-		if input.TypeOnly {
-			return r.incident.EvaluateType(ctx, input.Entry)
-		}
-
-		return r.incident.Evaluate(ctx, input.Entry)
+		return r.evaluateIncident(ctx, input)
 	}
 
 	if input.Node == nil {
@@ -421,4 +416,22 @@ func (r compiledRule) evaluate(ctx context.Context, input Input) (bool, error) {
 	}
 
 	return r.node.Evaluate(ctx, input.Node, input.ResourceSlices)
+}
+
+// evaluateIncident evaluates the Incident rule against the entry of input, or matches with AnyEntry and no entry.
+// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluateInput
+func (r compiledRule) evaluateIncident(ctx context.Context, input Input) (bool, error) {
+	if input.Entry == nil {
+		if input.AnyEntry {
+			return true, nil
+		}
+
+		return false, fmt.Errorf("%w: an %s rule needs the entry", ErrMissingInput, incidentv1alpha1.RuleKindIncident)
+	}
+
+	if input.TypeOnly {
+		return r.incident.EvaluateType(ctx, input.Entry)
+	}
+
+	return r.incident.Evaluate(ctx, input.Entry)
 }

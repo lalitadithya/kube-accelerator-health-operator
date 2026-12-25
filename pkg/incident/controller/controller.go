@@ -21,7 +21,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
+	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )

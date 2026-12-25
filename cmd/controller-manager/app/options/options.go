@@ -24,8 +24,12 @@ const (
 	LogCollector = "logcollector"
 	// Remediation is the name of the remediation controller.
 	Remediation = "remediation"
-	// Lifecycle is the name of the lifecycle controller.
-	Lifecycle = "lifecycle"
+	// Validation is the name of the validation controller.
+	Validation = "validation"
+	// NewNode is the name of the newnode controller.
+	NewNode = "newnode"
+	// NewNodeGate is the name of the newnodegate controller.
+	NewNodeGate = "newnodegate"
 	// Preflight is the name of the preflight controller.
 	Preflight = "preflight"
 	// Incident is the name of the incident controller.
@@ -33,7 +37,17 @@ const (
 )
 
 // ControllerNames are the names of the controllers, in the order of the pipeline.
-var ControllerNames = []string{Quarantine, Drainer, LogCollector, Remediation, Lifecycle, Preflight, Incident}
+var ControllerNames = []string{
+	Quarantine,
+	Drainer,
+	LogCollector,
+	Remediation,
+	Validation,
+	NewNode,
+	NewNodeGate,
+	Preflight,
+	Incident,
+}
 
 // EventControllers are the controllers that reconcile Incidents: each writes a `Warning` Event for a failed pass.
 var EventControllers = []string{Quarantine, Drainer, LogCollector, Remediation, Incident}
@@ -90,8 +104,12 @@ type Options struct {
 	LogCollector *LogCollectorControllerOptions
 	// Remediation holds the options of the remediation controller.
 	Remediation *RemediationControllerOptions
-	// Lifecycle holds the options of the lifecycle controller.
-	Lifecycle *LifecycleControllerOptions
+	// Validation holds the options of the validation controller.
+	Validation *ValidationControllerOptions
+	// NewNode holds the options of the newnode controller.
+	NewNode *NewNodeControllerOptions
+	// NewNodeGate holds the options of the newnodegate controller.
+	NewNodeGate *NewNodeGateControllerOptions
 	// Preflight holds the options of the preflight controller.
 	Preflight *PreflightControllerOptions
 	// Incident holds the options of the incident controller.
@@ -135,7 +153,9 @@ func NewOptions() *Options {
 		Drainer:      newDrainerControllerOptions(),
 		LogCollector: newLogCollectorControllerOptions(),
 		Remediation:  newRemediationControllerOptions(),
-		Lifecycle:    newLifecycleControllerOptions(),
+		Validation:   newValidationControllerOptions(),
+		NewNode:      newNewNodeControllerOptions(),
+		NewNodeGate:  newNewNodeGateControllerOptions(),
 		Preflight:    newPreflightControllerOptions(),
 		Incident:     newIncidentControllerOptions(),
 	}
@@ -231,7 +251,9 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	o.Drainer.AddFlags(fss.FlagSet("drainer controller"))
 	o.LogCollector.AddFlags(fss.FlagSet("logcollector controller"))
 	o.Remediation.AddFlags(fss.FlagSet("remediation controller"))
-	o.Lifecycle.AddFlags(fss.FlagSet("lifecycle controller"))
+	o.Validation.AddFlags(fss.FlagSet("validation controller"))
+	o.NewNode.AddFlags(fss.FlagSet("newnode controller"))
+	o.NewNodeGate.AddFlags(fss.FlagSet("newnodegate controller"))
 	o.Preflight.AddFlags(fss.FlagSet("preflight controller"))
 	o.Incident.AddFlags(fss.FlagSet("incident controller"))
 

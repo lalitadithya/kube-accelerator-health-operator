@@ -183,7 +183,8 @@ Each stage writes one section and one condition:
 | `status.remediation` | `Remediated` | Remediation and validation |
 
 Each section keeps the plan of the stage and its generation. Its `policy` is the `PipelinePolicy` of the rule of the
-plan, whose [circuit breakers](circuit-breaker.md) can pause the stage.
+plan, whose [circuit breakers](circuit-breaker.md) can pause the stage. The quarantine section also keeps this `rule`,
+as `policy/rule`, whose breaker counts the quarantine.
 
 The reasons of the conditions:
 

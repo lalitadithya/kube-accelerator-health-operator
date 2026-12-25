@@ -20,7 +20,7 @@ const (
 	LifecycleTriggerPostflight LifecycleTrigger = "Postflight"
 )
 
-// NodeConditionNewNodeValidated is the Node condition that the lifecycle controller sets on a new node.
+// NodeConditionNewNodeValidated is the Node condition that the newnode controller sets on a new node.
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: NewNodeValidationConfig.Condition
 const NodeConditionNewNodeValidated corev1.NodeConditionType = "NewNodeValidated"
 

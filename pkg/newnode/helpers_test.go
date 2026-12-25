@@ -130,7 +130,7 @@ func startReconciler(ctx context.Context, batchPeriod time.Duration, reads inter
 
 	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), rules, nil)).To(Succeed())
 
-	config := lifecycleConfig(ctx)
+	config := configWith(ctx, newNodeRules)
 
 	cached, err := client.NewWithWatch(config, client.Options{
 		Scheme: env.Scheme,
@@ -185,7 +185,7 @@ func startGateReconciler(ctx context.Context, criteria *readiness.Criteria) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), rules, criteria)).To(Succeed())
 
-	config := lifecycleConfig(ctx)
+	config := configWith(ctx, gateRules)
 
 	cached, err := client.New(config, client.Options{
 		Scheme: env.Scheme,
@@ -217,17 +217,31 @@ func startGateReconciler(ctx context.Context, criteria *readiness.Criteria) {
 	})
 }
 
-// lifecycleRules are the rules of the ClusterRole of the lifecycle controller in the chart.
-var lifecycleRules = []rbacv1.PolicyRule{
+// newNodeRules are the rules of the ClusterRole of the newnode controller in the chart.
+var newNodeRules = []rbacv1.PolicyRule{
 	{
 		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
 		Resources: []string{"validationrequests"},
 		Verbs:     []string{"get", "list", "watch", "create"},
 	},
 	{
-		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
-		Resources: []string{"validationrequests/status"},
+		APIGroups: []string{""},
+		Resources: []string{"nodes"},
+		Verbs:     []string{"get", "list", "watch"},
+	},
+	{
+		APIGroups: []string{""},
+		Resources: []string{"nodes/status"},
 		Verbs:     []string{"patch"},
+	},
+}
+
+// gateRules are the rules of the ClusterRole of the newnodegate controller in the chart.
+var gateRules = []rbacv1.PolicyRule{
+	{
+		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
+		Resources: []string{"validationrequests"},
+		Verbs:     []string{"get", "list", "watch"},
 	},
 	{
 		APIGroups: []string{""},
@@ -239,15 +253,10 @@ var lifecycleRules = []rbacv1.PolicyRule{
 		Resources: []string{"nodes/status"},
 		Verbs:     []string{"patch"},
 	},
-	{
-		APIGroups: []string{""},
-		Resources: []string{"pods"},
-		Verbs:     []string{"get", "list", "watch"},
-	},
 }
 
-// lifecycleConfig returns the config of a user with only lifecycleRules, after the authorizer allows them.
-func lifecycleConfig(ctx context.Context) *rest.Config {
+// configWith returns the config of a user with only rules, after the authorizer allows them.
+func configWith(ctx context.Context, rules []rbacv1.PolicyRule) *rest.Config {
 	GinkgoHelper()
 
 	user := specName()
@@ -259,7 +268,7 @@ func lifecycleConfig(ctx context.Context) *rest.Config {
 
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: user},
-		Rules:      lifecycleRules,
+		Rules:      rules,
 	}
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: user},
@@ -281,8 +290,12 @@ func lifecycleConfig(ctx context.Context) *rest.Config {
 	Eventually(ctx, func(g Gomega) {
 		review := &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:               user,
-				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "patch", Resource: "nodes"},
+				User: user,
+				ResourceAttributes: &authorizationv1.ResourceAttributes{
+					Verb:        "patch",
+					Resource:    "nodes",
+					Subresource: "status",
+				},
 			},
 		}
 		g.Expect(env.Client.Create(ctx, review)).To(Succeed())

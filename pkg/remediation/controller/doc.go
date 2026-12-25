@@ -1,6 +1,6 @@
 // Package controller remediates and validates the entities of a drained Incident, with the condition Remediated.
 //
-// A level-triggered pass holds the lock of package incidentlock. It acts on an Incident that is not deleted or
+// A level-triggered pass holds the lock of pkg/incident/lock. It acts on an Incident that is not deleted or
 // paused, with LogCollected Succeeded at the generation or Remediated InProgress. plan takes the rule of
 // stage.SelectedEntry: a target for each entity with its merged ladder, and the revalidation tests.
 //

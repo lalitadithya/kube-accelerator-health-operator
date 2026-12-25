@@ -43,8 +43,8 @@ apiserver:
 ```
 
 The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. The 9% is an
-input of the size only: a policy has no circuit breaker by default, so nothing keeps the quarantines below it. Set
-`maxQuarantined` or `maxQuarantinedInWindow` in the circuit breakers of each policy. See
+input of the size only: a rule has no circuit breaker by default, so nothing keeps the quarantines below it. Set
+`maxQuarantined` or `maxQuarantinedInWindow` in the circuit breaker of each rule that quarantines nodes. See
 [Circuit Breakers](../circuit-breaker.md). The `HorizontalPodAutoscaler` adds replicas at 70% of the CPU request, up to
 4 replicas for 100,000 nodes. With `autoscaling.enabled`, the Deployment has no `replicas` field.
 

@@ -20,18 +20,23 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// breakerName is the name of the circuit breaker of each policy with a breaker.
-const breakerName = "nodes"
+// breakerRule is the rule of basicMatchPolicy, whose circuit breaker the specs read and reset.
+const breakerRule = "basic-match-rule"
 
-// withBreaker gives the policy the name, and the circuit breaker with the name breakerName.
+// withBreaker gives the policy the name, and its rule breakerRule the circuit breaker.
 func withBreaker(
 	policy *incidentv1alpha1.PipelinePolicy,
 	name string,
 	circuitBreaker incidentv1alpha1.CircuitBreaker,
 ) *incidentv1alpha1.PipelinePolicy {
-	circuitBreaker.Name = breakerName
+	circuitBreaker.Enabled = true
 	policy.Name = name
-	policy.Spec.CircuitBreakers = []incidentv1alpha1.CircuitBreaker{circuitBreaker}
+
+	for i := range policy.Spec.Rules {
+		if policy.Spec.Rules[i].Name == breakerRule {
+			policy.Spec.Rules[i].CircuitBreaker = &circuitBreaker
+		}
+	}
 
 	return policy
 }
@@ -46,7 +51,7 @@ func setBreakerState(ctx context.Context, configMapName string, state breaker.St
 			return fmt.Errorf("failed to read the ConfigMap: %w", err)
 		}
 
-		configMap.Data[breaker.StateKey(breakerName)] = string(state)
+		configMap.Data[breaker.StateKey(breakerRule)] = string(state)
 
 		if err := f.Client.Update(ctx, configMap); err != nil {
 			return fmt.Errorf("failed to update the ConfigMap: %w", err)
@@ -71,7 +76,7 @@ func breakerState(ctx context.Context, configMapName string) (string, error) {
 		return "", fmt.Errorf("failed to read the ConfigMap %s: %w", configMapName, err)
 	}
 
-	return configMap.Data[breaker.StateKey(breakerName)], nil
+	return configMap.Data[breaker.StateKey(breakerRule)], nil
 }
 
 // expectQuarantined checks that the quarantine of basicMatchPolicy holds the node, with its cordon and its taint.

@@ -10,7 +10,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
-// NodeKeys returns the Node keys of the Node rules and of the breakers, the quarantine label keys, and the state label.
+// NodeKeys returns the Node keys of the Node rules, the quarantine label keys, and the state label.
 // NVSentinel: node-drainer/pkg/informers/informers.go: NodeFieldsWithRules
 func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 	keys := nodecache.NewPruningKeys()
@@ -22,25 +22,9 @@ func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 		for _, rule := range policy.Spec.Rules {
 			addRuleKeys(&keys, &rule)
 		}
-
-		for _, circuitBreaker := range policy.Spec.CircuitBreakers {
-			addBreakerKeys(&keys, circuitBreaker.Match)
-		}
 	}
 
 	return keys
-}
-
-// addBreakerKeys adds to keys what the Node rules of the match of a circuit breaker read, for no match nothing.
-func addBreakerKeys(keys *nodecache.Keys, match *incidentv1alpha1.Match) {
-	if match == nil {
-		return
-	}
-
-	// needed by quarantine: the fields that the circuit breakers read to count and admit the nodes of their pools
-	for _, r := range slices.Concat(match.All, match.Any) {
-		keys.AddNodeExpression(r.Expression)
-	}
 }
 
 // addRuleKeys adds to keys what the Node rules of rule read for its stages, and the label key of its quarantine.
@@ -54,7 +38,8 @@ func addRuleKeys(keys *nodecache.Keys, rule *incidentv1alpha1.PipelineRule) {
 		return
 	}
 
-	// needed by quarantine, drainer, logcollector and remediation, also for its revalidation: the fields of Node rules
+	// needed by quarantine, also for the pool of the circuit breaker of the rule: the fields of the Node rules
+	// needed by drainer, logcollector and remediation, also for its revalidation: the fields of the Node rules
 	for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
 		if r.Kind == incidentv1alpha1.RuleKindNode {
 			keys.AddNodeExpression(r.Expression)
@@ -70,12 +55,12 @@ func addRuleKeys(keys *nodecache.Keys, rule *incidentv1alpha1.PipelineRule) {
 // addNewNodeKeys adds to keys what the NewNode rules and the readiness criteria read, and the labels of the groupBy.
 func addNewNodeKeys(keys *nodecache.Keys, rules []lifecyclepolicy.Rule, criteria *readiness.Criteria) {
 	for _, rule := range rules {
-		// needed by lifecycle: the fields that its NewNode rules read, also of the status
+		// needed by newnode: the fields that its NewNode rules read, also of the status
 		for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
 			keys.AddNewNodeExpression(r.Expression)
 		}
 
-		// needed by lifecycle: the label that groups the new nodes of a rule into batches
+		// needed by newnode: the label that groups the new nodes of a rule into batches
 		keys.AddLabel(rule.GroupBy)
 	}
 
@@ -83,7 +68,7 @@ func addNewNodeKeys(keys *nodecache.Keys, rules []lifecyclepolicy.Rule, criteria
 		return
 	}
 
-	// needed by lifecycle: the fields that the readiness criteria read, also of the status
+	// needed by validation and newnodegate: the fields that the readiness criteria read, also of the status
 	for _, criterion := range criteria.Items {
 		keys.AddNewNodeExpression(criterion.Expression)
 	}

@@ -2,8 +2,8 @@
 
 ## Overview
 
-The quarantine stage keeps new workloads off a failed node. This document describes the quarantine section of a rule,
-the circuit breakers, and the flags of the quarantine controller. See [Quarantine](../quarantine.md)
+The quarantine stage keeps new workloads off a failed node. This document describes the quarantine section and the
+circuit breaker of a rule, and the flags of the quarantine controller. See [Quarantine](../quarantine.md)
 for how the stage works.
 
 ## The Quarantine Section
@@ -63,25 +63,25 @@ A node can have a taint with the key and the effect of the quarantine, and anoth
 ## Circuit Breakers
 
 ```yaml
-spec:
-  circuitBreakers:
-  - name: fleet
-    window: 5m
-    maxQuarantinedInWindow: 10%
-    maxQuarantined: 20%
+circuitBreaker:
+  enabled: true
+  window: 5m
+  maxQuarantinedInWindow: 10%
+  maxQuarantined: 20%
 ```
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `name` | | The name of the breaker in the ConfigMap of its policy, the logs and the metrics: at most 63 lowercase letters, digits and dashes. |
+| `enabled` | | `true` gives the rule a breaker. With `false`, or with no `circuitBreaker`, the rule has no breaker. |
 | `window` | `5m` | The window of `maxQuarantinedInWindow`: from `1s` to `10m`. |
 | `maxQuarantinedInWindow` | | The limit of the cordons in the window: a number from 1, or a percentage from `1%` to `100%`. |
 | `maxQuarantined` | | The limit of the nodes in quarantine at the same time, in the same form. |
-| `match` | | The Node rules of the nodes of the pool of the breaker, with `all` or `any`. The bounds count only these nodes. With no `match`, the pool has all the nodes. |
 
-A breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`. A policy has at most 8 breakers. The
-ConfigMap of the policy keeps the state of each breaker. The ConfigMap has the name of the policy, in the namespace of
-the release. See [Circuit Breakers](../circuit-breaker.md).
+The breaker of a rule counts the quarantines that the quarantine section of the rule decides. Its pool is the nodes
+that the Node rules of the match of the rule select. An enabled breaker needs at least one of `maxQuarantinedInWindow`
+and `maxQuarantined`, and an enabled quarantine section in its rule. A disabled breaker sets neither bound. The
+ConfigMap of the policy keeps the state of the breaker of each rule, by the name of the rule. The ConfigMap has the
+name of the policy, in the namespace of the release. See [Circuit Breakers](../circuit-breaker.md).
 
 ## Flags
 

@@ -273,7 +273,7 @@ sequenceDiagram
     participant AS as apiserver
     participant ST as Stages
     participant RP as Remediation plugin
-    participant LC as Lifecycle controller
+    participant LC as Validation controller
 
     AG->>AS: Report(CRITICAL, ladder REBOOT on NODE)
     AS->>ST: Incident
@@ -432,7 +432,7 @@ spec:
 | Drain stage | `Eviction`, `DrainRequest` | Kubernetes API | Pods, drain plugin | Move the pods. |
 | Log collection stage | `Pod` | Kubernetes API | Pods | Collect the logs. |
 | Remediation stage | `RemediationRequest` | Kubernetes API | Remediation plugin | Repair the entity. |
-| Remediation stage | `ValidationRequest` | Kubernetes API | Lifecycle controller | Test the entity. |
+| Remediation stage | `ValidationRequest` | Kubernetes API | Validation controller | Test the entity. |
 | Incident controller | Node conditions, label | Kubernetes API | Nodes | Show the failure. |
 
 ---

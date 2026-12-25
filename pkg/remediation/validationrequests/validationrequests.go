@@ -35,22 +35,11 @@ const maxReportedResults = 5
 // fieldManager is the field manager of the applies of the remediation controller.
 const fieldManager = "remediation"
 
-// Client creates the ValidationRequests of the remediation stage.
-// NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient
-type Client struct {
-	// client is the client of the manager, which reads from the cache.
-	client client.Client
-}
-
-// NewClient returns a Client that reads the cache and writes with kubeClient.
-func NewClient(kubeClient client.Client) *Client {
-	return &Client{client: kubeClient}
-}
-
 // Create applies the ValidationRequest named name, which incident controls and which runs tests on target.
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.CreateValidationRequest
-func (c *Client) Create(
+func Create(
 	ctx context.Context,
+	kubeClient client.Client,
 	incident *incidentv1alpha1.Incident,
 	name string,
 	target incidentv1alpha1.ValidationTarget,
@@ -70,14 +59,14 @@ func (c *Client) Create(
 	err := controllerutil.SetControllerReference(
 		incident,
 		validationRequest,
-		c.client.Scheme(),
+		kubeClient.Scheme(),
 		controllerutil.WithBlockOwnerDeletion(false),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
 	}
 
-	created, err := kubeclient.ApplyControlled(ctx, c.client, c.client, incident, validationRequest, fieldManager)
+	created, err := kubeclient.ApplyControlled(ctx, kubeClient, kubeClient, incident, validationRequest, fieldManager)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the ValidationRequest %s: %w", name, err)
 	}

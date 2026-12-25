@@ -43,8 +43,7 @@ func withReadiness(criteria string) func(context.Context) []string {
 		Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
 
 		return []string{
-			"--controllers=lifecycle",
-			"--test-namespace=" + metav1.NamespaceDefault,
+			"--controllers=newnode",
 			"--readiness-config=" + path,
 		}
 	}
@@ -276,7 +275,7 @@ func withNewNodeRule(ctx context.Context) []string {
 		},
 	})
 
-	return []string{"--controllers=lifecycle", "--test-namespace=" + metav1.NamespaceDefault}
+	return []string{"--controllers=newnode"}
 }
 
 // withManagedFieldsRule creates the LifecyclePolicy start-managed-fields, whose NewNode rule reads the managed fields.
@@ -299,8 +298,7 @@ func withManagedFieldsRule(ctx context.Context) []string {
 	})
 
 	return []string{
-		"--controllers=lifecycle",
-		"--test-namespace=" + metav1.NamespaceDefault,
+		"--controllers=newnode",
 		"--new-node-gate-taint=example.com/new-node:NoSchedule",
 	}
 }
@@ -448,7 +446,7 @@ var _ = Describe("The start of the controller-manager", func() {
 			"a NewNode rule that names a ValidationTest of no file and groups the nodes, with no gate taint and no batch period",
 			withNewNodeRule,
 			[]string{
-				"failed to set up controller lifecycle",
+				"failed to set up controller newnode",
 				"failed to check the NewNode rules",
 				"the NewNode rule start-new-nodes/racks names the ValidationTest dcgm-diag-test, which no test file has",
 				"the NewNode rule start-new-nodes/racks needs the gate taint of the new nodes (--new-node-gate-taint)",
@@ -466,7 +464,7 @@ var _ = Describe("The start of the controller-manager", func() {
 		),
 		Entry(
 			"a gate taint with the effect PreferNoSchedule",
-			withFlags("--controllers=lifecycle", "--new-node-gate-taint=example.com/new-node=true:PreferNoSchedule"),
+			withFlags("--controllers=newnode", "--new-node-gate-taint=example.com/new-node=true:PreferNoSchedule"),
 			[]string{
 				`invalid argument "example.com/new-node=true:PreferNoSchedule" for "--new-node-gate-taint" flag`,
 				"invalid taint effect: PreferNoSchedule",
@@ -474,7 +472,7 @@ var _ = Describe("The start of the controller-manager", func() {
 		),
 		Entry(
 			"a gate taint with no effect",
-			withFlags("--controllers=lifecycle", "--new-node-gate-taint=example.com/new-node"),
+			withFlags("--controllers=newnode", "--new-node-gate-taint=example.com/new-node"),
 			[]string{
 				`invalid argument "example.com/new-node" for "--new-node-gate-taint" flag`,
 				"invalid taint spec: example.com/new-node",
@@ -482,7 +480,7 @@ var _ = Describe("The start of the controller-manager", func() {
 		),
 		Entry(
 			"a batch period over 1h",
-			withFlags("--controllers=lifecycle", "--test-namespace=default", "--new-node-batch-period=61m"),
+			withFlags("--controllers=newnode", "--new-node-batch-period=61m"),
 			[]string{"--new-node-batch-period must be from 0s to 1h0m0s, got 1h1m0s"},
 		),
 		Entry(

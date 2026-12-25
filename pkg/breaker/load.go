@@ -26,15 +26,13 @@ const listPageSize = 500
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: setupCircuitBreaker
 func Load(ctx context.Context, config Config) error {
 	policies := map[string]*policyBreakers{}
+	guards := map[string]guard{}
 	items := config.Policies.Items()
 
 	var errs []error
 
 	for i := range items {
 		policy := &items[i]
-		if len(policy.Spec.CircuitBreakers) == 0 {
-			continue
-		}
 
 		policyBreakers, err := loadPolicy(ctx, config.ConfigMaps, policy)
 		if err != nil {
@@ -43,7 +41,19 @@ func Load(ctx context.Context, config Config) error {
 			continue
 		}
 
+		if policyBreakers == nil {
+			continue
+		}
+
 		policies[policy.Name] = policyBreakers
+
+		for j := range policy.Spec.Rules {
+			rule := &policy.Spec.Rules[j]
+			guards[incidentv1alpha1.RuleName(policy.Name, rule.Name)] = guard{
+				policyBreakers: policyBreakers,
+				breaker:        policyBreakers.breakerOf(rule.Name),
+			}
+		}
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -55,13 +65,14 @@ func Load(ctx context.Context, config Config) error {
 			return fmt.Errorf("failed to count the Nodes of the breakers: %w", err)
 		}
 
-		if err := addQuarantines(ctx, config.APIReader, config.Cache, policies); err != nil {
+		if err := addQuarantines(ctx, config.APIReader, guards); err != nil {
 			return fmt.Errorf("failed to count the quarantines of the Incidents: %w", err)
 		}
 	}
 
 	install(&breakers{
 		policies:   policies,
+		guards:     guards,
 		configMaps: config.ConfigMaps,
 	})
 
@@ -70,7 +81,7 @@ func Load(ctx context.Context, config Config) error {
 	return nil
 }
 
-// loadPolicy returns the breakers of policy with the states of its ConfigMap, which it creates when it is absent.
+// loadPolicy returns the breakers of the rules of policy with the states of its ConfigMap, or nil for no breaker.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: initializeCircuitBreaker
 func loadPolicy(
 	ctx context.Context,
@@ -79,13 +90,24 @@ func loadPolicy(
 ) (*policyBreakers, error) {
 	policyBreakers := &policyBreakers{policy: policy.Name}
 
-	for _, circuitBreaker := range policy.Spec.CircuitBreakers {
-		breaker, err := newSlidingWindowBreaker(policy.Name, circuitBreaker)
+	for i := range policy.Spec.Rules {
+		rule := &policy.Spec.Rules[i]
+
+		breakerEnabled := rule.CircuitBreaker != nil && rule.CircuitBreaker.Enabled
+		if !breakerEnabled {
+			continue
+		}
+
+		breaker, err := newSlidingWindowBreaker(policy.Name, rule)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create the breaker %s: %w", circuitBreaker.Name, err)
+			return nil, fmt.Errorf("failed to create the breaker of rule %s: %w", rule.Name, err)
 		}
 
 		policyBreakers.breakers = append(policyBreakers.breakers, breaker)
+	}
+
+	if len(policyBreakers.breakers) == 0 {
+		return nil, nil
 	}
 
 	configMap, err := ensureConfigMap(ctx, configMaps, policy, policyBreakers)
@@ -173,12 +195,12 @@ func (p *policyBreakers) read(ctx context.Context, configMap *corev1.ConfigMap) 
 	p.uid = configMap.UID
 
 	for _, breaker := range p.breakers {
-		stored := State(configMap.Data[StateKey(breaker.circuitBreaker.Name)])
+		stored := State(configMap.Data[StateKey(breaker.rule)])
 		knownState := stored == StateClosed || stored == StateTripped
 
 		unknownState := !knownState && stored != ""
 		if unknownState {
-			return fmt.Errorf("the breaker %s has the unknown state %q", breaker.circuitBreaker.Name, stored)
+			return fmt.Errorf("the breaker %s has the unknown state %q", breaker.rule, stored)
 		}
 
 		if knownState {
@@ -190,7 +212,7 @@ func (p *policyBreakers) read(ctx context.Context, configMap *corev1.ConfigMap) 
 
 		klog.FromContext(ctx).Info("Read the state of the circuit breaker",
 			"policy", p.policy,
-			"breaker", breaker.circuitBreaker.Name,
+			"breaker", breaker.rule,
 			"configMap", configMap.Name,
 			"state", breaker.state,
 			"storedState", stored)
@@ -227,12 +249,7 @@ func watchNodes(ctx context.Context, informers ctrlcache.Informers, policies map
 }
 
 // addQuarantines lists the Incidents from the API server, one page at a time, and counts each quarantine that holds.
-func addQuarantines(
-	ctx context.Context,
-	apiReader client.Reader,
-	nodes client.Reader,
-	policies map[string]*policyBreakers,
-) error {
+func addQuarantines(ctx context.Context, apiReader client.Reader, guards map[string]guard) error {
 	list := &incidentv1alpha1.IncidentList{}
 
 	for {
@@ -247,9 +264,7 @@ func addQuarantines(
 		}
 
 		for i := range list.Items {
-			if err := addQuarantine(ctx, nodes, policies, &list.Items[i]); err != nil {
-				return err
-			}
+			addQuarantine(ctx, guards, &list.Items[i])
 		}
 
 		if list.Continue == "" {
@@ -258,62 +273,26 @@ func addQuarantines(
 	}
 }
 
-// addQuarantine adds the node of a quarantine that holds to the slots of its guards, or of each breaker for no Node.
-func addQuarantine(
-	ctx context.Context,
-	nodes client.Reader,
-	policies map[string]*policyBreakers,
-	incident *incidentv1alpha1.Incident,
-) error {
+// addQuarantine adds the node of a quarantine that holds to the quarantined slots of the breaker of its rule.
+func addQuarantine(ctx context.Context, guards map[string]guard, incident *incidentv1alpha1.Incident) {
 	quarantine := incident.Status.Quarantine
 	quarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, incidentv1alpha1.ConditionQuarantined)
 
 	holds := quarantine != nil && quarantined
 	if !holds {
-		return nil
+		return
 	}
 
-	policyBreakers := policies[quarantine.Policy]
-	if policyBreakers == nil {
-		return nil
+	breaker := guards[quarantine.Rule].breaker
+	if breaker == nil {
+		return
 	}
 
 	nodeName := incidentv1alpha1.NodeName(&incident.Spec)
-	node := &corev1.Node{}
+	breaker.quarantined.Insert(nodeName)
 
-	err := nodes.Get(ctx, client.ObjectKey{Name: nodeName}, node)
-	if apierrors.IsNotFound(err) {
-		klog.FromContext(ctx).V(2).Info("Counted the quarantine of a Node that is gone in each breaker of the policy",
-			"policy", policyBreakers.policy,
-			"node", nodeName)
-
-		hold(policyBreakers.breakers, nodeName)
-
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("failed to read Node %s: %w", nodeName, err)
-	}
-
-	guards, err := policyBreakers.guards(ctx, node)
-	if err != nil {
-		return fmt.Errorf(
-			"failed to find the breakers of PipelinePolicy %s that guard node %s: %w",
-			policyBreakers.policy,
-			nodeName,
-			err,
-		)
-	}
-
-	hold(guards, nodeName)
-
-	return nil
-}
-
-// hold adds nodeName to the quarantined slots of breakers.
-func hold(breakers []*slidingWindowBreaker, nodeName string) {
-	for _, breaker := range breakers {
-		breaker.quarantined.Insert(nodeName)
-	}
+	klog.FromContext(ctx).V(4).Info("Counted a quarantine that holds in the breaker of its rule",
+		"policy", breaker.policy,
+		"breaker", breaker.rule,
+		"node", nodeName)
 }

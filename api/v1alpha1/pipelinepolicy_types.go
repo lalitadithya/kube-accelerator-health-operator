@@ -11,12 +11,12 @@ import (
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// PipelinePolicy is the rules of the stages of the pipeline for the entries of an Incident, and the circuit breakers.
+// PipelinePolicy is the rules of the stages of the pipeline for the entries of an Incident.
 type PipelinePolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	// Spec is the rules and the circuit breakers.
+	// Spec is the rules.
 	// +optional
 	Spec PipelinePolicySpec `json:"spec,omitempty"`
 
@@ -30,7 +30,7 @@ type PipelinePolicy struct {
 // NVSentinel: fault-remediation/pkg/config/config.go: TomlConfig
 // NVSentinel: fault-quarantine/pkg/config/config.go: ValidationConfig
 
-// PipelinePolicySpec is the rules and the circuit breakers of a PipelinePolicy.
+// PipelinePolicySpec is the rules of a PipelinePolicy.
 type PipelinePolicySpec struct {
 	// Rules are the rules of the stages of the pipeline.
 	// +kubebuilder:validation:MaxItems=64
@@ -38,21 +38,16 @@ type PipelinePolicySpec struct {
 	// +listMapKey=name
 	// +optional
 	Rules []PipelineRule `json:"rules,omitempty"`
-
-	// CircuitBreakers are the limits of the number of nodes that the quarantine stage quarantines.
-	// +kubebuilder:validation:MaxItems=8
-	// +listType=map
-	// +listMapKey=name
-	// +optional
-	CircuitBreakers []CircuitBreaker `json:"circuitBreakers,omitempty"`
 }
 
 // NVSentinel: commons/pkg/ruleset/ruleset.go: RuleSet
 
-// PipelineRule is a rule of the stages of the pipeline: a match, and a section for each stage that it decides.
+// PipelineRule is a rule of the stages of the pipeline: a match, a section for each stage that it decides, and a limit.
 // +kubebuilder:validation:XValidation:rule="(!has(self.match.all) || self.match.all.all(r, r.kind != 'Pod')) && (!has(self.match.any) || self.match.any.all(r, r.kind != 'Pod'))",message="match can use only Incident and Node rules"
 // +kubebuilder:validation:XValidation:rule="has(self.quarantine) || has(self.drain) || has(self.logCollection) || has(self.remediation) || has(self.revalidation)",message="set at least one of quarantine, drain, logCollection, remediation and revalidation"
+// +kubebuilder:validation:XValidation:rule="!has(self.circuitBreaker) || !self.circuitBreaker.enabled || (has(self.quarantine) && self.quarantine.enabled)",message="an enabled circuitBreaker needs an enabled quarantine in its rule"
 //
+//nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
 //nolint:lll // kubebuilder marker must stay on one line
 type PipelineRule struct {
@@ -73,6 +68,10 @@ type PipelineRule struct {
 	// Quarantine is the quarantine section: how the quarantine stage keeps new workloads off the node.
 	// +optional
 	Quarantine *QuarantineSection `json:"quarantine,omitempty"`
+
+	// CircuitBreaker is the circuit breaker of the rule: the limit of the quarantines of its quarantine section.
+	// +optional
+	CircuitBreaker *CircuitBreaker `json:"circuitBreaker,omitempty"`
 
 	// Drain is the drain section: how the workloads leave the quarantined node.
 	// +optional
@@ -268,22 +267,14 @@ type RevalidationSection struct {
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: CircuitBreaker
 
-// CircuitBreaker stops the quarantines when too many nodes fail at the same time.
-// +kubebuilder:validation:XValidation:rule="!has(self.match) || ((!has(self.match.all) || self.match.all.all(r, r.kind == 'Node')) && (!has(self.match.any) || self.match.any.all(r, r.kind == 'Node')))",message="match can use only Node rules"
-// +kubebuilder:validation:XValidation:rule="has(self.maxQuarantinedInWindow) || has(self.maxQuarantined)",message="set at least one of maxQuarantinedInWindow and maxQuarantined"
+// CircuitBreaker stops the quarantines of a rule when too many nodes of its pool fail at the same time.
+// +kubebuilder:validation:XValidation:rule="self.enabled == (has(self.maxQuarantinedInWindow) || has(self.maxQuarantined))",message="an enabled circuitBreaker sets at least one of maxQuarantinedInWindow and maxQuarantined, and a disabled circuitBreaker sets neither"
 //
 //nolint:lll // kubebuilder marker must stay on one line
-//nolint:lll // kubebuilder marker must stay on one line
 type CircuitBreaker struct {
-	// Name identifies the breaker in the name of its ConfigMap, in the logs and in the metric labels.
-	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// Enabled is true when the breaker limits the quarantines of the rule, and false when the rule has no breaker.
 	// +required
-	Name string `json:"name"`
-
-	// Match selects the pool of the breaker with Node rules: the nodes that it counts and limits. None is all the nodes.
-	// +optional
-	Match *Match `json:"match,omitempty"`
+	Enabled bool `json:"enabled"`
 
 	// Window is the period before now in which `maxQuarantinedInWindow` counts the quarantines.
 	//nolint:lll // kubebuilder marker must stay on one line

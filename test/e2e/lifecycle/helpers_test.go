@@ -56,8 +56,8 @@ const (
 	runnerFailed = "Failed"
 )
 
-// aggregateToLifecycle is the label of the ClusterRoles that the chart aggregates for the lifecycle controller.
-const aggregateToLifecycle = "accelerator-health.node.x-k8s.io/aggregate-to-lifecycle"
+// aggregateToValidation is the label of the ClusterRoles that the chart aggregates for the validation controller.
+const aggregateToValidation = "accelerator-health.node.x-k8s.io/aggregate-to-validation"
 
 // The labels of the new nodes of the specs, and the flags of the controller-manager for the new nodes.
 const (
@@ -149,8 +149,8 @@ func runnerTest() *incidentv1alpha1.ValidationTest {
 	return validationTest(runnerTestName, spec, template)
 }
 
-// allowLifecycle gives the lifecycle controller the rights on the kind in its namespace, as a test runner does.
-func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
+// allowValidation gives the validation controller the rights on the kind in its namespace, as a test runner does.
+func allowValidation(ctx context.Context, gvk schema.GroupVersionKind) {
 	GinkgoHelper()
 
 	resource, _ := meta.UnsafeGuessKindToResource(gvk)
@@ -158,8 +158,8 @@ func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
 	verbs := []string{"get", "create", "patch", "delete"}
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   "e2e-lifecycle-" + plural,
-			Labels: map[string]string{aggregateToLifecycle: "true"},
+			Name:   "e2e-validation-" + plural,
+			Labels: map[string]string{aggregateToValidation: "true"},
 		},
 		Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{gvk.Group},
@@ -178,7 +178,7 @@ func allowLifecycle(ctx context.Context, gvk schema.GroupVersionKind) {
 	user := fmt.Sprintf(
 		"system:serviceaccount:%s:%s",
 		framework.Namespace,
-		framework.ServiceAccountOf(framework.Lifecycle),
+		framework.ServiceAccountOf(framework.Validation),
 	)
 
 	for _, verb := range verbs {

@@ -565,8 +565,8 @@ spec:
                     - operation
                     type: object
                   policy:
-                    description: Policy is the PipelinePolicy whose circuit breakers
-                      count the quarantine.
+                    description: Policy is the PipelinePolicy of the rule of the plan,
+                      whose circuit breakers pause the stage.
                     maxLength: 253
                     type: string
                   requests:
@@ -618,6 +618,11 @@ spec:
                     maxItems: 8
                     type: array
                     x-kubernetes-list-type: atomic
+                  rule:
+                    description: Rule is the rule of the plan as policy/rule, whose
+                      circuit breaker counts the quarantine.
+                    maxLength: 317
+                    type: string
                 type: object
               remediation:
                 description: Remediation is the remediation and the validation of

@@ -39,9 +39,9 @@ const (
 // WaitMessage is the message of the condition of a stage that waits for a circuit breaker of its policy.
 const WaitMessage = "Waiting for a circuit breaker"
 
-// StateKey returns <breaker>.state, the key of the state of the breaker in the data of the ConfigMap of its policy.
-func StateKey(breakerName string) string {
-	return breakerName + ".state"
+// StateKey returns <rule>.state, the key of the state of the breaker of the rule in the ConfigMap of its policy.
+func StateKey(rule string) string {
+	return rule + ".state"
 }
 
 // Config is the input of a load: the policies, and the clients of their ConfigMaps, of the Incidents and of the Nodes.
@@ -55,20 +55,32 @@ type Config struct {
 	// APIReader lists the Incidents from the API server.
 	APIReader client.Reader
 
-	// Cache has the informer of the Nodes, which counts the Nodes of each breaker, and gives the Nodes to the load.
+	// Cache has the informer of the Nodes, which counts the Nodes of the pool of each breaker.
 	Cache ctrlcache.Cache
 }
 
 // breakers is the state of the package: the circuit breakers of each policy, and the clients of the admissions.
 type breakers struct {
-	// policies are the breakers of each policy with circuit breakers, by the name of the policy.
+	// policies are the breakers of each policy with a circuit breaker, by the name of the policy.
 	policies map[string]*policyBreakers
+
+	// guards are the guards of the rules of these policies, by the name of the rule as policy/rule.
+	guards map[string]guard
 
 	// configMaps reads and writes the ConfigMaps of the policies.
 	configMaps typedcorev1.ConfigMapInterface
 }
 
-// policyBreakers are the circuit breakers of one PipelinePolicy.
+// guard is a rule of a policy with circuit breakers: the breakers of the policy, and the breaker of the rule or nil.
+type guard struct {
+	// policyBreakers are the breakers of the policy of the rule: a trip of one of them pauses the policy.
+	policyBreakers *policyBreakers
+
+	// breaker is the breaker of the rule, or nil for a rule with no enabled circuit breaker.
+	breaker *slidingWindowBreaker
+}
+
+// policyBreakers are the circuit breakers of the rules of one PipelinePolicy.
 type policyBreakers struct {
 	// policy is the name of the policy and of its ConfigMap.
 	policy string
@@ -76,20 +88,23 @@ type policyBreakers struct {
 	// uid is the UID of the ConfigMap that the load read.
 	uid types.UID
 
-	// breakers are the breakers of the policy, in the order of the policy.
+	// breakers are the breakers of the rules of the policy, in the order of the rules.
 	breakers []*slidingWindowBreaker
 }
 
-// slidingWindowBreaker is a circuit breaker of a policy: its bounds, its window of 1-second buckets, and its state.
+// slidingWindowBreaker is the circuit breaker of a rule: its bounds, its window of 1-second buckets, and its state.
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: slidingWindowBreaker
 type slidingWindowBreaker struct {
-	// policy is the name of the policy of the breaker, for the metric labels.
+	// policy is the name of the policy of the rule, for the metric labels.
 	policy string
 
-	// circuitBreaker is the breaker in the policy: its name, its match, its window and its bounds.
+	// rule is the name of the rule in its policy, which names the breaker in its ConfigMap, the logs and the metrics.
+	rule string
+
+	// circuitBreaker is the circuit breaker of the rule: its window and its bounds.
 	circuitBreaker incidentv1alpha1.CircuitBreaker
 
-	// pool counts the Nodes that the breaker guards. The handler of the Node informer changes it with no lock.
+	// pool counts the Nodes that the rule can quarantine. The handler of the Node informer changes it with no lock.
 	pool *pool
 
 	// quarantined are the quarantined slots: the nodes of the pool whose quarantine holds or has a reservation.

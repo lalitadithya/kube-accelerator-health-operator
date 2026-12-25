@@ -1,151 +1,58 @@
 package options
 
 import (
-	"errors"
 	"fmt"
-	"net"
-	"slices"
-	"strings"
+	"time"
 
-	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/client-go/tools/leaderelection/resourcelock"
-	componentbasevalidation "k8s.io/component-base/config/validation"
+	"github.com/spf13/pflag"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
 )
 
-// Validate checks the options and returns every error that it finds.
-// Kubernetes: cmd/kube-controller-manager/app/options/options.go: KubeControllerManagerOptions.Validate
-func (o CompletedOptions) Validate() []error {
-	errs := o.validateControllers()
-
-	if o.KubeAPIQPS <= 0 {
-		errs = append(errs, fmt.Errorf("--kube-api-qps must be positive, got %v", o.KubeAPIQPS))
-	}
-
-	if o.KubeAPIBurst <= 0 {
-		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", o.KubeAPIBurst))
-	}
-
-	if o.UseServiceAccountCredentials && o.ServiceAccountNamespace == "" {
-		errs = append(errs, errors.New("--service-account-namespace is required outside a pod with "+
-			"--use-service-account-credentials"))
-	}
-
-	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
-	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
-
-	errs = append(errs, o.Quarantine.Validate()...)
-	errs = append(errs, o.Drainer.Validate()...)
-	errs = append(errs, o.LogCollector.Validate()...)
-	errs = append(errs, o.Remediation.Validate()...)
-	errs = append(errs, o.Lifecycle.Validate()...)
-	errs = append(errs, o.Preflight.Validate()...)
-	errs = append(errs, o.Incident.Validate()...)
-
-	if o.IsControllerEnabled(Drainer) {
-		errs = append(errs, validateNamespace("--drain-request-namespace", o.Drainer.Namespace)...)
-	}
-
-	if o.IsControllerEnabled(LogCollector) {
-		if o.LogCollector.PodFile == "" {
-			errs = append(errs, errors.New("--log-collector-pod-file is required with the logcollector controller"))
-		}
-
-		errs = append(errs, validateNamespace("--log-collector-namespace", o.LogCollector.Namespace)...)
-	}
-
-	if o.IsControllerEnabled(Lifecycle) {
-		errs = append(errs, validateNamespace("--test-namespace", o.Lifecycle.TestNamespace)...)
-	}
-
-	return append(errs, o.validateLeaderElection()...)
+// ValidationControllerOptions holds the options of the validation controller.
+// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions
+type ValidationControllerOptions struct {
+	*config.ValidationControllerConfiguration
 }
 
-// validateControllers checks that --controllers names controllers, runs one, and runs the quarantine with its stages.
-// Kubernetes: k8s.io/controller-manager/options/generic.go: GenericControllerManagerConfigurationOptions.Validate
-func (o CompletedOptions) validateControllers() []error {
-	var errs []error
-
-	for _, controller := range o.Controllers {
-		name := strings.TrimPrefix(controller, "-")
-
-		unknownName := controller != "*" && !slices.Contains(ControllerNames, name)
-		if unknownName {
-			errs = append(errs, fmt.Errorf("--controllers: %q is not a controller", name))
-		}
+// newValidationControllerOptions returns the defaults: 7 calls for each request at 700 QPS give 100 requests a second.
+// NVSentinel: docs/requirements/scale-test-report.md: QPS
+func newValidationControllerOptions() *ValidationControllerOptions {
+	return &ValidationControllerOptions{
+		ValidationControllerConfiguration: &config.ValidationControllerConfiguration{
+			Client:               config.ClientConfiguration{QPS: 700, Burst: 1400},
+			ConcurrentReconciles: defaultConcurrentReconciles,
+			TestCheckPeriod:      time.Minute,
+		},
 	}
-
-	if len(errs) == 0 && len(o.EnabledControllers()) == 0 {
-		errs = append(errs, fmt.Errorf("--controllers %q runs no controller", strings.Join(o.Controllers, ",")))
-	}
-
-	quarantineOff := !o.IsControllerEnabled(Quarantine)
-
-	for _, name := range []string{Drainer, LogCollector, Remediation} {
-		needsQuarantine := quarantineOff && o.IsControllerEnabled(name)
-		if needsQuarantine {
-			errs = append(errs, fmt.Errorf("--controllers: the %s controller needs the quarantine controller", name))
-		}
-	}
-
-	return errs
 }
 
-// validateNamespace checks the namespace of flag: it is required outside a pod, and it is a namespace name.
-func validateNamespace(flag, namespace string) []error {
-	if namespace == "" {
-		return []error{fmt.Errorf("%s is required outside a pod", flag)}
-	}
-
-	if msgs := validation.IsDNS1123Label(namespace); len(msgs) != 0 {
-		return []error{fmt.Errorf("%s %q is not a namespace name: %s", flag, namespace, strings.Join(msgs, ", "))}
-	}
-
-	return nil
-}
-
-// validateLeaderElection checks the leader election as the core components do.
-func (o CompletedOptions) validateLeaderElection() []error {
-	if !o.LeaderElection.LeaderElect {
-		return nil
-	}
-
-	var errs []error
-
-	leaderElection := o.LeaderElection
-	if leaderElection.ResourceNamespace == "" {
-		errs = append(errs, errors.New("--leader-elect-resource-namespace is required outside a pod with --leader-elect"))
-		leaderElection.ResourceNamespace = "reported"
-	}
-
-	fieldErrs := componentbasevalidation.ValidateLeaderElectionConfiguration(
-		&leaderElection,
-		field.NewPath("leaderElection"),
+// AddFlags adds the flags of the validation controller to fs.
+// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.AddFlags
+func (o *ValidationControllerOptions) AddFlags(fs *pflag.FlagSet) {
+	addControllerFlags(fs, Validation, &o.Client, &o.ConcurrentReconciles)
+	fs.StringVar(
+		&o.TestNamespace,
+		"test-namespace",
+		o.TestNamespace,
+		"Set the namespace of the validation test objects; in a pod, the default is the namespace of the pod.",
 	)
-	for _, err := range fieldErrs {
-		errs = append(errs, err)
-	}
+	fs.DurationVar(
+		&o.TestCheckPeriod,
+		"test-check-period",
+		o.TestCheckPeriod,
+		"Set the time between two checks of a running validation test.",
+	)
+}
 
-	if leaderElection.ResourceLock != resourcelock.LeasesResourceLock {
-		errs = append(errs, fmt.Errorf(
-			"--leader-elect-resource-lock must be %s, got %q",
-			resourcelock.LeasesResourceLock,
-			leaderElection.ResourceLock,
-		))
+// Validate checks the options and returns each error that it finds.
+// Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
+func (o *ValidationControllerOptions) Validate() []error {
+	errs := validateController(Validation, o.Client, &o.ConcurrentReconciles)
+
+	if o.TestCheckPeriod <= 0 {
+		errs = append(errs, fmt.Errorf("--test-check-period must be more than 0s, got %s", o.TestCheckPeriod))
 	}
 
 	return errs
-}
-
-// validateBindAddress checks that address is a host:port, or 0, which disables the endpoint.
-func validateBindAddress(flag, address string) []error {
-	if address == "0" {
-		return nil
-	}
-
-	if _, _, err := net.SplitHostPort(address); err != nil {
-		return []error{fmt.Errorf("failed to parse %s as host:port or 0: %w", flag, err)}
-	}
-
-	return nil
 }

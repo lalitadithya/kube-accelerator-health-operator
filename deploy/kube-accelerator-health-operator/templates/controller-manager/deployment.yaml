@@ -103,19 +103,25 @@ spec:
             {{- with .remediation.actionPriority }}
             - --remediation-action-priority={{ join "," . }}
             {{- end }}
-            - --lifecycle-qps={{ .lifecycle.qps }}
-            - --lifecycle-burst={{ .lifecycle.burst | int }}
+            - --validation-qps={{ .validation.qps }}
+            - --validation-burst={{ .validation.burst | int }}
+            - --validation-concurrent-reconciles={{ .validation.concurrentReconciles | int }}
             - --test-namespace={{ $.Release.Namespace }}
-            - --test-check-period={{ .lifecycle.testCheckPeriod }}
-            {{- with .lifecycle.newNodeGateTaint }}
+            - --test-check-period={{ .validation.testCheckPeriod }}
+            - --newnode-qps={{ .newNode.qps }}
+            - --newnode-burst={{ .newNode.burst | int }}
+            {{- with .newNode.gateTaint }}
             - --new-node-gate-taint={{ . }}
             {{- end }}
-            {{- with .lifecycle.newNodeBatchPeriod }}
+            {{- with .newNode.batchPeriod }}
             - --new-node-batch-period={{ . }}
             {{- end }}
-            {{- if .lifecycle.readinessCriteria }}
+            {{- if .newNode.readinessCriteria }}
             - --readiness-config=/etc/readiness/readiness.yaml
             {{- end }}
+            - --newnodegate-qps={{ .newNodeGate.qps }}
+            - --newnodegate-burst={{ .newNodeGate.burst | int }}
+            - --newnodegate-concurrent-reconciles={{ .newNodeGate.concurrentReconciles | int }}
             - --preflight-qps={{ .preflight.qps }}
             - --preflight-burst={{ .preflight.burst | int }}
             - --preflight-concurrent-reconciles={{ .preflight.concurrentReconciles | int }}
@@ -177,7 +183,7 @@ spec:
             - name: log-collector-pod
               mountPath: /etc/log-collector
               readOnly: true
-            {{- if .lifecycle.readinessCriteria }}
+            {{- if .newNode.readinessCriteria }}
             - name: readiness-criteria
               mountPath: /etc/readiness
               readOnly: true
@@ -197,7 +203,7 @@ spec:
         - name: log-collector-pod
           configMap:
             name: log-collector-pod
-        {{- if .lifecycle.readinessCriteria }}
+        {{- if .newNode.readinessCriteria }}
         - name: readiness-criteria
           configMap:
             name: readiness-criteria

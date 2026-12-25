@@ -4,11 +4,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// The labels of a breaker: the PipelinePolicy and the name of the breaker in the policy.
+// The labels of a breaker: the PipelinePolicy, and the rule of the breaker in the policy.
 const (
 	// labelPolicy is the label of the PipelinePolicy of a breaker.
 	labelPolicy = "policy"
-	// labelBreaker is the label of the name of a breaker in its policy.
+	// labelBreaker is the label of the name of the rule of a breaker in its policy.
 	labelBreaker = "breaker"
 )
 
@@ -19,7 +19,7 @@ var (
 		prometheus.GaugeOpts{
 			Name: "accelerator_health_quarantine_breaker_state",
 			Help: "1 for the state of a circuit breaker of the quarantine stage, and 0 for its other state, by policy, " +
-				"breaker and state: CLOSED or TRIPPED.",
+				"breaker (the rule of the breaker) and state: CLOSED or TRIPPED.",
 		},
 		[]string{labelPolicy, labelBreaker, "state"},
 	)
@@ -30,7 +30,7 @@ var (
 		prometheus.GaugeOpts{
 			Name: "accelerator_health_quarantine_breaker_nodes",
 			Help: "The number of the nodes of the pool of a circuit breaker, which scales its percentages, at the last " +
-				"check: the nodes that its match selects, or all the nodes.",
+				"check: the nodes that the match of its rule selects.",
 		},
 		[]string{labelPolicy, labelBreaker},
 	)
@@ -57,13 +57,13 @@ var (
 		[]string{labelPolicy, labelBreaker, "bound"},
 	)
 
-	// breakerQuarantined is the number of the quarantines that hold in the pool of a breaker, at the last check.
+	// breakerQuarantined is the number of the quarantines of the rule of a breaker that hold, at the last check.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerCordonedNodes
 	breakerQuarantined = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "accelerator_health_quarantine_breaker_quarantined_nodes",
-			Help: "The quarantines of the policy that hold on the nodes of the pool of a circuit breaker, with the node " +
-				"of the check, at the last check of a breaker with maxQuarantined.",
+			Help: "The quarantines of the rule of a circuit breaker that hold, with the node of the check, at the last " +
+				"check of a breaker with maxQuarantined.",
 		},
 		[]string{labelPolicy, labelBreaker},
 	)
@@ -73,7 +73,7 @@ var (
 	breakerQuarantinedThreshold = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "accelerator_health_quarantine_breaker_quarantined_threshold_nodes",
-			Help: "The most quarantines of the policy of a circuit breaker that hold, in nodes: maxQuarantined, at the " +
+			Help: "The most quarantines of the rule of a circuit breaker that hold, in nodes: maxQuarantined, at the " +
 				"last check.",
 		},
 		[]string{labelPolicy, labelBreaker},
@@ -111,13 +111,13 @@ func (b *slidingWindowBreaker) recordState() {
 		other = StateClosed
 	}
 
-	breakerState.WithLabelValues(b.policy, b.circuitBreaker.Name, string(b.state)).Set(1)
-	breakerState.WithLabelValues(b.policy, b.circuitBreaker.Name, string(other)).Set(0)
+	breakerState.WithLabelValues(b.policy, b.rule, string(b.state)).Set(1)
+	breakerState.WithLabelValues(b.policy, b.rule, string(other)).Set(0)
 }
 
 // labels returns the labels of the metrics of the breaker.
 func (b *slidingWindowBreaker) labels() prometheus.Labels {
-	return prometheus.Labels{labelPolicy: b.policy, labelBreaker: b.circuitBreaker.Name}
+	return prometheus.Labels{labelPolicy: b.policy, labelBreaker: b.rule}
 }
 
 // recordWindow sets the gauges of the number of the nodes, and of the window: its utilization and its limit.
@@ -131,7 +131,7 @@ func (b *slidingWindowBreaker) recordWindow(totalNodes, recentCordonedNodes, thr
 
 	breakerUtilization.With(b.labels()).Set(float64(recentCordonedNodes) / float64(totalNodes))
 	breakerThreshold.DeletePartialMatch(b.labels())
-	breakerThreshold.WithLabelValues(b.policy, b.circuitBreaker.Name, bound).Set(float64(threshold))
+	breakerThreshold.WithLabelValues(b.policy, b.rule, bound).Set(float64(threshold))
 }
 
 // recordUtilization sets the utilization of a breaker with a window: the cordons of the window divided by the pool.

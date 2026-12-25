@@ -187,7 +187,8 @@ var _ = Describe("An entry of another type", func() {
 				},
 				ObservedGeneration: incident.Generation,
 				Policy:             policy,
-			}))
+				Rule:               incidentv1alpha1.RuleName(policy, fullRule().Name),
+			}), "the quarantine keeps the rule of its admission while it holds")
 		})
 
 	It("holds the node plan at a de-escalation while Remediated is InProgress, and then moves to the device plan in "+

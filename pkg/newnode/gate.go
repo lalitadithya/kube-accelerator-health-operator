@@ -25,8 +25,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// GateName is the name of the gate reconciler in the logs and the metrics. Its writes have the field manager Name.
-const GateName = "gate"
+// GateName is the name of the gate reconciler in the logs and the metrics, and the field manager of its writes.
+const GateName = "newnodegate"
 
 // GateReconciler removes the gate taint of a new Node after its ValidationRequest succeeds, and records the result.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.releaseNodesFromSuccessfulRequest
@@ -269,7 +269,7 @@ func (r *GateReconciler) persistCondition(
 		WithUID(node.UID).
 		WithStatus(corev1ac.NodeStatus().WithConditions(appliedCondition))
 
-	err := r.client.Status().Apply(ctx, nodeApply, client.FieldOwner(Name), client.ForceOwnership)
+	err := r.client.Status().Apply(ctx, nodeApply, client.FieldOwner(GateName), client.ForceOwnership)
 	if err != nil {
 		return fmt.Errorf(
 			"failed to apply the condition %s to the Node %s: %w",

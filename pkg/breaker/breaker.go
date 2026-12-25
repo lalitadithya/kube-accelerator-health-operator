@@ -15,19 +15,19 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// newSlidingWindowBreaker returns the CLOSED breaker circuitBreaker of policy, with an empty window and an empty pool.
+// newSlidingWindowBreaker returns the CLOSED breaker of rule of policy, with an empty window and an empty pool.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: NewSlidingWindowBreaker
-func newSlidingWindowBreaker(
-	policy string,
-	circuitBreaker incidentv1alpha1.CircuitBreaker,
-) (*slidingWindowBreaker, error) {
-	nodePool, err := newPool(policy, circuitBreaker)
+func newSlidingWindowBreaker(policy string, rule *incidentv1alpha1.PipelineRule) (*slidingWindowBreaker, error) {
+	nodePool, err := newPool(policy, rule)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the pool: %w", err)
 	}
 
+	circuitBreaker := *rule.CircuitBreaker
+
 	breaker := &slidingWindowBreaker{
 		policy:         policy,
+		rule:           rule.Name,
 		circuitBreaker: circuitBreaker,
 		pool:           nodePool,
 		bucketSize:     time.Second,
@@ -239,7 +239,7 @@ func (b *slidingWindowBreaker) boundReached(
 
 	klog.FromContext(ctx).V(4).Info("Recent cordoned nodes status",
 		"policy", b.policy,
-		"breaker", b.circuitBreaker.Name,
+		"breaker", b.rule,
 		"node", nodeName,
 		"recentCordonedNodes", recentCordonedNodes,
 		"cordonedNodes", cordonedNodes,

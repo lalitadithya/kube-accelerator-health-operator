@@ -13,14 +13,13 @@ import (
 
 var _ = Describe("A ValidationRequest", Ordered, func() {
 	var (
-		targetNodeNames              []string
-		validationRequestName        string
-		waitingValidationRequestName string
+		targetNodeNames       []string
+		validationRequestName string
 	)
 
 	BeforeAll(func(ctx SpecContext) {
 		f.InstallCRD(ctx, runnerGVK)
-		allowLifecycle(ctx, runnerGVK)
+		allowValidation(ctx, runnerGVK)
 
 		targetNodeNames = f.SelectNodes(ctx, framework.Real, 2)
 
@@ -29,9 +28,8 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 		validationRequestName = createValidationRequest(ctx, targetNodeNames, smokeTestName, runnerTestName)
 	})
 
-	// NVSentinel: tests/validation_request_test.go: TestValidationController: Nodes have active-validation-request and validation-session annotations
 	// NVSentinel: tests/validation_request_test.go: TestValidationController: ValidationRequest has 3 test groups with correct node group membership
-	It("runs on its nodes, and holds them until it ends", func(ctx SpecContext) {
+	It("runs on its nodes with its test groups", func(ctx SpecContext) {
 		validationRequest := waitForPhase(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseRunning)
 
 		Expect(validationRequest.Status.TestGroups).To(
@@ -42,19 +40,26 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 			),
 			"one test group of the Job test for each node, and one of the runner test for both nodes",
 		)
+	})
 
-		waitingValidationRequestName = createValidationRequest(ctx, targetNodeNames[:1], smokeTestName)
-		waitForPhase(ctx, waitingValidationRequestName, incidentv1alpha1.ValidationPhasePending)
+	It("lets a second request on one of its nodes run and succeed while it still runs", func(ctx SpecContext) {
+		secondValidationRequestName := createValidationRequest(ctx, targetNodeNames[:1], smokeTestName)
 
-		Consistently(ctx, func(g Gomega) {
-			validationRequest, err := getValidationRequest(ctx, waitingValidationRequestName)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(validationRequest.Status.Phase).To(Equal(incidentv1alpha1.ValidationPhasePending))
-			g.Expect(validationRequest.Status.TestGroups).To(BeEmpty())
-		}).
-			WithTimeout(framework.NeverTimeout).
-			WithPolling(framework.Interval).
-			Should(Succeed())
+		secondValidationRequest := waitForPhase(ctx, secondValidationRequestName, incidentv1alpha1.ValidationPhaseSucceeded)
+		Expect(secondValidationRequest.Status.Results).To(ConsistOf(And(
+			HaveField("Target", targetNodeNames[0]),
+			HaveField("Test", smokeTestName),
+			HaveField("Outcome", incidentv1alpha1.ValidationOutcomePassed),
+		)))
+
+		validationRequest, err := getValidationRequest(ctx, validationRequestName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(validationRequest.Status.Phase).To(
+			Equal(incidentv1alpha1.ValidationPhaseRunning),
+			"the first ValidationRequest %s runs until its runner resource ends: %s",
+			validationRequestName,
+			describeRequest(validationRequest),
+		)
 	})
 
 	// NVSentinel: tests/validation_request_test.go: TestValidationController: Certification is created for the NVCRE tests with correct node and category membership
@@ -109,15 +114,5 @@ var _ = Describe("A ValidationRequest", Ordered, func() {
 				)
 			}
 		}
-	})
-
-	// NVSentinel: tests/validation_request_test.go: TestValidationController: Nodes are uncordoned and annotations and labels are removed
-	It("releases its nodes when it ends", func(ctx SpecContext) {
-		validationRequest := waitForPhase(ctx, waitingValidationRequestName, incidentv1alpha1.ValidationPhaseSucceeded)
-		Expect(validationRequest.Status.Results).To(ConsistOf(And(
-			HaveField("Target", targetNodeNames[0]),
-			HaveField("Test", smokeTestName),
-			HaveField("Outcome", incidentv1alpha1.ValidationOutcomePassed),
-		)))
 	})
 })

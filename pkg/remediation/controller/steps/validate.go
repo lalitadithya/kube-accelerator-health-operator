@@ -18,10 +18,8 @@ import (
 
 // Validate is the Validate of a recovery step: it creates the ValidationRequest of the step, and follows it to its end.
 type Validate struct {
-	// Client reads the ValidationRequests from the cache.
+	// Client reads the ValidationRequests from the cache, and creates them.
 	Client client.Client
-	// Requests creates the ValidationRequests.
-	Requests *validationrequests.Client
 	// Incident is the Incident that controls the request, and whose impacts a pass needs resolved.
 	Incident *incidentv1alpha1.Incident
 	// Type is the type of the entry of the plan.
@@ -63,8 +61,9 @@ func (s *Validate) Execute(ctx context.Context) (result Result, err error) {
 			),
 		}, nil
 	case apierrors.IsNotFound(err):
-		validationRequest, err = s.Requests.Create(
+		validationRequest, err = validationrequests.Create(
 			ctx,
+			s.Client,
 			s.Incident,
 			s.Name,
 			validationTarget(incidentv1alpha1.NodeName(&s.Incident.Spec), s.Entity),

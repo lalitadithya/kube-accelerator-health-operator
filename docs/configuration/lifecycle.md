@@ -2,9 +2,10 @@
 
 ## Overview
 
-The lifecycle controller runs the tests of the `ValidationRequest`s, and holds the new nodes until their tests pass. A
-`LifecyclePolicy` holds the rules that test nodes outside of an incident. This document describes the policy, the values
-of the new nodes, and the flags of the lifecycle controller. See [Validation](../validation.md) for how it works.
+The validation controller runs the tests of the `ValidationRequest`s. The newnode controller creates the requests of the
+new nodes. The newnodegate controller removes their gate taint after the tests pass. A `LifecyclePolicy` holds the
+rules that test nodes outside of an incident. This document describes the policy, the values of the new nodes, and the
+flags of the three controllers. See [Validation](../validation.md) for how it works.
 
 ## The LifecyclePolicy
 
@@ -65,9 +66,9 @@ the start.
 
 ```yaml
 controllerManager:
-  lifecycle:
-    newNodeGateTaint: example.com/new-node=pending:NoSchedule
-    newNodeBatchPeriod: 2m
+  newNode:
+    gateTaint: example.com/new-node=pending:NoSchedule
+    batchPeriod: 2m
     readinessCriteria:
     - name: gpu-allocatable
       expression: "resourceSlices.exists(s, s.spec.driver == 'gpu.example.com' && has(s.spec.devices) && size(s.spec.devices) > 0)"
@@ -75,8 +76,8 @@ controllerManager:
 
 | Value | Flag | Description |
 | --- | --- | --- |
-| `newNodeGateTaint` | `--new-node-gate-taint` | The gate taint of the new nodes, as `key=value:effect` or `key:effect`. The effect is `NoSchedule` or `NoExecute`. |
-| `newNodeBatchPeriod` | `--new-node-batch-period` | The batch period of the new nodes, from `0s` to `1h`. With no value, each new node gets a request of its own. |
+| `gateTaint` | `--new-node-gate-taint` | The gate taint of the new nodes, as `key=value:effect` or `key:effect`. The effect is `NoSchedule` or `NoExecute`. |
+| `batchPeriod` | `--new-node-batch-period` | The batch period of the new nodes, from `0s` to `1h`. With no value, each new node gets a request of its own. |
 | `readinessCriteria` | `--readiness-config` | The readiness criteria of the new nodes. The chart writes them to the ConfigMap `readiness-criteria`. |
 
 These rules apply:
@@ -112,7 +113,7 @@ resourceSlices.exists(s, s.spec.driver == 'gpu.example.com' && has(s.spec.device
 
 ```yaml
 controllerManager:
-  lifecycle:
+  validation:
     testCheckPeriod: 1m
 ```
 
@@ -126,10 +127,17 @@ controllerManager:
 
 | Flag | Chart value | Default | Description |
 | --- | --- | --- | --- |
-| `--lifecycle-qps` | `controllerManager.lifecycle.qps` | `700` | The QPS of the client of the controller. |
-| `--lifecycle-burst` | `controllerManager.lifecycle.burst` | `1400` | The burst of the client of the controller. |
+| `--validation-qps` | `controllerManager.validation.qps` | `700` | The QPS of the client of the validation controller. |
+| `--validation-burst` | `controllerManager.validation.burst` | `1400` | The burst of the client of the validation controller. |
+| `--validation-concurrent-reconciles` | `controllerManager.validation.concurrentReconciles` | `4` | The passes of the validation controller that run at the same time. |
+| `--newnode-qps` | `controllerManager.newNode.qps` | `200` | The QPS of the client of the newnode controller. |
+| `--newnode-burst` | `controllerManager.newNode.burst` | `400` | The burst of the client of the newnode controller. |
+| `--newnodegate-qps` | `controllerManager.newNodeGate.qps` | `300` | The QPS of the client of the newnodegate controller. |
+| `--newnodegate-burst` | `controllerManager.newNodeGate.burst` | `600` | The burst of the client of the newnodegate controller. |
+| `--newnodegate-concurrent-reconciles` | `controllerManager.newNodeGate.concurrentReconciles` | `4` | The passes of the newnodegate controller that run at the same time. |
 
-The lifecycle controller has no flag of concurrent passes: two passes could claim the same node.
+The newnode controller keeps its batches of new nodes in memory, so it runs one pass at a time. It has no flag of
+concurrent passes.
 
 ## Metrics
 

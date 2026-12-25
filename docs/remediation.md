@@ -71,9 +71,9 @@ After the cool-down, the stage tests the entity with a `ValidationRequest`. The 
   that decided the remediation.
 - The validation tests of the impacts of the entity, which the agents sent.
 
-With no test, the step passes at once. With more than 16 tests, the step fails. The lifecycle controller runs the tests:
-see [Validation](validation.md). A request that skipped a test, because the test needs more nodes in a run, did not
-test the entity: the step fails.
+With no test, the step passes at once. With more than 16 tests, the step fails. The validation controller runs the
+tests: see [Validation](validation.md). A request that skipped a test, because the test needs more nodes in a run, did
+not test the entity: the step fails.
 
 When `Remediated` becomes `True`, the incident controller resolves each open impact with validation tests. Then the
 quarantine stage releases the node.

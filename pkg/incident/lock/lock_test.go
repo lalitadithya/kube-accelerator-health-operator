@@ -1,4 +1,4 @@
-package incidentlock
+package lock
 
 import (
 	"fmt"

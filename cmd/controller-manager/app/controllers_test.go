@@ -66,7 +66,7 @@ var sharedKinds = []string{"nodes", "pods", "incidents", "validationrequests", "
 
 // One process runs each controller. The controllers share one informer of each kind.
 var _ = Describe("The controller-manager", func() {
-	It("runs each controller by default with 4 workers, the lifecycle controllers with 1, and with one watch of each "+
+	It("runs each controller by default with 4 workers, the newnode controller with 1, and with one watch of each "+
 		"kind for all the controllers",
 		func(ctx SpecContext) {
 			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tests-" + utilrand.String(6)}}
@@ -90,8 +90,9 @@ var _ = Describe("The controller-manager", func() {
 				"drainer":             4,
 				"logcollector":        4,
 				"remediation":         4,
-				"validation":          1,
+				"validation":          4,
 				"newnode":             1,
+				"newnodegate":         4,
 				"preflight":           4,
 				"incident-controller": 4,
 			}
@@ -111,7 +112,7 @@ var _ = Describe("The controller-manager", func() {
 	It("runs only the controllers of --controllers", func() {
 		controllerManager := startReplica(
 			"--leader-elect=false",
-			"--controllers=*,-quarantine,-drainer,-logcollector,-remediation,-lifecycle",
+			"--controllers=*,-quarantine,-drainer,-logcollector,-remediation,-validation,-newnode,-newnodegate",
 		)
 
 		Eventually(controllerManager.metric).

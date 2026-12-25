@@ -77,7 +77,7 @@ func richValidationRequest() *incidentv1alpha1.ValidationRequest {
 			Labels:            map[string]string{"example.com/pool": "training"},
 			Annotations:       map[string]string{tracing.Annotation: traceparent, "example.com/note": "dropped"},
 			OwnerReferences:   incidentOwner(),
-			ManagedFields:     []metav1.ManagedFieldsEntry{{Manager: "lifecycle"}},
+			ManagedFields:     []metav1.ManagedFieldsEntry{{Manager: "validation"}},
 		},
 		Spec: incidentv1alpha1.ValidationRequestSpec{
 			Targets: []incidentv1alpha1.ValidationTarget{

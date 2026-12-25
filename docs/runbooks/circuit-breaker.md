@@ -16,13 +16,14 @@ The breaker does not reset by itself. Reset it only after you find and correct t
 
 ### 1. Confirm the State
 
-The labels of the alert name the policy and the breaker. Read the ConfigMap of the policy:
+The labels of the alert name the policy, and the rule of the breaker in the label `breaker`. Read the ConfigMap of the
+policy:
 
 ```bash
 kubectl -n kube-accelerator-health-operator get configmap <policy> -o yaml
 ```
 
-The key `<breaker>.state` is `TRIPPED`. The log of the controller-manager has the line `Circuit breaker TRIPPED`.
+The key `<rule>.state` is `TRIPPED`. The log of the controller-manager has the line `Circuit breaker TRIPPED`.
 The line names the node of the trip and the number of the nodes.
 
 ### 2. Find the Quarantined Nodes
@@ -77,7 +78,7 @@ Set the state of the breaker to `CLOSED`, and restart the controller-manager:
 
 ```bash
 kubectl -n kube-accelerator-health-operator patch configmap <policy> \
-  --type=merge -p '{"data":{"<breaker>.state":"CLOSED"}}'
+  --type=merge -p '{"data":{"<rule>.state":"CLOSED"}}'
 kubectl -n kube-accelerator-health-operator rollout restart deployment/controller-manager
 ```
 

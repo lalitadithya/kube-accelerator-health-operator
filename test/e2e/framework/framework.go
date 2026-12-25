@@ -81,8 +81,8 @@ const EnvironmentHint = "start the environment with \"make e2e-env\" (Tilt with 
 // ControllerManager is the Deployment of the controller-manager in the chart, and the name of its lease.
 const ControllerManager = "controller-manager"
 
-// Lifecycle is the lifecycle controller.
-const Lifecycle = "lifecycle"
+// Validation is the validation controller, which runs the tests of the ValidationRequests.
+const Validation = "validation"
 
 // Preflight is the preflight controller, which writes the gang ConfigMaps of the preflight checks.
 const Preflight = "preflight"

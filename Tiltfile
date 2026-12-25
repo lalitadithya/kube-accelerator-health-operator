@@ -95,11 +95,11 @@ if e2e:
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',
         'controllerManager.remediation.coolDown=1m',
-        'controllerManager.lifecycle.testCheckPeriod=5s',
-        'controllerManager.lifecycle.newNodeGateTaint=e2e.accelerator-health.node.x-k8s.io/new-node:NoSchedule',
-        'controllerManager.lifecycle.newNodeBatchPeriod=5s',
-        'controllerManager.lifecycle.readinessCriteria[0].name=e2e-ready',
-        "controllerManager.lifecycle.readinessCriteria[0].expression=" +
+        'controllerManager.validation.testCheckPeriod=5s',
+        'controllerManager.newNode.gateTaint=e2e.accelerator-health.node.x-k8s.io/new-node:NoSchedule',
+        'controllerManager.newNode.batchPeriod=5s',
+        'controllerManager.newNode.readinessCriteria[0].name=e2e-ready',
+        "controllerManager.newNode.readinessCriteria[0].expression=" +
         "'e2e.accelerator-health.node.x-k8s.io/ready' in node.metadata.labels",
     ]
 
@@ -244,7 +244,17 @@ k8s_resource(
 )
 
 # The controller-manager starts after the node-agent and the ConfigMap validation-tests: it mounts both ConfigMaps.
-controllers = ['quarantine', 'drainer', 'logcollector', 'remediation', 'lifecycle', 'preflight', 'incident']
+controllers = [
+    'quarantine',
+    'drainer',
+    'logcollector',
+    'remediation',
+    'validation',
+    'newnode',
+    'newnodegate',
+    'preflight',
+    'incident',
+]
 k8s_resource(
     'controller-manager',
     objects=[
@@ -255,14 +265,14 @@ k8s_resource(
         'controller-manager:rolebinding',
         'quarantine-controller:role',
         'quarantine-controller:rolebinding',
-        'lifecycle-controller:role',
-        'lifecycle-controller:rolebinding',
+        'validation-controller:role',
+        'validation-controller:rolebinding',
         'logcollector-controller:role',
         'logcollector-controller:rolebinding',
         'log-collector-pod:configmap',
         'log-collector:serviceaccount',
-        '%s-lifecycle-test-runners:clusterrole' % namespace,
-        'lifecycle-test-runners:rolebinding',
+        '%s-validation-test-runners:clusterrole' % namespace,
+        'validation-test-runners:rolebinding',
         '%s-preflight-pod-groups:clusterrole' % namespace,
         '%s-preflight-native-pod-groups:clusterrole' % namespace,
         '%s-preflight-pod-groups:clusterrolebinding' % namespace,

@@ -15,49 +15,35 @@ import (
 // maxNewNodeBatchPeriod is the longest batch period of the new Nodes.
 const maxNewNodeBatchPeriod = time.Hour
 
-// LifecycleControllerOptions holds the options of the lifecycle controller.
+// NewNodeControllerOptions holds the options of the newnode controller.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions
-type LifecycleControllerOptions struct {
-	*config.LifecycleControllerConfiguration
+type NewNodeControllerOptions struct {
+	*config.NewNodeControllerConfiguration
 }
 
-// newLifecycleControllerOptions returns the defaults: 7 calls for each request at 700 QPS give 100 requests a second.
-// NVSentinel: docs/requirements/scale-test-report.md: QPS
-func newLifecycleControllerOptions() *LifecycleControllerOptions {
-	return &LifecycleControllerOptions{
-		LifecycleControllerConfiguration: &config.LifecycleControllerConfiguration{
-			Client:          config.ClientConfiguration{QPS: 700, Burst: 1400},
-			TestCheckPeriod: time.Minute,
+// newNewNodeControllerOptions returns the defaults: 2 calls for each new Node at 200 QPS give 100 new Nodes a second.
+func newNewNodeControllerOptions() *NewNodeControllerOptions {
+	return &NewNodeControllerOptions{
+		NewNodeControllerConfiguration: &config.NewNodeControllerConfiguration{
+			Client: config.ClientConfiguration{QPS: 200, Burst: 400},
 		},
 	}
 }
 
-// AddFlags adds the flags of the lifecycle controller to fs.
+// AddFlags adds the flags of the newnode controller to fs.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.AddFlags
-func (o *LifecycleControllerOptions) AddFlags(fs *pflag.FlagSet) {
-	addControllerFlags(fs, Lifecycle, &o.Client, nil)
-	fs.StringVar(
-		&o.TestNamespace,
-		"test-namespace",
-		o.TestNamespace,
-		"Set the namespace of the validation test objects; in a pod, the default is the namespace of the pod.",
-	)
-	fs.DurationVar(
-		&o.TestCheckPeriod,
-		"test-check-period",
-		o.TestCheckPeriod,
-		"Set the time between two checks of a running validation test.",
-	)
+func (o *NewNodeControllerOptions) AddFlags(fs *pflag.FlagSet) {
+	addControllerFlags(fs, NewNode, &o.Client, nil)
 	fs.Var(
-		taintVar{value: &o.NewNodeGateTaint},
+		taintVar{value: &o.GateTaint},
 		"new-node-gate-taint",
 		"Set the gate taint of the new Nodes, which the kubelet sets at registration, as key=value:effect or "+
 			"key:effect; the effect is NoSchedule or NoExecute.",
 	)
 	fs.DurationVar(
-		&o.NewNodeBatchPeriod,
+		&o.BatchPeriod,
 		"new-node-batch-period",
-		o.NewNodeBatchPeriod,
+		o.BatchPeriod,
 		"Set the batch period of the new Nodes, from 0s to 1h; 0s gives each new Node a batch of its own.",
 	)
 	fs.StringVar(
@@ -70,18 +56,14 @@ func (o *LifecycleControllerOptions) AddFlags(fs *pflag.FlagSet) {
 
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
-func (o *LifecycleControllerOptions) Validate() []error {
-	errs := validateController(Lifecycle, o.Client, nil)
+func (o *NewNodeControllerOptions) Validate() []error {
+	errs := validateController(NewNode, o.Client, nil)
 
-	if o.TestCheckPeriod <= 0 {
-		errs = append(errs, fmt.Errorf("--test-check-period must be more than 0s, got %s", o.TestCheckPeriod))
-	}
-
-	if o.NewNodeBatchPeriod < 0 || o.NewNodeBatchPeriod > maxNewNodeBatchPeriod {
+	if o.BatchPeriod < 0 || o.BatchPeriod > maxNewNodeBatchPeriod {
 		errs = append(errs, fmt.Errorf(
 			"--new-node-batch-period must be from 0s to %s, got %s",
 			maxNewNodeBatchPeriod,
-			o.NewNodeBatchPeriod,
+			o.BatchPeriod,
 		))
 	}
 

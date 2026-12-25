@@ -19,10 +19,8 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
+	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
@@ -53,14 +51,10 @@ func init() {
 // Reconciler reconciles the Incidents for the remediation stage, which also validates the remediated entities.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: FaultRemediationReconciler
 type Reconciler struct {
-	// client reads the Incidents, the Nodes and the requests from the cache, and writes the stage and each CoolOff.
+	// client reads the Incidents, Nodes and requests from the cache, and writes the stage, the requests and each CoolOff.
 	client client.Client
 	// policies are the PipelinePolicies that the controller-manager read at its start.
 	policies *pipelinepolicy.Policies
-	// remediationRequests creates the RemediationRequests.
-	remediationRequests *remediationrequests.Client
-	// validationRequests creates the ValidationRequests.
-	validationRequests *validationrequests.Client
 	// coolDown is the longest wait for the impacts of an entity to resolve after the success of its RemediationRequest.
 	coolDown time.Duration
 	// priority is the order of the recovery actions in a merged ladder; the other actions follow by name.
@@ -74,20 +68,16 @@ type Reconciler struct {
 func NewReconciler(
 	kubeClient client.Client,
 	policies *pipelinepolicy.Policies,
-	remediationRequests *remediationrequests.Client,
-	validationRequests *validationrequests.Client,
 	coolDown time.Duration,
 	priority []string,
 	passiveClock clock.PassiveClock,
 ) *Reconciler {
 	return &Reconciler{
-		client:              kubeClient,
-		policies:            policies,
-		remediationRequests: remediationRequests,
-		validationRequests:  validationRequests,
-		coolDown:            coolDown,
-		priority:            priority,
-		clock:               passiveClock,
+		client:   kubeClient,
+		policies: policies,
+		coolDown: coolDown,
+		priority: priority,
+		clock:    passiveClock,
 	}
 }
 

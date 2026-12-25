@@ -154,7 +154,7 @@ func (r *Reconciler) reconcilePending(
 	}
 
 	if len(existingNodes) == 0 && len(nodeGroupTargets(validationRequest)) == 0 {
-		r.completeValidationRequest(ctx, validationRequest, incidentv1alpha1.ValidationPhaseSucceeded, deletedNodes, nil)
+		completeValidationRequest(ctx, validationRequest, incidentv1alpha1.ValidationPhaseSucceeded, deletedNodes, nil)
 
 		return nil
 	}
@@ -172,7 +172,7 @@ func (r *Reconciler) reconcilePending(
 	}
 
 	if len(testGroups) == 0 {
-		r.completeValidationRequest(
+		completeValidationRequest(
 			ctx,
 			validationRequest,
 			incidentv1alpha1.ValidationPhaseSucceeded,
@@ -186,7 +186,7 @@ func (r *Reconciler) reconcilePending(
 	validationRequest.Status.TestGroups = testGroups
 
 	if failedGroupsPresent {
-		r.completeValidationRequest(
+		completeValidationRequest(
 			ctx,
 			validationRequest,
 			incidentv1alpha1.ValidationPhaseFailed,
@@ -197,7 +197,7 @@ func (r *Reconciler) reconcilePending(
 		return nil
 	}
 
-	r.transitionValidationRequestToRunning(validationRequest, deletedNodes, skippedTests)
+	transitionValidationRequestToRunning(validationRequest, deletedNodes, skippedTests)
 
 	return nil
 }
@@ -231,7 +231,7 @@ func (r *Reconciler) reconcileRunning(
 	}
 
 	phase := terminalPhase(hasFailedTestGroups, validationRequest)
-	r.completeValidationRequest(ctx, validationRequest, phase, nil, nil)
+	completeValidationRequest(ctx, validationRequest, phase, nil, nil)
 
 	return nil
 }
@@ -271,7 +271,7 @@ func interrupted(reason incidentv1alpha1.ValidationFailureReason) bool {
 
 // completeValidationRequest decides the terminal phase, with the skipped nodes and tests and the completion time.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.completeValidationRequest
-func (r *Reconciler) completeValidationRequest(
+func completeValidationRequest(
 	ctx context.Context,
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	phase incidentv1alpha1.ValidationPhase,
@@ -283,8 +283,6 @@ func (r *Reconciler) completeValidationRequest(
 	now := metav1.Now()
 	validationRequest.Status.Phase = phase
 	validationRequest.Status.CompletionTime = &now
-
-	r.release(validationRequest)
 
 	var skippedNodeNames, skippedTestNames []string
 	if validationRequest.Status.Skipped != nil {
@@ -300,17 +298,15 @@ func (r *Reconciler) completeValidationRequest(
 		"results", len(validationRequest.Status.Results))
 }
 
-// transitionValidationRequestToRunning decides the phase Running of the request, and claims its nodes.
+// transitionValidationRequestToRunning decides the phase Running of the request, with its skipped nodes and tests.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.transitionValidationRequestToRunning
-func (r *Reconciler) transitionValidationRequestToRunning(
+func transitionValidationRequestToRunning(
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	deletedNodes []string,
 	skippedTests []string,
 ) {
 	validationRequest.Status.Phase = incidentv1alpha1.ValidationPhaseRunning
 	validationRequest.Status.Skipped = buildSkippedStatus(validationRequest.Status.Skipped, deletedNodes, skippedTests)
-
-	r.claim(validationRequest)
 }
 
 // reconcileTestGroups updates the running test groups, checks once that the request is current, and reports the phases.

@@ -33,7 +33,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 

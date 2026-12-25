@@ -124,10 +124,12 @@ The controllers:
 - drainer: moves the workloads off the quarantined nodes.
 - remediation: remediates the drained nodes with RemediationRequests, and
   validates the entities with ValidationRequests after their failures resolve.
-- lifecycle: runs the tests of the ValidationRequests in the namespace
-  {{ .Release.Namespace }}, and reconciles the new Nodes. The controller-manager
-  and the apiserver read the ValidationTests of the ConfigMaps of
-  validationTests.configMaps when they start.
+- validation: runs the tests of the ValidationRequests in the namespace
+  {{ .Release.Namespace }}. The controller-manager and the apiserver read the
+  ValidationTests of the ConfigMaps of validationTests.configMaps when they
+  start.
+- newnode: creates the ValidationRequests of the new Nodes.
+- newnodegate: removes the gate taint of a new Node after its tests pass.
 - preflight: creates the gang ConfigMap of each gang of the preflight checks,
   with the PodGroup as owner, and writes the size and the peers of the gang to
   it. It writes no ConfigMap that it does not own. A ClusterRole with the label
@@ -200,7 +202,7 @@ WARNING: helm uninstall deletes the CRD of the Incidents{{ if .Values.apiserver.
 and the CRD of the IncidentReports, with each Incident and each report of the
 history{{ else }}, with each Incident{{ end }}.
 {{- end }}
-{{- with .Values.controllerManager.lifecycle.newNodeGateTaint }}
+{{- with .Values.controllerManager.newNode.gateTaint }}
 
 Before the uninstall, stop the gate taint {{ . }} in the kubelets of the
 new nodes. After the uninstall, no controller removes it, and a new node with

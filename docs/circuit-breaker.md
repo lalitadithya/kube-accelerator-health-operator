@@ -14,15 +14,14 @@ large part of the cluster. Then the workloads of that part stop.
 
 ## How It Works
 
-The circuit breakers are a part of a `PipelinePolicy`. The breakers of a policy count only the quarantines of that
-policy. The policy of a quarantine is the policy of the rule of its plan. The `Incident` keeps it in
-`status.quarantine.policy`.
+Each rule of a `PipelinePolicy` can have a circuit breaker in `circuitBreaker`, next to its stage sections. The breaker
+of a rule counts only the quarantines that its rule decides: the rule of the quarantine plan. The `Incident` keeps this
+rule in `status.quarantine.rule`, and its policy in `status.quarantine.policy`.
 
-The quarantine stage asks the breakers of the policy before each new quarantine of a node. This includes a node that
-already has the parts of the quarantine, such as the cordon of an operator. Each breaker counts the node once:
+The quarantine stage asks the breaker of the rule before each new quarantine of a node. This includes a node that
+already has the parts of the quarantine, such as the cordon of an operator. The breaker counts the node once:
 
-1. A breaker counts the nodes of its pool: the nodes that its `match` selects, or all the nodes with no `match`. It
-   does not count or limit a node out of its pool. See [Pools](#pools).
+1. A breaker counts the nodes of its pool: the nodes that its rule can match. See [Pools](#pools).
 2. It counts the new quarantines in its window. The window moves with the time, and counts each node once.
 3. It counts the nodes whose quarantine holds.
 4. It trips when the new quarantine would pass `maxQuarantinedInWindow`.
@@ -35,8 +34,8 @@ it again.
 The quarantine stage runs 4 passes at the same time by default. The breakers admit one new quarantine at a time. Near
 a bound, the order of the passes decides which nodes the breaker admits. The order of the reports does not.
 
-A breaker has two states, `CLOSED` and `TRIPPED`. A policy is `TRIPPED` when one of its breakers is `TRIPPED`. Then
-all the work of the policy pauses:
+A breaker has two states, `CLOSED` and `TRIPPED`. A policy is `TRIPPED` when the breaker of one of its rules is
+`TRIPPED`. Then all the work of the policy pauses, also the work of its rules with no breaker:
 
 - Each new quarantine waits. `Quarantined` is `False` with the reason `InProgress` and the message
   `Waiting for a circuit breaker`.
@@ -59,8 +58,8 @@ The replica that becomes the leader loads the breakers before the stages start t
 1. It reads the state of each breaker from its ConfigMap. It creates a ConfigMap that does not exist, with each breaker
    `CLOSED`. It never writes over a stored state.
 2. It counts the nodes of each pool from the cache of the Nodes, and waits for the first list.
-3. It lists the `Incidents`, and counts again the nodes whose quarantine holds, for `maxQuarantined`. A breaker counts
-   only the nodes of its pool. A node that is gone counts in each breaker of the policy.
+3. It lists the `Incidents`, and counts again the nodes whose quarantine holds, for `maxQuarantined`. A quarantine
+   counts in the breaker of the rule in its status.
 4. Each window starts empty, as in NVSentinel. Only the new quarantines after the start fill it.
 
 Until the load ends, the stages wait. A failed load stops the controller-manager, and its pod starts again.
@@ -75,33 +74,55 @@ error, never a count under the bound.
 
 | Bound | Counts | Example |
 | --- | --- | --- |
-| `maxQuarantinedInWindow` | The new quarantines of the policy in the window. | `10%`: at most 10 new quarantines in the window on 100 nodes. |
+| `maxQuarantinedInWindow` | The new quarantines of the rule in the window. | `10%`: at most 10 new quarantines in the window on 100 nodes. |
 | `maxQuarantined` | The nodes in quarantine at the same time. | `20%`: at most 20 quarantined nodes on 100 nodes. |
 
 ### Pools
 
-A cluster can have accelerator nodes and other nodes. A breaker with no `match` counts all the nodes. Then a percentage
-can allow a quarantine of each accelerator node. Give the breaker a `match` with Node rules, so that it counts and
-limits only the nodes of the pool:
+The pool of a breaker is the nodes that the Node rules of the match of its rule select. An `Incident` rule of the match
+counts as a match, because a node with no `Incident` can get one later:
+
+- With `all`, the pool has the nodes that each Node rule of the list selects.
+- With `any`, the pool has all the nodes when the list has an `Incident` rule. Else it has the nodes that a Node rule
+  of the list selects.
+- A rule with no Node rule has all the nodes in its pool.
+
+A cluster can have accelerator nodes and other nodes. A rule with no Node rule counts all the nodes. Then a percentage
+can allow a quarantine of each accelerator node. Give the rule a Node rule for the accelerator nodes, so that its
+breaker counts and limits only these nodes:
 
 ```yaml
-  circuitBreakers:
+  rules:
   - name: accelerators
     match:
       all:
+      - kind: Incident
+        expression: "incident.type == 'DeviceFailed'"
       - kind: Node
         expression: "'example.com/accelerator' in node.metadata.labels"
-    maxQuarantinedInWindow: 10%
-    maxQuarantined: 20%
+    quarantine:
+      enabled: true
+      cordon: {}
+    circuitBreaker:
+      enabled: true
+      maxQuarantinedInWindow: 10%
+      maxQuarantined: 20%
 ```
 
 The controller counts the nodes of each pool from the cache of the Nodes. A change of a label can move a node into a
-pool or out of it, and the count follows. A quarantine counts in a breaker when the pool of the breaker has the node at
-the admission.
+pool or out of it, and the count follows.
 
-A `match` that fails on a node, such as a read of a label that the node does not have, makes the count unknown. Then
-each new quarantine of the policy waits, `Quarantined` gives the error, and the log of the controller-manager names
-the node. Use `in` or `has()` for a label that some nodes do not have.
+A Node rule can fail on a node, such as at a read of a label that the node does not have. Then the count is unknown,
+and each new quarantine of the rule fails with an error. The pass writes no status, so `Quarantined` does not change. A
+`Warning` Event with the reason `QuarantinePassFailed` on the `Incident` gives the error. The log of the
+controller-manager names the node. Use `in` or `has()` for a label that some nodes do not have.
+
+### One Breaker for Each Rule
+
+The breakers count each rule apart. Two rules can match the same nodes, such as one rule for each type of failure.
+Then a failure of the whole fleet can quarantine up to the sum of the limits of the two breakers. For one limit on a
+pool of nodes, write one rule with a quarantine section for that pool. Give the other rules of the pool no quarantine
+section.
 
 ### Small Clusters
 
@@ -110,7 +131,8 @@ the second new quarantine of the window. Use a number of nodes on a small cluste
 
 ## Configuration
 
-Add the breakers to a `PipelinePolicy`. See [Quarantine Configuration](configuration/quarantine.md#circuit-breakers):
+Add a breaker to each rule of a `PipelinePolicy` that quarantines nodes. See
+[Quarantine Configuration](configuration/quarantine.md#circuit-breakers):
 
 ```yaml
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
@@ -118,22 +140,32 @@ kind: PipelinePolicy
 metadata:
   name: gpu-nodes
 spec:
-  circuitBreakers:
-  - name: fleet
-    window: 5m
-    maxQuarantinedInWindow: 10%
-    maxQuarantined: 20%
+  rules:
+  - name: gpu-failures
+    match:
+      all:
+      - kind: Incident
+        expression: "incident.type == 'DeviceFailed'"
+    quarantine:
+      enabled: true
+      cordon: {}
+    circuitBreaker:
+      enabled: true
+      window: 5m
+      maxQuarantinedInWindow: 10%
+      maxQuarantined: 20%
 ```
 
 | Field | Description |
 | --- | --- |
-| `name` | The name of the breaker in the ConfigMap of its policy, the logs and the metrics. |
+| `enabled` | `true` gives the rule a breaker. With `false`, or with no `circuitBreaker`, the rule has no breaker. |
 | `window` | The window of `maxQuarantinedInWindow`: from `1s` to `10m`. The default is `5m`. |
 | `maxQuarantinedInWindow` | The limit of the new quarantines in the window: a number from 1, or a percentage from `1%` to `100%`. |
 | `maxQuarantined` | The limit of the nodes in quarantine at the same time, in the same form. |
-| `match` | The Node rules of the nodes of the pool of the breaker, with `all` or `any`. With no `match`, the pool has all the nodes. See [Pools](#pools). |
 
-A breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`.
+An enabled breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`, and an enabled quarantine
+section in its rule. A disabled breaker sets neither bound. The name of the rule names the breaker in the ConfigMap of
+its policy, the logs and the metrics.
 
 ## Monitor the Circuit Breakers
 
@@ -141,7 +173,7 @@ A breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`.
 
 Each policy with breakers has one ConfigMap with the name of the policy, in the namespace of the release. The ConfigMap
 has the label `accelerator-health.node.x-k8s.io/circuit-breaker: "true"`, and the `PipelinePolicy` owns it. It keeps
-only the state of each breaker of the policy, in the key `<breaker>.state`:
+only the state of the breaker of each rule, in the key `<rule>.state`:
 
 ```bash
 kubectl -n kube-accelerator-health-operator get configmap gpu-nodes -o yaml
@@ -152,7 +184,7 @@ metadata:
   labels:
     accelerator-health.node.x-k8s.io/circuit-breaker: "true"
 data:
-  fleet.state: CLOSED
+  gpu-failures.state: CLOSED
 ```
 
 The controller writes the ConfigMap only when it creates it, and when a breaker trips. The counts stay in the memory of
@@ -180,9 +212,9 @@ accelerator_health_quarantine_breaker_quarantined_nodes
   / accelerator_health_quarantine_breaker_quarantined_threshold_nodes
 ```
 
-The gauges hold the values of the last check of a breaker: the last new quarantine of its pool. After an admission, the
-utilization includes the admitted node. The label `bound` of the window bound is `fleetSize` when
-`maxQuarantinedInWindow` is more than the number of the nodes of the pool.
+The label `breaker` of the gauges is the name of the rule. The gauges hold the values of the last check of a breaker:
+the last new quarantine of its rule. After an admission, the utilization includes the admitted node. The label `bound`
+of the window bound is `fleetSize` when `maxQuarantinedInWindow` is more than the number of the nodes of the pool.
 
 The `PrometheusRule` of the chart has the alert `AcceleratorHealthCircuitBreakerTripped`. Its description gives the
 reset steps. See [Metrics](METRICS.md) and the [runbook](runbooks/circuit-breaker.md).
@@ -229,7 +261,7 @@ The breaker does not reset by itself. To reset it, do these steps:
 
    ```bash
    kubectl -n kube-accelerator-health-operator patch configmap gpu-nodes \
-     --type=merge -p '{"data":{"fleet.state":"CLOSED"}}'
+     --type=merge -p '{"data":{"gpu-failures.state":"CLOSED"}}'
    ```
 
 2. Restart the controller-manager:
@@ -264,8 +296,8 @@ The reset does not uncordon a node. It only lets the stage quarantine new nodes 
 - Set `maxQuarantined` to limit the total. After each restart, a window allows its full count again.
 - Start with low bounds, and raise them as your trust in the agents grows.
 - Alert on `AcceleratorHealthCircuitBreakerTripped`, and page an operator.
-- Give breakers to each policy whose rules quarantine nodes. A breaker counts only the quarantines of its policy.
-- In a cluster with other nodes, give a breaker a `match` for the accelerator nodes. Else a percentage counts all the
+- Give a breaker to each rule that quarantines nodes. A breaker counts only the quarantines of its rule.
+- In a cluster with other nodes, give the rule a Node rule for the accelerator nodes. Else a percentage counts all the
   nodes.
 
 ## Known Limits
@@ -278,5 +310,5 @@ The reset does not uncordon a node. It only lets the stage quarantine new nodes 
   `maxQuarantined` counts the quarantines from before the start.
 - A crash can come after the patch of a Node and before the write of its `Incident`. Then the next leader does not
   count the node. The next pass of the node is a new quarantine, and the breakers count it then.
-- A quarantine counts in the policy of its start until its release. A later rule of another policy does not move it.
+- A quarantine counts in the breaker of the rule of its start until its release. A later rule does not move it.
 - Near a bound, the passes of the quarantine stage decide the order of the admitted nodes. The reports do not.

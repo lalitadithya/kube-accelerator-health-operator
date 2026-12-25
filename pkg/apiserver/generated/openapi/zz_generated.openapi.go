@@ -241,21 +241,15 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBr
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "CircuitBreaker stops the quarantines when too many nodes fail at the same time.",
+				Description: "CircuitBreaker stops the quarantines of a rule when too many nodes of its pool fail at the same time.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"name": {
+					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Name identifies the breaker in the name of its ConfigMap, in the logs and in the metric labels.",
-							Default:     "",
-							Type:        []string{"string"},
+							Description: "Enabled is true when the breaker limits the quarantines of the rule, and false when the rule has no breaker.",
+							Default:     false,
+							Type:        []string{"boolean"},
 							Format:      "",
-						},
-					},
-					"match": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Match selects the pool of the breaker with Node rules: the nodes that it counts and limits. None is all the nodes.",
-							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
 					},
 					"window": {
@@ -277,11 +271,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBr
 						},
 					},
 				},
-				Required: []string{"name"},
+				Required: []string{"enabled"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.Match{}.OpenAPIModelName(), v1.Duration{}.OpenAPIModelName(), "k8s.io/apimachinery/pkg/util/intstr.IntOrString"},
+			v1.Duration{}.OpenAPIModelName(), "k8s.io/apimachinery/pkg/util/intstr.IntOrString"},
 	}
 }
 
@@ -2182,7 +2176,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PipelinePolicy is the rules of the stages of the pipeline for the entries of an Incident, and the circuit breakers.",
+				Description: "PipelinePolicy is the rules of the stages of the pipeline for the entries of an Incident.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2207,7 +2201,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 					},
 					"spec": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Spec is the rules and the circuit breakers.",
+							Description: "Spec is the rules.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(v1alpha1.PipelinePolicySpec{}.OpenAPIModelName()),
 						},
@@ -2280,7 +2274,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PipelinePolicySpec is the rules and the circuit breakers of a PipelinePolicy.",
+				Description: "PipelinePolicySpec is the rules of a PipelinePolicy.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"rules": {
@@ -2304,32 +2298,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineP
 							},
 						},
 					},
-					"circuitBreakers": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-map-keys": []interface{}{
-									"name",
-								},
-								"x-kubernetes-list-type": "map",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "CircuitBreakers are the limits of the number of nodes that the quarantine stage quarantines.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.CircuitBreaker{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.CircuitBreaker{}.OpenAPIModelName(), v1alpha1.PipelineRule{}.OpenAPIModelName()},
+			v1alpha1.PipelineRule{}.OpenAPIModelName()},
 	}
 }
 
@@ -2337,7 +2310,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PipelineRule is a rule of the stages of the pipeline: a match, and a section for each stage that it decides.",
+				Description: "PipelineRule is a rule of the stages of the pipeline: a match, a section for each stage that it decides, and a limit.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -2366,6 +2339,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 						SchemaProps: spec.SchemaProps{
 							Description: "Quarantine is the quarantine section: how the quarantine stage keeps new workloads off the node.",
 							Ref:         ref(v1alpha1.QuarantineSection{}.OpenAPIModelName()),
+						},
+					},
+					"circuitBreaker": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CircuitBreaker is the circuit breaker of the rule: the limit of the quarantines of its quarantine section.",
+							Ref:         ref(v1alpha1.CircuitBreaker{}.OpenAPIModelName()),
 						},
 					},
 					"drain": {
@@ -2397,7 +2376,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.DrainSection{}.OpenAPIModelName(), v1alpha1.LogCollectionSection{}.OpenAPIModelName(), v1alpha1.Match{}.OpenAPIModelName(), v1alpha1.QuarantineSection{}.OpenAPIModelName(), v1alpha1.RemediationSection{}.OpenAPIModelName(), v1alpha1.RevalidationSection{}.OpenAPIModelName()},
+			v1alpha1.CircuitBreaker{}.OpenAPIModelName(), v1alpha1.DrainSection{}.OpenAPIModelName(), v1alpha1.LogCollectionSection{}.OpenAPIModelName(), v1alpha1.Match{}.OpenAPIModelName(), v1alpha1.QuarantineSection{}.OpenAPIModelName(), v1alpha1.RemediationSection{}.OpenAPIModelName(), v1alpha1.RevalidationSection{}.OpenAPIModelName()},
 	}
 }
 
@@ -2965,7 +2944,14 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 					},
 					"policy": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Policy is the PipelinePolicy whose circuit breakers count the quarantine.",
+							Description: "Policy is the PipelinePolicy of the rule of the plan, whose circuit breakers pause the stage.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"rule": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Rule is the rule of the plan as policy/rule, whose circuit breaker counts the quarantine.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

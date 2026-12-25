@@ -175,7 +175,7 @@ var _ = Describe("ValidationRequest controller", func() {
 					Target:  nodeName,
 					Test:    "plugin-test",
 					Outcome: incidentv1alpha1.ValidationOutcomeUnknown,
-					Message: "the test needs the plugin example.com/knowledge, and the lifecycle controller calls no " +
+					Message: "the test needs the plugin example.com/knowledge, and the validation controller calls no " +
 						"plugin yet",
 				},
 			))
@@ -929,17 +929,18 @@ var _ = Describe("ValidationRequest controller", func() {
 	})
 
 	Context("multiple requests", func() {
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller multiple requests runs two requests concurrently when there's no node overlap
-		It("runs two requests concurrently when there's no node overlap", func(ctx SpecContext) {
+		It("runs two requests of one node at the same time", func(ctx SpecContext) {
 			harness := newHarness(ctx, jobTest("basic"))
-			nodeA, nodeB := harness.name("node-a"), harness.name("node-b")
+			nodeName := harness.name("node")
 			validationRequestNameA, validationRequestNameB := harness.name("vr-a"), harness.name("vr-b")
-			harness.createNodes(ctx, nodeA, nodeB)
-			harness.createRequest(ctx, validationRequestNameA, []string{nodeA}, "basic")
-			harness.createRequest(ctx, validationRequestNameB, []string{nodeB}, "basic")
+			harness.createNodes(ctx, nodeName)
+			harness.createRequest(ctx, validationRequestNameA, []string{nodeName}, "basic")
+			harness.createRequest(ctx, validationRequestNameB, []string{nodeName}, "basic")
 
 			runningA := harness.passUntil(ctx, validationRequestNameA, incidentv1alpha1.ValidationPhaseRunning, 5)
 			runningB := harness.passUntil(ctx, validationRequestNameB, incidentv1alpha1.ValidationPhaseRunning, 5)
+			Expect(hasRunningAttempt(runningA)).To(BeTrue())
+			Expect(hasRunningAttempt(runningB)).To(BeTrue(), "the request does not wait for the request that runs on its node")
 
 			harness.finishRunning(ctx, runningA, passed)
 			harness.finishRunning(ctx, runningB, passed)
@@ -951,31 +952,26 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("request deletion", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller request deletion releases node annotations and removes the finalizer
-		It("releases the node of a deleted running request, which has no finalizer", func(ctx SpecContext) {
-			harness := newHarness(ctx, jobTest("basic"))
-			nodeName := harness.name("node")
-			validationRequestNameA, validationRequestNameB := harness.name("vr-a"), harness.name("vr-b")
-			harness.createNodes(ctx, nodeName)
-			harness.createRequest(ctx, validationRequestNameA, []string{nodeName}, "basic")
-			harness.createRequest(ctx, validationRequestNameB, []string{nodeName}, "basic")
+		It("lets a running request go at its delete, with no finalizer, and leaves its test object to the garbage collector",
+			func(ctx SpecContext) {
+				harness := newHarness(ctx, jobTest("basic"))
+				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
+				harness.createNodes(ctx, nodeName)
+				harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
-			runningA := harness.passUntil(ctx, validationRequestNameA, incidentv1alpha1.ValidationPhaseRunning, 5)
-			Expect(harness.passes(ctx, validationRequestNameB, 1).Status.Phase).
-				To(Equal(incidentv1alpha1.ValidationPhasePending))
+				running := harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseRunning, 5)
 
-			Expect(env.Client.Delete(ctx, runningA)).To(Succeed())
-			Expect(get(ctx, validationRequestNameA).Name).To(BeEmpty(), "the request has no finalizer")
-			Expect(harness.pass(ctx, validationRequestNameA)).To(Succeed())
+				Expect(env.Client.Delete(ctx, running)).To(Succeed())
+				Expect(get(ctx, validationRequestName).Name).To(BeEmpty(), "the request has no finalizer")
+				Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
 
-			job, exists := harness.object(ctx, "basic", lastObject(&runningA.Status.TestGroups[0]))
-			Expect(exists).To(BeTrue())
-			Expect(metav1.IsControlledBy(job, runningA)).To(
-				BeTrue(),
-				"the garbage collector deletes the test object with its request",
-			)
-
-			harness.passUntil(ctx, validationRequestNameB, incidentv1alpha1.ValidationPhaseRunning, 5)
-		})
+				job, exists := harness.object(ctx, "basic", lastObject(&running.Status.TestGroups[0]))
+				Expect(exists).To(BeTrue())
+				Expect(metav1.IsControlledBy(job, running)).To(
+					BeTrue(),
+					"the garbage collector deletes the test object with its request",
+				)
+			})
 	})
 
 	Context("status writes", func() {
@@ -1277,38 +1273,35 @@ var _ = Describe("ValidationRequest controller", func() {
 			}).Should(BeFalse(), "the controller deletes the Job of the finished attempt")
 		})
 
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller multiple requests blocks a second request in pending from node overlap, unblocks when the first request succeeds
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller multiple requests blocks a second request in pending from node overlap, unblocks when the first request fails
-		It("starts a request that waits for its node when the request that runs on the node ends",
+		It("starts the requests of a node at the same time on several workers, while another request runs on the node",
 			func(ctx SpecContext) {
 				harness := newHarness(ctx, jobTest("basic"))
-				nodeName := harness.name("node")
-				validationRequestNameA, validationRequestNameB := harness.name("vr-a"), harness.name("vr-b")
+				nodeName, runningName := harness.name("node"), harness.name("vr-a")
+				startingNames := []string{harness.name("vr-b"), harness.name("vr-c"), harness.name("vr-d")}
 				harness.createNodes(ctx, nodeName)
+
+				starts := holdReads(startingNames...)
+				harness.workers = 4
+				harness.liveReader = starts.wrap
 				harness.startController(ctx, nil)
 
-				harness.createRequest(ctx, validationRequestNameA, []string{nodeName}, "basic")
-				Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, validationRequestNameA).Status.Phase }).
-					Should(Equal(incidentv1alpha1.ValidationPhaseRunning))
+				harness.createRequest(ctx, runningName, []string{nodeName}, "basic")
+				Eventually(func() bool { return hasRunningAttempt(get(ctx, runningName)) }).Should(BeTrue())
 
-				harness.createRequest(ctx, validationRequestNameB, []string{nodeName}, "basic")
-				Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, validationRequestNameB).Status.Phase }).
-					Should(Equal(incidentv1alpha1.ValidationPhasePending))
-				Consistently(func() incidentv1alpha1.ValidationPhase { return get(ctx, validationRequestNameB).Status.Phase }).
-					Should(Equal(incidentv1alpha1.ValidationPhasePending))
+				for _, startingName := range startingNames {
+					harness.createRequest(ctx, startingName, []string{nodeName}, "basic")
+				}
 
-				harness.finishRunning(ctx, get(ctx, validationRequestNameA), passed)
-				Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, validationRequestNameA).Status.Phase }).
-					Should(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
+				Eventually(starts.mostWaiting).Should(
+					Equal(len(startingNames)),
+					"the passes of the requests read their test objects at the same time",
+				)
 
-				Eventually(func(g Gomega) {
-					validationRequest := get(ctx, validationRequestNameB)
-					g.Expect(validationRequest.Status.Phase).To(Equal(incidentv1alpha1.ValidationPhaseRunning))
-					g.Expect(hasRunningAttempt(validationRequest)).To(BeTrue())
-					harness.finishRunning(ctx, validationRequest, passed)
-				}).Should(Succeed())
-				Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, validationRequestNameB).Status.Phase }).
-					Should(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
+				for _, startingName := range startingNames {
+					Eventually(func() bool { return hasRunningAttempt(get(ctx, startingName)) }).Should(BeTrue())
+				}
+
+				Expect(hasRunningAttempt(get(ctx, runningName))).To(BeTrue())
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group failures failures fails the attempt with TestTimeout

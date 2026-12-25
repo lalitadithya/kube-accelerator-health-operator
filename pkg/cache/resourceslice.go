@@ -56,7 +56,7 @@ func resourceSliceTransform(drivers []string) toolscache.TransformFunc {
 			return nil, fmt.Errorf("expected a ResourceSlice, got %T", obj)
 		}
 
-		// needed by lifecycle: the slices of the drivers that the NewNode rules and the readiness criteria read
+		// needed by newnode, validation and newnodegate: the slices of the drivers that the rules and the criteria read
 		if drivers == nil || slices.Contains(drivers, slice.Spec.Driver) {
 			kept := slice.DeepCopy()
 			kept.ManagedFields = nil
@@ -64,7 +64,7 @@ func resourceSliceTransform(drivers []string) toolscache.TransformFunc {
 			return kept, nil
 		}
 
-		// needed by lifecycle: the driver and the node of each other slice
+		// needed by newnode, validation and newnodegate: the driver and the node of each other slice
 		return &resourcev1.ResourceSlice{
 			TypeMeta: slice.TypeMeta,
 			ObjectMeta: metav1.ObjectMeta{

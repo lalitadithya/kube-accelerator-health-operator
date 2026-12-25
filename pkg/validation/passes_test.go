@@ -138,43 +138,6 @@ var _ = Describe("The passes of the ValidationRequests", func() {
 		},
 	)
 
-	It("starts a request on a new node with the name of a node that a running request skipped", func(ctx SpecContext) {
-		harness := newHarness(ctx, runnerTest("basic"))
-		first, second := harness.name("vr-a"), harness.name("vr-b")
-		present, replaced := harness.name("node-a"), harness.name("node-b")
-		harness.createNodes(ctx, present)
-		harness.createRequest(ctx, first, []string{present, replaced}, "basic")
-
-		running := harness.passUntil(ctx, first, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
-		Expect(running.Status.Skipped).To(HaveField("Nodes", ConsistOf(replaced)))
-
-		harness.createNodes(ctx, replaced)
-		harness.createRequest(ctx, second, []string{replaced}, "basic")
-
-		harness.passUntil(ctx, second, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
-	})
-
-	It("forgets the nodes of a request when it ends, and when someone deletes it", func(ctx SpecContext) {
-		harness := newHarness(ctx, runnerTest("basic"))
-		ended, deleted := harness.name("vr-a"), harness.name("vr-b")
-		endedNode, deletedNode := harness.name("node-a"), harness.name("node-b")
-		harness.createNodes(ctx, endedNode, deletedNode)
-		harness.createRequest(ctx, ended, []string{endedNode}, "basic")
-		harness.createRequest(ctx, deleted, []string{deletedNode}, "basic")
-
-		harness.run(ctx, ended, harness.finishing(passed))
-		Expect(harness.reconciler.claimOf(endedNode)).To(BeEmpty())
-
-		harness.passUntil(ctx, deleted, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
-		Expect(harness.reconciler.claimOf(deletedNode)).NotTo(BeEmpty())
-
-		Expect(env.Client.Delete(ctx, get(ctx, deleted))).To(Succeed())
-		Eventually(func() string { return get(ctx, deleted).Name }).Should(BeEmpty())
-
-		Expect(harness.pass(ctx, deleted)).To(Succeed())
-		Expect(harness.reconciler.claimOf(deletedNode)).To(BeEmpty())
-	})
-
 	Context("with the manager", func() {
 		It("runs no pass of a running request of another trigger when the readiness of its node changes",
 			func(ctx SpecContext) {
@@ -197,35 +160,6 @@ var _ = Describe("The passes of the ValidationRequests", func() {
 				Consistently(func() (float64, error) { return testenv.Passes(Name) }).
 					WithTimeout(2 * time.Second).
 					Should(Equal(before))
-			},
-		)
-
-		It("runs no pass of a waiting request when the running request of its node changes but keeps the node",
-			func(ctx SpecContext) {
-				harness := newHarness(ctx, runnerTest("basic"))
-				running, waiting, nodeName := harness.name("vr-a"), harness.name("vr-b"), harness.name("node")
-				harness.createNodes(ctx, nodeName)
-				harness.startControllerEvery(ctx, nil, time.Hour)
-				harness.createRequest(ctx, running, []string{nodeName}, "basic")
-
-				Eventually(func() bool { return hasRunningAttempt(get(ctx, running)) }).Should(BeTrue())
-
-				harness.createRequest(ctx, waiting, []string{nodeName}, "basic")
-				Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, waiting).Status.Phase }).
-					Should(Equal(incidentv1alpha1.ValidationPhasePending))
-
-				before, err := testenv.SettledPasses(ctx, Name)
-				Expect(err).NotTo(HaveOccurred())
-
-				labelled := get(ctx, running)
-				labelled.Labels = map[string]string{"example.com/team": "gpu"}
-				Expect(env.Client.Update(ctx, labelled)).To(Succeed())
-
-				Eventually(func() (float64, error) { return testenv.Passes(Name) }).
-					Should(Equal(before + 1))
-				Consistently(func() (float64, error) { return testenv.Passes(Name) }).
-					WithTimeout(2*time.Second).
-					Should(Equal(before+1), "the change queues the running request, and not the waiting request")
 			},
 		)
 	})

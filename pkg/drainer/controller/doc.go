@@ -1,7 +1,7 @@
 // Package controller moves the workloads off the quarantined node of each Incident, as the PipelinePolicies say, with
 // the condition Drained.
 //
-// A pass is level triggered, trusts the cache, and holds the lock of package incidentlock. It acts on an Incident that
+// A pass is level triggered, trusts the cache, and holds the lock of pkg/incident/lock. It acts on an Incident that
 // is not deleted or paused, with Quarantined Succeeded at the generation. For a new generation, plan makes the
 // DrainPlan of stage.SelectedEntry from its rule and the cached Node. No rule on gives no write. A plan error gives
 // Drained Failed, and keeps the stored plan.

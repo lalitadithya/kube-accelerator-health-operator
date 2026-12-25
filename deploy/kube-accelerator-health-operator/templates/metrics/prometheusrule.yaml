@@ -31,8 +31,8 @@ spec:
             runbook_url: {{ $runbooks }}/circuit-breaker.md
             summary: A circuit breaker of the quarantine stage is TRIPPED.
             description: >-
-              The breaker {{`{{ $labels.breaker }}`}} of the PipelinePolicy
-              {{`{{ $labels.policy }}`}} is TRIPPED. The quarantine stage starts
+              The breaker of the rule {{`{{ $labels.breaker }}`}} of the
+              PipelinePolicy {{`{{ $labels.policy }}`}} is TRIPPED. The quarantine stage starts
               no new quarantine until an operator closes the breaker. Find and
               correct the cause first. Then set the key
               {{`{{ $labels.breaker }}`}}.state of the ConfigMap

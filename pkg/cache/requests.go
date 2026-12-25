@@ -69,7 +69,8 @@ func validationRequestTransform(obj any) (any, error) {
 		return nil, fmt.Errorf("expected a ValidationRequest, got %T", obj)
 	}
 
-	// needed by lifecycle (the spec, the status, the trace) and remediation (the owner, the status, the trace)
+	// needed by validation: the spec, the status, the trace
+	// needed by newnodegate and remediation: the owner, the status, the trace
 	kept := *validationRequest
 	kept.Labels = nil
 	kept.Annotations = tracing.OnlyAnnotation(validationRequest.Annotations)

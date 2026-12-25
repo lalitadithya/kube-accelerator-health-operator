@@ -130,9 +130,11 @@ rule metrics with the stages `incident-service` and `preflight`.
 | `accelerator_health_quarantine_breaker_nodes` | Gauge | `policy`, `breaker` | The number of the nodes of the pool of a breaker, which scales its percentages, at the last check. |
 | `accelerator_health_quarantine_breaker_utilization` | Gauge | `policy`, `breaker` | The new quarantines of the window of a breaker divided by the number of the nodes of its pool, after the last check or admission. |
 | `accelerator_health_quarantine_breaker_threshold_nodes` | Gauge | `policy`, `breaker`, `bound` | The most new quarantines in the window, in nodes, at the last check. The bound is `maxQuarantinedInWindow`, or `fleetSize` when the bound is more than the number of the nodes of the pool. |
-| `accelerator_health_quarantine_breaker_quarantined_nodes` | Gauge | `policy`, `breaker` | The quarantines of the policy that hold on the nodes of the pool, with the node of the check. Only for a breaker with `maxQuarantined`. |
-| `accelerator_health_quarantine_breaker_quarantined_threshold_nodes` | Gauge | `policy`, `breaker` | The most quarantines of the policy that can hold, in nodes: `maxQuarantined`, at the last check. |
+| `accelerator_health_quarantine_breaker_quarantined_nodes` | Gauge | `policy`, `breaker` | The quarantines of the rule of the breaker that hold, with the node of the check. Only for a breaker with `maxQuarantined`. |
+| `accelerator_health_quarantine_breaker_quarantined_threshold_nodes` | Gauge | `policy`, `breaker` | The most quarantines of the rule of the breaker that can hold, in nodes: `maxQuarantined`, at the last check. |
 | `accelerator_health_quarantine_breaker_check_duration_seconds` | Histogram | `policy`, `breaker` | The duration of a check of a breaker that is not `TRIPPED`. |
+
+The label `breaker` is the name of the rule of the breaker in its policy.
 
 ### Drain
 
@@ -163,7 +165,7 @@ The watch of the leader counts each end once. An end at a change of the leader c
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_validation_requests_total` | Counter | | The `ValidationRequest`s that the lifecycle controller started. |
+| `accelerator_health_validation_requests_total` | Counter | | The `ValidationRequest`s that the validation controller started. |
 | `accelerator_health_validation_requests_completed_total` | Counter | `status` | The `ValidationRequest`s that ended, by status: `success` for `Succeeded`, `failure` for `Failed`. |
 | `accelerator_health_validation_requests_duration_seconds` | Histogram | `status` | The time from the start of a `ValidationRequest` to its end, by status. |
 | `accelerator_health_new_node_batches_total` | Counter | `result` | The tries to end a batch of new nodes with a `ValidationRequest`: `success` or `failure`. |

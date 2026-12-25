@@ -17,18 +17,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/gang"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/gang"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/newnode"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/newnode"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validation"
 )
 
 // ControllerContext is what the constructor of a controller gets.
@@ -74,7 +72,9 @@ func NewControllerDescriptors() map[string]ControllerConstructor {
 		options.Drainer:      newDrainerController,
 		options.LogCollector: newLogCollectorController,
 		options.Remediation:  newRemediationController,
-		options.Lifecycle:    newLifecycleController,
+		options.Validation:   newValidationController,
+		options.NewNode:      newNewNodeController,
+		options.NewNodeGate:  newNewNodeGateController,
 		options.Preflight:    newPreflightController,
 		options.Incident:     newIncidentController,
 	}
@@ -136,7 +136,7 @@ func newDrainerController(ctx context.Context, controllerContext ControllerConte
 				kinds,
 				controllerContext.Options.Drainer.EvictionTimeout,
 				controllerContext.Options.Drainer.NotReadyTimeout,
-				controllerContext.Options.Lifecycle.TestNamespace,
+				controllerContext.Options.Validation.TestNamespace,
 			)
 
 			reconciler := drainercontroller.NewReconciler(
@@ -184,16 +184,11 @@ func newRemediationController(_ context.Context, controllerContext ControllerCon
 
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
-			remediationRequests := remediationrequests.NewClient(mgr.GetClient())
-			validationRequests := validationrequests.NewClient(mgr.GetClient())
-
 			remediation := controllerContext.Options.Remediation
 
 			reconciler := remediationcontroller.NewReconciler(
 				mgr.GetClient(),
 				policies,
-				remediationRequests,
-				validationRequests,
 				remediation.CoolDown,
 				remediation.ActionPriority,
 				clock.RealClock{},
@@ -207,9 +202,9 @@ func newRemediationController(_ context.Context, controllerContext ControllerCon
 	}, nil
 }
 
-// newLifecycleController returns the lifecycle stage: its three reconcilers.
-func newLifecycleController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
-	lifecycle := controllerContext.Options.Lifecycle
+// newValidationController returns the validation controller: the reconciler of the ValidationRequests.
+func newValidationController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
+	validationOptions := controllerContext.Options.Validation
 
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
@@ -218,42 +213,62 @@ func newLifecycleController(_ context.Context, controllerContext ControllerConte
 				return fmt.Errorf("failed to prepare the ValidationTests: %w", err)
 			}
 
-			validationReconciler := validation.NewReconciler(
+			reconciler := validation.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetAPIReader(),
 				tests,
-				lifecycle.TestNamespace,
-				lifecycle.TestCheckPeriod,
+				validationOptions.TestNamespace,
+				validationOptions.TestCheckPeriod,
 				controllerContext.ReadinessCriteria,
 			)
-			if err := validationReconciler.SetupWithManager(ctx, mgr); err != nil {
-				return fmt.Errorf("failed to register the %s reconciler: %w", validation.Name, err)
+			if err := reconciler.SetupWithManager(ctx, mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
-			newNodeReconciler, err := newnode.NewReconciler(
+			return nil
+		},
+	}, nil
+}
+
+// newNewNodeController returns the newnode controller: the batches of the new Nodes and their ValidationRequests.
+func newNewNodeController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
+	newNodeOptions := controllerContext.Options.NewNode
+
+	return &Controller{
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+			reconciler, err := newnode.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetAPIReader(),
 				controllerContext.LifecyclePolicies,
 				controllerContext.Tests,
-				lifecycle.NewNodeGateTaint,
-				lifecycle.NewNodeBatchPeriod,
+				newNodeOptions.GateTaint,
+				newNodeOptions.BatchPeriod,
 			)
 			if err != nil {
-				return fmt.Errorf("failed to create the %s reconciler: %w", newnode.Name, err)
+				return fmt.Errorf("failed to create the reconciler: %w", err)
 			}
 
-			if err := newNodeReconciler.SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("failed to register the %s reconciler: %w", newnode.Name, err)
+			if err := reconciler.SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
-			gateReconciler := newnode.NewGateReconciler(
+			return nil
+		},
+	}, nil
+}
+
+// newNewNodeGateController returns the newnodegate controller: the removal of the gate taint of the new Nodes.
+func newNewNodeGateController(_ context.Context, controllerContext ControllerContext) (*Controller, error) {
+	return &Controller{
+		Setup: func(_ context.Context, mgr ctrl.Manager) error {
+			reconciler := newnode.NewGateReconciler(
 				mgr.GetClient(),
 				mgr.GetAPIReader(),
-				lifecycle.NewNodeGateTaint,
+				controllerContext.Options.NewNode.GateTaint,
 				controllerContext.ReadinessCriteria,
 			)
-			if err := gateReconciler.SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("failed to register the %s reconciler: %w", newnode.GateName, err)
+			if err := reconciler.SetupWithManager(mgr); err != nil {
+				return fmt.Errorf("failed to register the reconciler: %w", err)
 			}
 
 			return nil

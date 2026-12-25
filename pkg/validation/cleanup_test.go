@@ -161,12 +161,11 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup keeps the node claim until the provider delete of a timed-out attempt is accepted
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup holds the active claim until the interrupted Job disappears
-	It("keeps the node claim until the delete of the test object of a timed-out attempt is accepted",
+	It("ends a request only after the delete of the test object of its timed-out attempt is accepted",
 		func(ctx SpecContext) {
 			harness := newHarness(ctx, jobTest("basic"))
-			validationRequestName := harness.name("vr-cleanup-claim")
-			otherName := harness.name("vr-cleanup-other")
-			nodeName := harness.name("node-cleanup-claim")
+			validationRequestName := harness.name("vr-cleanup")
+			nodeName := harness.name("node-cleanup")
 			harness.createNodes(ctx, nodeName)
 			harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
@@ -187,11 +186,9 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 			Expect(get(ctx, validationRequestName).Status.TestGroups[0].Attempts[0].FailureReason).
 				To(Equal(incidentv1alpha1.ValidationFailureTestTimeout))
 			Expect(harness.pass(ctx, validationRequestName)).To(MatchError(ContainSubstring("the spec denies the deletion")))
-
-			harness.createRequest(ctx, otherName, []string{nodeName}, "basic")
-			Expect(harness.passes(ctx, otherName, 2).Status.Phase).To(
-				Equal(incidentv1alpha1.ValidationPhasePending),
-				"the node stays claimed while the test object still exists",
+			Expect(get(ctx, validationRequestName).Status.Phase).To(
+				Equal(incidentv1alpha1.ValidationPhaseRunning),
+				"the request runs while the test object still exists",
 			)
 
 			allowDeletion(ctx)
@@ -199,7 +196,6 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 
 			_, exists := harness.object(ctx, "basic", objectName)
 			Expect(exists).To(BeFalse())
-			harness.passUntil(ctx, otherName, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
 		})
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup leaves a same-name foreign provider object untouched during finished attempt cleanup
@@ -248,7 +244,7 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup holds the node when the original provider type is no longer configured
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_cleanup_test.go: ValidationRequest provider cleanup cancellation retains the claim when a running provider is missing from the configuration
-	DescribeTable("holds the node of a running attempt after a restart, until the test of the attempt is restored",
+	DescribeTable("keeps the running attempt of a request after a restart, with an error, until its test is restored",
 		func(ctx SpecContext, restartedTests []*incidentv1alpha1.ValidationTest) {
 			harness := newHarness(ctx, jobTest("basic"))
 			validationRequestName, nodeName := harness.name("vr-restart"), harness.name("node-restart")

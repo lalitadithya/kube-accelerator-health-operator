@@ -3,7 +3,6 @@ package validation
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -63,10 +62,6 @@ type Reconciler struct {
 
 	// readinessFields are the fields of a Node that the readiness criteria read.
 	readinessFields celrule.NodeFields
-	// claimsMu locks claims.
-	claimsMu sync.Mutex
-	// claims holds, for each node, the request that the controller started last on the node, until it ends.
-	claims map[string]claimant
 
 	// cleanedMu locks cleaned.
 	cleanedMu sync.Mutex
@@ -101,7 +96,6 @@ func NewReconciler(
 		CheckPeriod:     checkPeriod,
 		Readiness:       criteria,
 		readinessFields: celrule.ReadNodeFields(expressions, celrule.CriteriaOptions()...),
-		claims:          map[string]claimant{},
 		cleaned:         map[string]types.UID{},
 	}
 }
@@ -127,22 +121,9 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 
-	nodesFreed := predicate.Funcs{
-		CreateFunc: func(event.CreateEvent) bool { return false },
-		UpdateFunc: func(updateEvent event.UpdateEvent) bool {
-			return !slices.Equal(heldNodes(updateEvent.ObjectOld), heldNodes(updateEvent.ObjectNew))
-		},
-		GenericFunc: func(event.GenericEvent) bool { return false },
-	}
-
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&incidentv1alpha1.ValidationRequest{}).
-		Watches(
-			&incidentv1alpha1.ValidationRequest{},
-			handler.EnqueueRequestsFromMapFunc(r.waitingRequests),
-			builder.WithPredicates(nodesFreed),
-		).
 		Watches(
 			&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.nodeToValidationRequest),
@@ -223,61 +204,6 @@ func (r *Reconciler) resourceSliceToValidationRequest(
 	}
 
 	return r.unfinishedRequests(ctx, nodeName, true)
-}
-
-// heldNodes returns the sorted nodes that the test groups of a Running request use, or none for another phase.
-func heldNodes(object client.Object) []string {
-	validationRequest, ok := object.(*incidentv1alpha1.ValidationRequest)
-	if !ok || validationRequest.Status.Phase != incidentv1alpha1.ValidationPhaseRunning {
-		return nil
-	}
-
-	var nodeNames []string
-
-	for _, group := range validationRequest.Status.TestGroups {
-		nodeNames = append(nodeNames, group.Nodes...)
-	}
-
-	slices.Sort(nodeNames)
-
-	return slices.Compact(nodeNames)
-}
-
-// waitingRequests queues the pending requests that share a node with the changed request, which can free the node.
-func (r *Reconciler) waitingRequests(ctx context.Context, object client.Object) []reconcile.Request {
-	changed, ok := object.(*incidentv1alpha1.ValidationRequest)
-	if !ok {
-		return nil
-	}
-
-	var requests []reconcile.Request
-
-	for _, nodeName := range changed.TargetNodeNames() {
-		list := &incidentv1alpha1.ValidationRequestList{}
-		nodeField := client.MatchingFields{healthcache.ValidationRequestNodeField: nodeName}
-
-		if err := r.List(ctx, list, nodeField); err != nil {
-			klog.FromContext(ctx).Error(err, "Failed to list the ValidationRequests of a node", "node", nodeName)
-
-			continue
-		}
-
-		for _, vr := range list.Items {
-			isChanged := vr.Name == changed.Name
-			isPending := vr.Status.Phase == "" || vr.Status.Phase == incidentv1alpha1.ValidationPhasePending
-
-			if isChanged || !isPending {
-				continue
-			}
-
-			request := reconcile.Request{NamespacedName: types.NamespacedName{Name: vr.Name}}
-			if !slices.Contains(requests, request) {
-				requests = append(requests, request)
-			}
-		}
-	}
-
-	return requests
 }
 
 // Reconcile runs one pass on the ValidationRequest of req, in the five steps of package stage.

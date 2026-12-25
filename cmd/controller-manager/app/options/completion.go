@@ -52,7 +52,7 @@ func (o *Options) completeNamespaces(podNamespace string) {
 	namespaces := []*string{
 		&o.LeaderElection.ResourceNamespace,
 		&o.ServiceAccountNamespace,
-		&o.Lifecycle.TestNamespace,
+		&o.Validation.TestNamespace,
 		&o.LogCollector.Namespace,
 		&o.Drainer.Namespace,
 	}

@@ -37,9 +37,9 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/logfields"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/memlimit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )

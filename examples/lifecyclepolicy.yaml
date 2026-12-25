@@ -1,11 +1,11 @@
-# The LifecyclePolicy of the design document, with the default configuration of the lifecycle-manager and of the preflight of NVSentinel. A node or a pod that no rule matches gets no test. Before you apply it, set the chart value controllerManager.lifecycle.newNodeGateTaint, such as example.com/new-node=pending:NoSchedule, and list the ConfigMap of examples/validationtest.yaml in validationTests.configMaps. Else the rule new-nodes stops the start of the controller-manager, and the Preflight rules stop the start of the apiserver.
+# The LifecyclePolicy of the design document, with the default configuration of the lifecycle-manager and of the preflight of NVSentinel. A node or a pod that no rule matches gets no test. Before you apply it, set the chart value controllerManager.newNode.gateTaint, such as example.com/new-node=pending:NoSchedule, and list the ConfigMap of examples/validationtest.yaml in validationTests.configMaps. Else the rule new-nodes stops the start of the controller-manager, and the Preflight rules stop the start of the apiserver.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: LifecyclePolicy
 metadata:
   name: gpu-nodes
 spec:
   rules:
-  # Run dcgm-diag-test on the new GPU nodes, in the batches of the batch period of the controller-manager. A new node joins the cluster with the gate taint of the controller-manager (--new-node-gate-taint), which the kubelet sets at registration. A test starts on a node only when the node meets the readiness criteria of the controller-manager (examples/readinessconfiguration.yaml). The lifecycle controller removes the gate taint of a node after its tests pass. It ports newNodeValidation of the lifecycle-manager.
+  # Run dcgm-diag-test on the new GPU nodes, in the batches of the batch period of the controller-manager. A new node joins the cluster with the gate taint of the controller-manager (--new-node-gate-taint), which the kubelet sets at registration. A test starts on a node only when the node meets the readiness criteria of the controller-manager (examples/readinessconfiguration.yaml). The newnodegate controller removes the gate taint of a node after its tests pass. It ports newNodeValidation of the lifecycle-manager.
   - name: new-nodes
     trigger: NewNode
     match:

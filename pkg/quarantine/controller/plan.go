@@ -15,13 +15,13 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan recommends the QuarantinePlan of incident and the policy of its rule: Quarantine, else Unquarantine, no policy.
+// plan recommends the QuarantinePlan of incident and the rule that decides it: Quarantine, else Unquarantine, no rule.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.planPass
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateSessionActions
 func (r *Reconciler) plan(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
-) (plan *incidentv1alpha1.QuarantinePlan, policy string, enabled bool, err error) {
+) (plan *incidentv1alpha1.QuarantinePlan, rule quarantineRule, enabled bool, err error) {
 	logger := klog.FromContext(ctx)
 	spec := &incident.Spec
 	name := incidentv1alpha1.NodeName(spec)
@@ -37,17 +37,17 @@ func (r *Reconciler) plan(
 	if len(entries) == 0 {
 		logger.V(2).Info("No entry gives a rule for the quarantine", "node", name)
 
-		return nil, "", false, nil
+		return nil, rule, false, nil
 	}
 
 	node := &corev1.Node{}
 	if err = r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
-		return nil, "", false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
+		return nil, rule, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	policy, enabled, err = r.addSections(ctx, plan, entries, node)
+	rule, enabled, err = r.addSections(ctx, plan, entries, node)
 	if err != nil {
-		return nil, "", false, err
+		return nil, rule, false, err
 	}
 
 	quarantineHolds := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
@@ -56,52 +56,52 @@ func (r *Reconciler) plan(
 			"node", name,
 			"operation", plan.Operation)
 
-		return nil, "", false, nil
+		return nil, rule, false, nil
 	}
 
 	if !enabled {
 		logger.V(2).Info("No rule turns the quarantine on", "node", name, "operation", plan.Operation)
 
-		return nil, "", false, nil
+		return nil, rule, false, nil
 	}
 
 	logger.V(2).Info("Planned the quarantine",
 		"node", name,
 		"entryType", plan.Type,
 		"operation", plan.Operation,
-		"policy", policy,
+		"rule", rule.name,
 		"cordon", plan.Cordon != nil,
 		"taints", plan.Taints,
 		"labels", plan.Labels)
 
-	return plan, policy, true, nil
+	return plan, rule, true, nil
 }
 
-// addSections adds to plan the enabled sections of the rules of entries, and returns the rule policy and if one is on.
+// addSections adds to plan the enabled sections of the rules of entries, and returns the rule of a Quarantine plan.
 func (r *Reconciler) addSections(
 	ctx context.Context,
 	plan *incidentv1alpha1.QuarantinePlan,
 	entries []*incidentv1alpha1.IncidentEntry,
 	node *corev1.Node,
-) (policy string, enabled bool, err error) {
+) (rule quarantineRule, enabled bool, err error) {
 	for _, entry := range entries {
-		rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Quarantine, entry, node)
+		decision, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Quarantine, entry, node)
 		if err != nil {
-			return "", false, fmt.Errorf("failed to find the rule of the entry %s: %w", entry.Type, err)
+			return quarantineRule{}, false, fmt.Errorf("failed to find the rule of the entry %s: %w", entry.Type, err)
 		}
 
-		if rule.Section != nil && rule.Section.Enabled {
+		if decision.Section != nil && decision.Section.Enabled {
 			enabled = true
 
-			withSection(plan, rule.Section)
+			withSection(plan, decision.Section)
 		}
 
 		if plan.Operation == incidentv1alpha1.QuarantineOperationQuarantine {
-			policy = rule.Policy
+			rule = quarantineRule{policy: decision.Policy, name: decision.Name}
 		}
 	}
 
-	return policy, enabled, nil
+	return rule, enabled, nil
 }
 
 // planEntries returns the entries whose rules give a plan: the selected entry, or with none each entry with impacts.

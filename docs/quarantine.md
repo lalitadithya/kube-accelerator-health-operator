@@ -31,7 +31,7 @@ Then the controller applies the plan to the `Node` with one merge patch:
 
 - It adds the parts of the plan that the `Node` does not have.
 - It lifts the parts of an older plan that the new plan does not have.
-- Before a new quarantine, it asks the [circuit breakers](circuit-breaker.md) of the policy of the rule.
+- Before a new quarantine, it asks the [circuit breaker](circuit-breaker.md) of the rule.
 - It writes the plan to `status.quarantine`, and the condition `Quarantined`.
 
 **When the stage quarantines a node:**
@@ -98,11 +98,11 @@ spec:
       label:
         key: example.com/quarantined
         value: "true"
-  circuitBreakers:
-  - name: fleet
-    window: 5m
-    maxQuarantinedInWindow: 10%
-    maxQuarantined: 20%
+    circuitBreaker:
+      enabled: true
+      window: 5m
+      maxQuarantinedInWindow: 10%
+      maxQuarantined: 20%
 ```
 
 ## Key Features
@@ -143,11 +143,11 @@ node.metadata.labels.exists(k, k.startsWith('example.com/'))      # keeps all th
 
 ### Circuit Breakers
 
-Before each new quarantine, the stage asks the [circuit breakers](circuit-breaker.md) of the policy of its rule. This
-includes a node that already has the parts of the plan, such as the cordon of an operator. The `Incident` keeps the
-policy of the quarantine in `status.quarantine.policy` until the release.
+Before each new quarantine, the stage asks the [circuit breaker](circuit-breaker.md) of its rule. This includes a node
+that already has the parts of the plan, such as the cordon of an operator. The `Incident` keeps the rule of the
+quarantine in `status.quarantine.rule`, and its policy in `status.quarantine.policy`, until the release.
 
-While a breaker of the policy is `TRIPPED`, the stage pauses all the work of the policy:
+While the breaker of a rule of the policy is `TRIPPED`, the stage pauses all the work of the policy:
 
 - A new quarantine waits. `Quarantined` is `False` with the reason `InProgress` and the message
   `Waiting for a circuit breaker`.
