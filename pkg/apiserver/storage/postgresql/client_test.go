@@ -9,7 +9,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
 )
 
@@ -90,7 +89,7 @@ var _ = Describe("The client of PostgreSQL", func() {
 			go func() {
 				defer GinkgoRecover()
 
-				_, err := driver.Write(ctx, "/pods/ns/b", []byte("{}"), 0, mvcc.Previous{})
+				_, err := driver.Write(ctx, "/pods/ns/b", []byte("{}"), 0)
 				written <- err
 			}()
 
@@ -165,7 +164,7 @@ var _ = Describe("The client of PostgreSQL", func() {
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { Expect(proxiedClient.Close()).To(Succeed()) })
 
-			driver, err := Open(ctx, proxiedClient, server.NewSchema(), "pods")
+			driver, err := Open(ctx, proxiedClient, server.NewSchema(), "pods", groupOptions(proxiedClient))
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(driver.Close)
 

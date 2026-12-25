@@ -308,7 +308,7 @@ func (env *testEnv) increaseRV(name string) storagetesting.IncreaseRVFunc {
 	return func(ctx context.Context, t *testing.T) int64 {
 		key := fmt.Sprintf("/increaseRV/%s/%d", name, calls.Add(1))
 
-		revision, err := env.driver.Write(ctx, key, []byte("ok"), 0, mvcc.Previous{})
+		revision, err := env.driver.Write(ctx, key, []byte("ok"), 0)
 		if err != nil {
 			t.Fatalf("Could not update increaseRV: %v", err)
 		}

@@ -601,12 +601,20 @@ func blockedInserts(database string, blockMilliseconds int) bson.D {
 	}
 }
 
+// shutdownDelay is the shutdown delay of the apiserver of the spec of the shutdown: longer than the blocked insert.
+const shutdownDelay = 5 * time.Second
+
 // A whole apiserver in the MongoDB mode that stops while a call waits for MongoDB.
 var _ = Describe("The shutdown of the apiserver in the MongoDB mode", func() {
-	It("lets a call in flight end with OK, and writes its Incident before the apiserver stops",
+	It("lets a call in flight end with OK within the shutdown delay, and writes its Incident before the apiserver stops",
 		func(ctx SpecContext) {
 			database := replicaSet.NewDatabase()
-			full := startFullServer(ctx, apiservertesting.Options{MongoDB: replicaSet}, "--mongodb-database="+database)
+			full := startFullServer(
+				ctx,
+				apiservertesting.Options{MongoDB: replicaSet},
+				"--mongodb-database="+database,
+				"--shutdown-delay-duration="+shutdownDelay.String(),
+			)
 
 			admin, err := full.server.AdminConfig(ctx, env, "apiserver-shutdown-admin")
 			Expect(err).NotTo(HaveOccurred())

@@ -164,7 +164,7 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 	)
 
 	It("stays ready while the cache lists again after an error of its change stream, and until the cache is ready; "+
-		"then the cache has the Incident of a write during the error",
+		"then the cache has the Incident of a write while its change stream fails",
 		func(ctx SpecContext) {
 			database := replicaSet.NewDatabase()
 			testServer, probe := startServer(ctx, database)
@@ -193,6 +193,8 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 				WithTimeout(3 * time.Second).
 				Should(ContainSubstring("[+]storage-incidents ok"))
 			Expect(watchCode()).To(Equal(http.StatusTooManyRequests))
+
+			failObjects(ctx, database, "getMore")
 
 			adminClient := apiServerClient(admin)
 			outage := createIncident(ctx, adminClient, "readiness-outage")

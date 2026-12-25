@@ -66,7 +66,7 @@ var _ = Describe("The statements file of the PostgreSQL mode", func() {
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { Expect(refusedClient.Close()).To(Succeed()) })
 
-			_, err = Open(ctx, refusedClient, server.NewSchema(), "pods")
+			_, err = Open(ctx, refusedClient, server.NewSchema(), "pods", groupOptions(refusedClient))
 			Expect(err).To(MatchError(And(
 				ContainSubstring("failed to prepare the statement readRange"),
 				ContainSubstring("absent_column"),

@@ -51,47 +51,42 @@ spec:
     SELECT meta.revision, objects.value, objects.mod_revision, objects.create_revision
     FROM {meta} AS meta
     LEFT JOIN {objects} AS objects ON objects.key = $1
-  # The row lock of the counter holds the next write of the resource until the commit.
-  incrementRevision: UPDATE {meta} SET revision = revision + 1 RETURNING revision
-  # It adds the entry of the key $1 with the value $2 at the revision $3. Then it adds the event and notifies $4.
-  createEntry: |-
-    WITH created AS (
-      INSERT INTO {objects} (key, value, mod_revision, create_revision)
-      VALUES ($1, $2, $3, $3)
-      ON CONFLICT (key) DO NOTHING
-      RETURNING key
-    ), event AS (
-      INSERT INTO {events} (revision, key, value, create_revision, prev_revision)
-      SELECT $3, key, $2, $3, 0 FROM created
-      RETURNING revision
-    )
-    SELECT pg_notify($4, revision::text) FROM event
-  # The entry of the key $1 at the mod revision $4 gets the value $2 at the revision $3. Then it notifies $5.
-  updateEntry: |-
-    WITH previous AS (
-      SELECT key, value, create_revision FROM {objects} WHERE key = $1 AND mod_revision = $4
-    ), updated AS (
-      UPDATE {objects} AS objects SET value = $2, mod_revision = $3
-      FROM previous
-      WHERE objects.key = previous.key
-      RETURNING previous.value AS prev_value, previous.create_revision
-    ), event AS (
+  # A group of writes takes the row lock of the counter first: the groups of all the replicas run one after the other.
+  lockRevision: SELECT revision FROM {meta} FOR UPDATE
+  # The revisions of the entries of the keys $1. Under the row lock of the counter, no other write changes them.
+  readGroupEntries: SELECT key, mod_revision, create_revision FROM {objects} WHERE key = ANY($1::bytea[])
+  # The writes $1 to $6 of a group, in order: the revision, the key, the value, the delete, the create revision, and
+  # the mod revision that the write replaces, or 0. Each write gets its event with the value that it replaces. The
+  # last write of each key sets its entry. Then the counter gets the last revision, and $7 gets one notification.
+  writeGroup: |-
+    WITH writes AS (
+      SELECT *
+      FROM unnest($1::bigint[], $2::bytea[], $3::bytea[], $4::boolean[], $5::bigint[], $6::bigint[])
+        AS writes(revision, key, value, deleted, create_revision, prev_revision)
+    ), events AS (
       INSERT INTO {events} (revision, key, value, create_revision, prev_revision, prev_value)
-      SELECT $3, $1, $2, create_revision, $4, prev_value FROM updated
+      SELECT writes.revision, writes.key, CASE WHEN writes.deleted THEN NULL ELSE writes.value END,
+        writes.create_revision, writes.prev_revision, objects.value
+      FROM writes
+      LEFT JOIN {objects} AS objects ON objects.key = writes.key AND writes.prev_revision > 0
       RETURNING revision
+    ), last_writes AS (
+      SELECT DISTINCT ON (key) key, value, deleted, revision, create_revision
+      FROM writes
+      ORDER BY key, revision DESC
+    ), deleted_entries AS (
+      DELETE FROM {objects} AS objects
+      USING last_writes
+      WHERE objects.key = last_writes.key AND last_writes.deleted
+    ), stored_entries AS (
+      INSERT INTO {objects} (key, value, mod_revision, create_revision)
+      SELECT key, value, revision, create_revision FROM last_writes WHERE NOT deleted
+      ON CONFLICT (key) DO UPDATE
+      SET value = excluded.value, mod_revision = excluded.mod_revision, create_revision = excluded.create_revision
+    ), counter AS (
+      UPDATE {meta} SET revision = (SELECT max(revision) FROM writes)
     )
-    SELECT pg_notify($5, revision::text) FROM event
-  # It deletes the entry of the key $1 at the mod revision $3 at the revision $2. Then it notifies $4.
-  deleteEntry: |-
-    WITH deleted AS (
-      DELETE FROM {objects} WHERE key = $1 AND mod_revision = $3
-      RETURNING key, value, create_revision
-    ), event AS (
-      INSERT INTO {events} (revision, key, create_revision, prev_revision, prev_value)
-      SELECT $2, key, create_revision, $3, value FROM deleted
-      RETURNING revision
-    )
-    SELECT pg_notify($4, revision::text) FROM event
+    SELECT pg_notify($7, max(revision)::text) FROM events
   # The current revision and the revision of the oldest kept event, in one snapshot.
   readRevisions: SELECT revision, (SELECT min(revision) FROM {events}) FROM {meta}
   # The entries of the keys from $1 to $2 at the revision $3, in key order. With a NULL $2, the range has no end.

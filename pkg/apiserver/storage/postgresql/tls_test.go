@@ -425,7 +425,7 @@ var _ = Describe("A client of a server that needs an authentication", Ordered, f
 			createPod(ctx, store, "b")
 			Expect(nextEvent(watcher).Object).To(HaveField("ObjectMeta.Name", "b"))
 
-			_, err = Open(ctx, ownerClient, server.NewSchema(), "pods")
+			_, err = Open(ctx, ownerClient, server.NewSchema(), "pods", groupOptions(ownerClient))
 			Expect(err).To(MatchError(ContainSubstring("permission denied for database")))
 		},
 	)

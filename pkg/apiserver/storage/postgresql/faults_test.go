@@ -149,13 +149,10 @@ var _ = Describe("The PostgreSQL driver with faults", func() {
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { Expect(frozenClient.Close()).To(Succeed()) })
 
-			frozen := open(ctx, frozenClient, schemaName)
-
 			tx, err := frozenClient.db.BeginTx(ctx, nil)
 			Expect(err).NotTo(HaveOccurred())
 
-			_, err = frozen.write(ctx, tx, "/pods/ns/frozen", []byte("{}"), 0)
-			Expect(err).NotTo(HaveOccurred())
+			holdCreate(ctx, tx, schemaName, "/pods/ns/frozen", []byte("{}"))
 
 			expectNextWrite(ctx, store, watcher, start)
 			Expect(tx.Commit()).NotTo(Succeed())

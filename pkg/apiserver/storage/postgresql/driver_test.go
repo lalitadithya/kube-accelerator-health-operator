@@ -26,7 +26,7 @@ import (
 func open(ctx context.Context, postgresClient *Client, schemaName string) *Driver {
 	GinkgoHelper()
 
-	driver, err := Open(ctx, postgresClient, schemaName, "pods")
+	driver, err := Open(ctx, postgresClient, schemaName, "pods", groupOptions(postgresClient))
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 
@@ -37,7 +37,7 @@ func open(ctx context.Context, postgresClient *Client, schemaName string) *Drive
 func write(ctx context.Context, driver *Driver, key string, value []byte, expected int64) int64 {
 	GinkgoHelper()
 
-	revision, err := driver.Write(ctx, key, value, expected, mvcc.Previous{})
+	revision, err := driver.Write(ctx, key, value, expected)
 	Expect(err).NotTo(HaveOccurred())
 
 	return revision
@@ -47,19 +47,31 @@ func write(ctx context.Context, driver *Driver, key string, value []byte, expect
 func heldWrite(ctx context.Context, schemaName, key string) (*sql.Tx, int64) {
 	GinkgoHelper()
 
-	other := open(ctx, connect(ctx), schemaName)
-
 	data, err := runtime.Encode(codec, &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "held"}})
 	Expect(err).NotTo(HaveOccurred())
 
-	tx, err := other.client.db.BeginTx(ctx, nil)
+	tx, err := connect(ctx).db.BeginTx(ctx, nil)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(rollback, tx)
 
-	revision, err := other.write(ctx, tx, key, data, 0)
+	return tx, holdCreate(ctx, tx, schemaName, key, data)
+}
+
+// holdCreate increments the counter of schemaName and inserts the entry of key in tx, as a create, with no event.
+func holdCreate(ctx context.Context, tx *sql.Tx, schemaName, key string, data []byte) int64 {
+	GinkgoHelper()
+
+	var revision int64
+
+	increment := "UPDATE " + table(schemaName, metaSuffix) + " SET revision = revision + 1 RETURNING revision"
+	Expect(tx.QueryRowContext(ctx, increment).Scan(&revision)).To(Succeed())
+
+	insert := "INSERT INTO " + table(schemaName, objectsSuffix) +
+		" (key, value, mod_revision, create_revision) VALUES ($1, $2, $3, $3)"
+	_, err := tx.ExecContext(ctx, insert, []byte(key), data, revision)
 	Expect(err).NotTo(HaveOccurred())
 
-	return tx, revision
+	return revision
 }
 
 // listAll lists all the Pods of the store, and returns the revision of the list.
@@ -296,7 +308,7 @@ var _ = Describe("The PostgreSQL driver in the traps of PostgreSQL", func() {
 		func(ctx SpecContext) {
 			driver := open(ctx, client, server.NewSchema())
 
-			_, err := driver.Write(ctx, "/pods/ns/large", make([]byte, mvcc.MaxValueSize+1), 0, mvcc.Previous{})
+			_, err := driver.Write(ctx, "/pods/ns/large", make([]byte, mvcc.MaxValueSize+1), 0)
 			Expect(err).To(MatchError(mvcc.ErrTooLarge))
 			Expect(err.Error()).To(Equal("etcdserver: request is too large"))
 
@@ -344,7 +356,9 @@ var _ = Describe("The PostgreSQL driver in the traps of PostgreSQL", func() {
 		for i := range drivers {
 			processClient := connect(ctx)
 
-			wg.Go(func() { drivers[i], errs[i] = Open(ctx, processClient, schemaName, "pods") })
+			wg.Go(func() {
+				drivers[i], errs[i] = Open(ctx, processClient, schemaName, "pods", groupOptions(processClient))
+			})
 		}
 
 		wg.Wait()
@@ -360,10 +374,10 @@ var _ = Describe("The PostgreSQL driver in the traps of PostgreSQL", func() {
 	})
 
 	It("refuses a schema and a resource whose names are longer than the names of PostgreSQL", func(ctx SpecContext) {
-		_, err := Open(ctx, client, strings.Repeat("s", maxNameLength+1), "pods")
+		_, err := Open(ctx, client, strings.Repeat("s", maxNameLength+1), "pods", groupOptions(client))
 		Expect(err).To(MatchError(ContainSubstring("is longer than 63 bytes")))
 
-		_, err = Open(ctx, client, "short", strings.Repeat("r", maxNameLength-len(eventsKeySuffix)+1))
+		_, err = Open(ctx, client, "short", strings.Repeat("r", maxNameLength-len(eventsKeySuffix)+1), groupOptions(client))
 		Expect(err).To(MatchError(ContainSubstring("is longer than 63 bytes")))
 	})
 })

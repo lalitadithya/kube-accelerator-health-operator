@@ -207,6 +207,8 @@ spec:
             - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.mongodb.uriSecret.key is necessary with MongoDB" .uriSecret.key }}
             - --mongodb-database={{ required "apiserver.mongodb.database is necessary with MongoDB" .database }}
             - --mongodb-timeout={{ required "apiserver.mongodb.timeout is necessary with MongoDB" .timeout }}
+            - --mongodb-group-max-writes={{ int .groupCommit.maxWrites }}
+            - --mongodb-group-max-bytes={{ int .groupCommit.maxBytes }}
             {{- if .tlsSecret.name }}
             # The TLS files of MongoDB, from the Secret of apiserver.mongodb.tlsSecret.
             - --mongodb-ca-file=/var/run/apiserver/mongodb/ca.crt
@@ -229,6 +231,8 @@ spec:
             - --postgresql-max-open-connections={{ int .maxOpenConnections }}
             - --postgresql-max-idle-connections={{ int .maxIdleConnections }}
             - --postgresql-connection-lifetime={{ required "apiserver.postgresql.connectionLifetime is necessary with PostgreSQL" .connectionLifetime }}
+            - --postgresql-group-max-writes={{ int .groupCommit.maxWrites }}
+            - --postgresql-group-max-bytes={{ int .groupCommit.maxBytes }}
             # The SQL of the PostgreSQL mode, from the ConfigMap apiserver-postgresql-statements.
             - --postgresql-statements-file=/etc/accelerator-health/postgresql/statements.yaml
             {{- if .tlsSecret.name }}

@@ -21,6 +21,7 @@ import (
 	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
@@ -106,6 +107,9 @@ type Driver struct {
 	// statements are the SQL of the file of the client, with the quoted names of the resource.
 	statements *incidentv1alpha1.PostgreSQLStatementsSpec
 
+	// committer commits the writes of the resource in the process in groups.
+	committer *groupcommit.Committer
+
 	// stopRetention stops the goroutine that deletes the expired events.
 	stopRetention context.CancelFunc
 
@@ -115,8 +119,8 @@ type Driver struct {
 
 var _ mvcc.Driver = &Driver{}
 
-// NewDecorator returns a generic.StorageDecorator that keeps each resource in its tables in the schema.
-func NewDecorator(client *Client, schema string) generic.StorageDecorator {
+// NewDecorator returns a generic.StorageDecorator of the tables of each resource, with a committer of the options.
+func NewDecorator(client *Client, schema string, groupOptions groupcommit.Options) generic.StorageDecorator {
 	return func(
 		config *storagebackend.ConfigForResource,
 		resourcePrefix string,
@@ -128,7 +132,7 @@ func NewDecorator(client *Client, schema string) generic.StorageDecorator {
 		indexers *toolscache.Indexers,
 	) (storage.Interface, factory.DestroyFunc, error) {
 		open := func() (mvcc.Driver, error) {
-			return Open(context.Background(), client, schema, config.GroupResource.Resource)
+			return Open(context.Background(), client, schema, config.GroupResource.Resource, groupOptions)
 		}
 
 		decorator := mvcc.NewDecorator(storageName, open)
@@ -146,8 +150,14 @@ func NewDecorator(client *Client, schema string) generic.StorageDecorator {
 	}
 }
 
-// Open returns the driver of resource in the schema, and creates the schema and the tables when they do not exist.
-func Open(ctx context.Context, client *Client, schema, resource string) (*Driver, error) {
+// Open returns the driver of resource in the schema, with its committer, and creates its schema and tables when needed.
+func Open(
+	ctx context.Context,
+	client *Client,
+	schema string,
+	resource string,
+	groupOptions groupcommit.Options,
+) (*Driver, error) {
 	RegisterMetrics()
 
 	channel := schema + "." + resource
@@ -192,6 +202,8 @@ func Open(ctx context.Context, client *Client, schema, resource string) (*Driver
 	retentionCtx, stopRetention := context.WithCancel(context.Background())
 	driver.stopRetention = stopRetention
 	driver.retention.Go(func() { driver.maintain(retentionCtx) })
+
+	driver.committer = groupcommit.New(resource, driver, groupOptions)
 
 	return driver, nil
 }
@@ -286,8 +298,9 @@ func rollback(tx *sql.Tx) {
 	}
 }
 
-// Close implements mvcc.Driver: it stops the delete of the expired events. The client stays open.
+// Close implements mvcc.Driver: it stops the committer and the delete of the expired events. The client stays open.
 func (d *Driver) Close() error {
+	d.committer.Close()
 	d.stopRetention()
 	d.retention.Wait()
 
@@ -364,14 +377,8 @@ func (d *Driver) EstimatedCount(ctx context.Context) (int64, error) {
 	return estimate, nil
 }
 
-// Write implements mvcc.Driver in one transaction. Its statements read the entry that they replace: no previous.
-func (d *Driver) Write(
-	ctx context.Context,
-	key string,
-	value []byte,
-	expected int64,
-	_ mvcc.Previous,
-) (revision int64, err error) {
+// Write implements mvcc.Driver: the committer writes it in a group, whose transaction reads the entry that it replaces.
+func (d *Driver) Write(ctx context.Context, key string, value []byte, expected int64) (revision int64, err error) {
 	if expected == 0 && value == nil {
 		return 0, errors.New("a create needs a value")
 	}
@@ -388,29 +395,7 @@ func (d *Driver) Write(
 	)
 	defer tracing.End(span, &err)
 
-	ctx, cancel := context.WithTimeout(ctx, d.client.timeout)
-	defer cancel()
-
-	conn, tx, err := d.client.begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("failed to begin the transaction of the write: %w", err)
-	}
-	defer release(conn)
-
-	revision, err = d.write(ctx, tx, key, value, expected)
-	if err != nil {
-		rollback(tx)
-
-		return 0, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit the write of %s: %w", key, err)
-	}
-
-	mvcc.RecordRevision(d.resource, revision)
-
-	return revision, nil
+	return d.committer.Write(ctx, key, value, expected)
 }
 
 // writeOperation returns the name of the span of a write: a create with no expected revision, a delete with no value.
@@ -425,54 +410,139 @@ func writeOperation(expected int64, value []byte) string {
 	}
 }
 
-// write is the transaction of a write: the next revision, then the entry with its event. No row is a conflict.
-func (d *Driver) write(ctx context.Context, tx *sql.Tx, key string, value []byte, expected int64) (int64, error) {
-	var revision int64
+// WriteGroup implements groupcommit.Writer in one READ COMMITTED transaction, with no cancel of its commit.
+func (d *Driver) WriteGroup(ctx context.Context, group *groupcommit.Group) (first int64, err error) {
+	ctx, span := tracing.Start(ctx, "postgresql.write_group", resourceAttribute.String(d.resource))
+	defer tracing.End(span, &err)
 
+	conn, tx, err := d.client.begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("failed to begin the transaction of the group: %w", err)
+	}
+	defer release(conn)
+
+	first, last, err := d.writeGroup(ctx, tx, group)
+
+	switch {
+	case err != nil:
+		rollback(tx)
+
+		return 0, err
+	case first == 0:
+		rollback(tx)
+
+		return 0, nil
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("failed to commit the group: %w", err)
+	}
+
+	mvcc.RecordRevision(d.resource, last)
+
+	return first, nil
+}
+
+// writeGroup locks the counter, reads the keys, checks and writes the writes, and returns the first and last revision.
+func (d *Driver) writeGroup(ctx context.Context, tx *sql.Tx, group *groupcommit.Group) (int64, int64, error) {
 	lockWaitStart := time.Now()
 
-	if err := tx.QueryRowContext(ctx, d.statements.IncrementRevision).Scan(&revision); err != nil {
-		return 0, fmt.Errorf("failed to increment the counter of the revisions: %w", err)
+	var current int64
+
+	if err := tx.QueryRowContext(ctx, d.statements.LockRevision).Scan(&current); err != nil {
+		return 0, 0, fmt.Errorf("failed to take the row lock of the counter of the revisions: %w", err)
 	}
 
 	mvcc.ObserveWriteLockWait(d.resource, lockWaitStart)
 
-	var (
-		result sql.Result
-		err    error
+	stored, err := d.storedEntries(ctx, tx, group.Keys())
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to read the keys of the group: %w", err)
+	}
+
+	passed := group.Check(stored)
+	group.AnswerRefusals()
+
+	if len(passed) == 0 {
+		return 0, 0, nil
+	}
+
+	revisions := make([]int64, 0, len(passed))
+	keys := make([][]byte, 0, len(passed))
+	values := make([][]byte, 0, len(passed))
+	deletes := make([]bool, 0, len(passed))
+	createRevisions := make([]int64, 0, len(passed))
+	replacedRevisions := make([]int64, 0, len(passed))
+	revision := current + 1
+
+	for _, write := range passed {
+		createRevision := revision
+		if write.Replaced != nil {
+			createRevision = write.Replaced.CreateRevision
+		}
+
+		revisions = append(revisions, revision)
+		keys = append(keys, []byte(write.Key))
+		values = append(values, nonNil(write.Value))
+		deletes = append(deletes, write.Value == nil)
+		createRevisions = append(createRevisions, createRevision)
+		replacedRevisions = append(replacedRevisions, write.Expected)
+
+		revision++
+	}
+
+	_, err = tx.ExecContext(
+		ctx,
+		d.statements.WriteGroup,
+		pq.Array(revisions),
+		pq.Array(keys),
+		pq.Array(values),
+		pq.Array(deletes),
+		pq.Array(createRevisions),
+		pq.Array(replacedRevisions),
+		d.channel,
 	)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to store the entries and the events from the revision %d: %w", current+1, err)
+	}
 
-	switch {
-	case expected == 0:
-		result, err = tx.ExecContext(ctx, d.statements.CreateEntry, []byte(key), value, revision, d.channel)
-	case value == nil:
-		result, err = tx.ExecContext(ctx, d.statements.DeleteEntry, []byte(key), revision, expected, d.channel)
-	default:
-		result, err = tx.ExecContext(
-			ctx,
-			d.statements.UpdateEntry,
-			[]byte(key),
-			value,
-			revision,
-			expected,
-			d.channel,
+	return current + 1, revision - 1, nil
+}
+
+// storedEntries reads the mod revisions and the create revisions of the stored entries of the keys in tx, by key.
+func (d *Driver) storedEntries(ctx context.Context, tx *sql.Tx, keys []string) (map[string]*mvcc.Entry, error) {
+	encodedKeys := make([][]byte, 0, len(keys))
+	for _, key := range keys {
+		encodedKeys = append(encodedKeys, []byte(key))
+	}
+
+	rows, err := tx.QueryContext(ctx, d.statements.ReadGroupEntries, pq.Array(encodedKeys))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the entries: %w", err)
+	}
+	defer rows.Close()
+
+	stored := make(map[string]*mvcc.Entry, len(keys))
+
+	for rows.Next() {
+		var (
+			key   []byte
+			entry mvcc.Entry
 		)
+
+		if err := rows.Scan(&key, &entry.ModRevision, &entry.CreateRevision); err != nil {
+			return nil, fmt.Errorf("failed to read an entry: %w", err)
+		}
+
+		entry.Key = string(key)
+		stored[entry.Key] = &entry
 	}
 
-	if err != nil {
-		return 0, fmt.Errorf("failed to store the entry of the revision %d: %w", revision, err)
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read the entries: %w", err)
 	}
 
-	written, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("failed to read the result of the write: %w", err)
-	}
-
-	if written == 0 {
-		return 0, mvcc.ErrConflict
-	}
-
-	return revision, nil
+	return stored, nil
 }
 
 // maintain deletes the expired events and reads the table sizes at each retentionPeriod, until ctx ends.

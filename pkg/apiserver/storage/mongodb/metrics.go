@@ -11,6 +11,7 @@ import (
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -39,6 +40,9 @@ const (
 
 	// tooOldNoClusterTime is a watch from a revision with no known cluster time.
 	tooOldNoClusterTime = "no_cluster_time"
+
+	// tooOldInsideGroup is an exact read at a revision inside a group, which no snapshot holds.
+	tooOldInsideGroup = "inside_group"
 )
 
 // The reasons of the end of a change stream, in the metric of the watch ends of mvcc.
@@ -63,14 +67,14 @@ const (
 var latencyBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
 var (
-	// transactionRetries counts the runs of the transaction of a write after the first one.
+	// transactionRetries counts the runs of the transaction of a group after the first one.
 	transactionRetries = metrics.NewCounterVec(
 		&metrics.CounterOpts{
 			Namespace: metricsNamespace,
 			Subsystem: subsystemMongoDB,
 			Name:      "transaction_retries_total",
-			Help: "The runs of the transaction of a write after the first one, such as after a WriteConflict on the " +
-				"counter with another replica.",
+			Help: "The runs of the transaction of a group of writes after the first one, such as after a WriteConflict " +
+				"on the counter with another replica.",
 			StabilityLevel: metrics.ALPHA,
 		},
 		[]string{labelResource},
@@ -95,7 +99,7 @@ var (
 			Subsystem: subsystemMongoDB,
 			Name:      "too_old_total",
 			Help: "The reads and the watches of the MongoDB storage that are too old, by reason: no_slot, " +
-				"snapshot_window or no_cluster_time.",
+				"snapshot_window, no_cluster_time or inside_group.",
 			StabilityLevel: metrics.ALPHA,
 		},
 		[]string{labelResource, labelReason},
@@ -161,10 +165,11 @@ var (
 	registerMetricsOnce sync.Once
 )
 
-// RegisterMetrics adds the metrics of the driver and of mvcc to /metrics, each check-out failure at 0, once.
+// RegisterMetrics adds the metrics of the driver, mvcc and groupcommit to /metrics, each check-out failure at 0, once.
 func RegisterMetrics() {
 	registerMetricsOnce.Do(func() {
 		mvcc.RegisterMetrics()
+		groupcommit.RegisterMetrics()
 		legacyregistry.MustRegister(
 			transactionRetries,
 			slotRecordFailures,
@@ -190,6 +195,7 @@ func registerSeries(resource string) {
 	tooOld.WithLabelValues(resource, tooOldNoSlot)
 	tooOld.WithLabelValues(resource, tooOldSnapshotWindow)
 	tooOld.WithLabelValues(resource, tooOldNoClusterTime)
+	tooOld.WithLabelValues(resource, tooOldInsideGroup)
 }
 
 // metricsMonitor returns the command monitor of the metrics of the commands. It then calls next, when next is not nil.

@@ -48,33 +48,33 @@ func (l *commandLog) monitor() *event.CommandMonitor {
 	return commitMonitor(&event.CommandMonitor{Started: l.started})
 }
 
-// pendingOf returns a copy of the pending slots of driver, with no assertion under writeMu, which would block Close.
+// pendingOf returns a copy of the pending slots of driver, with no assertion under pendingMu, which would block Close.
 func pendingOf(driver *Driver) []slotTime {
-	driver.writeMu.Lock()
-	defer driver.writeMu.Unlock()
+	driver.pendingMu.Lock()
+	defer driver.pendingMu.Unlock()
 
 	return slices.Clone(driver.pending)
 }
 
-// resetTimer starts the timer of the pending slots of driver again with delay, as startFlush does under writeMu.
+// resetTimer starts the timer of the pending slots of driver again with delay, as startFlush does under pendingMu.
 func resetTimer(driver *Driver, delay time.Duration) {
 	GinkgoHelper()
 
-	driver.writeMu.Lock()
+	driver.pendingMu.Lock()
 
 	timer := driver.flush
 	if timer != nil {
 		timer.Reset(delay)
 	}
-	driver.writeMu.Unlock()
+	driver.pendingMu.Unlock()
 
 	Expect(timer).NotTo(BeNil(), "the driver has a timer")
 }
 
-// recordNow records the pending slots of driver, as Close does under writeMu.
+// recordNow records the pending slots of driver, as Close does under pendingMu.
 func recordNow(driver *Driver) {
-	driver.writeMu.Lock()
-	defer driver.writeMu.Unlock()
+	driver.pendingMu.Lock()
+	defer driver.pendingMu.Unlock()
 
 	driver.recordPending()
 }

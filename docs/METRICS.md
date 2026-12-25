@@ -43,10 +43,17 @@ The storage metrics have values only in a database mode.
 | --- | --- | --- | --- |
 | `accelerator_health_storage_request_duration_seconds` | Histogram | `resource`, `operation` | The duration of the requests of the storage: `get`, `range`, `revision` or `write`. |
 | `accelerator_health_storage_request_errors_total` | Counter | `resource`, `operation`, `error` | The failed requests: `conflict`, `too_old`, `future_revision` or `other`. |
-| `accelerator_health_storage_write_lock_wait_seconds` | Histogram | `resource` | The wait of a write for the lock that orders the writes of its resource. |
+| `accelerator_health_storage_write_lock_wait_seconds` | Histogram | `resource` | The wait of a group of writes for the row lock of the revision counter of its resource. PostgreSQL only. |
+| `accelerator_health_storage_group_queue_wait_seconds` | Histogram | `resource` | The wait of a write in the queue of its resource, from its call to the start of its group. |
+| `accelerator_health_storage_group_writes` | Histogram | `resource` | The number of the writes of each group, which commit in one transaction. |
+| `accelerator_health_storage_groups_total` | Counter | `resource` | The groups of writes that the apiserver wrote, or tried to write. |
+| `accelerator_health_storage_group_failures_total` | Counter | `resource` | The groups that failed. Each write of a failed group gets the error. |
 | `accelerator_health_storage_revision` | Gauge | `resource` | The last revision that the storage wrote or read. |
 | `accelerator_health_storage_watch_ends_total` | Counter | `resource`, `reason` | The watches of the database that ended with an error. The watch cache, or the client of a watch of the reports, then lists again. |
 | `accelerator_health_storage_watch_proof_time_seconds` | Gauge | `resource` | The Unix time of the last proof that a watch was caught up, or 0 before the first proof. For `incidentreports`, the last proof of any watch of a client. |
+
+A replica commits the writes of a resource that wait in its queue in groups. When the queue wait grows and the
+groups have `groupCommit.maxWrites` writes, the database limits the writes. When the groups fail, check the database.
 
 The reasons of `accelerator_health_storage_watch_ends_total`:
 
@@ -64,9 +71,9 @@ limit `apiserver.history.maxWatches`.
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_mongodb_transaction_retries_total` | Counter | `resource` | The runs of the transaction of a write after the first one, such as after a write conflict. |
+| `accelerator_health_mongodb_transaction_retries_total` | Counter | `resource` | The runs of the transaction of a group of writes after the first one, such as after a write conflict. |
 | `accelerator_health_mongodb_slot_record_failures_total` | Counter | `resource` | The failed records of the cluster times of revisions. A timer tries again. |
-| `accelerator_health_mongodb_too_old_total` | Counter | `resource`, `reason` | The reads and watches that are too old: `no_slot`, `snapshot_window` or `no_cluster_time`. |
+| `accelerator_health_mongodb_too_old_total` | Counter | `resource`, `reason` | The reads and watches that are too old: `no_slot`, `snapshot_window`, `no_cluster_time` or `inside_group`. |
 | `accelerator_health_mongodb_command_duration_seconds` | Histogram | `command` | The duration of the commands of the MongoDB client. |
 | `accelerator_health_mongodb_command_failures_total` | Counter | `command`, `code` | The failed commands, by command and error code. |
 | `accelerator_health_mongodb_pool_checked_out_connections` | Gauge | | The connections of the pool that are in use. |

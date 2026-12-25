@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -36,6 +37,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
@@ -382,9 +384,12 @@ func NewAPIServerConfig(
 
 	config.LoopbackClientConfig.Wrap(componenttracing.WrapperFor(config.TracerProvider))
 
+	storageShutdown := make(chan struct{})
+
 	extra := server.ExtraConfig{
 		Clock:               clock.RealClock{},
 		Disconnect:          func() {},
+		ShutdownStorage:     sync.OnceFunc(func() { close(storageShutdown) }),
 		HistoryMaxWatches:   opts.HistoryMaxWatches,
 		DatabaseProbePeriod: server.DefaultDatabaseProbePeriod,
 	}
@@ -399,9 +404,9 @@ func NewAPIServerConfig(
 
 	switch {
 	case opts.MongoDB():
-		extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider)
+		extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider, storageShutdown)
 	case opts.PostgreSQL():
-		extra.Storage, extra.Disconnect, err = postgreSQLStorage(ctx, opts)
+		extra.Storage, extra.Disconnect, err = postgreSQLStorage(ctx, opts, storageShutdown)
 	}
 
 	if err != nil {
@@ -449,6 +454,7 @@ func mongoDBStorage(
 	ctx context.Context,
 	opts apiserveroptions.CompletedOptions,
 	tracerProvider trace.TracerProvider,
+	shutdown <-chan struct{},
 ) (generic.StorageDecorator, func(), error) {
 	client, err := connectMongoDB(ctx, opts, tracerProvider)
 	if err != nil {
@@ -461,7 +467,15 @@ func mongoDBStorage(
 		}
 	}
 
-	return mongodb.NewDecorator(client, opts.MongoDBDatabase), disconnect, nil
+	groupOptions := groupcommit.Options{
+		MaxWrites:     opts.MongoDBGroupMaxWrites,
+		MaxBytes:      opts.MongoDBGroupMaxBytes,
+		Timeout:       opts.MongoDBTimeout,
+		Shutdown:      shutdown,
+		ShutdownDelay: opts.GenericServerRunOptions.ShutdownDelayDuration,
+	}
+
+	return mongodb.NewDecorator(client, opts.MongoDBDatabase, groupOptions), disconnect, nil
 }
 
 // connectMongoDB connects to the MongoDB of --mongodb-uri-file; its errors never show the connection string.
@@ -505,6 +519,7 @@ func connectMongoDB(
 func postgreSQLStorage(
 	ctx context.Context,
 	opts apiserveroptions.CompletedOptions,
+	shutdown <-chan struct{},
 ) (generic.StorageDecorator, func(), error) {
 	client, err := connectPostgreSQL(ctx, opts)
 	if err != nil {
@@ -517,7 +532,15 @@ func postgreSQLStorage(
 		}
 	}
 
-	return postgresql.NewDecorator(client, opts.PostgreSQLSchema), closeClient, nil
+	groupOptions := groupcommit.Options{
+		MaxWrites:     opts.PostgreSQLGroupMaxWrites,
+		MaxBytes:      opts.PostgreSQLGroupMaxBytes,
+		Timeout:       opts.PostgreSQLTimeout,
+		Shutdown:      shutdown,
+		ShutdownDelay: opts.GenericServerRunOptions.ShutdownDelayDuration,
+	}
+
+	return postgresql.NewDecorator(client, opts.PostgreSQLSchema, groupOptions), closeClient, nil
 }
 
 // connectPostgreSQL connects to the PostgreSQL of --postgresql-uri-file; its errors never show the connection string.

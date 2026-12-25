@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,12 +49,6 @@ type listing struct {
 	// paging tells that the client set a limit.
 	paging bool
 
-	// current tells that the list reads the current revision with no continue token, so it records the versions.
-	current bool
-
-	// seen holds the keys that a list of the whole resource read, or nil for another list.
-	seen map[string]struct{}
-
 	// fetched counts the entries that the list read, for the list metrics.
 	fetched int
 
@@ -90,11 +83,13 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 		return err
 	}
 
-	list := s.newListing(keyPrefix, withRev, continueKey, opts)
-	list.items = items
-	list.newItem = newItemFunc(items)
+	list := &listing{
+		pred:    opts.Predicate,
+		items:   items,
+		newItem: newItemFunc(items),
+		paging:  opts.Predicate.Limit > 0,
+	}
 	request := s.listRequest(keyPrefix, continueKey, withRev, opts)
-	start := request.Start
 
 	startTime := time.Now()
 	defer func() {
@@ -106,8 +101,6 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 	if err != nil {
 		return s.listError(ctx, err, withRev, len(opts.Predicate.Continue) > 0)
 	}
-
-	s.pruneVersions(list, request.Revision, start, readEnd(request, lastKey, hasMore))
 
 	continueValue, remainingItemCount, err := s.continueOf(lastKey, keyPrefix, request.Revision, count, hasMore, opts)
 	if err != nil {
@@ -124,40 +117,6 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 	}
 
 	return nil
-}
-
-// newListing returns the state of a list with no items.
-func (s *Store) newListing(keyPrefix string, withRev int64, continueKey string, opts storage.ListOptions) *listing {
-	list := &listing{
-		pred:    opts.Predicate,
-		paging:  opts.Predicate.Limit > 0,
-		current: withRev == 0 && continueKey == "",
-	}
-
-	samePrefix := strings.TrimSuffix(keyPrefix, "/") == strings.TrimSuffix(s.resourcePrefix, "/")
-	listsWholeResource := opts.Recursive && samePrefix
-
-	if listsWholeResource {
-		list.seen = map[string]struct{}{}
-	}
-
-	return list
-}
-
-// readEnd returns the end of the keys that a list read: the end of its range, or the key after its last key.
-func readEnd(request RangeRequest, lastKey string, hasMore bool) string {
-	if hasMore {
-		return lastKey + "\x00"
-	}
-
-	return request.End
-}
-
-// pruneVersions removes the versions of the keys from start to end that a list of the whole resource does not have.
-func (s *Store) pruneVersions(list *listing, revision int64, start, end string) {
-	if list.seen != nil {
-		s.versions.prune(revision, list.seen, start, end)
-	}
 }
 
 // continueOf returns the continue token of a page, and the count of the rest of the list, or none when immutable.
@@ -301,14 +260,6 @@ func (s *Store) appendEntries(ctx context.Context, list *listing, entries []Entr
 func (s *Store) appendEntry(ctx context.Context, list *listing, entry *Entry) error {
 	if ctx.Err() != nil {
 		return storage.NewTimeoutError(entry.Key, "request did not complete within requested timeout")
-	}
-
-	if list.current {
-		s.versions.record(entry.Key, entry.ModRevision, entry.CreateRevision)
-	}
-
-	if list.seen != nil {
-		list.seen[entry.Key] = struct{}{}
 	}
 
 	list.fetched++

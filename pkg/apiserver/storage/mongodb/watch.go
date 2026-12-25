@@ -116,7 +116,7 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 	}
 }
 
-// startTime returns the newest time at or before the state of after, from the memory or the slots, or mvcc.ErrTooOld.
+// startTime returns the newest time at or before the commit of after, from the memory or the slots, or mvcc.ErrTooOld.
 func (d *Driver) startTime(ctx context.Context, after int64) (bson.Timestamp, error) {
 	if start, ok := d.times.at(after); ok {
 		return start, nil
@@ -304,13 +304,13 @@ func (s *changeStream) write(changeEvent *change) (mvcc.Event, bool, error) {
 
 // The sources of the cluster times of a driver, in the order in which a later source wins a tie.
 const (
-	// writeTimes are the operation times of the increments of the writes: before the state of their revisions.
+	// writeTimes are the operation times of the increments of the groups: before the commits of their revisions.
 	writeTimes = iota
 
 	// listTimes are the times of the snapshots of the lists: the states of their revisions.
 	listTimes
 
-	// eventTimes are the cluster times of the events of the change streams: the states of their revisions.
+	// eventTimes are the cluster times of the events: the commits of their groups, at the state of the last revision.
 	eventTimes
 
 	// timeSources is the number of the sources.
@@ -354,7 +354,7 @@ func (c *clusterTimes) add(source int, revision int64, at bson.Timestamp) {
 	c.next[source] = (c.next[source] + 1) % keptTimes
 }
 
-// at returns the newest known time at or before the state of revision, for a watch, and reports whether it knows one.
+// at returns the newest known time at or before the commit of revision: a change stream from it has each later event.
 func (c *clusterTimes) at(revision int64) (bson.Timestamp, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -375,7 +375,7 @@ func (c *clusterTimes) at(revision int64) (bson.Timestamp, bool) {
 	return newest.time, newest.revision > 0
 }
 
-// exact returns the time of the state of exactly revision: the time of an event or of a list of it.
+// exact returns the time of an event or a list of revision: the state of exactly revision, or of the end of its group.
 func (c *clusterTimes) exact(revision int64) (bson.Timestamp, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -3,9 +3,9 @@
 ## Overview
 
 In the PostgreSQL mode, the apiserver keeps the `Incident`s and the `IncidentReport`s in a PostgreSQL server of your
-own. Each write is a transaction, and each watch holds a `LISTEN` connection. Once a minute, one replica deletes the
-expired events of each resource. This page covers the alert `AcceleratorHealthPostgreSQLRetentionFailures`, and the
-failed connections.
+own. The writes commit in groups, one transaction for each group, and each watch holds a `LISTEN` connection. Once a
+minute, one replica deletes the expired events of each resource. This page covers the alert
+`AcceleratorHealthPostgreSQLRetentionFailures`, and the failed connections.
 
 ## Symptoms
 

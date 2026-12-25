@@ -44,9 +44,6 @@ type watcher struct {
 	// predicate selects the objects of the events that the watch sends.
 	predicate storage.SelectionPredicate
 
-	// feedsCache tells that the watch is the watch of a watch cache.
-	feedsCache bool
-
 	// ctx ends when the watch stops.
 	ctx context.Context
 
@@ -91,12 +88,11 @@ func (s *Store) Watch(ctx context.Context, key string, opts storage.ListOptions)
 	}
 
 	storeWatch := &watcher{
-		store:      s,
-		key:        preparedKey,
-		recursive:  opts.Recursive,
-		predicate:  opts.Predicate,
-		feedsCache: opts.ProgressNotify,
-		result:     make(chan watch.Event, resultBuffer),
+		store:     s,
+		key:       preparedKey,
+		recursive: opts.Recursive,
+		predicate: opts.Predicate,
+		result:    make(chan watch.Event, resultBuffer),
 	}
 	storeWatch.ctx, storeWatch.cancel = context.WithCancel(ctx)
 	stopOnClose := context.AfterFunc(s.ctx, storeWatch.cancel)
@@ -192,10 +188,6 @@ func (w *watcher) run(after int64, startErr error) {
 // sendSelected sends the event of a write when the watch selects its key and object, and reports whether it still runs.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go: watchChan.transform
 func (w *watcher) sendSelected(event Event) bool {
-	if w.feedsCache {
-		w.remember(event)
-	}
-
 	if !w.selects(event.Key) {
 		return true
 	}
@@ -234,17 +226,6 @@ func (w *watcher) matches(obj runtime.Object) bool {
 	matched, err := w.predicate.Matches(obj)
 
 	return err == nil && matched
-}
-
-// remember keeps the version of the key of an event, so that a write with that version needs no read of the driver.
-func (w *watcher) remember(event Event) {
-	if event.Type == watch.Deleted {
-		w.store.versions.forget(event.Key, event.Revision)
-
-		return
-	}
-
-	w.store.versions.record(event.Key, event.Revision, event.CreateRevision)
 }
 
 // selects reports whether the watch sends the events of key.

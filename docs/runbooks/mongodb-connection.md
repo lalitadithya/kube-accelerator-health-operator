@@ -3,9 +3,9 @@
 ## Overview
 
 In the MongoDB mode, the apiserver keeps the `Incident`s and the `IncidentReport`s in a MongoDB replica set of your
-own. It reads and writes on the primary, with the read concern and the write concern `majority`. Each write is a
-transaction, and each watch is a change stream. When the apiserver cannot reach MongoDB, it fails its start, or its
-replicas are not ready.
+own. It reads and writes on the primary, with the read concern and the write concern `majority`. The writes commit in
+groups, one transaction for each group, and each watch is a change stream. When the apiserver cannot reach MongoDB,
+it fails its start, or its replicas are not ready.
 
 ## Symptoms
 

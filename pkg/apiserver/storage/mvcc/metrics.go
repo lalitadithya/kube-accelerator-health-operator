@@ -84,14 +84,14 @@ var (
 		[]string{labelResource, "operation", "error"},
 	)
 
-	// writeLockWait is the wait of a write for the lock that orders the writes of its resource.
+	// writeLockWait is the wait of a group of writes of PostgreSQL for the row lock of the revision counter.
 	writeLockWait = metrics.NewHistogramVec(
 		&metrics.HistogramOpts{
 			Namespace: metricsNamespace,
 			Subsystem: subsystemStorage,
 			Name:      "write_lock_wait_seconds",
-			Help: "The wait of a write for the lock that orders the writes of its resource: the lock of the replica " +
-				"for MongoDB, the row lock of the revision counter for PostgreSQL. The lock sets the limit of the writes.",
+			Help: "The wait of a group of writes of PostgreSQL for the row lock of the revision counter of its " +
+				"resource. The lock orders the groups of the replicas.",
 			Buckets:        requestBuckets,
 			StabilityLevel: metrics.ALPHA,
 		},
@@ -159,7 +159,7 @@ func RegisterMetrics() {
 	})
 }
 
-// ObserveWriteLockWait records the wait of a write of the resource for the lock that orders its writes, from start.
+// ObserveWriteLockWait records the wait of a group of writes of the resource for the row lock of the counter.
 func ObserveWriteLockWait(resource string, start time.Time) {
 	writeLockWait.WithLabelValues(resource).Observe(time.Since(start).Seconds())
 }
@@ -258,15 +258,9 @@ func (d *instrumented) Revision(ctx context.Context) (int64, error) {
 }
 
 // Write implements Driver.
-func (d *instrumented) Write(
-	ctx context.Context,
-	key string,
-	value []byte,
-	expected int64,
-	previous Previous,
-) (int64, error) {
+func (d *instrumented) Write(ctx context.Context, key string, value []byte, expected int64) (int64, error) {
 	start := time.Now()
-	revision, err := d.Driver.Write(ctx, key, value, expected, previous)
+	revision, err := d.Driver.Write(ctx, key, value, expected)
 	d.observe(operationWrite, start, err)
 
 	return revision, err

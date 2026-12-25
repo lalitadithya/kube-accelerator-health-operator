@@ -68,6 +68,9 @@ type ExtraConfig struct {
 	// Disconnect closes the connections that the storages share, after the storages close.
 	Disconnect func()
 
+	// ShutdownStorage starts the shutdown of the writes of the storages, at the start of the shutdown of the server.
+	ShutdownStorage func()
+
 	// IncidentController is the agent of the incident controller as namespace/name: the service account of its writes.
 	IncidentController string
 
@@ -80,6 +83,9 @@ type ExtraConfig struct {
 	// DatabaseProbePeriod is the time between two reads of the database for /readyz, with a storage.
 	DatabaseProbePeriod time.Duration
 }
+
+// storageShutdownHook is the name of the pre-shutdown hook that starts the shutdown of the writes of the storages.
+const storageShutdownHook = "shut-down-storage-writes"
 
 // countMetricPollPeriod is the period of the count of the objects of each resource.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/etcd.go: NewEtcdOptions
@@ -179,6 +185,16 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 	}
 
 	server.RegisterDestroyFunc(sync.OnceFunc(c.ExtraConfig.Disconnect))
+
+	shutdownStorage := func() error {
+		c.ExtraConfig.ShutdownStorage()
+
+		return nil
+	}
+
+	if err := server.AddPreShutdownHook(storageShutdownHook, shutdownStorage); err != nil {
+		return nil, fmt.Errorf("failed to add the hook %s: %w", storageShutdownHook, err)
+	}
 
 	if err := c.addReadinessChecks(server, storage); err != nil {
 		return nil, fmt.Errorf("failed to add the readiness checks of the storage: %w", err)

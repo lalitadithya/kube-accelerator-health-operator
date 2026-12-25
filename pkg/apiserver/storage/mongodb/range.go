@@ -124,8 +124,8 @@ func (d *Driver) readRevision(
 ) (int64, *bson.Timestamp, error) {
 	if recorded && current != requested {
 		return 0, nil, fmt.Errorf(
-			"%w: the counter at the time of the revision %d is %d",
-			mvcc.ErrTooOld,
+			"%w: the group of the revision %d ends at the revision %d",
+			errInsideGroup,
 			requested,
 			current,
 		)
@@ -150,11 +150,16 @@ func (d *Driver) readRevision(
 	return revision, nil, nil
 }
 
-// countTooOld counts a read that is too old, by reason: the snapshot window of MongoDB, or no slot of the revision.
+// errInsideGroup tells that a read is at a revision inside a group: no snapshot holds the state of such a revision.
+var errInsideGroup = fmt.Errorf("%w: no snapshot holds a revision inside a group", mvcc.ErrTooOld)
+
+// countTooOld counts a read that is too old, by reason: the snapshot window, a revision in a group, or no slot.
 func (d *Driver) countTooOld(err error) {
 	switch {
 	case isSnapshotTooOld(err):
 		tooOld.WithLabelValues(d.resource, tooOldSnapshotWindow).Inc()
+	case errors.Is(err, errInsideGroup):
+		tooOld.WithLabelValues(d.resource, tooOldInsideGroup).Inc()
 	case errors.Is(err, mvcc.ErrTooOld):
 		tooOld.WithLabelValues(d.resource, tooOldNoSlot).Inc()
 	}

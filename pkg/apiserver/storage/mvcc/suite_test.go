@@ -20,6 +20,7 @@ import (
 	examplev1 "k8s.io/apiserver/pkg/apis/example/v1"
 	"k8s.io/apiserver/pkg/storage"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
@@ -32,12 +33,22 @@ func TestMVCC(t *testing.T) {
 	RunSpecs(t, "API Server MVCC Storage Suite")
 }
 
+// clientTimeout is the timeout of the client of the drivers of the specs.
+const clientTimeout = 10 * time.Second
+
 var (
 	// replicaSet is the MongoDB of the suite.
 	replicaSet *mongodbtest.Server
 
 	// mongoClient is the client of the drivers of the specs.
 	mongoClient *mongo.Client
+
+	// groupOptions are the options of the committers of the drivers of the specs.
+	groupOptions = groupcommit.Options{
+		MaxWrites: groupcommit.DefaultMaxWrites,
+		MaxBytes:  groupcommit.DefaultMaxBytes,
+		Timeout:   clientTimeout,
+	}
 )
 
 var _ = BeforeSuite(func(ctx SpecContext) {
@@ -47,7 +58,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(replicaSet.Stop)
 
-	mongoClient, err = mongodb.Connect(ctx, replicaSet.URI, 10*time.Second)
+	mongoClient, err = mongodb.Connect(ctx, replicaSet.URI, clientTimeout)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() { Expect(mongodb.Disconnect(mongoClient)).To(Succeed()) })
 })
@@ -72,7 +83,7 @@ func init() {
 func openDriver(ctx context.Context, database string) *mongodb.Driver {
 	GinkgoHelper()
 
-	driver, err := mongodb.Open(ctx, mongoClient, database, "pods")
+	driver, err := mongodb.Open(ctx, mongoClient, database, "pods", groupOptions)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 

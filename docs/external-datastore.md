@@ -62,6 +62,10 @@ In the MongoDB and PostgreSQL modes, the apiserver is an aggregated API server f
   not remove it.
 - A lost connection or a missed event ends a watch of the database. The watch cache, or the client of a watch of the
   reports, then lists again.
+- The writes of a resource that wait in a replica commit in groups: one transaction for each group, with at most
+  `groupCommit.maxWrites` writes and `groupCommit.maxBytes` bytes of values. A write gets its answer only after the
+  commit of its group. When a group fails, each of its writes gets the error, also when the result of the commit is
+  not known. A group ends at the earliest deadline of its writes.
 - The metric of the number of the `IncidentReport`s is an estimate of the database, with no scan. MongoDB gives it from
   the metadata of its collection, and PostgreSQL from its statistics.
 - The `IncidentReport`s serve create, get, list and watch, and no update or delete. A watch of the reports is a watch
@@ -167,6 +171,9 @@ The metrics of the storage have the prefixes `accelerator_health_storage_`, `acc
   5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.
 - In the database modes, the API has no delete of the `IncidentReport`s. Remove old reports from the database.
+- In the MongoDB mode, no snapshot holds a revision inside a group. An exact list at such a revision gets `410 Gone`.
+  The consistency check of the watch cache then reports an error, and checks again after its period. The counter
+  `accelerator_health_mongodb_too_old_total{reason="inside_group"}` counts these reads.
 - In the database modes, a list of more than 1,000 `IncidentReport`s with no `limit` gets `400 BadRequest`. List in
   pages of at most 1,000.
 - In the CRD mode, the webhook of the apiserver is off by default. With it off, RBAC alone protects the `Incident`s.

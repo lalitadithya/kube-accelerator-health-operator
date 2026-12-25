@@ -34,7 +34,7 @@ func (d *rangeCounts) Range(ctx context.Context, request mvcc.RangeRequest) (*mv
 var _ = Describe("The estimate of the entries of the PostgreSQL driver", func() {
 	It("gives the number of the objects of an immutable resource from the statistics of PostgreSQL, with no range read",
 		func(ctx SpecContext) {
-			driver, err := Open(ctx, client, server.NewSchema(), "pods")
+			driver, err := Open(ctx, client, server.NewSchema(), "pods", groupOptions(client))
 			Expect(err).NotTo(HaveOccurred())
 
 			counted := &rangeCounts{Driver: driver}

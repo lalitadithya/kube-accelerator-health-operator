@@ -102,7 +102,6 @@ func Immutable(decorator generic.StorageDecorator) generic.StorageDecorator {
 		}
 
 		store.immutable = true
-		store.versions = nil
 
 		return store, destroy, nil
 	}

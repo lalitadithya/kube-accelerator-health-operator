@@ -324,7 +324,7 @@ func (env *testEnv) corrupt(ctx context.Context, namespace, name string) string 
 	ginkgo.GinkgoHelper()
 
 	corruptKey := key(pod(namespace, name))
-	_, err := env.driver.Write(ctx, corruptKey, []byte("corrupt"), 0, mvcc.Previous{})
+	_, err := env.driver.Write(ctx, corruptKey, []byte("corrupt"), 0)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	return corruptKey

@@ -15,8 +15,6 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
-	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
-	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/registry/generic"
 	"k8s.io/apiserver/pkg/storage"
@@ -25,6 +23,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -37,7 +36,7 @@ const revisionID = "revision"
 // sharedTimes is the number of the slots of cluster times in the document of the counter.
 const sharedTimes = 1024
 
-// slotDelay is the wait of the pending slots of a process for its next write, before the timer records them.
+// slotDelay is the wait of the pending slots of a process for its next group, before the timer records them.
 const slotDelay = 100 * time.Millisecond
 
 // slotRetryDelay is the wait of the timer before it records a pending slot again, after a failed record.
@@ -102,8 +101,11 @@ type Driver struct {
 	// counter reads the counter of the revisions with the read concern linearizable.
 	counter *mongo.Collection
 
-	// writeMu serializes the writes of the resource in the process, and guards pending, flush and closed.
-	writeMu sync.Mutex
+	// committer commits the writes of the resource in the process in groups.
+	committer *groupcommit.Committer
+
+	// pendingMu guards pending, flush and closed.
+	pendingMu sync.Mutex
 
 	// times are the cluster times of the last revisions that the driver saw. A watch starts its change stream there.
 	times clusterTimes
@@ -114,13 +116,13 @@ type Driver struct {
 	// delay is the wait of the pending slots for the next write: slotDelay, or another delay in a spec.
 	delay time.Duration
 
-	// pending are the slots of the last write that the document of the counter does not have yet.
+	// pending are the slots of the last group that the document of the counter does not have yet.
 	pending []slotTime
 
 	// flush is the timer of pending.
 	flush *time.Timer
 
-	// closed tells that Close ran: a write then sets no timer.
+	// closed tells that Close ran: a group then sets no timer.
 	closed bool
 }
 
@@ -248,8 +250,8 @@ func nonNil(value []byte) []byte {
 	return value
 }
 
-// NewDecorator returns a generic.StorageDecorator that keeps each resource in its collections in the database.
-func NewDecorator(client *mongo.Client, database string) generic.StorageDecorator {
+// NewDecorator returns a generic.StorageDecorator of the collections of each resource, with a committer of the options.
+func NewDecorator(client *mongo.Client, database string, groupOptions groupcommit.Options) generic.StorageDecorator {
 	return func(
 		config *storagebackend.ConfigForResource,
 		resourcePrefix string,
@@ -261,7 +263,7 @@ func NewDecorator(client *mongo.Client, database string) generic.StorageDecorato
 		indexers *toolscache.Indexers,
 	) (storage.Interface, factory.DestroyFunc, error) {
 		open := func() (mvcc.Driver, error) {
-			return Open(context.Background(), client, database, config.GroupResource.Resource)
+			return Open(context.Background(), client, database, config.GroupResource.Resource, groupOptions)
 		}
 
 		decorator := mvcc.NewDecorator(storageName, open)
@@ -279,8 +281,14 @@ func NewDecorator(client *mongo.Client, database string) generic.StorageDecorato
 	}
 }
 
-// Open returns the driver of resource in the database, and creates its collections and its counter when needed.
-func Open(ctx context.Context, client *mongo.Client, database, resource string) (*Driver, error) {
+// Open returns the driver of resource in the database, with its committer, and creates its collections when needed.
+func Open(
+	ctx context.Context,
+	client *mongo.Client,
+	database string,
+	resource string,
+	groupOptions groupcommit.Options,
+) (*Driver, error) {
 	RegisterMetrics()
 
 	mongoDatabase := client.Database(database)
@@ -300,6 +308,8 @@ func Open(ctx context.Context, client *mongo.Client, database, resource string) 
 	}
 
 	registerSeries(resource)
+
+	driver.committer = groupcommit.New(resource, driver, groupOptions)
 
 	return driver, nil
 }
@@ -327,10 +337,12 @@ func (d *Driver) bootstrap(ctx context.Context) error {
 	return nil
 }
 
-// Close implements mvcc.Driver: it stops the timer and records the pending slots, with no error for a failed record.
+// Close implements mvcc.Driver: it stops the committer and the timer, and records the pending slots, or logs a failure.
 func (d *Driver) Close() error {
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
+	d.committer.Close()
+
+	d.pendingMu.Lock()
+	defer d.pendingMu.Unlock()
 
 	d.closed = true
 	if d.flush != nil {
@@ -441,99 +453,7 @@ func (d *Driver) EstimatedCount(ctx context.Context) (int64, error) {
 	return estimate, nil
 }
 
-// transactionOptions are the options of a write: snapshot reads, majority writes, on the primary.
-var transactionOptions = options.Transaction().
-	SetReadConcern(readconcern.Snapshot()).
-	SetWriteConcern(writeconcern.Majority()).
-	SetReadPreference(readpref.Primary())
-
-// Write implements mvcc.Driver with one transaction, and makes the two times of the write the pending slots.
-func (d *Driver) Write(
-	ctx context.Context,
-	key string,
-	value []byte,
-	expected int64,
-	previous mvcc.Previous,
-) (int64, error) {
-	if expected == 0 && value == nil {
-		return 0, errors.New("a create needs a value")
-	}
-
-	if len(value) > mvcc.MaxValueSize {
-		return 0, mvcc.ErrTooLarge
-	}
-
-	lockWaitStart := time.Now()
-
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
-	mvcc.ObserveWriteLockWait(d.resource, lockWaitStart)
-
-	session, err := d.client.StartSession()
-	if err != nil {
-		return 0, fmt.Errorf("failed to start the session of the write: %w", err)
-	}
-	defer session.EndSession(context.WithoutCancel(ctx))
-
-	result, err := d.withTransaction(ctx, session, func(ctx context.Context) (any, error) {
-		return d.write(ctx, encodeKey(key), value, expected, previous)
-	})
-	sentCommits := commits.take(session.ID())
-
-	if err != nil {
-		return 0, fmt.Errorf("failed to write %s: %w", key, err)
-	}
-
-	committed, ok := result.(written)
-	if !ok {
-		return 0, fmt.Errorf("the transaction of a write returned %T, not a revision", result)
-	}
-
-	d.times.add(writeTimes, committed.revision, committed.from)
-	mvcc.RecordRevision(d.resource, committed.revision)
-
-	var slots []slotTime
-	if !committed.from.IsZero() {
-		slots = append(slots, slotTime{revision: committed.revision - 1, at: committed.from})
-	}
-
-	if at := session.OperationTime(); at != nil && sentCommits == 1 {
-		slots = append(slots, slotTime{revision: committed.revision, at: *at})
-	}
-
-	d.setPending(slots)
-
-	return committed.revision, nil
-}
-
-// withTransaction runs transaction with the options of a write, and counts each run after the first one.
-func (d *Driver) withTransaction(
-	ctx context.Context,
-	session *mongo.Session,
-	transaction func(ctx context.Context) (any, error),
-) (any, error) {
-	runs := 0
-	countedTransaction := func(ctx context.Context) (any, error) {
-		runs++
-
-		return transaction(ctx)
-	}
-
-	result, err := session.WithTransaction(ctx, countedTransaction, transactionOptions)
-
-	if runs > 1 {
-		transactionRetries.WithLabelValues(d.resource).Add(float64(runs - 1))
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to run the transaction: %w", err)
-	}
-
-	return result, nil
-}
-
-// setPending makes slots the pending slots, and starts the timer that records them. The caller holds writeMu.
+// setPending makes slots the pending slots, and starts the timer that records them. The caller holds pendingMu.
 func (d *Driver) setPending(slots []slotTime) {
 	d.pending = slots
 	if len(slots) > 0 {
@@ -541,7 +461,7 @@ func (d *Driver) setPending(slots []slotTime) {
 	}
 }
 
-// startFlush starts the timer of the pending slots, unless Close ran. The caller holds writeMu.
+// startFlush starts the timer of the pending slots, unless Close ran. The caller holds pendingMu.
 func (d *Driver) startFlush(after time.Duration) {
 	if d.closed {
 		return
@@ -556,16 +476,16 @@ func (d *Driver) startFlush(after time.Duration) {
 	d.flush.Reset(after)
 }
 
-// flushPending records the pending slots in the client timeout, unless a write or Close did it, and retries a failure.
+// flushPending records the pending slots in the client timeout, unless a group or Close did it, and retries a failure.
 func (d *Driver) flushPending() {
-	d.writeMu.Lock()
+	d.pendingMu.Lock()
 	slots := d.pending
-	d.writeMu.Unlock()
+	d.pendingMu.Unlock()
 
 	err := d.recordSlots(context.Background(), slots)
 
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
+	d.pendingMu.Lock()
+	defer d.pendingMu.Unlock()
 
 	recordedElsewhere := !slices.Equal(d.pending, slots)
 
@@ -580,7 +500,7 @@ func (d *Driver) flushPending() {
 	}
 }
 
-// recordPending records and clears the pending slots in the client timeout, under writeMu.
+// recordPending records and clears the pending slots in the client timeout, under pendingMu.
 func (d *Driver) recordPending() {
 	if err := d.recordSlots(context.Background(), d.pending); err != nil {
 		slotRecordFailures.WithLabelValues(d.resource).Inc()
@@ -630,67 +550,6 @@ func sharedSlot(slot slotTime) bson.D {
 	return bson.D{{Key: fieldRev, Value: slot.revision}, {Key: fieldAt, Value: slot.at}}
 }
 
-// written is the result of the transaction of a write: its revision, and the operation time of its increment.
-type written struct {
-	// revision is the revision of the write.
-	revision int64
-
-	// from is the operation time of the increment: the state of exactly revision-1.
-	from bson.Timestamp
-}
-
-// write is the transaction of a write of id: the increment of the counter, then the write of the entry.
-func (d *Driver) write(
-	ctx context.Context,
-	id string,
-	value []byte,
-	expected int64,
-	previous mvcc.Previous,
-) (written, error) {
-	incrementedValue := options.FindOneAndUpdate().
-		SetReturnDocument(options.After).
-		SetProjection(counterValue)
-
-	var counter counterDocument
-
-	err := d.meta.FindOneAndUpdate(ctx, counterFilter, d.increment(), incrementedValue).Decode(&counter)
-	if err != nil {
-		return written{}, fmt.Errorf("failed to increment the counter of the revisions: %w", err)
-	}
-
-	result := written{revision: counter.Value}
-
-	session := mongo.SessionFromContext(ctx)
-	if session != nil && session.OperationTime() != nil {
-		result.from = *session.OperationTime()
-	}
-
-	switch {
-	case expected == 0:
-		err = d.create(ctx, id, value, result.revision)
-	case previous.CreateRevision > 0 && (value != nil || previous.Value != nil):
-		err = d.replace(ctx, id, value, expected, result.revision, previous)
-	default:
-		err = d.change(ctx, id, value, expected, result.revision)
-	}
-
-	if err != nil {
-		return written{}, fmt.Errorf("failed to store the entry of the revision %d: %w", result.revision, err)
-	}
-
-	return result, nil
-}
-
-// increment returns the update of the counter: the increment, and the record of the pending slots with $max.
-func (d *Driver) increment() bson.D {
-	update := bson.D{{Key: "$inc", Value: bson.D{{Key: fieldValue, Value: int64(1)}}}}
-	if len(d.pending) == 0 {
-		return update
-	}
-
-	return append(update, bson.E{Key: "$max", Value: d.slotFields(d.pending)})
-}
-
 // sharedTimeOf returns the cluster time of the state of revision from its slot, and reports whether the slot has it.
 func (d *Driver) sharedTimeOf(ctx context.Context, revision int64) (bson.Timestamp, bool, error) {
 	slotProjection := options.FindOne().SetProjection(bson.D{{Key: d.timeSlot(revision), Value: 1}})
@@ -731,82 +590,4 @@ func (d *Driver) sharedTimeAt(ctx context.Context, revision int64) (bson.Timesta
 	}
 
 	return newest.At, newest.Rev > 0, nil
-}
-
-// create inserts the entry of a new key. A duplicate key tells that the key has an entry.
-func (d *Driver) create(ctx context.Context, id string, value []byte, revision int64) error {
-	_, err := d.objects.InsertOne(ctx, document(id, value, revision, revision, false))
-	if mongo.IsDuplicateKeyError(err) {
-		return mvcc.ErrConflict
-	}
-
-	if err != nil {
-		return fmt.Errorf("failed to insert the document: %w", err)
-	}
-
-	return nil
-}
-
-// replace updates or deletes the entry of id with no read when its revisions match, else it returns mvcc.ErrConflict.
-func (d *Driver) replace(
-	ctx context.Context,
-	id string,
-	value []byte,
-	expected int64,
-	revision int64,
-	previous mvcc.Previous,
-) error {
-	replacement := document(id, value, revision, previous.CreateRevision, false)
-	if value == nil {
-		replacement = document(id, previous.Value, revision, previous.CreateRevision, true)
-	}
-
-	unchanged := bson.D{
-		{Key: fieldID, Value: id},
-		{Key: fieldRev, Value: expected},
-		{Key: fieldCreateRev, Value: previous.CreateRevision},
-	}
-
-	result, err := d.objects.ReplaceOne(ctx, unchanged, replacement)
-
-	switch {
-	case err != nil:
-		return fmt.Errorf("failed to replace the document: %w", err)
-	case result.MatchedCount == 0:
-		return mvcc.ErrConflict
-	case value != nil:
-		return nil
-	}
-
-	_, err = d.objects.DeleteOne(ctx, bson.D{{Key: fieldID, Value: id}, {Key: fieldRev, Value: revision}})
-	if err != nil {
-		return fmt.Errorf("failed to delete the tombstone: %w", err)
-	}
-
-	return nil
-}
-
-// change updates or deletes the entry of id as replace does, after a read of its create revision and its last value.
-func (d *Driver) change(ctx context.Context, id string, value []byte, expected, revision int64) error {
-	var current object
-
-	err := d.objects.FindOne(ctx, bson.D{{Key: fieldID, Value: id}}).Decode(&current)
-
-	switch {
-	case errors.Is(err, mongo.ErrNoDocuments):
-		return mvcc.ErrConflict
-	case err != nil:
-		return fmt.Errorf("failed to find the document: %w", err)
-	case current.Rev != expected:
-		return mvcc.ErrConflict
-	}
-
-	previous := mvcc.Previous{CreateRevision: current.CreateRev, Value: current.Value}
-
-	err = d.replace(ctx, id, value, expected, revision, previous)
-	if err != nil {
-		return fmt.Errorf("failed to replace the document that it found: %w", err)
-	}
-
-	return nil
 }

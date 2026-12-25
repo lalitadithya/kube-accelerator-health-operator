@@ -30,6 +30,9 @@ apiserver:
       clientCertificate: true
     database: accelerator-health
     timeout: 10s
+    groupCommit:
+      maxWrites: 256
+      maxBytes: 1572864
 ```
 
 | Value | Flag | Description |
@@ -39,7 +42,9 @@ apiserver:
 | `tlsSecret.name` | `--mongodb-ca-file` | The Secret with the TLS files of MongoDB: `ca.crt`, and `tls.crt` and `tls.key`. Empty for no TLS files. |
 | `tlsSecret.clientCertificate` | `--mongodb-cert-file`, `--mongodb-key-file` | True: the Secret has `tls.crt` and `tls.key`, the client certificate of the X.509 authentication. |
 | `database` | `--mongodb-database` | The database of the apiserver. |
-| `timeout` | `--mongodb-timeout` | The longest time of one operation on MongoDB, also of a transaction with its retries. |
+| `timeout` | `--mongodb-timeout` | The longest time of one operation on MongoDB, and of a write with its wait for its group. |
+| `groupCommit.maxWrites` | `--mongodb-group-max-writes` | The most writes of one group. |
+| `groupCommit.maxBytes` | `--mongodb-group-max-bytes` | The most bytes of the values of one group. The first write of a group always goes in. |
 
 Use one database mode at a time. The chart refuses both modes.
 
@@ -81,8 +86,15 @@ Each resource has two collections in the database of the apiserver:
 | `<resource>_meta` | The revision counter of the resource. |
 | `<resource>_objects` | The current object of each key. |
 
-Each write is one transaction: it increments the counter, then compares and swaps the object. The apiserver keeps no
-history of the objects.
+The writes of a resource that wait in a replica commit in groups. Each group is one transaction: it reads the objects
+of its keys, checks each write in order, increments the counter once, and writes the objects. Thus the revisions stay
+dense and in commit order. A transient error, such as a write conflict with another replica, runs the group again.
+
+A majority of the replica set holds the data that a transaction read only after its commit. Thus each write gets its
+answer after the commit of its group, also a conflict. A group with no write to commit also commits.
+
+The apiserver keeps no history of the objects. It reads an older revision only at a cluster time of exactly its
+state. No snapshot holds a revision inside a group, so an exact read there gets `410 Gone`.
 
 ## Metrics
 

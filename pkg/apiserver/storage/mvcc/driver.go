@@ -45,15 +45,6 @@ type Event struct {
 	CreateRevision int64
 }
 
-// Previous is what the store knows of the entry that a write replaces, so that the driver needs no read of its own.
-type Previous struct {
-	// CreateRevision is the create revision of the entry, or 0 when the store does not know it.
-	CreateRevision int64
-
-	// Value is the value of the entry, or nil when the store does not know it.
-	Value []byte
-}
-
 // RangeRequest selects the keys from Start, included, to End, excluded, in the byte order of the keys.
 type RangeRequest struct {
 	// Start is the first key of the range.
@@ -127,7 +118,7 @@ type Driver interface {
 	Revision(ctx context.Context) (int64, error)
 
 	// Write writes value at key, or deletes key for a nil value, when expected is its mod revision (0 for no entry).
-	Write(ctx context.Context, key string, value []byte, expected int64, previous Previous) (int64, error)
+	Write(ctx context.Context, key string, value []byte, expected int64) (int64, error)
 
 	// Locate names the place of the entry of key in the database, such as the collection and the ID of its document.
 	Locate(key string) string

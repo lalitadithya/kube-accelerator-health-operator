@@ -30,6 +30,7 @@ import (
 	cacherstorage "k8s.io/apiserver/pkg/storage/cacher"
 	"k8s.io/apiserver/pkg/storage/cacher/consistency"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -79,6 +80,12 @@ const (
 	// cacheCheckPeriod is the time between two consistency checks of each watch cache.
 	cacheCheckPeriod = time.Second
 
+	// recheckAttempts is the most runs of a consistency check that gets 410: the cache then moves to a later revision.
+	recheckAttempts = 10
+
+	// recheckDelay is the wait before a consistency check runs again after a 410.
+	recheckDelay = 10 * time.Millisecond
+
 	// roundsEnv sets the number of the rounds of the failures of a run. The default is one round.
 	roundsEnv = "ROBUSTNESS_ROUNDS"
 
@@ -125,6 +132,7 @@ func checkRun(ctx context.Context, testRun *run) {
 	var errs []error
 
 	errs = append(errs, testRun.failures...)
+	errs = append(errs, testRun.uncheckedCaches()...)
 	errs = append(errs, runHistory.check()...)
 
 	for _, check := range extraChecks {
@@ -150,6 +158,15 @@ func timeout() time.Duration {
 	}
 
 	return clientTimeout
+}
+
+// groupOptions returns the options of the committers of the apiservers: the default caps, and the client timeout.
+func groupOptions() groupcommit.Options {
+	return groupcommit.Options{
+		MaxWrites: groupcommit.DefaultMaxWrites,
+		MaxBytes:  groupcommit.DefaultMaxBytes,
+		Timeout:   timeout(),
+	}
 }
 
 // rounds returns the number of the rounds of the failures of a run, from roundsEnv.
@@ -229,6 +246,9 @@ type run struct {
 
 	// faults describe the injected failures, for the summary.
 	faults []string
+
+	// checks counts the consistency checks of the cache of each apiserver during the traffic, by their result.
+	checks map[string]map[string]int
 }
 
 // newRun returns a run with servers apiservers on the database of runBackend.
@@ -239,6 +259,7 @@ func newRun(ctx context.Context, runBackend backend, servers int) *run {
 		backend: runBackend,
 		last:    map[string]*atomic.Int64{},
 		watches: map[string][]session{},
+		checks:  map[string]map[string]int{},
 	}
 
 	for i := range keyCount {
@@ -324,6 +345,7 @@ func (r *run) execute(ctx context.Context, rounds int) *history {
 	defer stopTraffic()
 
 	r.startTraffic(trafficCtx)
+	r.traffic.Go(func() { r.checkCachesWhile(trafficCtx) })
 	r.injectFaults(ctx, rounds)
 
 	stopTraffic()
@@ -363,6 +385,106 @@ func (r *run) checkCaches(ctx context.Context) {
 			))
 		}
 	}
+}
+
+// The results of a consistency check during the traffic, in the summary.
+const (
+	// checkCompared is a check that compared the cache with the store.
+	checkCompared = "compared"
+
+	// checkComparedAgain is a check that compared after a 410: its first revision was inside a group.
+	checkComparedAgain = "compared after a 410"
+
+	// checkSkipped is a check that did not compare, such as while the database fails.
+	checkSkipped = "skipped"
+)
+
+// checkCachesWhile compares the watch cache of each apiserver with its store each cacheCheckPeriod until ctx ends.
+func (r *run) checkCachesWhile(ctx context.Context) {
+	ticker := time.NewTicker(cacheCheckPeriod)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		for _, s := range r.servers {
+			r.checkCache(ctx, s)
+		}
+	}
+}
+
+// checkCache runs the consistency check of the cache of the apiserver, again after a 410, and counts its result.
+func (r *run) checkCache(ctx context.Context, apiserver *server) {
+	checker := consistency.NewChecker(
+		prefix,
+		schema.GroupResource{Resource: "pods"},
+		func() runtime.Object { return &example.PodList{} },
+		apiserver.cache,
+		apiserver.store,
+	)
+
+	result := checkCompared
+
+	for range recheckAttempts {
+		digests, err := checker.CalculateDigests(ctx)
+
+		switch {
+		case apierrors.IsResourceExpired(err):
+			result = checkComparedAgain
+
+			sleep(ctx, recheckDelay)
+
+			continue
+		case err != nil:
+			result = checkSkipped
+		case digests.CacheDigest != digests.EtcdDigest || digests.DiffDetail != nil:
+			r.fail(fmt.Errorf(
+				"the cache of %s differs from its store at the revision %s: %+v",
+				apiserver.name,
+				digests.ResourceVersion,
+				digests,
+			))
+		}
+
+		r.countCheck(apiserver.name, result)
+
+		return
+	}
+
+	r.countCheck(apiserver.name, checkSkipped)
+}
+
+// countCheck counts a result of a consistency check of the cache of the apiserver.
+func (r *run) countCheck(apiserver, result string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.checks[apiserver] == nil {
+		r.checks[apiserver] = map[string]int{}
+	}
+
+	r.checks[apiserver][result]++
+}
+
+// uncheckedCaches returns an error for each apiserver whose cache no consistency check compared during the traffic.
+func (r *run) uncheckedCaches() []error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var errs []error
+
+	for _, s := range r.servers {
+		compared := r.checks[s.name][checkCompared] + r.checks[s.name][checkComparedAgain]
+		if compared == 0 {
+			errs = append(errs, fmt.Errorf("no consistency check compared the cache of %s during the traffic", s.name))
+		}
+	}
+
+	return errs
 }
 
 // seed creates the first half of the keys, and reads them through each driver, so that each watch can start there.
@@ -1048,6 +1170,20 @@ func (r *run) summary(runHistory *history) string {
 
 	for _, f := range r.faults {
 		fmt.Fprintf(&report, "  failure: %s\n", f)
+	}
+
+	for _, s := range r.servers {
+		fmt.Fprintf(
+			&report,
+			"  consistency checks of %s: %d %s, %d %s, %d %s\n",
+			s.name,
+			r.checks[s.name][checkCompared],
+			checkCompared,
+			r.checks[s.name][checkComparedAgain],
+			checkComparedAgain,
+			r.checks[s.name][checkSkipped],
+			checkSkipped,
+		)
 	}
 
 	counts := map[string]int{}

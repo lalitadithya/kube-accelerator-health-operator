@@ -410,8 +410,14 @@ apiserver:
       clientCertificate: true
     # The database of the apiserver.
     database: accelerator-health
-    # The longest time of one operation on MongoDB, also of a transaction with its retries.
+    # The longest time of one operation on MongoDB, and of a write with its wait for its group.
     timeout: 10s
+    # The groups of writes: the writes of a resource that wait in a replica commit in one transaction.
+    groupCommit:
+      # The most writes of one group (--mongodb-group-max-writes).
+      maxWrites: 256
+      # The most bytes of the values of one group (--mongodb-group-max-bytes).
+      maxBytes: 1572864
   # The PostgreSQL mode: the apiserver keeps the Incidents and the IncidentReports in PostgreSQL, in place of custom resources. Use one database mode at most.
   postgresql:
     # Use the PostgreSQL mode, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to maxOpenConnections + 2 connections, and one more for each watch of the IncidentReports: up to 37 with the defaults. Set max_connections of the server for autoscaling.maxReplicas, as docs/configuration/postgresql-store.md tells.
@@ -429,7 +435,7 @@ apiserver:
     schema: accelerator_health
     # The sslmode of the connections: disable, allow, prefer, require, verify-ca or verify-full. allow and prefer can connect with no TLS. For a server with no TLS, set disable, with no tlsSecret.
     sslmode: verify-full
-    # The longest time of one operation on PostgreSQL.
+    # The longest time of one operation on PostgreSQL, and of a write with its wait for its group.
     timeout: 10s
     # The longest time of the start of one connection: TCP, TLS and the login, in whole seconds. A connection to a failed primary waits for this time.
     connectTimeout: 3s
@@ -441,6 +447,12 @@ apiserver:
     maxIdleConnections: 10
     # The longest life of a connection of the pool.
     connectionLifetime: 1h
+    # The groups of writes: the writes of a resource that wait in a replica commit in one transaction.
+    groupCommit:
+      # The most writes of one group (--postgresql-group-max-writes).
+      maxWrites: 256
+      # The most bytes of the values of one group (--postgresql-group-max-bytes).
+      maxBytes: 1572864
   # Where the apiserver runs: the control plane node of the development environment.
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""

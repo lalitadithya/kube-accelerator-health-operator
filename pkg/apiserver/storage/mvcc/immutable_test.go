@@ -54,10 +54,10 @@ func immutableStore(driver mvcc.Driver) *mvcc.Store {
 
 // The specs of a resource whose objects never change, such as the IncidentReports.
 var _ = Describe("An immutable resource of the storage layer", func() {
-	It("keeps no versions, gives a page with no count of the rest of the list, and takes the number of the objects "+
-		"from the estimate of the driver, with no range read",
+	It("gives a page with no count of the rest of the list, and takes the number of the objects from the estimate of "+
+		"the driver, with no range read",
 		func(ctx SpecContext) {
-			mongoDriver, err := mongodb.Open(ctx, mongoClient, replicaSet.NewDatabase(), "pods")
+			mongoDriver, err := mongodb.Open(ctx, mongoClient, replicaSet.NewDatabase(), "pods", groupOptions)
 			Expect(err).NotTo(HaveOccurred())
 
 			driver := &rangeCountingDriver{Driver: mongoDriver}
@@ -77,7 +77,6 @@ var _ = Describe("An immutable resource of the storage layer", func() {
 			Expect(page.Items).To(HaveLen(10))
 			Expect(page.Continue).NotTo(BeEmpty())
 			Expect(page.RemainingItemCount).To(BeNil())
-			Expect(mvcc.VersionsLen(store)).To(BeZero())
 
 			rangesBefore := driver.ranges.Load()
 			stats, err := store.Stats(ctx)

@@ -114,6 +114,8 @@ func (s CompletedOptions) validateMongoDB() []error {
 		errs = append(errs, fmt.Errorf("--mongodb-timeout must be positive, got %s", s.MongoDBTimeout))
 	}
 
+	errs = append(errs, validateGroupCaps("mongodb", s.MongoDBGroupMaxWrites, s.MongoDBGroupMaxBytes)...)
+
 	switch {
 	case s.MongoDBCertFile != "" && s.MongoDBKeyFile == "":
 		errs = append(errs, errors.New("--mongodb-cert-file needs --mongodb-key-file"))
@@ -158,6 +160,7 @@ func (s CompletedOptions) validatePostgreSQL() []error {
 	}
 
 	errs = append(errs, s.validatePostgreSQLPool()...)
+	errs = append(errs, validateGroupCaps("postgresql", s.PostgreSQLGroupMaxWrites, s.PostgreSQLGroupMaxBytes)...)
 
 	return append(errs, s.validatePostgreSQLTLS()...)
 }
@@ -344,6 +347,21 @@ func (s CompletedOptions) validateLimits() []error {
 			"--grpc-secondary-rate-limit-window must be positive, got %s",
 			s.SecondaryLimits.Window,
 		))
+	}
+
+	return errs
+}
+
+// validateGroupCaps checks the caps of the groups of the database mode whose flags start with the prefix.
+func validateGroupCaps(prefix string, maxWrites, maxBytes int) []error {
+	var errs []error
+
+	if maxWrites <= 0 {
+		errs = append(errs, fmt.Errorf("--%s-group-max-writes must be positive, got %d", prefix, maxWrites))
+	}
+
+	if maxBytes <= 0 {
+		errs = append(errs, fmt.Errorf("--%s-group-max-bytes must be positive, got %d", prefix, maxBytes))
 	}
 
 	return errs

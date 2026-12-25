@@ -42,6 +42,9 @@ apiserver:
     maxOpenConnections: 25
     maxIdleConnections: 10
     connectionLifetime: 1h
+    groupCommit:
+      maxWrites: 256
+      maxBytes: 1572864
 ```
 
 | Value | Flag | Description |
@@ -52,12 +55,14 @@ apiserver:
 | `tlsSecret.clientCertificate` | `--postgresql-cert-file`, `--postgresql-key-file` | True: the Secret has `tls.crt` and `tls.key`, the client certificate of the user. |
 | `schema` | `--postgresql-schema` | The schema of the apiserver. |
 | `sslmode` | `--postgresql-sslmode` | The `sslmode` of the connections. |
-| `timeout` | `--postgresql-timeout` | The longest time of one operation on PostgreSQL. |
+| `timeout` | `--postgresql-timeout` | The longest time of one operation on PostgreSQL, and of a write with its wait for its group. |
 | `connectTimeout` | `--postgresql-connect-timeout` | The longest time of the start of one connection: TCP, TLS and the login, in whole seconds. |
 | `startTimeoutSeconds` | `--postgresql-start-timeout` | The longest time of the tries of the first connection at the start of a replica, in seconds. |
 | `maxOpenConnections` | `--postgresql-max-open-connections` | The most connections of the pool of each replica. |
 | `maxIdleConnections` | `--postgresql-max-idle-connections` | The most idle connections that the pool of each replica keeps. |
 | `connectionLifetime` | `--postgresql-connection-lifetime` | The longest life of a connection of the pool. |
+| `groupCommit.maxWrites` | `--postgresql-group-max-writes` | The most writes of one group. |
+| `groupCommit.maxBytes` | `--postgresql-group-max-bytes` | The most bytes of the values of one group. The first write of a group always goes in. |
 | None | `--postgresql-statements-file` | The SQL of the mode. The chart mounts it from a ConfigMap. See [The SQL Statements](#the-sql-statements). |
 
 Use one database mode at a time. The chart refuses both modes.
@@ -120,7 +125,7 @@ metadata:
   name: postgresql-statements
 spec:
   readRevision: SELECT revision FROM {meta}
-  incrementRevision: UPDATE {meta} SET revision = revision + 1 RETURNING revision
+  lockRevision: SELECT revision FROM {meta} FOR UPDATE
 ```
 
 The names in braces are placeholders: `{schema}`, `{meta}`, `{objects}`, `{events}` and `{eventsKey}`. For each
@@ -149,7 +154,14 @@ Each resource has three tables in the schema of the apiserver:
 | `<resource>_objects` | The current object of each key. |
 | `<resource>_events` | One event for each write, for the watches. |
 
-Each write is one transaction: it increments the counter, compares and swaps the object, adds its event and notifies.
+The writes of a resource that wait in a replica commit in groups. Each group is one transaction: it takes the row lock
+of the counter first, reads the objects of its keys, writes the objects and their events, and notifies once. The lock
+orders the groups of all the replicas, so the revisions stay dense and in commit order. A group has one flush of the
+WAL, and one wait for the synchronous standby.
+
+A write that a stored object refuses, such as a create of an object that exists, gets its answer at once. Under the
+row lock, the read sees only the commits that ended, and a commit ends after the synchronous standby has it. Each
+other write gets its answer after the commit of its group.
 A watch waits for a notification on a `LISTEN` connection of its own, with no poll: the watch cache of the `Incident`s,
 and each watch of the `IncidentReport`s.
 

@@ -64,9 +64,6 @@ type Store struct {
 	// storage names the database of the driver in the list metrics.
 	storage string
 
-	// versions gives the create revisions of the suggestions of the watch cache to the writes of the driver.
-	versions *versions
-
 	// immutable tells that the objects never change after their create: see Immutable.
 	immutable bool
 
@@ -112,7 +109,6 @@ func New(driver Driver, config Config) (*Store, error) {
 		resourcePrefix: config.ResourcePrefix,
 		groupResource:  config.GroupResource,
 		storage:        config.Storage,
-		versions:       &versions{},
 		estimator:      config.Estimator,
 	}
 	store.ctx, store.cancel = context.WithCancel(context.Background())
@@ -156,19 +152,8 @@ type objState struct {
 	// rev is the mod revision of the object, or 0 when the key has no object.
 	rev int64
 
-	// created is the create revision of the entry, or 0 when the store does not know it.
-	created int64
-
 	// data is the stored value of the object.
 	data []byte
-}
-
-// previous returns what the state tells the driver of the entry that a write replaces.
-func (st *objState) previous() Previous {
-	return Previous{
-		CreateRevision: st.created,
-		Value:          st.data,
-	}
 }
 
 // Versioner implements storage.Interface.
@@ -197,7 +182,7 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 		return err
 	}
 
-	revision, err := s.driver.Write(ctx, preparedKey, data, 0, Previous{})
+	revision, err := s.driver.Write(ctx, preparedKey, data, 0)
 	if errors.Is(err, ErrConflict) {
 		return storage.NewKeyExistsError(preparedKey, 0)
 	}
@@ -205,8 +190,6 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 	if err != nil {
 		return err
 	}
-
-	s.versions.record(preparedKey, revision, revision)
 
 	if out == nil {
 		return nil
@@ -316,7 +299,7 @@ func (s *Store) conditionalDelete(
 			return err
 		}
 
-		revision, err := s.driver.Write(ctx, key, nil, attempt.state.rev, attempt.state.previous())
+		revision, err := s.driver.Write(ctx, key, nil, attempt.state.rev)
 		if errors.Is(err, ErrConflict) {
 			klog.V(4).Infof("deletion of %s failed because of a conflict, going to retry", key)
 
@@ -328,10 +311,8 @@ func (s *Store) conditionalDelete(
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to delete %s: %w", key, err)
+			return err
 		}
-
-		s.versions.forget(key, revision)
 
 		if err := s.decoder.Decode(attempt.state.data, out, revision); err != nil {
 			return fmt.Errorf("failed to decode the deleted object: %w", err)
@@ -402,7 +383,7 @@ func (s *Store) updateOnce(
 		return 0, nil, err
 	}
 
-	revision, err := s.driver.Write(ctx, key, data, attempt.state.rev, attempt.state.previous())
+	revision, err := s.driver.Write(ctx, key, data, attempt.state.rev)
 	if errors.Is(err, ErrConflict) {
 		klog.V(4).Infof("GuaranteedUpdate of %s failed because of a conflict, going to retry", key)
 
@@ -416,13 +397,6 @@ func (s *Store) updateOnce(
 	if err != nil {
 		return 0, nil, err
 	}
-
-	created := attempt.state.created
-	if attempt.state.rev == 0 {
-		created = revision
-	}
-
-	s.versions.record(key, revision, created)
 
 	return revision, data, nil
 }
@@ -490,8 +464,6 @@ func (s *Store) newAttempt(
 		return attempt, fmt.Errorf("failed to read the state of the cached object: %w", err)
 	}
 
-	attempt.state.created = s.versions.createRevision(key, attempt.state.rev)
-
 	return attempt, nil
 }
 
@@ -548,26 +520,13 @@ func (s *Store) currentState(
 	ignoreNotFound bool,
 ) func() (*objState, error) {
 	return func() (*objState, error) {
-		entry, revision, err := s.driver.Get(ctx, key)
+		entry, _, err := s.driver.Get(ctx, key)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read %s: %w", key, err)
 		}
 
-		s.remember(key, entry, revision)
-
 		return s.getState(entry, key, outValue, ignoreNotFound)
 	}
-}
-
-// remember keeps the version of key that a read of the driver at revision gave: entry, or no entry for nil.
-func (s *Store) remember(key string, entry *Entry, revision int64) {
-	if entry == nil {
-		s.versions.forget(key, revision)
-
-		return
-	}
-
-	s.versions.record(key, entry.ModRevision, entry.CreateRevision)
 }
 
 // getState returns the state of an entry, or the zero object for no entry with ignoreNotFound.
@@ -589,7 +548,6 @@ func (s *Store) getState(entry *Entry, key string, outValue reflect.Value, ignor
 	}
 
 	state.rev = entry.ModRevision
-	state.created = entry.CreateRevision
 	state.data = entry.Value
 	state.meta.ResourceVersion = resourceVersion(state.rev)
 
@@ -682,8 +640,6 @@ func (s *Store) Get(ctx context.Context, key string, opts storage.GetOptions, ou
 	if err != nil {
 		return fmt.Errorf("failed to read %s: %w", preparedKey, err)
 	}
-
-	s.remember(preparedKey, entry, revision)
 
 	if err := s.validateMinimumResourceVersion(opts.ResourceVersion, resourceVersion(revision)); err != nil {
 		return err

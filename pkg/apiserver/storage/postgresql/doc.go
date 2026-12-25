@@ -1,18 +1,17 @@
 // Package postgresql is an mvcc.Driver on PostgreSQL 14 or later.
 //
 // Each resource has three tables: <resource>_meta with the revision counter, <resource>_objects with the entries, and
-// <resource>_events with one event for each write. A write is one READ COMMITTED transaction: it increments the
-// counter, whose row lock holds the next write until the commit. Thus the revisions are dense and in commit order.
+// <resource>_events with one event for each write. A group of package groupcommit is one READ COMMITTED transaction.
+// It takes the row lock of the counter first, so the groups of all replicas run in turn. Then it reads the keys,
+// writes the entries and the events, notifies once and commits. The revisions are dense and in commit order.
 //
-// The SQL comes from a PostgreSQLStatements file. The setup prepares each statement that is not DDL.
+// A refusal of a stored entry gets its answer at once. Under the row lock, the read sees only ended commits, and a
+// commit is visible only after the synchronous standby has it. A MongoDB transaction can read data that a majority
+// does not have yet, so there each answer waits for the commit.
 //
-// An event holds the values before and after its write. The replica with the retention lock deletes the events older
-// than 5 minutes each minute, in batches that commit.
+// The SQL comes from a PostgreSQLStatements file. A watch reads the events after its last revision at each notification
+// of its own LISTEN connection. An error ends the watch.
 //
-// A watch holds its own LISTEN connection: it reads the events after its last revision, then waits for a
-// notification. A lost connection or a missed event ends the watch, and the watch cache lists again.
-//
-// The drivers of a process share one Client. With no TLS files, a connection uses the files of ~/.postgresql. A
-// connection refuses a read-only server, and a failed connection closes the idle ones. No cancel ends a commit: a
-// cancel ends the wait for a synchronous standby, and the commit stays local.
+// No cancel ends a commit: a cancel ends the wait for the standby, and the commit stays local. A group uses its
+// deadline and the deadline of the connection.
 package postgresql

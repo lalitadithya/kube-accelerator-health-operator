@@ -4,8 +4,8 @@
 // TTL.
 //
 // A Driver gives each write the next revision in the same atomic step, so the revisions are dense and in commit
-// order. A read of an older revision gives ErrTooOld, unless the driver has that state. The store keeps the create
-// revisions that it sees, so a write needs no read.
+// order. A read of an older revision gives ErrTooOld, unless the driver has that state. A driver reads the entry that
+// a write replaces in the transaction of the write.
 //
 // A watch sends no initial events: from resourceVersion 0 or none, or with sendInitialEvents, it gets BadRequest. A
 // selector ends a watch at an update with Expired, as each driver error or gap does.
@@ -14,6 +14,6 @@
 // remove its document, then delete it again.
 //
 // NewDecorator keeps each resource in a Store over a new driver, and WithWatchCache adds the watch cache. Immutable
-// serves the IncidentReports, which never change: no create revisions, no count of the rest of a list, and Stats from
-// the estimate of the database. The volume encrypts at rest: a value transformer is an error.
+// serves the IncidentReports, which never change: no count of the rest of a list, and Stats from the estimate of the
+// database. The volume encrypts at rest: a value transformer is an error.
 package mvcc

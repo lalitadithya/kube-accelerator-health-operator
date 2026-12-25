@@ -2658,33 +2658,25 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQ
 							Format:      "",
 						},
 					},
-					"incrementRevision": {
+					"lockRevision": {
 						SchemaProps: spec.SchemaProps{
-							Description: "IncrementRevision gives a write the next revision.",
+							Description: "LockRevision takes the row lock of the counter, and reads the current revision.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
-					"createEntry": {
+					"readGroupEntries": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CreateEntry creates an entry and its event, and notifies.",
+							Description: "ReadGroupEntries reads the mod revision and the create revision of the entries of the keys $1.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
-					"updateEntry": {
+					"writeGroup": {
 						SchemaProps: spec.SchemaProps{
-							Description: "UpdateEntry updates an entry, adds its event, and notifies.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"deleteEntry": {
-						SchemaProps: spec.SchemaProps{
-							Description: "DeleteEntry deletes an entry, adds its event, and notifies.",
+							Description: "WriteGroup writes the entries and the events of a group, sets the counter, and notifies once.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2755,7 +2747,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQ
 						},
 					},
 				},
-				Required: []string{"setupLock", "tablesExist", "schemaExists", "createSchema", "createMeta", "createCounter", "createObjects", "createEvents", "createEventsKey", "readRevision", "estimateObjects", "readEntry", "incrementRevision", "createEntry", "updateEntry", "deleteEntry", "readRevisions", "readRange", "countRange", "readEvents", "retentionLock", "readRetentionBoundary", "deleteExpiredEvents", "readTableSizes"},
+				Required: []string{"setupLock", "tablesExist", "schemaExists", "createSchema", "createMeta", "createCounter", "createObjects", "createEvents", "createEventsKey", "readRevision", "estimateObjects", "readEntry", "lockRevision", "readGroupEntries", "writeGroup", "readRevisions", "readRange", "countRange", "readEvents", "retentionLock", "readRetentionBoundary", "deleteExpiredEvents", "readTableSizes"},
 			},
 		},
 	}

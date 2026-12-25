@@ -15,6 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecycle/preflight"
 )
@@ -79,6 +80,12 @@ type ServerRunOptions struct {
 	// MongoDBKeyFile is the file of the key of the client certificate for MongoDB.
 	MongoDBKeyFile string
 
+	// MongoDBGroupMaxWrites is the most writes of a group that commits in one transaction of MongoDB.
+	MongoDBGroupMaxWrites int
+
+	// MongoDBGroupMaxBytes is the most bytes of the values of a group that commits in one transaction of MongoDB.
+	MongoDBGroupMaxBytes int
+
 	// PostgreSQLURIFile is the file with the connection string of PostgreSQL, which selects the PostgreSQL mode.
 	PostgreSQLURIFile string
 
@@ -117,6 +124,12 @@ type ServerRunOptions struct {
 
 	// PostgreSQLConnectionLifetime is the longest life of a connection of the pool.
 	PostgreSQLConnectionLifetime time.Duration
+
+	// PostgreSQLGroupMaxWrites is the most writes of a group that commits in one transaction of PostgreSQL.
+	PostgreSQLGroupMaxWrites int
+
+	// PostgreSQLGroupMaxBytes is the most bytes of the values of a group that commits in one transaction of PostgreSQL.
+	PostgreSQLGroupMaxBytes int
 
 	// GRPC holds the options of the gRPC server of the incident service.
 	GRPC *options.SecureServingOptions
@@ -251,11 +264,16 @@ func NewServerRunOptions() *ServerRunOptions {
 		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
 		HistoryMaxWatches:  incidentreport.DefaultMaxWatches,
 
+		MongoDBGroupMaxWrites: groupcommit.DefaultMaxWrites,
+		MongoDBGroupMaxBytes:  groupcommit.DefaultMaxBytes,
+
 		PostgreSQLConnectTimeout:     defaultPostgreSQLConnectTimeout,
 		PostgreSQLStartTimeout:       defaultPostgreSQLStartTimeout,
 		PostgreSQLMaxOpenConnections: postgresql.DefaultMaxOpenConnections,
 		PostgreSQLMaxIdleConnections: postgresql.DefaultMaxIdleConnections,
 		PostgreSQLConnectionLifetime: postgresql.DefaultConnectionLifetime,
+		PostgreSQLGroupMaxWrites:     groupcommit.DefaultMaxWrites,
+		PostgreSQLGroupMaxBytes:      groupcommit.DefaultMaxBytes,
 	}
 }
 
@@ -321,6 +339,18 @@ func (s *ServerRunOptions) addMongoDBFlags(fs *pflag.FlagSet) {
 		"mongodb-key-file",
 		s.MongoDBKeyFile,
 		"Set the file of the key of the client certificate for MongoDB.",
+	)
+	fs.IntVar(
+		&s.MongoDBGroupMaxWrites,
+		"mongodb-group-max-writes",
+		s.MongoDBGroupMaxWrites,
+		"Set the most writes of a group that commits in one transaction of MongoDB.",
+	)
+	fs.IntVar(
+		&s.MongoDBGroupMaxBytes,
+		"mongodb-group-max-bytes",
+		s.MongoDBGroupMaxBytes,
+		"Set the most bytes of the values of a group that commits in one transaction of MongoDB.",
 	)
 }
 
@@ -408,6 +438,18 @@ func (s *ServerRunOptions) addPostgreSQLPoolFlags(fs *pflag.FlagSet) {
 		"postgresql-connection-lifetime",
 		s.PostgreSQLConnectionLifetime,
 		"Set the longest life of a connection of the pool of the connections to PostgreSQL.",
+	)
+	fs.IntVar(
+		&s.PostgreSQLGroupMaxWrites,
+		"postgresql-group-max-writes",
+		s.PostgreSQLGroupMaxWrites,
+		"Set the most writes of a group that commits in one transaction of PostgreSQL.",
+	)
+	fs.IntVar(
+		&s.PostgreSQLGroupMaxBytes,
+		"postgresql-group-max-bytes",
+		s.PostgreSQLGroupMaxBytes,
+		"Set the most bytes of the values of a group that commits in one transaction of PostgreSQL.",
 	)
 }
 

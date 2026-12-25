@@ -11,6 +11,7 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 )
@@ -36,7 +37,13 @@ func SeedReports(
 		}
 	}()
 
-	opts := server.RESTOptions(incidentreport.Resource, mongodb.NewDecorator(client, database))
+	groupOptions := groupcommit.Options{
+		MaxWrites: groupcommit.DefaultMaxWrites,
+		MaxBytes:  groupcommit.DefaultMaxBytes,
+		Timeout:   seedTimeout,
+	}
+
+	opts := server.RESTOptions(incidentreport.Resource, mongodb.NewDecorator(client, database, groupOptions))
 
 	storage, destroy, err := opts.Decorator(
 		opts.StorageConfig,

@@ -71,6 +71,9 @@ apiserver:
 | `startupSeconds` | The most seconds that the start of a pod can take before `/livez` passes. The PostgreSQL mode adds `postgresql.startTimeoutSeconds`. |
 | `shutdownDelaySeconds` | The seconds that the apiserver continues to serve after SIGTERM, while its `/readyz` fails. |
 
+In a database mode, the writes commit during the shutdown delay. After it, each write that waits, and each new write,
+gets `503 Service Unavailable` with `Retry-After: 1`, and the client sends it again.
+
 The startup probe checks `/livez` each 10 seconds. A slow list of the policies or a slow database can slow the start.
 The liveness probe starts only after the start, so a slow start does not restart the pod.
 

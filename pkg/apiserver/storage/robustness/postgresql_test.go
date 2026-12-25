@@ -100,7 +100,7 @@ func (p *postgresBackend) open(ctx context.Context) mvcc.Driver {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() { Expect(client.Close()).To(Succeed()) })
 
-	driver, err := postgresql.Open(ctx, client, p.schema, "pods")
+	driver, err := postgresql.Open(ctx, client, p.schema, "pods", groupOptions())
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 

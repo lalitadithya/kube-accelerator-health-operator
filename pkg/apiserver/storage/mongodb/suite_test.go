@@ -19,12 +19,20 @@ import (
 	examplev1 "k8s.io/apiserver/pkg/apis/example/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
 // clientTimeout is the timeout of the clients of the specs, as the default of --mongodb-timeout.
 const clientTimeout = 10 * time.Second
+
+// groupOptions are the options of the committers of the specs: the default caps, and the timeout of the clients.
+var groupOptions = groupcommit.Options{
+	MaxWrites: groupcommit.DefaultMaxWrites,
+	MaxBytes:  groupcommit.DefaultMaxBytes,
+	Timeout:   clientTimeout,
+}
 
 // The waits of an Eventually of the specs.
 const (
@@ -85,7 +93,7 @@ func connect(ctx context.Context) *mongo.Client {
 func openDriver(t conformance.T) mvcc.Driver {
 	t.Helper()
 
-	driver, err := Open(context.Background(), client, server.NewDatabase(), "pods")
+	driver, err := Open(context.Background(), client, server.NewDatabase(), "pods", groupOptions)
 	if err != nil {
 		t.Fatalf("failed to open the driver: %v", err)
 	}
@@ -135,7 +143,7 @@ func init() {
 func newStore(ctx context.Context, mongoClient *mongo.Client, database string) (*mvcc.Store, *Driver) {
 	GinkgoHelper()
 
-	driver, err := Open(ctx, mongoClient, database, "pods")
+	driver, err := Open(ctx, mongoClient, database, "pods", groupOptions)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 

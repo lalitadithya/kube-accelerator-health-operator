@@ -18,6 +18,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
 )
@@ -91,6 +92,15 @@ func clientOptions(sslMode string, timeout time.Duration) ConnectOptions {
 	return withLimits(ConnectOptions{SSLMode: sslMode}, timeout)
 }
 
+// groupOptions returns the options of the committers of the drivers of postgresClient: the default caps, and its timeout.
+func groupOptions(postgresClient *Client) groupcommit.Options {
+	return groupcommit.Options{
+		MaxWrites: groupcommit.DefaultMaxWrites,
+		MaxBytes:  groupcommit.DefaultMaxBytes,
+		Timeout:   postgresClient.timeout,
+	}
+}
+
 // withLimits returns options with the timeout, the pool defaults of the apiserver, and the statements of the chart.
 func withLimits(options ConnectOptions, timeout time.Duration) ConnectOptions {
 	options.Timeout = timeout
@@ -107,7 +117,7 @@ func withLimits(options ConnectOptions, timeout time.Duration) ConnectOptions {
 func openDriver(t conformance.T) mvcc.Driver {
 	t.Helper()
 
-	driver, err := Open(context.Background(), client, server.NewSchema(), "pods")
+	driver, err := Open(context.Background(), client, server.NewSchema(), "pods", groupOptions(client))
 	if err != nil {
 		t.Fatalf("failed to open the driver: %v", err)
 	}
@@ -157,7 +167,7 @@ func init() {
 func newStore(ctx context.Context, postgresClient *Client, schemaName string) (*mvcc.Store, *Driver) {
 	GinkgoHelper()
 
-	driver, err := Open(ctx, postgresClient, schemaName, "pods")
+	driver, err := Open(ctx, postgresClient, schemaName, "pods", groupOptions(postgresClient))
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 

@@ -66,21 +66,17 @@ type PostgreSQLStatementsSpec struct {
 	// +required
 	ReadEntry string `json:"readEntry"`
 
-	// IncrementRevision gives a write the next revision.
+	// LockRevision takes the row lock of the counter, and reads the current revision.
 	// +required
-	IncrementRevision string `json:"incrementRevision"`
+	LockRevision string `json:"lockRevision"`
 
-	// CreateEntry creates an entry and its event, and notifies.
+	// ReadGroupEntries reads the mod revision and the create revision of the entries of the keys $1.
 	// +required
-	CreateEntry string `json:"createEntry"`
+	ReadGroupEntries string `json:"readGroupEntries"`
 
-	// UpdateEntry updates an entry, adds its event, and notifies.
+	// WriteGroup writes the entries and the events of a group, sets the counter, and notifies once.
 	// +required
-	UpdateEntry string `json:"updateEntry"`
-
-	// DeleteEntry deletes an entry, adds its event, and notifies.
-	// +required
-	DeleteEntry string `json:"deleteEntry"`
+	WriteGroup string `json:"writeGroup"`
 
 	// ReadRevisions reads the current revision and the revision of the oldest kept event.
 	// +required

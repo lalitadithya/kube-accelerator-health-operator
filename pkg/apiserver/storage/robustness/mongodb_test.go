@@ -78,7 +78,7 @@ func (m *mongoBackend) open(ctx context.Context) mvcc.Driver {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() { Expect(mongodb.Disconnect(client)).To(Succeed()) })
 
-	driver, err := mongodb.Open(ctx, client, m.database, "pods")
+	driver, err := mongodb.Open(ctx, client, m.database, "pods", groupOptions())
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 

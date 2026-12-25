@@ -7,6 +7,7 @@ import (
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -192,10 +193,11 @@ func removeClient(client *Client) {
 	delete(clients, client)
 }
 
-// RegisterMetrics adds the metrics of the driver and of mvcc to the registry of /metrics. A second call does nothing.
+// RegisterMetrics adds the metrics of the driver, mvcc and groupcommit to the registry of /metrics, once.
 func RegisterMetrics() {
 	registerMetricsOnce.Do(func() {
 		mvcc.RegisterMetrics()
+		groupcommit.RegisterMetrics()
 		legacyregistry.MustRegister(retentionFailures, tableSize)
 		legacyregistry.CustomMustRegister(&poolCollector{})
 	})

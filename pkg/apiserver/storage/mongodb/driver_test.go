@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -25,7 +26,7 @@ import (
 func open(ctx context.Context, mongoClient *mongo.Client, database string) *Driver {
 	GinkgoHelper()
 
-	driver, err := Open(ctx, mongoClient, database, "pods")
+	driver, err := Open(ctx, mongoClient, database, "pods", groupOptions)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 
@@ -36,7 +37,7 @@ func open(ctx context.Context, mongoClient *mongo.Client, database string) *Driv
 func write(ctx context.Context, driver *Driver, key string, value []byte, expected int64) int64 {
 	GinkgoHelper()
 
-	revision, err := driver.Write(ctx, key, value, expected, mvcc.Previous{})
+	revision, err := driver.Write(ctx, key, value, expected)
 	Expect(err).NotTo(HaveOccurred())
 
 	return revision
@@ -61,22 +62,37 @@ func heldWrite(ctx context.Context, mongoClient *mongo.Client, database, key str
 	for attempt := 1; ; attempt++ {
 		Expect(session.StartTransaction(transactionOptions)).To(Succeed())
 
-		result, err := other.write(mongo.NewSessionContext(ctx, session), encodeKey(key), data, 0, mvcc.Previous{})
+		revision, err := holdCreate(mongo.NewSessionContext(ctx, session), other, encodeKey(key), data)
 		if err == nil {
-			return session, result.revision
+			return session, revision
 		}
 
 		Expect(session.AbortTransaction(ctx)).To(Succeed())
 
-		var serverErr mongo.ServerError
-
-		transient := errors.As(err, &serverErr) && serverErr.HasErrorLabel(labelTransientTransaction)
+		transient := hasErrorLabel(err, labelTransientTransaction)
 		Expect(transient && attempt < heldWriteAttempts).To(BeTrue(), "the transaction of the held write failed: %v", err)
 	}
 }
 
-// labelTransientTransaction is the error label of MongoDB for an error after which a transaction can run again.
-const labelTransientTransaction = "TransientTransactionError"
+// holdCreate increments the counter of driver and inserts the document of id in the transaction of ctx, as a create.
+func holdCreate(ctx context.Context, driver *Driver, id string, data []byte) (int64, error) {
+	incrementedValue := options.FindOneAndUpdate().
+		SetReturnDocument(options.After).
+		SetProjection(counterValue)
+
+	var counter counterDocument
+
+	err := driver.meta.FindOneAndUpdate(ctx, counterFilter, driver.increment(1), incrementedValue).Decode(&counter)
+	if err != nil {
+		return 0, fmt.Errorf("failed to increment the counter: %w", err)
+	}
+
+	if _, err := driver.objects.InsertOne(ctx, document(id, data, counter.Value, counter.Value, false)); err != nil {
+		return 0, fmt.Errorf("failed to insert the document: %w", err)
+	}
+
+	return counter.Value, nil
+}
 
 // listAll lists all the Pods of the store, and returns the revision of the list, whose time the driver then knows.
 func listAll(ctx context.Context, store *mvcc.Store) int64 {
@@ -297,7 +313,7 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		func(ctx SpecContext) {
 			driver := open(ctx, client, server.NewDatabase())
 
-			_, err := driver.Write(ctx, "/pods/ns/large", make([]byte, mvcc.MaxValueSize+1), 0, mvcc.Previous{})
+			_, err := driver.Write(ctx, "/pods/ns/large", make([]byte, mvcc.MaxValueSize+1), 0)
 			Expect(err).To(MatchError(mvcc.ErrTooLarge))
 			Expect(err.Error()).To(Equal("etcdserver: request is too large"))
 
@@ -343,7 +359,7 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		for i := range drivers {
 			processClient := connect(ctx)
 
-			wg.Go(func() { drivers[i], errs[i] = Open(ctx, processClient, database, "pods") })
+			wg.Go(func() { drivers[i], errs[i] = Open(ctx, processClient, database, "pods", groupOptions) })
 		}
 
 		wg.Wait()
