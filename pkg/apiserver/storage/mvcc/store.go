@@ -70,6 +70,9 @@ type Store struct {
 	// estimator estimates the number of the entries of an immutable resource, or is nil.
 	estimator Estimator
 
+	// maxScanned is the most entries that a list with a selector of an immutable resource reads: maxFilteredScan.
+	maxScanned int
+
 	// ctx ends at Close, and ends the goroutines of the store.
 	ctx context.Context
 
@@ -110,6 +113,7 @@ func New(driver Driver, config Config) (*Store, error) {
 		groupResource:  config.GroupResource,
 		storage:        config.Storage,
 		estimator:      config.Estimator,
+		maxScanned:     maxFilteredScan,
 	}
 	store.ctx, store.cancel = context.WithCancel(context.Background())
 

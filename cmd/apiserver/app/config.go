@@ -36,6 +36,7 @@ import (
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
@@ -475,7 +476,13 @@ func mongoDBStorage(
 		ShutdownDelay: opts.GenericServerRunOptions.ShutdownDelayDuration,
 	}
 
-	return mongodb.NewDecorator(client, opts.MongoDBDatabase, groupOptions), disconnect, nil
+	history := mongodb.History{
+		Resource:  incidentreport.Resource,
+		Retention: opts.HistoryRetention,
+		Clock:     clock.RealClock{},
+	}
+
+	return mongodb.NewDecorator(client, opts.MongoDBDatabase, groupOptions, history), disconnect, nil
 }
 
 // connectMongoDB connects to the MongoDB of --mongodb-uri-file; its errors never show the connection string.
@@ -489,7 +496,10 @@ func connectMongoDB(
 		return nil, fmt.Errorf("failed to read the connection string of MongoDB: %w", err)
 	}
 
-	connectOptions := []mongodb.ConnectOption{mongodb.WithTracerProvider(tracerProvider)}
+	connectOptions := []mongodb.ConnectOption{
+		mongodb.WithTracerProvider(tracerProvider),
+		mongodb.WithStartTimeout(opts.MongoDBStartTimeout),
+	}
 
 	if opts.MongoDBCAFile != "" || opts.MongoDBCertFile != "" {
 		tlsConfig, err := mongodb.NewTLSConfig(ctx, opts.MongoDBCAFile, opts.MongoDBCertFile, opts.MongoDBKeyFile)
@@ -499,9 +509,6 @@ func connectMongoDB(
 
 		connectOptions = append(connectOptions, mongodb.WithTLS(tlsConfig))
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, opts.MongoDBTimeout)
-	defer cancel()
 
 	client, err := mongodb.Connect(ctx, strings.TrimSpace(string(data)), opts.MongoDBTimeout, connectOptions...)
 	if err != nil {
@@ -540,7 +547,13 @@ func postgreSQLStorage(
 		ShutdownDelay: opts.GenericServerRunOptions.ShutdownDelayDuration,
 	}
 
-	return postgresql.NewDecorator(client, opts.PostgreSQLSchema, groupOptions), closeClient, nil
+	history := postgresql.History{
+		Resource:  incidentreport.Resource,
+		Retention: opts.HistoryRetention,
+		Clock:     clock.RealClock{},
+	}
+
+	return postgresql.NewDecorator(client, opts.PostgreSQLSchema, groupOptions, history), closeClient, nil
 }
 
 // connectPostgreSQL connects to the PostgreSQL of --postgresql-uri-file; its errors never show the connection string.

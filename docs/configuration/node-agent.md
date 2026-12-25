@@ -112,7 +112,7 @@ nodeAgent:
 | Value | Flag | Description |
 | --- | --- | --- |
 | `nodeSelector`, `tolerations`, `affinity` | | Where the node-agent runs. Select each node with a device. |
-| `updateStrategy` | | The update strategy of the `DaemonSet`. A rollout replaces up to 5% of the pods at one time. |
+| `updateStrategy` | | The update strategy of the `DaemonSet`. A rollout replaces up to 5% of the pods at one time. `maxSurge` must be 0: the old pod removes the socket of the relay when it stops, also when a new pod listens on it. The chart refuses another value. |
 | `resources` | | The CPU and the memory of each node-agent pod. |
 | `logLevel` | `--v` | The log verbosity. At 2, the node-agent logs each change of an annotation. |
 | `metricsPort` | `--metrics-bind-address` | The port of the metrics endpoint, with HTTP. |

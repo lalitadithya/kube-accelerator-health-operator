@@ -7,7 +7,7 @@
 //
 // The first pod policy that selects a pod gives its mode. A step moves the pods of one mode: Evict, then
 // DeleteAfterTimeout with the shortest timeout first, then WaitForCompletion. A timeout of DeleteAfterTimeout counts
-// from the creation of the Incident. The eviction timeout is the grace period of an eviction. The step Evict
+// from the start of the drain. The eviction timeout is the grace period of an eviction. The step Evict
 // force-deletes only the pods past the eviction timeout after their deletion time. The drain ignores a pod with no pod
 // policy, or of the mode Skip. Each result gives the External pods to a drain plugin.
 //

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -100,7 +101,7 @@ func newService(history bool) *IncidentService {
 	return serviceOf(env.Client, env.Client, history, nil)
 }
 
-// serviceOf returns an IncidentService of the clients, the history and the policies, and fails the spec on an error.
+// serviceOf returns an IncidentService of the clients, the history, the policies and reportWait, or fails the spec.
 func serviceOf(
 	apiClient client.Client,
 	nodes client.Reader,
@@ -112,8 +113,13 @@ func serviceOf(
 	incidentService, err := NewIncidentService(context.Background(), apiClient, nodes, history, policies)
 	Expect(err).NotTo(HaveOccurred())
 
+	incidentService.historyWait = reportWait
+
 	return incidentService
 }
+
+// reportWait is the wait for the history of the services of the specs: longer than a report write on a busy host.
+const reportWait = time.Minute
 
 // callerContext returns ctx with the caller that the authorization gives to a call of the agent for the node.
 func callerContext(ctx context.Context, agent, nodeName string) context.Context {
@@ -301,6 +307,31 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(report(ctx, newService(false), name, failure(name, "GpuXidError"))).To(Succeed())
 			Expect(getIncident(ctx, name).UID).NotTo(Equal(deleting.UID))
 		})
+
+	DescribeTable("replies with the code of the end of a call that ends before its write",
+		func(ctx SpecContext, end func(context.Context) context.Context, code codes.Code) {
+			name := uniqueName("ended")
+			createNode(ctx, name)
+			cleanupIncident(name)
+
+			err := report(end(ctx), newService(false), name, failure(name, "DeviceFellOffBus"))
+
+			Expect(status.Code(err)).To(Equal(code), "%v", err)
+			expectNoIncident(ctx, name)
+		},
+		Entry("a cancelled call", func(ctx context.Context) context.Context {
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+
+			return cancelled
+		}, codes.Canceled),
+		Entry("a call after its deadline", func(ctx context.Context) context.Context {
+			late, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+			DeferCleanup(cancel)
+
+			return late
+		}, codes.DeadlineExceeded),
+	)
 
 	DescribeTable("writes nothing for a call that changes nothing",
 		func(ctx SpecContext, callAgent string, newIncident func(string) *incidentv1.Incident) {

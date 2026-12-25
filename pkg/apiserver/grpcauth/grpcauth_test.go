@@ -189,34 +189,47 @@ func beCode(code codes.Code, message string) OmegaMatcher {
 
 // The specs need a fake clock, or an API that does not answer: the whole apiserver checks the verdicts.
 var _ = Describe("The token validator and the access reviewer", func() {
-	It("keeps the verdict of a token for 2 minutes: one TokenReview for the requests of a caller", func(ctx SpecContext) {
-		token := podToken(ctx, audience)
+	It("keeps the verdict of a token for 2 minutes, and the refusal of a token for 30 seconds: one TokenReview for "+
+		"the requests of a caller in that time",
+		func(ctx SpecContext) {
+			token := podToken(ctx, audience)
 
-		var reviews atomic.Int32
+			var reviews atomic.Int32
 
-		fakeClock := testingclock.NewFakePassiveClock(time.Now())
-		validator := NewValidator(countingClientset(&reviews, "tokenreviews", nil), audience, WithClock(fakeClock))
+			fakeClock := testingclock.NewFakePassiveClock(time.Now())
+			start := fakeClock.Now()
+			validator := NewValidator(countingClientset(&reviews, "tokenreviews", nil), audience, WithClock(fakeClock))
 
-		for range 3 {
-			_, err := validator.Authenticate(ctx, token)
-			Expect(err).NotTo(HaveOccurred())
-		}
+			for range 3 {
+				_, err := validator.Authenticate(ctx, token)
+				Expect(err).NotTo(HaveOccurred())
+			}
 
-		Expect(reviews.Load()).To(BeEquivalentTo(1))
+			Expect(reviews.Load()).To(BeEquivalentTo(1))
 
-		for range 2 {
+			for range 3 {
+				_, err := validator.Authenticate(ctx, "not-a-token")
+				Expect(err).To(beCode(codes.Unauthenticated, "token not authenticated"))
+			}
+
+			Expect(reviews.Load()).To(BeEquivalentTo(2), "one TokenReview for the refusals of a token")
+
+			fakeClock.SetTime(start.Add(deniedTokenTTL + time.Second))
+
 			_, err := validator.Authenticate(ctx, "not-a-token")
-			Expect(err).To(HaveOccurred())
-		}
+			Expect(err).To(beCode(codes.Unauthenticated, "token not authenticated"))
+			Expect(reviews.Load()).To(BeEquivalentTo(3), "the refusal expired")
 
-		Expect(reviews.Load()).To(BeEquivalentTo(3))
+			_, err = validator.Authenticate(ctx, token)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reviews.Load()).To(BeEquivalentTo(3), "the verdict of the token did not expire")
 
-		fakeClock.SetTime(fakeClock.Now().Add(cacheTTL + time.Second))
+			fakeClock.SetTime(start.Add(cacheTTL + time.Second))
 
-		_, err := validator.Authenticate(ctx, token)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(reviews.Load()).To(BeEquivalentTo(4))
-	})
+			_, err = validator.Authenticate(ctx, token)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reviews.Load()).To(BeEquivalentTo(4))
+		})
 
 	It("keeps an allowed answer of a SubjectAccessReview for 2 minutes, and a denied answer for 30 seconds: one "+
 		"review for the calls of a user and a subresource in that time",

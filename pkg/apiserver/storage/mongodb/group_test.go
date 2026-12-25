@@ -180,9 +180,9 @@ var _ = Describe("The groups of writes of the MongoDB driver", func() {
 
 			blocked := receive(blocker)
 			Expect(blocked.err).NotTo(HaveOccurred())
-			Expect(receive(first).revision).To(Equal(blocked.revision+1))
+			Expect(receive(first).revision).To(Equal(blocked.revision + 1))
 			Expect(receive(refused).err).To(MatchError(mvcc.ErrConflict))
-			Expect(receive(second).revision).To(Equal(blocked.revision+2))
+			Expect(receive(second).revision).To(Equal(blocked.revision + 2))
 
 			times := commitTimes(ctx, events, 3)
 			Expect(times[blocked.revision+1]).To(Equal(times[blocked.revision+2]), "the group has one commit")
@@ -209,9 +209,9 @@ var _ = Describe("The groups of writes of the MongoDB driver", func() {
 			release()
 
 			blocked := receive(blocker)
-			Expect(receive(deleted).revision).To(Equal(blocked.revision+1))
-			Expect(receive(created).revision).To(Equal(blocked.revision+2))
-			Expect(receive(firstUpdate).revision).To(Equal(blocked.revision+3))
+			Expect(receive(deleted).revision).To(Equal(blocked.revision + 1))
+			Expect(receive(created).revision).To(Equal(blocked.revision + 2))
+			Expect(receive(firstUpdate).revision).To(Equal(blocked.revision + 3))
 			Expect(receive(secondUpdate).err).To(MatchError(mvcc.ErrConflict))
 
 			entry, _, err := driver.Get(ctx, "/pods/ns/recreated")

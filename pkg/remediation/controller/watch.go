@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -11,6 +12,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 // incidentKind is the kind of the Incidents in the owner references, in each API group that serves them.
@@ -44,4 +46,17 @@ func countEnd(updateEvent event.UpdateEvent) bool {
 	}
 
 	return true
+}
+
+// remediationInputsDiffer reports whether two versions of an Incident differ in a field that the remediation reads.
+func remediationInputsDiffer(oldIncident, newIncident *incidentv1alpha1.Incident) bool {
+	conditionsChanged := stage.ConditionsDiffer(
+		oldIncident,
+		newIncident,
+		incidentv1alpha1.ConditionLogCollected,
+		conditionType,
+	)
+	sectionChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.Remediation, newIncident.Status.Remediation)
+
+	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || sectionChanged
 }

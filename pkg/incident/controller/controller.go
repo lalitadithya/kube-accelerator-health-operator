@@ -3,14 +3,17 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -83,7 +86,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&incidentv1alpha1.Incident{}).
+		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(incidentInputsDiffer))).
 		Watches(&corev1.Node{}, handler.Funcs{
 			CreateFunc: stage.QueueNewNode(r.client),
 			UpdateFunc: r.queueChangedNode,
@@ -126,6 +129,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	defer incidentlock.Unlock(incident)
 
 	setDrainStart(incident)
+	setRemediationFailed(incident)
 
 	if incident.DeletionTimestamp != nil {
 		ctx = tracing.Step(ctx, stepRemoveConditions)
@@ -219,4 +223,18 @@ func (r *Reconciler) queueChangedNode(
 	if stateChanged || conditionsChanged {
 		stage.QueueIncidents(ctx, r.client, updateEvent.ObjectNew.GetName(), queue)
 	}
+}
+
+// incidentInputsDiffer reports whether two versions of an Incident differ in a field that a case of a pass reads.
+func incidentInputsDiffer(oldIncident, newIncident *incidentv1alpha1.Incident) bool {
+	finalizerChanged := !slices.Equal(oldIncident.Finalizers, newIncident.Finalizers)
+	conditionsChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.Conditions, newIncident.Status.Conditions)
+	requestsChanged := !apiequality.Semantic.DeepEqual(
+		stageRequests(&oldIncident.Status),
+		stageRequests(&newIncident.Status),
+	)
+
+	generationOrDeleteChanged := stage.GenerationOrDeleteDiffers(oldIncident, newIncident)
+
+	return generationOrDeleteChanged || finalizerChanged || conditionsChanged || requestsChanged
 }

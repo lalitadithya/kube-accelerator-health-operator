@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -11,6 +14,12 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
+
+// defaultHistoryWait is the longest time that a call waits for its history after the write of its Incident.
+const defaultHistoryWait = time.Second
+
+// errHistoryLate is the cause of the stop of a history that did not end in historyWait.
+var errHistoryLate = errors.New("the history did not end in the wait of the call")
 
 // startHistory starts the history of a call before the write, and returns the channel that its end closes.
 func (s *IncidentService) startHistory(
@@ -33,7 +42,20 @@ func (s *IncidentService) startHistory(
 	return done
 }
 
-// createReports creates the IncidentReport of each incident in order, with its override rule, until the call ends.
+// awaitHistory waits up to historyWait for the end of a history, else stops it with errHistoryLate and waits for it.
+func (s *IncidentService) awaitHistory(history <-chan struct{}, stopHistory context.CancelCauseFunc) {
+	timer := time.NewTimer(s.historyWait)
+	defer timer.Stop()
+
+	select {
+	case <-history:
+	case <-timer.C:
+		stopHistory(errHistoryLate)
+		<-history
+	}
+}
+
+// createReports creates the IncidentReport of each incident at the same time, with its override rule, until ctx ends.
 func (s *IncidentService) createReports(
 	ctx context.Context,
 	nodeName string,
@@ -42,17 +64,12 @@ func (s *IncidentService) createReports(
 	rules map[*incidentv1.Incident]string,
 ) {
 	logger := klog.FromContext(ctx)
-	left := len(incidents)
+
+	var creates sync.WaitGroup
 
 	for _, incident := range incidents {
-		if ctx.Err() != nil {
-			break
-		}
-
 		report, err := convert.IncidentReport(nodeName, agent, incident)
 		if err != nil {
-			left--
-
 			logger.V(2).Info("Failed to convert an incident to an IncidentReport",
 				"incident", incident.GetReason(),
 				"err", err)
@@ -64,25 +81,33 @@ func (s *IncidentService) createReports(
 			metav1.SetMetaDataAnnotation(&report.ObjectMeta, incidentv1alpha1.OverrideRuleAnnotation, rule)
 		}
 
-		err = s.client.Create(ctx, report)
-
-		switch {
-		case err == nil:
-			logger.V(4).Info("Created IncidentReport", "incidentReport", report.Name)
-		case apierrors.IsAlreadyExists(err):
-			logger.V(4).Info("The IncidentReport exists", "incidentReport", report.Name)
-		case ctx.Err() != nil:
-			continue
-		default:
-			lostReports.WithLabelValues(lostFailed).Inc()
-			logger.V(2).Info("Failed to create an IncidentReport", "incidentReport", report.Name, "err", err)
-		}
-
-		left--
+		creates.Go(func() {
+			s.createReport(ctx, report)
+		})
 	}
 
-	if left > 0 {
-		lostReports.WithLabelValues(lostCancelled).Add(float64(left))
-		logger.V(2).Info("The end of the call stopped the IncidentReports that were not created", "count", left)
+	creates.Wait()
+}
+
+// createReport creates an IncidentReport, and counts it as lost when its create fails or the end of ctx stops it.
+func (s *IncidentService) createReport(ctx context.Context, report *incidentv1alpha1.IncidentReport) {
+	logger := klog.FromContext(ctx)
+	err := s.client.Create(ctx, report)
+
+	switch {
+	case err == nil:
+		logger.V(4).Info("Created IncidentReport", "incidentReport", report.Name)
+	case apierrors.IsAlreadyExists(err):
+		logger.V(4).Info("The IncidentReport exists", "incidentReport", report.Name)
+	case errors.Is(context.Cause(ctx), errHistoryLate):
+		lostReports.WithLabelValues(lostLate).Inc()
+		logger.V(2).Info("The call stopped the IncidentReport: the history did not end in the wait of the call",
+			"incidentReport", report.Name)
+	case ctx.Err() != nil:
+		lostReports.WithLabelValues(lostCancelled).Inc()
+		logger.V(2).Info("The end of the call stopped the IncidentReport", "incidentReport", report.Name)
+	default:
+		lostReports.WithLabelValues(lostFailed).Inc()
+		logger.V(2).Info("Failed to create an IncidentReport", "incidentReport", report.Name, "err", err)
 	}
 }

@@ -209,7 +209,7 @@ With the history on, the apiserver creates one `IncidentReport` for each inciden
 
 | Field | Description |
 | --- | --- |
-| `metadata.name` | A new UUID, also for a report that the agent sends again. |
+| `metadata.name` | A new UUIDv7, which sorts by time, also for a report that the agent sends again. |
 | `metadata.annotations` | `accelerator-health.node.x-k8s.io/override-rule`: the override rule that changed the incident. |
 | `spec.node` | The node of the call. |
 | `spec.agent` | The agent of the call, as `namespace/name`. |
@@ -220,8 +220,9 @@ With the history on, the apiserver creates one `IncidentReport` for each inciden
 | `spec.validationTests` | The names of the tests. |
 | `spec.dryRun` | True for a dry run. |
 
-A report does not change after its create. It has no owner, so it stays after the delete of its `Incident`. No
-component deletes the reports: see [The apiserver](apiserver.md#history).
+A report does not change after its create. It has no owner, so it stays after the delete of its `Incident`. In a
+database mode, the storage deletes the reports after the retention. In the CRD mode, no component deletes them. See
+[The apiserver](apiserver.md#retention).
 
 ## Limits
 

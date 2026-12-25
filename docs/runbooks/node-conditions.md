@@ -34,15 +34,27 @@ Only the agent of an impact resolves it, or a passed validation test of the impa
   node.
 - Did the repair end? See [Quarantined Nodes](quarantined-nodes.md).
 
-If the failure ended and the agent cannot report it, delete the `Incident`. See
-[Stop the Response](../cancelling-breakfix.md).
+If the failure ended and the agent cannot report it, the impact stays open. A delete of the `Incident` drops each of
+its entries and requests, also those of the other failures of the node. Thus check them first:
+
+1. Read each entry of the `Incident`, and each impact with `resolved: false`. You must know that each of these faults
+   is clear.
+2. List the open requests of the node:
+
+   ```bash
+   kubectl get remediationrequests,validationrequests,drainrequests -o json | jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>")) | "\(.kind)/\(.metadata.name)"'
+   ```
+
+3. Delete the `Incident`, and release the node, only when each fault is clear and no request runs. See
+   [How to Delete](../cancelling-breakfix.md#how-to-delete).
 
 ### 3. The Pipeline Does Not Act on a Failure
 
 Check these causes, in this order:
 
 1. An operator paused the response: `spec.responsePaused` of the `Incident` is `true`.
-2. The impact is `INFO`. The pipeline keeps an `INFO` incident only in the history.
+2. The agent sends the failure as `INFO`. The incident service skips an `INFO` incident: only the history keeps it,
+   when `apiserver.history.enabled` is on.
 3. No rule of a `PipelinePolicy` matches the entry, or the top rule turns the quarantine off.
 4. A circuit breaker of the policy is `TRIPPED`. See [Circuit Breaker](circuit-breaker.md).
 5. The controller-manager does not run. See [Controller-manager](controller-manager.md).

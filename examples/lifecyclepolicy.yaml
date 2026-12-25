@@ -1,4 +1,4 @@
-# The LifecyclePolicy of the design document, with the default configuration of the lifecycle-manager and of the preflight of NVSentinel. A node or a pod that no rule matches gets no test.
+# The LifecyclePolicy of the design document, with the default configuration of the lifecycle-manager and of the preflight of NVSentinel. A node or a pod that no rule matches gets no test. Before you apply it, set the chart value controllerManager.lifecycle.newNodeGateTaint, such as example.com/new-node=pending:NoSchedule, and list the ConfigMap of examples/validationtest.yaml in validationTests.configMaps. Else the rule new-nodes stops the start of the controller-manager, and the Preflight rules stop the start of the apiserver.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: LifecyclePolicy
 metadata:
@@ -14,7 +14,7 @@ spec:
         expression: "'nvidia.com/gpu.present' in node.metadata.labels && node.metadata.labels['nvidia.com/gpu.present'] == 'true'"
     tests:
     - name: dcgm-diag-test
-  # Run collective-test once a day on each rack of idle GPU nodes, with a low priority, so that workloads can preempt it.
+  # A design example that does not run: the controller-manager reads a Periodic rule, but runs no test for it. The rule would run collective-test once a day on each rack of idle GPU nodes. Its low priority would let workloads preempt it.
   - name: idle-racks
     priority: 100
     trigger: Periodic
@@ -65,7 +65,7 @@ spec:
         version: v1beta1
         resource: podgroups
       minCountExpr: podGroup.spec.minMember
-  # Run collective-test on the hardware of a failed training workload that opts in, after the workload releases it. The gangs of OSMO with the KAI scheduler give the nodes of the workload.
+  # A design example that does not run: the controller-manager reads a Postflight rule, but runs no test for it. The rule would run collective-test on the hardware of a failed training workload that opts in, after the workload releases it. The gangs of OSMO with the KAI scheduler give the nodes of the workload.
   - name: failed-training
     trigger: Postflight
     match:

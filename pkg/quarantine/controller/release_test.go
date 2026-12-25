@@ -182,14 +182,14 @@ var _ = Describe("The release of a node", func() {
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check lets a later request with the same tests clear the failed entry and release the node
-		It("holds a node whose remediation failed, and applies nothing again when an operator uncordons it",
-			func(ctx context.Context) {
+		DescribeTable("puts back the parts of the stored plan that an operator removes from a node that it holds, and "+
+			"writes nothing",
+			func(ctx context.Context, remediated, message string) {
 				resolve(ctx, xidTaint)
-
-				testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonFailed)
+				testStage.recordRemediated(ctx, name, remediated)
 				testStage.settle(ctx, name)
-				expectHeld(ctx, name, holdsFailed, xidTaint)
-				failed := getIncident(ctx, name)
+				expectHeld(ctx, name, message, xidTaint)
+				held := getIncident(ctx, name)
 
 				updateNode(ctx, name, func(node *corev1.Node) {
 					uncordon(node)
@@ -197,26 +197,24 @@ var _ = Describe("The release of a node", func() {
 				})
 				testStage.settle(ctx, name)
 
-				expectNoRecord(ctx, failed)
-				Expect(quarantinedMessage(failed)).To(Equal(holdsFailed))
-
-				node := getNode(ctx, name)
-				Expect(node.Spec.Unschedulable).To(BeFalse(), "the wait applies nothing again")
-				Expect(taintsOf(node)).To(BeEmpty())
-			})
+				expectNoRecord(ctx, held)
+				expectHeld(ctx, name, message, xidTaint)
+			},
+			Entry("while the remediation runs", incidentv1alpha1.ReasonInProgress, waitsForRemediation),
+			Entry("after the remediation failed", incidentv1alpha1.ReasonFailed, holdsFailed),
+		)
 
 		// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_NoChanges
-		It("releases a node that an operator uncordoned during its remediation, with no change of the Node",
+		It("releases a node that an operator uncordoned after its remediation, with no change of the Node",
 			func(ctx context.Context) {
 				resolve(ctx, xidTaint)
+				testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonSucceeded)
 				updateNode(ctx, name, func(node *corev1.Node) {
 					uncordon(node)
 					removeTaint(xidTaintKey)(node)
 				})
-				testStage.settle(ctx, name)
 				uncordoned := getNode(ctx, name)
 
-				testStage.recordRemediated(ctx, name, incidentv1alpha1.ReasonSucceeded)
 				testStage.settle(ctx, name)
 
 				expectReleased(ctx, name)

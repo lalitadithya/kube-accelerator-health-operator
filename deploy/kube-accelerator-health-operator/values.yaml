@@ -259,8 +259,8 @@ apiserver:
     enabled: true
     # The minimum number of replicas.
     minReplicas: 2
-    # The maximum number of replicas.
-    maxReplicas: 10
+    # The maximum number of replicas. In a database mode, each replica writes the same counter: in a measurement, 4 replicas wrote 600 changes a second to MongoDB and 400 to PostgreSQL, and 10 replicas only 400 and 300.
+    maxReplicas: 4
     # The CPU use of each replica, in percent of its CPU request, that the HorizontalPodAutoscaler keeps.
     targetCPUUtilizationPercentage: 70
   # The PodDisruptionBudget of the apiserver pods.
@@ -277,13 +277,13 @@ apiserver:
   port: 10250
   # The seconds that the apiserver continues to serve after SIGTERM, while its /readyz fails.
   shutdownDelaySeconds: 10
-  # The most seconds that the start of a pod can take before /livez passes (the startupProbe). The PostgreSQL mode adds postgresql.startTimeoutSeconds. The liveness probe counts only after the start.
+  # The most seconds that the start of a pod can take before /livez passes (the startupProbe). A database mode adds its startTimeoutSeconds. The liveness probe counts only after the start.
   startupSeconds: 300
   # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 500 changes of Incidents a second, at 4 calls each.
   kubeAPIQPS: 2100
   # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
   kubeAPIBurst: 4200
-  # The log verbosity of the apiserver (--v): 2 logs each Incident write, and 4 logs the authentication of each call, each SubjectAccessReview and each IncidentReport.
+  # The log verbosity of the apiserver (--v): 2 logs each Incident write and each gRPC call that fails, and 4 logs each gRPC call, the authentication of each call, each SubjectAccessReview and each IncidentReport.
   logLevel: 2
   # The port of the incident gRPC API, with TLS, on the container and on the Service.
   grpcPort: 50051
@@ -327,6 +327,8 @@ apiserver:
     enabled: false
     # The most watches of the IncidentReports that each replica serves at one time in a database mode (--history-max-watches).
     maxWatches: 10
+    # The age after which a database mode deletes an IncidentReport (--history-retention). The CRD mode keeps no retention.
+    retention: 672h
   # The webhook of the CRD mode that checks the writes of the Incidents and the creates of the IncidentReports, as a database mode does.
   incidentWebhook:
     # Turn on the webhook (--incident-webhook-enabled). With it off, only RBAC guards the Incidents: a user who may patch an Incident can change its impacts. Turn it on in production. With it on, each write of a spec needs a ready apiserver. A database mode refuses the value.
@@ -412,6 +414,8 @@ apiserver:
     database: accelerator-health
     # The longest time of one operation on MongoDB, and of a write with its wait for its group.
     timeout: 10s
+    # The longest time, in seconds, of the pings of the primary at the start of a replica. The startupProbe of the apiserver adds this time to apiserver.startupSeconds.
+    startTimeoutSeconds: 120
     # The groups of writes: the writes of a resource that wait in a replica commit in one transaction.
     groupCommit:
       # The most writes of one group (--mongodb-group-max-writes).
@@ -517,7 +521,7 @@ nodeAgent:
   podLabels: {}
   # More environment variables of the node-agent container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
   extraEnv: []
-  # The update strategy of the DaemonSet: a rollout replaces up to 5% of the node-agent pods at one time.
+  # The update strategy of the DaemonSet: a rollout replaces up to 5% of the node-agent pods at one time. maxSurge must stay 0: the old pod removes the socket of the relay when it stops, also when a new pod listens on it.
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:

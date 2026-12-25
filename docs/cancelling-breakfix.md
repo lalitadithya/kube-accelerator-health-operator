@@ -21,19 +21,34 @@ again on its next pass.
 
 ### How to Pause
 
-Set `spec.responsePaused` of the `Incident` of the node. Do not change the other fields of an `Incident`:
+A pause stops the actions of the stages. It does not stop the work of the requests that the stages created before the
+pause. Thus find the open requests of the node first:
+
+```bash
+kubectl get remediationrequests,validationrequests,drainrequests -o json | jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>")) | "\(.kind)/\(.metadata.name)"'
+```
+
+Then set `spec.responsePaused` of the `Incident` of the node. Do not change the other fields of an `Incident`:
 
 ```bash
 kubectl patch incident <node> --type=merge -p '{"spec":{"responsePaused":true}}'
 ```
 
-While the pause holds:
+While the pause holds, the stages do not act:
 
-- The quarantine, drain, log collection and remediation stages do not act on it. The node stays as it is.
-- A drain or a repair that runs stops at its current step. A `RemediationRequest` that a plugin runs continues.
-- The incident controller still writes the Node conditions and the state label.
+- The quarantine, drain, log collection and remediation stages do not act on the `Incident`. The node stays as it is.
+- A drain or a repair stops at its current step, and the stages create no new request.
 - The incident controller does not resolve impacts with tests, and the TTL rule of no activity does not apply.
-- The apiserver still merges the reports of the agents into the `Incident`.
+
+The work of the open requests continues:
+
+- A plugin can still accept and run a `RemediationRequest`, such as a reboot. Ask the owner of the plugin to stop it.
+- The lifecycle controller still runs the tests of a `ValidationRequest` on the node. To stop the tests, delete the
+  `ValidationRequest`. After the resume, the remediation stage creates it again.
+- A drain plugin can still move the pods of a `DrainRequest`.
+
+The incident controller still writes the Node conditions and the state label. The apiserver still merges the reports
+of the agents into the `Incident`.
 
 ### How to Resume
 
@@ -52,15 +67,29 @@ The stages continue from the current state of the `Incident`.
 
 ### How to Delete
 
-The delete of an `Incident` does not change its node, so uncordon the node after the delete:
+The delete of an `Incident` does not change the quarantine of its node. Thus record the quarantine plan first:
+
+```bash
+kubectl get incident <node> -o jsonpath='{.status.quarantine.plan}'
+```
+
+Then delete the `Incident`:
 
 ```bash
 kubectl delete incident <node>
-kubectl uncordon <node>
 ```
 
 The garbage collector deletes the requests and the log collector pod of the `Incident`. The incident controller removes
-its Node conditions and its state label first. Remove the taints and the labels of the quarantine by hand.
+its Node conditions and its state label first.
+
+Then remove only the marks of the recorded plan from the node:
+
+- Each taint of `taints`: `kubectl taint node <node> <key>:<effect>-`.
+- Each label of `labels`: `kubectl label node <node> <key>-`.
+- The cordon, only when the plan has `cordon`: `kubectl uncordon <node>`.
+
+A plan with no `cordon` did not cordon the node. Keep the cordon of such a node: another system set it, such as a
+maintenance. When `Quarantined` has the reason `Unquarantined`, the quarantine stage removed the marks already.
 
 The next report of an open failure creates a new `Incident`, and the response starts again. To keep a node out of the
 response, opt it out, or resolve the failure in the agent.
@@ -74,6 +103,10 @@ response, opt it out, or resolve the failure in the agent.
 - You want to use the pipeline only to record the failures of some nodes.
 
 ### How to Opt Out
+
+The opt-out keeps the pipeline from new responses on the nodes. It does not stop a response that runs: the drain and
+the repair of an open `Incident` continue. For a node with an open `Incident`, pause the `Incident` first, and check
+its open requests. See [How to Pause](#how-to-pause).
 
 Add a rule with a high priority that matches the nodes, and turns the quarantine off. The top rule with a quarantine
 section decides, so the stages do not start:
@@ -121,6 +154,9 @@ A change of the node starts a pass of the quarantine stage. Then the stages act 
 
 ## Who Can Stop the Response
 
-In the CRD mode, the rights to patch and delete `incidents` give these actions. Give them only to the operators. In the
-CRD mode, no webhook checks the user writes. Thus a user who can patch an `Incident` can also change its impacts. In a
-database mode, the apiserver lets a user change only `spec.responsePaused`.
+The rights to patch and delete `incidents` give these actions. Give them only to the operators.
+
+Only a database mode, or the webhook of the CRD mode, lets a user change only `spec.responsePaused`. Turn the webhook
+on with `apiserver.incidentWebhook.enabled`. With the webhook off, the default of the CRD mode, RBAC alone guards the
+`Incident`s. Then a user who can patch an `Incident` can change all of its spec, also its impacts. Give the right to
+patch `incidents` only to the users who may change the whole spec.

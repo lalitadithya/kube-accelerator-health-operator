@@ -32,20 +32,29 @@ The API group of the `Incident`s and the `IncidentReport`s depends on the storag
 ### Export the Reports
 
 With the history on, the apiserver creates one `IncidentReport` for each incident of each call. A report never
-changes, and its name is a new UUID. Thus an exporter sends each report once:
+changes, and its name is a new UUIDv7. A list gives the reports in the order of their names, not in the order of their
+creation. Thus a time filter can skip a report that the apiserver created late. To send each report once:
 
-1. List the `IncidentReport`s in pages with `limit`, and keep the `resourceVersion` of the list. In a database mode,
-   the largest page has 1,000 reports. A list with no `limit` of more than 1,000 reports gets `400 BadRequest`.
-2. Watch the `IncidentReport`s from that `resourceVersion`, and send each new report. The watch gets each report that
-   the apiserver creates after the list.
-3. When the watch ends, watch again from the `resourceVersion` of the last report that you got.
-4. When the watch gets `410 Gone` with the reason `Expired`, list again, and watch from the new `resourceVersion`.
-5. Keep the names of the sent reports, or the time of the newest one. Then a restart does not send them again.
+1. List the `IncidentReport`s in pages with `limit`, with no time filter, and keep the `resourceVersion` of the list.
+   In a database mode, the largest page has 1,000 reports. A list with no `limit` of more than 1,000 reports gets
+   `400 BadRequest`.
+2. Send each report of the list whose name you did not send before. After each delivery, keep the name of the report.
+3. Watch the `IncidentReport`s from the `resourceVersion` of the list, and send each new report. The watch gets each
+   report that the apiserver creates after the list.
+4. Keep the `resourceVersion` of a report of the watch as your checkpoint only after its delivery.
+5. When the watch ends, or after a restart, watch again from the checkpoint.
+6. When the watch gets `410 Gone` with the reason `Expired`, go back to step 1.
 
-An informer of client-go does the steps 1 to 4. In a database mode, the apiserver refuses the watch list of the
-informer, so the informer lists, then watches. After a first list of one page, the informer lists again with no
-`limit`. With more than 1,000 reports, that list gets `400 BadRequest`. Thus set a `limit` in each list of the informer,
-with the option `WithTweakListOptions` of the informer factory. A history of 1,000 reports or fewer does not need it.
+Keep the names of the sent reports for the time that the history keeps the reports. A receiver that drops a copy by
+the name also stops a second send.
+
+An informer of client-go lists, watches and lists again after `410 Gone`. It keeps no checkpoint, so after a restart it
+lists each report again: send only the reports whose names you did not send.
+
+In a database mode, the apiserver refuses the watch list of the informer, so the informer lists, then watches. After a
+first list of one page, the informer lists again with no `limit`. With more than 1,000 reports, that list gets
+`400 BadRequest`. Thus set a `limit` in each list of the informer, with the option `WithTweakListOptions` of the
+informer factory. A history of 1,000 reports or fewer does not need it.
 
 ### Watch in a Database Mode
 
@@ -55,8 +64,10 @@ watch cache:
 - The database keeps a short history of the reports. PostgreSQL keeps the events of the last 5 minutes. MongoDB keeps
   the cluster times of the last 1024 revisions. A watch from an older `resourceVersion` gets `410 Gone`.
 - A watch needs the `resourceVersion` of a list. A watch with no `resourceVersion`, with `0`, or with
-  `sendInitialEvents` gets `400 BadRequest`, because it asks for initial events. The history has no retention, so the
-  initial events could send each report. `kubectl get incidentreports --watch` works, because it lists first.
+  `sendInitialEvents` gets `400 BadRequest`, because it asks for initial events. The initial events could send each
+  report of the retention. `kubectl get incidentreports --watch` works, because it lists first.
+- The retention deletes the old reports with no `DELETED` event. An exporter sees the delete only when it lists again.
+  Export the reports before the end of the retention. See [Retention](apiserver.md#retention).
 - A watch sends no bookmarks.
 - A watch with a label or field selector sends only the reports that the selector selects.
 - Each watch holds a connection to the database. Each replica of the apiserver serves at most
@@ -118,8 +129,8 @@ subjects:
   namespace: incident-exporter
 ```
 
-To watch the `Incident`s, add a `ClusterRole` of your own. In a database mode, use the group
-`api.accelerator-health.node.x-k8s.io`:
+To watch the `Incident`s, add a `ClusterRole` of your own, and bind it to the exporter. In a database mode, use the
+group `api.accelerator-health.node.x-k8s.io`:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -130,13 +141,35 @@ rules:
 - apiGroups: ["accelerator-health.node.x-k8s.io"]
   resources: ["incidents"]
   verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: incident-exporter-incidents
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: incident-exporter
+subjects:
+- kind: ServiceAccount
+  name: incident-exporter
+  namespace: incident-exporter
 ```
+
+Check the rights of the exporter:
+
+```bash
+kubectl auth can-i watch incidentreports.accelerator-health.node.x-k8s.io --as=system:serviceaccount:incident-exporter:incident-exporter
+kubectl auth can-i watch incidents.accelerator-health.node.x-k8s.io --as=system:serviceaccount:incident-exporter:incident-exporter
+```
+
+Each command prints `yes`. In a database mode, use the group `api.accelerator-health.node.x-k8s.io` in the commands.
 
 ## Rules of an Exporter
 
 - **Read only**: an exporter never writes an `Incident` or a report.
 - **Send at least once**: send a report again after a failed send. Use the name of the report so that the receiver can
-  drop a copy.
+  drop a copy. Keep a checkpoint only after the delivery.
 - **Back off**: wait longer after each failed send to your system.
 - **Watch the cost**: a list of all the reports of a large cluster is large. List in pages with `limit`, and keep one
   watch open.
@@ -145,4 +178,5 @@ rules:
 
 - In a database mode, a watch of the `IncidentReport`s needs the `resourceVersion` of a list, and sends no initial
   events. A watch from a `resourceVersion` that the database no longer keeps gets `410 Gone`.
-- No component deletes the reports. In the CRD mode, delete the old reports after their export.
+- In a database mode, the storage deletes the reports after `apiserver.history.retention`, 4 weeks by default. In the
+  CRD mode, no component deletes the reports: delete the old reports after their export.

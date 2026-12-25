@@ -254,7 +254,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBr
 					},
 					"match": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Match selects the nodes that the breaker guards, such as the nodes of a pool, with Node rules.",
+							Description: "Match selects the pool of the breaker with Node rules: the nodes that it counts and limits. None is all the nodes.",
 							Ref:         ref(v1alpha1.Match{}.OpenAPIModelName()),
 						},
 					},
@@ -266,13 +266,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBr
 					},
 					"maxQuarantinedInWindow": {
 						SchemaProps: spec.SchemaProps{
-							Description: "MaxQuarantinedInWindow is the limit of the quarantines in the window: a number, or a percentage of the nodes.",
+							Description: "MaxQuarantinedInWindow is the limit of the quarantines in the window: a number, or a percentage of the pool.",
 							Ref:         ref("k8s.io/apimachinery/pkg/util/intstr.IntOrString"),
 						},
 					},
 					"maxQuarantined": {
 						SchemaProps: spec.SchemaProps{
-							Description: "MaxQuarantined is the limit of the nodes in quarantine at the same time: a number, or a percentage of the nodes.",
+							Description: "MaxQuarantined is the limit of the nodes in quarantine at the same time: a number, or a percentage of the pool.",
 							Ref:         ref("k8s.io/apimachinery/pkg/util/intstr.IntOrString"),
 						},
 					},
@@ -866,6 +866,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 							Format:      "",
 						},
 					},
+					"startedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "StartedAt is the time of the first step of the drain of the plan, from which DeleteAfterTimeout counts.",
+							Ref:         ref(v1.Time{}.OpenAPIModelName()),
+						},
+					},
 					"requests": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -888,7 +894,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.DrainPlan{}.OpenAPIModelName(), v1alpha1.StageRequest{}.OpenAPIModelName()},
+			v1alpha1.DrainPlan{}.OpenAPIModelName(), v1alpha1.StageRequest{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -2344,7 +2350,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 					},
 					"priority": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Priority is the priority of the rule: for each stage, of the rules that match and have its section, the rule with the highest priority wins.",
+							Description: "Priority orders the rules: for each stage, of the rules that match and have its section, the highest wins.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -2456,7 +2462,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PodPolicy
 					},
 					"timeout": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Timeout is the time from the creation of the Incident until DeleteAfterTimeout deletes the pods that are left.",
+							Description: "Timeout is the time from the start of the drain until DeleteAfterTimeout deletes the pods that are left.",
 							Ref:         ref(v1.Duration{}.OpenAPIModelName()),
 						},
 					},
@@ -2618,6 +2624,14 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQ
 							Format:      "",
 						},
 					},
+					"createHistoryObjects": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreateHistoryObjects creates the table of the current entries of the history, with a range partition for each week.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"createEvents": {
 						SchemaProps: spec.SchemaProps{
 							Description: "CreateEvents creates the table of the events.",
@@ -2746,8 +2760,40 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQ
 							Format:      "",
 						},
 					},
+					"setLockTimeout": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SetLockTimeout sets the lock timeout $1 of the transaction.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"readPartitions": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReadPartitions reads the names of the partitions of the table $1.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createPartition": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreatePartition creates the partition {partition} of the table of the entries, for the keys from {start} to {end}.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"dropPartition": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DropPartition drops the partition {partition}.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
-				Required: []string{"setupLock", "tablesExist", "schemaExists", "createSchema", "createMeta", "createCounter", "createObjects", "createEvents", "createEventsKey", "readRevision", "estimateObjects", "readEntry", "lockRevision", "readGroupEntries", "writeGroup", "readRevisions", "readRange", "countRange", "readEvents", "retentionLock", "readRetentionBoundary", "deleteExpiredEvents", "readTableSizes"},
+				Required: []string{"setupLock", "tablesExist", "schemaExists", "createSchema", "createMeta", "createCounter", "createObjects", "createHistoryObjects", "createEvents", "createEventsKey", "readRevision", "estimateObjects", "readEntry", "lockRevision", "readGroupEntries", "writeGroup", "readRevisions", "readRange", "countRange", "readEvents", "retentionLock", "readRetentionBoundary", "deleteExpiredEvents", "readTableSizes", "setLockTimeout", "readPartitions", "createPartition", "dropPartition"},
 			},
 		},
 	}

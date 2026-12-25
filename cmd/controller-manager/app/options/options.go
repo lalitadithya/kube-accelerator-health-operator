@@ -98,6 +98,16 @@ type Options struct {
 	Incident *IncidentControllerOptions
 }
 
+// The default times of the leader election: two renewals of a Lease read and write of 7.5 seconds each fit in 40s.
+const (
+	// defaultLeaseDuration is the time that a candidate waits after the last renewal of the leader.
+	defaultLeaseDuration = 60 * time.Second
+	// defaultRenewDeadline is the time in which the leader must renew its lease.
+	defaultRenewDeadline = 40 * time.Second
+	// defaultRetryPeriod is the time between two tries to get or renew the lease.
+	defaultRetryPeriod = 5 * time.Second
+)
+
 // NewOptions returns the Options with the default values.
 // Kubernetes: cmd/kube-controller-manager/app/options/options.go: NewKubeControllerManagerOptions
 func NewOptions() *Options {
@@ -116,9 +126,9 @@ func NewOptions() *Options {
 		HealthProbeBindAddress:       ":8081",
 		LeaderElection: componentbaseconfig.LeaderElectionConfiguration{
 			LeaderElect:   true,
-			LeaseDuration: metav1.Duration{Duration: 15 * time.Second},
-			RenewDeadline: metav1.Duration{Duration: 10 * time.Second},
-			RetryPeriod:   metav1.Duration{Duration: 2 * time.Second},
+			LeaseDuration: metav1.Duration{Duration: defaultLeaseDuration},
+			RenewDeadline: metav1.Duration{Duration: defaultRenewDeadline},
+			RetryPeriod:   metav1.Duration{Duration: defaultRetryPeriod},
 			ResourceLock:  resourcelock.LeasesResourceLock,
 		},
 		Quarantine:   newQuarantineControllerOptions(),

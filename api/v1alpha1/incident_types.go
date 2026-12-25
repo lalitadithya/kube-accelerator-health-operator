@@ -400,6 +400,10 @@ type DrainStatus struct {
 	// +optional
 	Policy string `json:"policy,omitempty"`
 
+	// StartedAt is the time of the first step of the drain of the plan, from which DeleteAfterTimeout counts.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
 	// Requests are the requests of the stage for work outside the stage; the list only grows.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic

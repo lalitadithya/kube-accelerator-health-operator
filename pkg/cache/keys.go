@@ -10,7 +10,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
-// NodeKeys returns the Node keys of the Node rules, the label keys of the quarantine sections, and the state label.
+// NodeKeys returns the Node keys of the Node rules and of the breakers, the quarantine label keys, and the state label.
 // NVSentinel: node-drainer/pkg/informers/informers.go: NodeFieldsWithRules
 func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 	keys := nodecache.NewPruningKeys()
@@ -22,9 +22,25 @@ func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 		for _, rule := range policy.Spec.Rules {
 			addRuleKeys(&keys, &rule)
 		}
+
+		for _, circuitBreaker := range policy.Spec.CircuitBreakers {
+			addBreakerKeys(&keys, circuitBreaker.Match)
+		}
 	}
 
 	return keys
+}
+
+// addBreakerKeys adds to keys what the Node rules of the match of a circuit breaker read, for no match nothing.
+func addBreakerKeys(keys *nodecache.Keys, match *incidentv1alpha1.Match) {
+	if match == nil {
+		return
+	}
+
+	// needed by quarantine: the fields that the circuit breakers read to count and admit the nodes of their pools
+	for _, r := range slices.Concat(match.All, match.Any) {
+		keys.AddNodeExpression(r.Expression)
+	}
 }
 
 // addRuleKeys adds to keys what the Node rules of rule read for its stages, and the label key of its quarantine.

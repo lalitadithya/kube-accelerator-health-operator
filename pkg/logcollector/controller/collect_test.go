@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
 var _ = Describe("The log collection", func() {
@@ -306,4 +309,106 @@ var _ = Describe("The logcollector controller in a manager", func() {
 			))
 		}).Should(Succeed())
 	})
+
+	It("runs no pass for a status write of another stage, such as the remediation", func(ctx SpecContext) {
+		name := collectingNode(ctx)
+
+		before, err := testenv.SettledPasses(ctx, Name)
+		Expect(err).NotTo(HaveOccurred())
+
+		remediated := incidentv1alpha1.StageCondition(
+			getIncident(ctx, name),
+			incidentv1alpha1.ConditionRemediated,
+			metav1.ConditionFalse,
+			incidentv1alpha1.ReasonInProgress,
+			"Remediating by the spec",
+		)
+		applyStatus(ctx, name, remediationStage, &incidentv1alpha1.IncidentStatus{}, remediated)
+
+		Consistently(func() (float64, error) { return testenv.Passes(Name) }).
+			WithTimeout(2 * time.Second).
+			Should(Equal(before))
+	})
+
+	DescribeTable("runs a pass for a change of each field of the Incident that the log collection reads",
+		func(ctx SpecContext, change func(ctx context.Context, name string)) {
+			name := collectingNode(ctx)
+
+			before, err := testenv.SettledPasses(ctx, Name)
+			Expect(err).NotTo(HaveOccurred())
+
+			change(ctx, name)
+
+			Eventually(func() (float64, error) { return testenv.Passes(Name) }).
+				Should(BeNumerically(">", before))
+		},
+		Entry("a new generation", func(ctx context.Context, name string) {
+			setEntries(ctx, name, nodeEntry(name), gpuEntry("GPU-0"))
+		}),
+		Entry("the delete", func(ctx context.Context, name string) {
+			markDeleted(ctx, name)
+		}),
+		Entry("the condition Drained", func(ctx context.Context, name string) {
+			recordDrain(ctx, name, incidentv1alpha1.ReasonInProgress)
+		}),
+		Entry("its condition LogCollected", func(ctx context.Context, name string) {
+			incident := getIncident(ctx, name)
+			condition := *logCollectedOf(incident)
+			condition.Message = "Changed by the spec"
+			section := &incidentv1alpha1.IncidentStatus{LogCollection: incident.Status.LogCollection}
+			applyStatus(ctx, name, Name, section, condition)
+		}),
+		Entry("its section", func(ctx context.Context, name string) {
+			incident := getIncident(ctx, name)
+			logCollection := incident.Status.LogCollection.DeepCopy()
+			logCollection.ObservedGeneration = 0
+			section := &incidentv1alpha1.IncidentStatus{LogCollection: logCollection}
+			applyStatus(ctx, name, Name, section, *logCollectedOf(incident))
+		}),
+	)
 })
+
+// collectingNode runs the controller on a drained node, and returns the name of the node while its pod runs.
+func collectingNode(ctx context.Context) string {
+	GinkgoHelper()
+
+	policies := loadPolicies(ctx, collectRule(true))
+	name := drainedNode(ctx, nodeEntries)
+
+	startManager(ctx, policies)
+
+	Eventually(func(g Gomega) {
+		g.Expect(logCollectedOf(getIncident(ctx, name))).
+			To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, collectingMessage))
+	}).Should(Succeed())
+
+	return name
+}
+
+// markDeleted deletes the Incident name while a finalizer of another owner keeps it until the end of the spec.
+func markDeleted(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	incident.Finalizers = append(incident.Finalizers, holdFinalizer)
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) {
+		withoutFinalizers := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+		Expect(client.IgnoreNotFound(env.Client.Patch(ctx, incident, withoutFinalizers))).To(Succeed())
+	})
+	Expect(env.Client.Delete(ctx, incident)).To(Succeed())
+}
+
+// applyStatus applies section and condition to the Incident name as the field manager of the stage owner.
+func applyStatus(
+	ctx context.Context,
+	name string,
+	owner string,
+	section *incidentv1alpha1.IncidentStatus,
+	condition metav1.Condition,
+) {
+	GinkgoHelper()
+
+	_, err := stage.Record(ctx, env.Client, getIncident(ctx, name), owner, section, condition)
+	Expect(err).NotTo(HaveOccurred())
+}

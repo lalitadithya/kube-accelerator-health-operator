@@ -99,8 +99,9 @@ These rules decide the result when a step fails:
 - After a failed test, only a later passed test releases the node.
 - After a failed test of a device, a node step runs only when the impact has tests from the agent.
 - The failure of a device can end before its repair fails. Then a node step of its ladder has no open impact to
-  escalate, and succeeds with no action.
-- In that case, the quarantine stage releases the node with no test. But a failed test before the repair holds it.
+  escalate, and does no work. Such a step does not end the failure of the repair: the ladder fails, and the quarantine
+  stage holds the node. A later recovery step that succeeds can end the failure.
+- A node step that escalated an open impact succeeds when the impact resolves. Then the ladder ends with success.
 - A `RemediationRequest` that the plugin refuses, with `Accepted` `False`, fails its step.
 
 When the remediation fails, `Remediated` is `False` with the reason `Failed`. The quarantine stage holds the node: the

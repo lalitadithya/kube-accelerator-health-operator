@@ -2,6 +2,9 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -210,11 +213,7 @@ var _ = Describe("A drain that runs", func() {
 				"Drained the node",
 			))
 			Expect(drainSection(ctx, node.Name)).To(
-				Equal(&incidentv1alpha1.DrainStatus{
-					Plan:               evictPlan(incidentv1alpha1.IncidentTypeNodeFailed),
-					ObservedGeneration: generation,
-					Policy:             policy,
-				}),
+				haveDrainSection(evictPlan(incidentv1alpha1.IncidentTypeNodeFailed), generation, policy),
 				"the end keeps the plan of the drain",
 			)
 
@@ -364,11 +363,9 @@ var _ = Describe("A drain that runs", func() {
 				deadlineResult(evictionTimeout),
 				"the drain of the whole node waits for the evicted pod until its deletion time",
 			)
-			Expect(drainSection(ctx, node.Name)).To(Equal(&incidentv1alpha1.DrainStatus{
-				Plan:               evictPlan(incidentv1alpha1.IncidentTypeNodeFailed),
-				ObservedGeneration: generation,
-				Policy:             policy,
-			}))
+			Expect(drainSection(ctx, node.Name)).To(
+				haveDrainSection(evictPlan(incidentv1alpha1.IncidentTypeNodeFailed), generation, policy),
+			)
 			Expect(drainedOf(ctx, node.Name)).To(And(
 				haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, "Draining the node"),
 				HaveField("ObservedGeneration", generation),
@@ -500,8 +497,8 @@ var _ = Describe("A drain that runs", func() {
 				Devices:  []incidentv1alpha1.EntitySelector{gpu("GPU-123")},
 				Policies: []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, time.Minute)},
 			}
-			seedDrain(ctx, node.Name, plan, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
-			reconciler := newAgedDrainer(ctx, gpuKinds(), 2*time.Minute)
+			seedDrain(ctx, node.Name, plan, 2*time.Minute, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
+			reconciler := newDrainer(ctx, gpuKinds())
 
 			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(waitResult))
 			Expect(gone(ctx, namespace, "pod-1")).To(BeTrue(), "the timeout is over, so the drain deletes the pod")
@@ -558,7 +555,14 @@ var _ = Describe("A drain that runs", func() {
 			createDRAPod(ctx, namespace, "app", node.Name, podCase)
 			createIncident(ctx, node.Name, gpuEntry("GPU-1"))
 			quarantine(ctx, node)
-			reconciler := newAgedDrainer(ctx, gpuKinds(), 2*time.Minute)
+
+			plan := &incidentv1alpha1.DrainPlan{
+				Type:     incidentv1alpha1.IncidentTypeDeviceFailed,
+				Devices:  []incidentv1alpha1.EntitySelector{gpu("GPU-1")},
+				Policies: []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, time.Minute)},
+			}
+			seedDrain(ctx, node.Name, plan, 2*time.Minute, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
+			reconciler := newDrainer(ctx, gpuKinds())
 
 			_, err := pass(ctx, reconciler, node.Name)
 			if wantErr != "" {
@@ -834,8 +838,8 @@ var _ = Describe("A drain that runs", func() {
 			Expect(evicted(ctx, namespace, "labelled")).To(BeTrue(), "only the test namespace holds test pods")
 		})
 
-	It("with the mode DeleteAfterTimeout counts the timeout from the creation of the Incident, and not from an "+
-		"earlier start of the quarantine",
+	It("with the mode DeleteAfterTimeout counts the timeout from the first step of the drain, and not from the "+
+		"creation of an older Incident or an earlier start of the quarantine, also after a restart",
 		func(ctx SpecContext) {
 			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
 			node := createNode(ctx, nil)
@@ -854,15 +858,114 @@ var _ = Describe("A drain that runs", func() {
 			_, err := stage.Record(ctx, env.Client, incident, quarantineStage, quarantineStatus, earlierQuarantine)
 			Expect(err).NotTo(HaveOccurred())
 
-			reconciler := newDrainer(ctx, nil)
+			startDrain(ctx, newAgedDrainer(ctx, nil, 2*time.Hour), node.Name)
+			started := drainSection(ctx, node.Name).StartedAt
+			Expect(started).NotTo(BeNil(), "the first step records the start of the drain")
 
-			startDrain(ctx, reconciler, node.Name)
+			restarted := newDrainer(ctx, nil)
 
 			for range 2 {
-				Expect(mustPass(ctx, reconciler, node.Name)).To(deadlineResult(time.Hour))
+				Expect(mustPass(ctx, restarted, node.Name)).To(deadlineResult(time.Hour))
 			}
 
 			Expect(evicted(ctx, namespace, "batch")).To(BeFalse(), "the pod gets the whole timeout")
+			Expect(drainSection(ctx, node.Name).StartedAt).To(Equal(started), "a restart keeps the start")
+		})
+
+	It("with the mode DeleteAfterTimeout starts the timeout again for a new plan: the pods of a drain that widens to "+
+		"the node get the whole timeout",
+		func(ctx SpecContext) {
+			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
+			createPod(ctx, namespace, "cpu", node.Name)
+			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, gpuKinds())
+
+			startDrain(ctx, reconciler, node.Name)
+			ageDrain(ctx, node.Name, 2*time.Hour)
+
+			updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
+				spec.Incidents = append(spec.Incidents, nodeEntry(node.Name))
+			})
+			catchUp(ctx, node.Name)
+
+			Expect(mustPass(ctx, reconciler, node.Name)).To(deadlineResult(time.Hour))
+			Expect(gone(ctx, namespace, "cpu")).To(BeFalse(), "the pods of the new plan get the whole timeout")
+			Expect(gone(ctx, namespace, "gpu-0")).To(BeFalse())
+			Expect(drainSection(ctx, node.Name).StartedAt.Time).To(BeTemporally(">", time.Now().Add(-time.Minute)))
+		})
+
+	It("with the mode DeleteAfterTimeout names in Drained the pods that it deletes at the end of the timeout, and "+
+		"writes the message again only for a change of the pods",
+		func(ctx SpecContext) {
+			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+
+			for _, name := range []string{"batch-g", "batch-f", "batch-e", "batch-d", "batch-c", "batch-b", "batch-a"} {
+				createPod(ctx, namespace, name, node.Name)
+			}
+
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, nil)
+
+			startDrain(ctx, reconciler, node.Name)
+			deleteAt := drainSection(ctx, node.Name).StartedAt.Add(time.Hour).UTC().Format(time.RFC3339)
+			waiting := fmt.Sprintf(
+				"Draining the node: waiting for these pods to finish, or the drain deletes them at %s: "+
+					"%[2]s/batch-a, %[2]s/batch-b, %[2]s/batch-c, %[2]s/batch-d, %[2]s/batch-e, and 2 more",
+				deleteAt,
+				namespace,
+			)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, waiting))
+
+			before := getIncident(ctx, node.Name)
+			mustPass(ctx, reconciler, node.Name)
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(before.ResourceVersion))
+
+			endPod(ctx, namespace, "batch-a")
+			mustPass(ctx, reconciler, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(HaveField("Message", ContainSubstring(namespace+"/batch-f, and 1 more")))
+		})
+
+	It("lists the refused evictions in the order of the pods, and writes nothing when the same evictions fail again",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			names := []string{"app-a", "app-b", "app-c", "app-d", "app-e"}
+
+			for _, name := range slices.Backward(names) {
+				runPod(ctx, createPod(ctx, namespace, name, node.Name, withLabels(map[string]string{"app": "blocked"})))
+			}
+
+			blockEvictions(ctx, namespace, "app", "blocked")
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, nil)
+
+			_, err := pass(ctx, reconciler, node.Name)
+			Expect(err).To(HaveOccurred())
+
+			message := drainedOf(ctx, node.Name).Message
+			positions := make([]int, 0, len(names))
+
+			for _, name := range names {
+				positions = append(positions, strings.Index(message, "failed to evict pod "+namespace+"/"+name+":"))
+			}
+
+			Expect(positions).NotTo(ContainElement(-1), "each refusal is in %q", message)
+			Expect(slices.IsSorted(positions)).To(BeTrue(), "the refusals are in the order of the pods in %q", message)
+
+			before := getIncident(ctx, node.Name)
+
+			_, err = pass(ctx, reconciler, node.Name)
+			Expect(err).To(HaveOccurred())
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(before.ResourceVersion))
 		})
 
 	It("with two timeouts of DeleteAfterTimeout deletes the pods of the shorter timeout first", func(ctx SpecContext) {
@@ -876,7 +979,9 @@ var _ = Describe("A drain that runs", func() {
 		createPod(ctx, namespace, "long", node.Name, withLabels(map[string]string{"timeout": "long"}))
 		createIncident(ctx, node.Name, nodeEntry(node.Name))
 		quarantine(ctx, node)
-		reconciler := newAgedDrainer(ctx, nil, 2*time.Minute)
+		reconciler := newDrainer(ctx, nil)
+		startDrain(ctx, reconciler, node.Name)
+		ageDrain(ctx, node.Name, 2*time.Minute)
 
 		Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(waitResult))
 		Expect(gone(ctx, namespace, "short")).To(BeTrue(), "the shorter timeout is over")
@@ -1101,7 +1206,8 @@ var _ = Describe("The pod policies of a drain", func() {
 			)
 			running(workloads, "protected", "bounded")
 
-			restarted := newAgedDrainer(ctx, nil, 6*time.Minute)
+			ageDrain(ctx, node.Name, 6*time.Minute)
+			restarted := newDrainer(ctx, nil)
 
 			mustPass(ctx, restarted, node.Name)
 			Expect(gone(ctx, workloads, "bounded")).To(BeTrue(), "only the bounded pod goes after its timeout")
@@ -1148,8 +1254,8 @@ var _ = Describe("The pod policies of a drain", func() {
 				Devices:  []incidentv1alpha1.EntitySelector{gpu("GPU-0")},
 				Policies: mixedPolicies(namespace, time.Minute).Drain.Policies,
 			}
-			seedDrain(ctx, node.Name, plan, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
-			reconciler := newAgedDrainer(ctx, gpuKinds(), 2*time.Minute)
+			seedDrain(ctx, node.Name, plan, 2*time.Minute, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
+			reconciler := newDrainer(ctx, gpuKinds())
 
 			waitPast(terminating, int64(evictionTimeout.Seconds()))
 

@@ -50,6 +50,7 @@ var _ = Describe("The start of the apiserver in the MongoDB mode", func() {
 				"--mongodb-uri-file="+uri,
 				"--mongodb-database="+replicaSet.NewDatabase(),
 				"--mongodb-timeout=1s",
+				"--mongodb-start-timeout=0s",
 			)
 			Expect(err).To(MatchError(And(
 				ContainSubstring("failed to connect to MongoDB with the connection string in "+uri),

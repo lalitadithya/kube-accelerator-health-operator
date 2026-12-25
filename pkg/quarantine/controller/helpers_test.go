@@ -35,8 +35,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// remediationStage is the field manager of the remediation stage, as its controller names it.
-const remediationStage = "remediation"
+// The field managers of the other stages, as their controllers name them.
+const (
+	// remediationStage is the field manager of the remediation stage.
+	remediationStage = "remediation"
+	// drainStage is the field manager of the drain stage.
+	drainStage = "drainer"
+)
+
+// holdFinalizer is a finalizer of another owner, which keeps a deleted Incident.
+const holdFinalizer = "example.com/hold"
 
 // nameCounter numbers the names of the objects of the specs.
 var nameCounter atomic.Int64
@@ -201,7 +209,7 @@ func startStageWith(ctx context.Context, nodeInformers client.Reader) *quarantin
 }
 
 // breakerConfig returns the input of the load of the breakers of policies, which counts the Nodes of cache.
-func breakerConfig(policies *pipelinepolicy.Policies, cache client.Reader) breaker.Config {
+func breakerConfig(policies *pipelinepolicy.Policies, cache ctrlcache.Cache) breaker.Config {
 	return breaker.Config{
 		Policies:   policies,
 		ConfigMaps: env.Clientset.CoreV1().ConfigMaps(breakerNamespace),

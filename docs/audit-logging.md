@@ -8,7 +8,8 @@ and what the reply was.
 
 The apiserver writes an event for these requests:
 
-- Each call of the incident gRPC API, also a call that it refuses.
+- Each call of the incident gRPC API, also a call that a check refuses. A call over the limit of calls in flight and a
+  message that gRPC cannot decode get no event.
 - In the MongoDB and PostgreSQL modes, each request of the API of the `Incident`s and the `IncidentReport`s.
 
 ### Why Do You Need This?
@@ -17,13 +18,39 @@ The apiserver writes an event for these requests:
 - **Security**: find the callers that the apiserver refused, and why.
 - **One format**: the events have the format of the audit events of Kubernetes, so the tools of your cluster read them.
 
-The writes of the controllers go to the kube-apiserver, so its own audit log records them. Configure the audit policy
-of the kube-apiserver for the resources of the group `accelerator-health.node.x-k8s.io` and for the `Node`s.
+The writes of the controllers go to the kube-apiserver, so its own audit log records them. Add these rules to the
+audit policy of the kube-apiserver, before its other rules. They record the writes of the group
+`accelerator-health.node.x-k8s.io` and of the `Node`s, and the evictions and the pod deletes of the drain:
+
+```yaml
+- level: Metadata
+  verbs: ["create", "update", "patch", "delete", "deletecollection"]
+  resources:
+  - group: accelerator-health.node.x-k8s.io
+  - group: ""
+    resources: ["nodes", "nodes/status"]
+- level: Metadata
+  userGroups: ["system:serviceaccounts:kube-accelerator-health-operator"]
+  verbs: ["create"]
+  resources:
+  - group: ""
+    resources: ["pods/eviction"]
+- level: Metadata
+  userGroups: ["system:serviceaccounts:kube-accelerator-health-operator"]
+  verbs: ["delete"]
+  resources:
+  - group: ""
+    resources: ["pods"]
+```
+
+The group `system:serviceaccounts:<namespace>` holds the ServiceAccounts of the controllers. In a database mode, also add
+the group `api.accelerator-health.node.x-k8s.io` of the `Incident`s.
 
 ## How It Works
 
 1. A gRPC interceptor starts an event for each call, before the authentication. Thus it records a refused call too.
-   A call over the limit of calls in flight gets no event: the apiserver refuses it before it reads the request.
+   A call over the limit of calls in flight gets no event: the apiserver refuses it before it reads the request. The
+   metric `accelerator_health_grpc_rate_limit_refusals_total{limit="inflight"}` counts these calls.
 2. The authentication adds the user of the token. The authorization adds the node, the agent, the subresource and the
    decision. A call that the validation refuses for the `Role` of the caller gets the decision `forbid`.
 3. At the end of the call, the audit policy decides the level of the event.

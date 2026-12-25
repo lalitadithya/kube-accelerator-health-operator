@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,12 @@ const idleTransactionTimeout = "idle_in_transaction_session_timeout"
 
 // targetSessionAttrs makes a new connection refuse a server that is a standby or read-only, such as an old primary.
 const targetSessionAttrs = "target_session_attrs"
+
+// binaryParameters makes lib/pq send each statement with its parameters in one round trip, and bytes as binary data.
+const binaryParameters = "binary_parameters"
+
+// binaryParametersPair finds the parameter binaryParameters in a connection string of key=value pairs.
+var binaryParametersPair = regexp.MustCompile(`(^|\s)` + binaryParameters + `\s*=`)
 
 // connectRetryInterval is the wait between two tries of the first connection of Connect.
 const connectRetryInterval = time.Second
@@ -127,7 +134,12 @@ func Connect(ctx context.Context, connectionString string, options ConnectOption
 		return nil, fmt.Errorf("failed to check the connection string: %w", err)
 	}
 
-	dataSource, err := withParameters(connectionString, options.parameters())
+	parameters := options.parameters()
+	if !setsBinaryParameters(connectionString) {
+		parameters.Set(binaryParameters, "yes")
+	}
+
+	dataSource, err := withParameters(connectionString, parameters)
 	if err != nil {
 		return nil, fmt.Errorf("failed to add the options to the connection string: %w", err)
 	}
@@ -347,6 +359,18 @@ func setParameter(given, unset *pq.Config) string {
 	default:
 		return ""
 	}
+}
+
+// setsBinaryParameters reports whether the connection string sets binaryParameters, in its URL or as a key=value pair.
+func setsBinaryParameters(connectionString string) bool {
+	isURL := strings.HasPrefix(connectionString, "postgres://") || strings.HasPrefix(connectionString, "postgresql://")
+	if !isURL {
+		return binaryParametersPair.MatchString(connectionString)
+	}
+
+	uri, err := url.Parse(connectionString)
+
+	return err == nil && uri.Query().Has(binaryParameters)
 }
 
 // withParameters adds the parameters to the query of a URL, or as key=value pairs at the end of another string.

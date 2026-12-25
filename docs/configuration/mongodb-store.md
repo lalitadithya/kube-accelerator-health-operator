@@ -9,12 +9,39 @@ database modes work.
 ## Requirements
 
 - A replica set of MongoDB 8.0 or later. The apiserver uses transactions and change streams.
-- A user with the role `readWrite` on the database of the apiserver, with the action `changeStream`.
+- A user with the role `readWrite` on the database of the apiserver, with the action `changeStream`. A change of the
+  retention also needs the action `collMod`. See [The User](#the-user).
 - A change stream for each watch: one for the watch cache of the `Incident`s, and one for each watch of the
   `IncidentReport`s. Each replica serves at most `apiserver.history.maxWatches` watches of the reports.
 - A network path from the apiserver pods to each member of the replica set.
 
 The chart has no MongoDB server, because the server has the SSPL license.
+
+### The User
+
+The least rights of the user are the role `readWrite` and the action `collMod` on the database of the apiserver. The
+role `readWrite` has the action `changeStream`. Give both in a custom role:
+
+```javascript
+const database = db.getSiblingDB("accelerator-health")
+database.createRole({
+  role: "acceleratorHealthApiserver",
+  privileges: [{resource: {db: "accelerator-health", collection: ""}, actions: ["collMod"]}],
+  roles: [{role: "readWrite", db: "accelerator-health"}],
+})
+database.createUser({user: "accelerator-health", pwd: passwordPrompt(), roles: ["acceleratorHealthApiserver"]})
+```
+
+The apiserver uses `collMod` only at a start after a change of `apiserver.history.retention`. With `readWrite` alone,
+that start fails with the error `failed to run collMod to set the retention ... (Unauthorized)`. Then grant the action
+`collMod`, or let a database operator set the retention in the TTL index, here 2 weeks in seconds:
+
+```javascript
+db.getSiblingDB("accelerator-health").runCommand({
+  collMod: "incidentreports_objects",
+  index: {name: "createdAt_ttl", expireAfterSeconds: 1209600},
+})
+```
 
 ## Configuration Reference
 
@@ -30,6 +57,7 @@ apiserver:
       clientCertificate: true
     database: accelerator-health
     timeout: 10s
+    startTimeoutSeconds: 120
     groupCommit:
       maxWrites: 256
       maxBytes: 1572864
@@ -43,6 +71,7 @@ apiserver:
 | `tlsSecret.clientCertificate` | `--mongodb-cert-file`, `--mongodb-key-file` | True: the Secret has `tls.crt` and `tls.key`, the client certificate of the X.509 authentication. |
 | `database` | `--mongodb-database` | The database of the apiserver. |
 | `timeout` | `--mongodb-timeout` | The longest time of one operation on MongoDB, and of a write with its wait for its group. |
+| `startTimeoutSeconds` | `--mongodb-start-timeout` | The longest time of the pings of the primary at the start of a replica, in seconds. |
 | `groupCommit.maxWrites` | `--mongodb-group-max-writes` | The most writes of one group. |
 | `groupCommit.maxBytes` | `--mongodb-group-max-bytes` | The most bytes of the values of one group. The first write of a group always goes in. |
 
@@ -58,6 +87,13 @@ mongodb://accelerator-health:<password>@mongodb-0.mongodb:27017,mongodb-1.mongod
 
 The apiserver reads and writes on the primary, with the read concern and the write concern `majority`.
 
+### The Start
+
+At its start, the apiserver pings the primary. After a failed ping, it pings again each second for up to
+`startTimeoutSeconds`, and it logs each failed ping. Then the start stops with the last error. Thus a MongoDB that
+starts, or elects a primary, at the same time as the apiserver does not stop the start. The `startupProbe` of the
+chart waits for this time, and for `apiserver.startupSeconds` more.
+
 ### TLS and the X.509 Authentication
 
 The Secret of `tlsSecret.name` holds the CA of the server certificate in `ca.crt`. With `tls.crt` and `tls.key`, the
@@ -70,7 +106,7 @@ connection string. Create the user of the subject of the certificate in the data
 ```javascript
 db.getSiblingDB("$external").createUser({
   user: "CN=apiserver,OU=accelerator-health,O=example",
-  roles: [{role: "readWrite", db: "accelerator-health"}],
+  roles: [{role: "acceleratorHealthApiserver", db: "accelerator-health"}],
 })
 ```
 
@@ -93,8 +129,22 @@ dense and in commit order. A transient error, such as a write conflict with anot
 A majority of the replica set holds the data that a transaction read only after its commit. Thus each write gets its
 answer after the commit of its group, also a conflict. A group with no write to commit also commits.
 
-The apiserver keeps no history of the objects. It reads an older revision only at a cluster time of exactly its
+The apiserver keeps no old revisions of the objects. It reads an older revision only at a cluster time of exactly its
 state. No snapshot holds a revision inside a group, so an exact read there gets `410 Gone`.
+
+### The Retention of the History
+
+The collection of the `IncidentReport`s, `incidentreports_objects`, has the TTL index `createdAt_ttl`. The apiserver
+sets the field `createdAt` of each report at its create: a BSON date of the clock of the apiserver, outside the object.
+The TTL monitor of MongoDB deletes a report when `createdAt` is older than `expireAfterSeconds`, the retention
+`apiserver.history.retention`. The monitor runs each 60 seconds, and later when MongoDB is busy.
+
+At its start, the apiserver creates the index. When the index has another retention, the apiserver sets the new one with
+`collMod`. See [The User](#the-user).
+
+The change stream of the reports drops the deletes of the TTL monitor. Thus a delete sends no event to a watch, and a
+client sees it when it lists again. The gauge `accelerator_health_mongodb_oldest_entry_age_seconds` gives the age of the
+oldest report each minute. When it stays some minutes above the retention, the TTL monitor is behind.
 
 ## Metrics
 

@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
@@ -126,7 +126,7 @@ func (r *REST) ShortNames() []string {
 	return []string{"ir"}
 }
 
-// Create stores a new report, and gives a new UUID name to a report with no name.
+// Create stores a new report, and gives a new UUIDv7 name to a report with no name.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go: Store.create
 func (r *REST) Create(
 	ctx context.Context,
@@ -136,7 +136,12 @@ func (r *REST) Create(
 ) (runtime.Object, error) {
 	report := obj.(*incidentv1alpha1.IncidentReport)
 	if report.Name == "" {
-		report.Name = string(uuid.NewUUID())
+		name, err := uuid.NewV7()
+		if err != nil {
+			return nil, fmt.Errorf("failed to make the name of the IncidentReport: %w", err)
+		}
+
+		report.Name = name.String()
 	}
 
 	return r.store.Create(ctx, report, createValidation, options)
@@ -184,6 +189,11 @@ func (r *REST) listAll(ctx context.Context, opts *metainternalversion.ListOption
 		return nil, err
 	}
 
+	listMeta, err := meta.ListAccessor(list)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the metadata of the list: %w", err)
+	}
+
 	if meta.LenList(list) > MaxListLimit {
 		message := fmt.Sprintf(
 			"the list holds more than %d incidentreports: set a limit and follow the continue token",
@@ -191,6 +201,10 @@ func (r *REST) listAll(ctx context.Context, opts *metainternalversion.ListOption
 		)
 
 		return nil, apierrors.NewBadRequest(message)
+	}
+
+	if listMeta.GetContinue() != "" {
+		return nil, apierrors.NewBadRequest("the selector of a list with no limit reads too many incidentreports")
 	}
 
 	return list, nil

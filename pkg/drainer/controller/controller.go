@@ -7,10 +7,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +25,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentlock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
@@ -66,6 +69,8 @@ type Reconciler struct {
 	evaluator *evaluator.NodeDrainEvaluator
 	// podLabelKeys are the pod label keys that the cache of the manager keeps, for the selectors of the plans.
 	podLabelKeys []string
+	// nodeKeys are the Node keys that the Node rules of the drain rules read, for the watch of the Node labels.
+	nodeKeys nodecache.Keys
 	// namespace is the namespace of the DrainRequests.
 	namespace string
 }
@@ -86,11 +91,12 @@ func NewReconciler(
 		kinds:        kinds,
 		evaluator:    evaluator,
 		podLabelKeys: healthcache.PodLabelKeys(policies),
+		nodeKeys:     drainNodeKeys(policies),
 		namespace:    namespace,
 	}
 }
 
-// SetupWithManager registers the controller with mgr: it watches the Incidents, pods and DrainRequests after the load.
+// SetupWithManager registers the controller with mgr: it watches the Incidents, pods, DrainRequests and Node labels.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.RunNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
@@ -98,13 +104,18 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&incidentv1alpha1.Incident{}).
+		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(drainInputsDiffer))).
 		Watches(
 			&corev1.Pod{},
 			handler.EnqueueRequestsFromMapFunc(r.incidentOfPod),
-			builder.WithPredicates(healthcache.KeptFieldsChanged()),
+			builder.WithPredicates(healthcache.NotInInitialList(), healthcache.KeptFieldsChanged()),
 		).
 		Watches(&incidentv1alpha1.DrainRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfDrainRequest)).
+		Watches(
+			&corev1.Node{},
+			handler.EnqueueRequestsFromMapFunc(r.incidentsToPlan),
+			builder.WithPredicates(drainLabelsChanged(r.nodeKeys)),
+		).
 		WatchesRawSource(breaker.WaitForLoad()).
 		Complete(traced)
 	if err != nil {
@@ -149,7 +160,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-			reply, err := r.persist(ctx, incident, oldPlan, planPolicy, observedGeneration, failed)
+			reply, err := r.persist(ctx, incident, oldPlan, planPolicy, storedStart(incident), observedGeneration, failed)
 			if err != nil {
 				return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), planErr)
 			}
@@ -187,6 +198,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
 	condition := drainedCondition(incident, reasonRunning, breaker.WaitMessage)
+	startedAt := drainStart(incident, newPlan)
 
 	var (
 		requeueAfter time.Duration
@@ -194,7 +206,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	)
 
 	if !tripped {
-		condition, requeueAfter, applyErr = r.apply(ctx, incident, newPlan)
+		firstStep := newPlan != nil && startedAt == nil
+		if firstStep {
+			startedAt = ptr.To(metav1.Now().Rfc3339Copy())
+		}
+
+		condition, requeueAfter, applyErr = r.apply(ctx, incident, newPlan, startedAt)
 	}
 
 	if applyErr != nil {
@@ -205,7 +222,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	reply, err := r.persist(ctx, incident, newPlan, planPolicy, incident.Generation, condition)
+	reply, err := r.persist(ctx, incident, newPlan, planPolicy, startedAt, incident.Generation, condition)
 	if err != nil {
 		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), applyErr)
 	}
@@ -222,6 +239,26 @@ func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.DrainPla
 	}
 
 	return nil, 0
+}
+
+// storedStart returns the start of the drain in the drain section of incident, or nil.
+func storedStart(incident *incidentv1alpha1.Incident) *metav1.Time {
+	if drain := incident.Status.Drain; drain != nil {
+		return drain.StartedAt
+	}
+
+	return nil
+}
+
+// drainStart returns the stored start of the drain when the stored plan is plan: a new plan starts again, at nil.
+// NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: joinOrStart
+func drainStart(incident *incidentv1alpha1.Incident, plan *incidentv1alpha1.DrainPlan) *metav1.Time {
+	oldPlan, _ := storedPlan(incident)
+	if !apiequality.Semantic.DeepEqual(oldPlan, plan) {
+		return nil
+	}
+
+	return storedStart(incident)
 }
 
 // storedPolicy returns the policy in the drain section of incident, or "".
@@ -243,13 +280,14 @@ func drainedCondition(incident *incidentv1alpha1.Incident, reason, message strin
 	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan and its policy at generation, or no section at 0, and the condition, when one changed.
+// persist writes plan, its policy and its start at generation, or no section at 0, and the condition, when one changed.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
 func (r *Reconciler) persist(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.DrainPlan,
 	policy string,
+	startedAt *metav1.Time,
 	generation int64,
 	condition metav1.Condition,
 ) (*unstructured.Unstructured, error) {
@@ -257,7 +295,9 @@ func (r *Reconciler) persist(
 
 	condition.ObservedGeneration = incident.Generation
 
-	unchanged := observedGeneration == generation && !stage.ConditionChanged(incident, condition)
+	unchanged := observedGeneration == generation &&
+		storedStart(incident).Equal(startedAt) &&
+		!stage.ConditionChanged(incident, condition)
 	if unchanged {
 		return nil, nil
 	}
@@ -270,6 +310,7 @@ func (r *Reconciler) persist(
 			Plan:               plan,
 			ObservedGeneration: generation,
 			Policy:             policy,
+			StartedAt:          startedAt,
 		}
 	}
 

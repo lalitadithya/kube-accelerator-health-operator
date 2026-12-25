@@ -7,11 +7,11 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/anypb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/uuid"
 
 	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -22,15 +22,20 @@ import (
 	_ "google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// IncidentReport returns the IncidentReport of an incident of the agent for the node with a UUID name, or its error.
+// IncidentReport returns the IncidentReport of an incident of the agent for the node with a UUIDv7 name, or its error.
 func IncidentReport(nodeName, agent string, incident *incidentv1.Incident) (*incidentv1alpha1.IncidentReport, error) {
 	spec, err := IncidentReportSpec(nodeName, agent, incident)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the spec of the IncidentReport: %w", err)
 	}
 
+	name, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("failed to make the name of the IncidentReport: %w", err)
+	}
+
 	report := &incidentv1alpha1.IncidentReport{
-		ObjectMeta: metav1.ObjectMeta{Name: string(uuid.NewUUID())},
+		ObjectMeta: metav1.ObjectMeta{Name: name.String()},
 		Spec:       spec,
 	}
 

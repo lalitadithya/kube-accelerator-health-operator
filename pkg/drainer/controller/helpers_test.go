@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
@@ -265,6 +266,19 @@ func (c agedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Ob
 	return nil
 }
 
+// ageDrain records the start of the drain of the Incident name age earlier, as when the drain started age ago.
+func ageDrain(ctx context.Context, name string, age time.Duration) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	drain := incident.Status.Drain.DeepCopy()
+	drain.StartedAt = ptr.To(metav1.NewTime(drain.StartedAt.Add(-age)))
+	drained := meta.FindStatusCondition(incident.Status.Conditions, incidentv1alpha1.ConditionDrained)
+
+	_, err := stage.Record(ctx, env.Client, incident, Name, &incidentv1alpha1.IncidentStatus{Drain: drain}, *drained)
+	Expect(err).NotTo(HaveOccurred())
+}
+
 // newAgedDrainer returns a drainer as newDrainer does, which reads each Incident as created age earlier.
 func newAgedDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, age time.Duration) *drainer {
 	GinkgoHelper()
@@ -277,11 +291,6 @@ func newAgedDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, age
 
 // startManager runs the drainer in a manager with the cache of production, and stops it at the end of the spec.
 func startManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) {
-	startAgedManager(ctx, kinds, 0)
-}
-
-// startAgedManager runs the drainer as startManager does, and the drainer reads each Incident as created age earlier.
-func startAgedManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, age time.Duration) {
 	policies := loadPolicies(ctx, kinds)
 
 	options := env.ManagerOptions()
@@ -291,7 +300,6 @@ func startAgedManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, a
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).To(Succeed())
 
-	kubeClient := agedClient{Client: mgr.GetClient(), age: age}
 	drainEvaluator := evaluator.NewNodeDrainEvaluator(
 		policies,
 		mgr.GetClient(),
@@ -305,7 +313,7 @@ func startAgedManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, a
 	breaker.Reset()
 	Expect(mgr.Add(&breaker.Loader{Config: breakerConfig(policies, mgr.GetCache())})).To(Succeed())
 
-	reconciler := NewReconciler(kubeClient, env.Clientset, kinds, drainEvaluator, policies, requestNamespace)
+	reconciler := NewReconciler(mgr.GetClient(), env.Clientset, kinds, drainEvaluator, policies, requestNamespace)
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	mgrCtx, cancel := context.WithCancel(context.Background())
@@ -325,7 +333,7 @@ func startAgedManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, a
 }
 
 // breakerConfig returns the input of the load of the circuit breakers of policies, which counts the Nodes of cache.
-func breakerConfig(policies *pipelinepolicy.Policies, cache client.Reader) breaker.Config {
+func breakerConfig(policies *pipelinepolicy.Policies, cache ctrlcache.Cache) breaker.Config {
 	return breaker.Config{
 		Policies:   policies,
 		ConfigMaps: env.Clientset.CoreV1().ConfigMaps(metav1.NamespaceDefault),
@@ -485,6 +493,22 @@ func timeoutPolicy(selector *metav1.LabelSelector, timeout time.Duration) incide
 // labelled returns a selector of the pods with the label key=value.
 func labelled(key, value string) *metav1.LabelSelector {
 	return &metav1.LabelSelector{MatchLabels: map[string]string{key: value}}
+}
+
+// updateNode applies mutate to the Node name in the API server, and tries again after a conflict.
+func updateNode(ctx context.Context, name string, mutate func(*corev1.Node)) {
+	GinkgoHelper()
+
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		node := &corev1.Node{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
+			return err
+		}
+
+		mutate(node)
+
+		return env.Client.Update(ctx, node)
+	})).To(Succeed())
 }
 
 // createNode creates a Node with labels and the hostname label, and deletes it at the end of the spec.
@@ -859,11 +883,12 @@ func markDeleted(ctx context.Context, name string) {
 	Expect(getIncident(ctx, name).DeletionTimestamp).NotTo(BeNil())
 }
 
-// seedDrain records plan and the condition Drained, with the messages of the drainer, as before a restart.
+// seedDrain records plan, which started age ago, and the condition Drained with the messages of the drainer.
 func seedDrain(
 	ctx context.Context,
 	name string,
 	plan *incidentv1alpha1.DrainPlan,
+	age time.Duration,
 	status metav1.ConditionStatus,
 	reason string,
 ) {
@@ -883,11 +908,23 @@ func seedDrain(
 		Drain: &incidentv1alpha1.DrainStatus{
 			Plan:               plan,
 			ObservedGeneration: incident.Generation,
+			StartedAt:          ptr.To(metav1.NewTime(time.Now().Add(-age))),
 		},
 	}
 
 	_, err := stage.Record(ctx, env.Client, incident, Name, drainStatus, condition)
 	Expect(err).NotTo(HaveOccurred())
+}
+
+// haveDrainSection matches a drain section with plan, generation and policy, and the start of its drain.
+func haveDrainSection(plan *incidentv1alpha1.DrainPlan, generation int64, policy string) OmegaMatcher {
+	return And(
+		Not(BeNil()),
+		HaveField("Plan", Equal(plan)),
+		HaveField("ObservedGeneration", generation),
+		HaveField("Policy", policy),
+		HaveField("StartedAt", Not(BeNil())),
+	)
 }
 
 // drainedOf returns the condition Drained of the Incident, or nil when it has none.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -223,7 +224,7 @@ func EvictAllPodsInImmediateMode(
 	return nil
 }
 
-// evictPods sends the evictions of the pods with the grace period timeout at the same time, and joins their errors.
+// evictPods sends the evictions of the pods with the grace period timeout at the same time, and joins the errors.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.evictPodsInNamespaceAndNode
 func evictPods(ctx context.Context, clientset kubernetes.Interface, pods []*corev1.Pod, timeout time.Duration) error {
 	logger := klog.FromContext(ctx)
@@ -258,6 +259,13 @@ func evictPods(ctx context.Context, clientset kubernetes.Interface, pods []*core
 	}
 
 	wg.Wait()
+
+	return joinInPodOrder(errs)
+}
+
+// joinInPodOrder joins errs in the order of their messages, which start with the namespace and the name of the pod.
+func joinInPodOrder(errs []error) error {
+	slices.SortFunc(errs, func(err, otherErr error) int { return strings.Compare(err.Error(), otherErr.Error()) })
 
 	return errors.Join(errs...)
 }
@@ -337,7 +345,7 @@ func getNodeDrainTimeout(timeout time.Duration, startedAt time.Time, now time.Ti
 	return timeout - elapsed
 }
 
-// ForceDeletePods deletes the pods with no grace period and the preconditions of each observation.
+// ForceDeletePods deletes the pods with no grace period and the preconditions of each observation; joins the errors.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.forceDeletePods
 func ForceDeletePods(ctx context.Context, clientset kubernetes.Interface, pods []*corev1.Pod) error {
 	logger := klog.FromContext(ctx)
@@ -380,7 +388,7 @@ func ForceDeletePods(ctx context.Context, clientset kubernetes.Interface, pods [
 
 	wg.Wait()
 
-	return errors.Join(errs...)
+	return joinInPodOrder(errs)
 }
 
 // podDeletionPreconditions returns the UID and the resourceVersion of the observed pod as deletion preconditions.

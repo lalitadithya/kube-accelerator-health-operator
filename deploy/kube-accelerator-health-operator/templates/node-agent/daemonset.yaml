@@ -1,6 +1,10 @@
 # The node-agent: one pod on each node. It writes the devices of each pod of the node to the annotation of the pod.
 # It also relays the incidents of the checks of the node from a unix socket to the apiserver.
 {{- with .Values.nodeAgent }}
+{{- $maxSurge := toString (dig "rollingUpdate" "maxSurge" 0 (.updateStrategy | default dict)) }}
+{{- if not (has $maxSurge (list "0" "0%")) }}
+{{- fail "nodeAgent.updateStrategy.rollingUpdate.maxSurge must be 0: an old node-agent pod removes the socket of the new pod when it stops" }}
+{{- end }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:

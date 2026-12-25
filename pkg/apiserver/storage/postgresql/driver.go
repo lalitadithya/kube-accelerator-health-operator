@@ -53,7 +53,7 @@ const (
 	// eventRetention is the age after which the driver deletes an event: a read or a watch before it is too old.
 	eventRetention = 5 * time.Minute
 
-	// retentionPeriod is the time between two deletes of the expired events, and two reads of the table sizes.
+	// retentionPeriod is the time between two runs of the retention: the events, the partitions and the table sizes.
 	retentionPeriod = time.Minute
 
 	// retentionBatch is the most events of one delete of the retention, which commits on its own.
@@ -110,6 +110,9 @@ type Driver struct {
 	// committer commits the writes of the resource in the process in groups.
 	committer *groupcommit.Committer
 
+	// partitions are the weekly partitions of the entries of the history, or nil for another resource.
+	partitions *partitions
+
 	// stopRetention stops the goroutine that deletes the expired events.
 	stopRetention context.CancelFunc
 
@@ -119,8 +122,13 @@ type Driver struct {
 
 var _ mvcc.Driver = &Driver{}
 
-// NewDecorator returns a generic.StorageDecorator of the tables of each resource, with a committer of the options.
-func NewDecorator(client *Client, schema string, groupOptions groupcommit.Options) generic.StorageDecorator {
+// NewDecorator returns a generic.StorageDecorator of the tables of each resource and of the partitions of the history.
+func NewDecorator(
+	client *Client,
+	schema string,
+	groupOptions groupcommit.Options,
+	history History,
+) generic.StorageDecorator {
 	return func(
 		config *storagebackend.ConfigForResource,
 		resourcePrefix string,
@@ -132,6 +140,10 @@ func NewDecorator(client *Client, schema string, groupOptions groupcommit.Option
 		indexers *toolscache.Indexers,
 	) (storage.Interface, factory.DestroyFunc, error) {
 		open := func() (mvcc.Driver, error) {
+			if config.GroupResource == history.Resource {
+				return OpenHistory(context.Background(), client, schema, resourcePrefix, groupOptions, history)
+			}
+
 			return Open(context.Background(), client, schema, config.GroupResource.Resource, groupOptions)
 		}
 
@@ -158,11 +170,51 @@ func Open(
 	resource string,
 	groupOptions groupcommit.Options,
 ) (*Driver, error) {
+	return newDriver(ctx, client, schema, resource, groupOptions, nil)
+}
+
+// OpenHistory returns the driver of the history in the schema, with a range partition of its entries for each week.
+func OpenHistory(
+	ctx context.Context,
+	client *Client,
+	schema string,
+	resourcePrefix string,
+	groupOptions groupcommit.Options,
+	history History,
+) (*Driver, error) {
+	resource := history.Resource.Resource
+
+	historyPartitions := &partitions{
+		keyPrefix:    strings.TrimSuffix(resourcePrefix, "/") + "/",
+		namePrefix:   resource + objectsSuffix + "_",
+		quotedSchema: pq.QuoteIdentifier(schema),
+		retention:    history.Retention,
+		clock:        history.Clock,
+	}
+	historyPartitions.ranges.Store(&[]keyRange{})
+
+	return newDriver(ctx, client, schema, resource, groupOptions, historyPartitions)
+}
+
+// newDriver returns the driver of resource in the schema, with the partitions of the history or nil, after its setup.
+func newDriver(
+	ctx context.Context,
+	client *Client,
+	schema string,
+	resource string,
+	groupOptions groupcommit.Options,
+	historyPartitions *partitions,
+) (*Driver, error) {
 	RegisterMetrics()
 
 	channel := schema + "." + resource
+	identifiers := []string{schema, resource + eventsKeySuffix, channel}
 
-	for _, name := range []string{schema, resource + eventsKeySuffix, channel} {
+	if historyPartitions != nil {
+		identifiers = append(identifiers, historyPartitions.namePrefix+partitionDateLayout)
+	}
+
+	for _, name := range identifiers {
 		if len(name) > maxNameLength {
 			return nil, fmt.Errorf("the name %q is longer than %d bytes", name, maxNameLength)
 		}
@@ -191,6 +243,7 @@ func Open(
 		keepalive:  keepaliveInterval,
 		batch:      retentionBatch,
 		statements: withNames(client.statements, names),
+		partitions: historyPartitions,
 	}
 
 	if err := driver.setup(ctx, names, schema); err != nil {
@@ -198,6 +251,14 @@ func Open(
 	}
 
 	registerSeries(resource)
+
+	if historyPartitions != nil {
+		registerHistorySeries(resource)
+
+		if err := driver.rotatePartitions(ctx); err != nil {
+			return nil, fmt.Errorf("failed to rotate the weekly partitions of %s: %w", resource, err)
+		}
+	}
 
 	retentionCtx, stopRetention := context.WithCancel(context.Background())
 	driver.stopRetention = stopRetention
@@ -271,10 +332,15 @@ func (d *Driver) createTables(ctx context.Context, tx *sql.Tx, names *strings.Re
 		return fmt.Errorf("failed to find the schema: %w", err)
 	}
 
+	createObjects := d.statements.CreateObjects
+	if d.partitions != nil {
+		createObjects = d.statements.CreateHistoryObjects
+	}
+
 	statements := []string{
 		d.statements.CreateMeta,
 		d.statements.CreateCounter,
-		d.statements.CreateObjects,
+		createObjects,
 		d.statements.CreateEvents,
 		d.statements.CreateEventsKey,
 	}
@@ -385,6 +451,13 @@ func (d *Driver) Write(ctx context.Context, key string, value []byte, expected i
 
 	if len(value) > mvcc.MaxValueSize {
 		return 0, mvcc.ErrTooLarge
+	}
+
+	unpartitionedCreate := d.partitions != nil && expected == 0 && !d.partitions.holds(key)
+	if unpartitionedCreate {
+		partitionMisses.WithLabelValues(d.resource).Inc()
+
+		return 0, fmt.Errorf("no weekly partition of %s holds the key %s", d.objects, key)
 	}
 
 	ctx, span := tracing.Start(
@@ -545,7 +618,7 @@ func (d *Driver) storedEntries(ctx context.Context, tx *sql.Tx, keys []string) (
 	return stored, nil
 }
 
-// maintain deletes the expired events and reads the table sizes at each retentionPeriod, until ctx ends.
+// maintain runs the retention at each retentionPeriod, until ctx ends.
 func (d *Driver) maintain(ctx context.Context) {
 	ticker := time.NewTicker(retentionPeriod)
 	defer ticker.Stop()
@@ -557,14 +630,26 @@ func (d *Driver) maintain(ctx context.Context) {
 		case <-ticker.C:
 		}
 
-		if err := d.deleteExpiredEvents(ctx, eventRetention); err != nil && ctx.Err() == nil {
-			retentionFailures.WithLabelValues(d.resource).Inc()
-			klog.V(2).InfoS("Failed to delete the expired events", "resource", d.resource, "err", err)
-		}
+		d.runRetention(ctx)
+	}
+}
 
-		if err := d.readTableSizes(ctx); err != nil && ctx.Err() == nil {
-			klog.V(2).InfoS("Failed to read the size of the tables", "resource", d.resource, "err", err)
+// runRetention deletes the expired events, rotates the partitions of the history, and reads the table sizes.
+func (d *Driver) runRetention(ctx context.Context) {
+	if err := d.deleteExpiredEvents(ctx, eventRetention); err != nil && ctx.Err() == nil {
+		retentionFailures.WithLabelValues(d.resource).Inc()
+		klog.V(2).InfoS("Failed to delete the expired events", "resource", d.resource, "err", err)
+	}
+
+	if d.partitions != nil {
+		if err := d.rotatePartitions(ctx); err != nil && ctx.Err() == nil {
+			partitionFailures.WithLabelValues(d.resource).Inc()
+			klog.V(2).InfoS("Failed to rotate the weekly partitions of the history", "resource", d.resource, "err", err)
 		}
+	}
+
+	if err := d.readTableSizes(ctx); err != nil && ctx.Err() == nil {
+		klog.V(2).InfoS("Failed to read the size of the tables", "resource", d.resource, "err", err)
 	}
 }
 

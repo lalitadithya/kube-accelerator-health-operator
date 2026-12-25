@@ -45,7 +45,8 @@ before the top rule, refuses the pod.
 ## The Tests of a Check
 
 A test of a `Preflight` rule needs a template of a `v1` `Pod`. The webhook takes only these fields of its spec:
-`containers`, `volumes` and `imagePullSecrets`. Each container of the template becomes a check:
+`containers`, `volumes` and `imagePullSecrets`. It copies the name of each pull secret, so a Secret with this name
+must exist in the namespace of each workload. Each container of the template becomes a check:
 
 ```yaml
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
@@ -151,7 +152,9 @@ set them, else the `Preflight` rules stop the start.
 ### Namespaces
 
 The webhook mounts the folder of the relay socket with a `hostPath` volume. Thus preflight runs only in the namespaces
-with the Pod Security level `privileged`:
+with the Pod Security level `privileged`. This level turns off the checks of Pod Security for each pod of the
+namespace. Label only a namespace whose writers you trust, or limit its pods with other admission rules. See
+[Privileged Namespaces Only](../preflight.md#privileged-namespaces-only).
 
 ```bash
 kubectl label namespace team-a pod-security.kubernetes.io/enforce=privileged

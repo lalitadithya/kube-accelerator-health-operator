@@ -35,23 +35,20 @@ func (r *Reconciler) apply(
 		return metav1.Condition{}, false, fmt.Errorf("failed to check the label keys: %w", err)
 	}
 
-	deescalation := oldPlan != nil && stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type)
-	if deescalation {
-		condition, hold, err := holdForRemediation(incident)
-		if err != nil {
-			return metav1.Condition{}, true, fmt.Errorf("failed to check the remediation: %w", err)
-		}
-
-		if hold {
-			return condition, true, nil
-		}
-	}
-
 	name := incidentv1alpha1.NodeName(&incident.Spec)
 
 	node := &corev1.Node{}
 	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
 		return metav1.Condition{}, false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
+	}
+
+	holdCondition, held, err := r.holdForDeescalation(ctx, incident, node, oldPlan, newPlan)
+	if err != nil {
+		return metav1.Condition{}, true, fmt.Errorf("failed to hold node %s: %w", name, err)
+	}
+
+	if held {
+		return holdCondition, true, nil
 	}
 
 	if newPlan.Operation == incidentv1alpha1.QuarantineOperationUnquarantine {
@@ -112,6 +109,38 @@ func holdForRemediation(incident *incidentv1alpha1.Incident) (metav1.Condition, 
 	}
 }
 
+// holdForDeescalation keeps oldPlan at a lower newPlan while the remediation holds the node, and repairs oldPlan.
+func (r *Reconciler) holdForDeescalation(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	node *corev1.Node,
+	oldPlan *incidentv1alpha1.QuarantinePlan,
+	newPlan *incidentv1alpha1.QuarantinePlan,
+) (metav1.Condition, bool, error) {
+	deescalation := oldPlan != nil && stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type)
+	if !deescalation {
+		return metav1.Condition{}, false, nil
+	}
+
+	condition, hold, err := holdForRemediation(incident)
+	if err != nil {
+		return metav1.Condition{}, true, fmt.Errorf("failed to check the remediation: %w", err)
+	}
+
+	if !hold {
+		return metav1.Condition{}, false, nil
+	}
+
+	desired := node.DeepCopy()
+	missing := nodequarantine.Apply(ctx, desired, oldPlan)
+
+	if err := r.addMissing(ctx, node, desired, missing, nodequarantine.Parts{}, true); err != nil {
+		return metav1.Condition{}, true, fmt.Errorf("failed to add the missing parts of the held plan: %w", err)
+	}
+
+	return condition, true, nil
+}
+
 // quarantine admits a first quarantine in policy, adds the parts of newPlan that the node lacks, and lifts old parts.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.startOnNode
 func (r *Reconciler) quarantine(
@@ -129,7 +158,7 @@ func (r *Reconciler) quarantine(
 	missing := nodequarantine.Apply(ctx, desired, newPlan)
 
 	if !quarantined {
-		admitted, err := breaker.Admit(ctx, policy, node.Name)
+		admitted, err := breaker.Admit(ctx, policy, node)
 		if err != nil {
 			return metav1.Condition{}, fmt.Errorf("failed to admit the quarantine in the circuit breakers: %w", err)
 		}
@@ -223,7 +252,6 @@ func (r *Reconciler) release(
 }
 
 // addMissing patches desired to node when it adds or lifts parts, and logs new parts, or counts a repair of the plan.
-// NVSentinel: fault-quarantine/pkg/informer/node_informer.go: NodeInformer.DetectManualChange
 func (r *Reconciler) addMissing(
 	ctx context.Context,
 	node *corev1.Node,

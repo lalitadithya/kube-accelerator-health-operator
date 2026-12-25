@@ -59,6 +59,10 @@ func (s *IncidentService) processIncidents(
 	err := s.client.Get(ctx, client.ObjectKey{Name: nodeName}, liveIncident)
 
 	switch {
+	case apierrors.IsNotFound(err) && !opensImpacts(opened):
+		incidentWrites.WithLabelValues(writeUnchanged).Inc()
+
+		return nil
 	case apierrors.IsNotFound(err):
 		liveIncident = s.emptyIncident(nodeName)
 	case err != nil:
@@ -131,16 +135,8 @@ func (s *IncidentService) impactsOf(
 	return opened, resolved
 }
 
-// changesImpacts reports whether a call opens or resolves an impact. A call of only INFO and dry runs does neither.
-// NVSentinel: platform-connectors/pkg/connectors/nodehealth/connector.go: remediable
-func changesImpacts(
-	opened map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact,
-	resolved map[string][]incidentv1alpha1.Impact,
-) bool {
-	if len(resolved) > 0 {
-		return true
-	}
-
+// opensImpacts reports whether a call opens an impact: with no Incident, a call that opens none changes nothing.
+func opensImpacts(opened map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact) bool {
 	for _, managers := range opened {
 		if len(managers) > 0 {
 			return true
@@ -150,17 +146,26 @@ func changesImpacts(
 	return false
 }
 
+// changesImpacts reports whether a call opens or resolves an impact. A call of only INFO and dry runs does neither.
+// NVSentinel: platform-connectors/pkg/connectors/nodehealth/connector.go: remediable
+func changesImpacts(
+	opened map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact,
+	resolved map[string][]incidentv1alpha1.Impact,
+) bool {
+	return len(resolved) > 0 || opensImpacts(opened)
+}
+
 // shouldSkip reports whether the service skips an incident, and logs the skip: an INFO, or a dry run.
 func (s *IncidentService) shouldSkip(ctx context.Context, incident *incidentv1.Incident) bool {
 	logger := klog.FromContext(ctx)
 
 	switch {
 	case incident.GetStatus() == incidentv1.IncidentStatus_INFO:
-		logger.V(2).Info("Skipped an INFO incident", "incident", incident.GetReason())
+		logger.V(4).Info("Skipped an INFO incident", "incident", incident.GetReason())
 
 		return true
 	case incident.GetDryRun():
-		logger.V(2).Info("Skipped a dry-run incident", "incident", incident.GetReason())
+		logger.V(4).Info("Skipped a dry-run incident", "incident", incident.GetReason())
 
 		return true
 	default:

@@ -17,8 +17,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// uuidName matches the name that the apiserver gives to a report: a UUID in lowercase.
-const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+// uuidV7Name matches the name that the apiserver gives to a report: a UUIDv7 in lowercase, which sorts by time.
+const uuidV7Name = `^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
 
 // tableMediaType is the media type of the table of kubectl get.
 const tableMediaType = "application/json;as=Table;g=meta.k8s.io;v=v1"
@@ -89,7 +89,7 @@ var _ = Describe("The history of the incident service", func() {
 
 				created := reportsOf(ctx, incident)
 				Expect(created).To(HaveLen(1))
-				Expect(created[0].Name).To(MatchRegexp(uuidName))
+				Expect(created[0].Name).To(MatchRegexp(uuidV7Name))
 
 				onlyReports[incident] = &created[0]
 			}
@@ -118,7 +118,7 @@ var _ = Describe("The history of the incident service", func() {
 			Expect(reports).NotTo(BeEmpty())
 
 			created := reports[0]
-			Expect(created.Name).To(MatchRegexp(uuidName))
+			Expect(created.Name).To(MatchRegexp(uuidV7Name))
 			Expect(created.Annotations).To(BeEmpty())
 			Expect(created.Spec.Node).To(Equal(nodeName))
 			Expect(created.Spec.Agent).To(Equal(framework.Agent))
@@ -174,7 +174,7 @@ var _ = Describe("The history of the incident service", func() {
 			names := map[string]bool{}
 
 			for _, report := range resent {
-				Expect(report.Name).To(MatchRegexp(uuidName))
+				Expect(report.Name).To(MatchRegexp(uuidV7Name))
 				names[report.Name] = true
 			}
 

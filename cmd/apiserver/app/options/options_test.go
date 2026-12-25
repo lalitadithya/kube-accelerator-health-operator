@@ -90,17 +90,26 @@ var _ = Describe("The options of the apiserver", func() {
 		},
 	)
 
-	It("reject the MongoDB mode with no database, a database name that MongoDB refuses, or no timeout", func() {
-		Expect(parse("--mongodb-uri-file=/uri").Validate()).To(ConsistOf(
-			MatchError(ContainSubstring("--mongodb-database is necessary with --mongodb-uri-file")),
-		))
+	It("reject the MongoDB mode with no database, a database name that MongoDB refuses, no timeout, or a negative "+
+		"start timeout",
+		func() {
+			Expect(parse("--mongodb-uri-file=/uri").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring("--mongodb-database is necessary with --mongodb-uri-file")),
+			))
 
-		errs := parse("--mongodb-uri-file=/uri", "--mongodb-database=a.b", "--mongodb-timeout=0s").Validate()
-		Expect(errs).To(ConsistOf(
-			MatchError(ContainSubstring(`--mongodb-database "a.b" is not a database name of MongoDB`)),
-			MatchError(ContainSubstring("--mongodb-timeout must be positive")),
-		))
-	})
+			errs := parse(
+				"--mongodb-uri-file=/uri",
+				"--mongodb-database=a.b",
+				"--mongodb-timeout=0s",
+				"--mongodb-start-timeout=-1s",
+			).Validate()
+			Expect(errs).To(ConsistOf(
+				MatchError(ContainSubstring(`--mongodb-database "a.b" is not a database name of MongoDB`)),
+				MatchError(ContainSubstring("--mongodb-timeout must be positive")),
+				MatchError(ContainSubstring("--mongodb-start-timeout must not be negative")),
+			))
+		},
+	)
 
 	It("reject a client certificate of MongoDB with no key, a key with no certificate, and TLS files with no file "+
 		"of the connection string",
@@ -258,6 +267,12 @@ var _ = Describe("The options of the apiserver", func() {
 			))
 		},
 	)
+
+	It("reject a retention of the history that is not positive", func() {
+		Expect(parse("--history-retention=0s").Validate()).To(ConsistOf(
+			MatchError(ContainSubstring("--history-retention must be positive, got 0s")),
+		))
+	})
 
 	It("reject no audience, and no namespace or a bad namespace of the Roles of the callers", func() {
 		Expect(parse("--grpc-token-audience=", "--grpc-authorization-namespace=").Validate()).To(ConsistOf(

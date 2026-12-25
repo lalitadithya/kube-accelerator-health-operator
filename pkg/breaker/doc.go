@@ -1,18 +1,18 @@
 // Package breaker stops the new quarantines of a PipelinePolicy when too many nodes fail at once.
 //
-// One RWMutex guards the breakers of each policy, and the stages call only functions.
+// One RWMutex guards the state, and the stages call only functions.
 //
-// Each policy with breakers has one ConfigMap with the name of the policy, ConfigMapLabel and the policy as owner. It
-// keeps only the states. Load runs when the replica becomes the leader. It creates an absent ConfigMap, keeps a stored
-// state, and refuses a ConfigMap with no label or owner. The quarantines that hold in the Incidents give the
-// quarantined slots, and each window starts empty. Until the load ends, the functions fail and the workers wait.
+// Each breaker guards a pool: the Nodes that its match selects, or all the Nodes. A handler of the Node informer counts
+// each pool out of the lock. The match of the old and of the new Node decide an update. While the match fails on a
+// Node, Admit returns an error.
 //
-// Admit counts the node once. At a bound, it trips the breaker, writes TRIPPED and refuses. A failed write refuses
-// too, and the next admission writes it again. Else Admit adds the node to the slots. Release and Forget change only
-// memory. With Tripped, the stages pause the work of the policy.
+// Each policy with breakers has a ConfigMap with its name, ConfigMapLabel and the policy as owner, which keeps only the
+// states. Load runs at the start of the leader: it creates an absent ConfigMap, refuses one with no label or owner, and
+// waits for the first list of the handler. The quarantines that hold fill the slots, and each window starts empty.
+// Until the load ends, the functions fail.
 //
-// After a crash between a Node patch and the status write, the load misses the node. Its next pass is a first
-// quarantine again.
+// Admit counts the node once in each breaker that guards it. At a bound, it trips the breaker, writes TRIPPED and
+// refuses. A failed write refuses too. With Tripped, the stages pause the work of the policy.
 //
 // To reset a TRIPPED breaker, set its state to CLOSED, and restart the controller-manager.
 package breaker

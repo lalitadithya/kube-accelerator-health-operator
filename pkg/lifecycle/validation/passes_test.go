@@ -55,27 +55,6 @@ func (h *harness) countReads() *readerCounts {
 	return counts
 }
 
-// settledPasses waits until the passes of the controller stop for a second, and returns their number.
-func settledPasses() float64 {
-	GinkgoHelper()
-
-	var settled float64
-
-	Eventually(func(g Gomega) bool {
-		first, err := testenv.Passes(Name)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		time.Sleep(time.Second)
-
-		settled, err = testenv.Passes(Name)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		return first == settled
-	}).Should(BeTrue())
-
-	return settled
-}
-
 // The cost of the passes: the reads that a pass makes, and the events that queue a pass.
 var _ = Describe("The passes of the ValidationRequests", func() {
 	It("reads the request from the API server once in a pass where the test objects of two groups fail",
@@ -210,7 +189,8 @@ var _ = Describe("The passes of the ValidationRequests", func() {
 				harness.createRequest(ctx, name, []string{nodeName}, "basic")
 
 				Eventually(func() bool { return hasRunningAttempt(get(ctx, name)) }).Should(BeTrue())
-				before := settledPasses()
+				before, err := testenv.SettledPasses(ctx, Name)
+				Expect(err).NotTo(HaveOccurred())
 
 				setNodeLabel(ctx, nodeName, "example.com/ready", "true")
 
@@ -234,7 +214,8 @@ var _ = Describe("The passes of the ValidationRequests", func() {
 				Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, waiting).Status.Phase }).
 					Should(Equal(incidentv1alpha1.ValidationPhasePending))
 
-				before := settledPasses()
+				before, err := testenv.SettledPasses(ctx, Name)
+				Expect(err).NotTo(HaveOccurred())
 
 				labelled := get(ctx, running)
 				labelled.Labels = map[string]string{"example.com/team": "gpu"}

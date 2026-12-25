@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -13,10 +14,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
@@ -129,26 +132,66 @@ func resetBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) 
 	})).To(Succeed())
 }
 
-// failingNodes creates count nodes, each with an Incident with an open entry of TestCheck, and returns their names.
-func failingNodes(ctx context.Context, prefix string, count int) []string {
+// failingNodes creates count nodes with the options, each with an Incident with an open entry of TestCheck.
+func failingNodes(ctx context.Context, prefix string, count int, options ...func(*corev1.Node)) []string {
 	GinkgoHelper()
 
-	return checkNodes(ctx, prefix, "TestCheck", count)
+	return checkNodes(ctx, prefix, "TestCheck", count, options...)
 }
 
-// checkNodes creates count nodes, each with an Incident with an open entry of the check, and returns their names.
-func checkNodes(ctx context.Context, prefix, check string, count int) []string {
+// checkNodes creates count nodes with the options, each with an Incident with an open entry of the check.
+func checkNodes(ctx context.Context, prefix, check string, count int, options ...func(*corev1.Node)) []string {
 	GinkgoHelper()
 
 	names := make([]string, 0, count)
 	for range count {
 		name := uniqueName(prefix)
-		createNode(ctx, name)
+		createNode(ctx, name, options...)
 		createIncident(ctx, name, checkEntry(check, "gpu-0", true))
 		names = append(names, name)
 	}
 
 	return names
+}
+
+// poolLabel is the label of the pool of a node in the breaker specs.
+const poolLabel = "example.com/pool"
+
+// inPool returns an option that sets the pool label of a Node to pool.
+func inPool(pool string) func(*corev1.Node) {
+	return withLabels(map[string]string{poolLabel: pool})
+}
+
+// poolMatch returns the match of a breaker with the Node rule expression.
+func poolMatch(expression string) *incidentv1alpha1.Match {
+	return &incidentv1alpha1.Match{
+		All: []incidentv1alpha1.Rule{{
+			Kind:       incidentv1alpha1.RuleKindNode,
+			Expression: expression,
+		}},
+	}
+}
+
+// gpuPool returns the match of the nodes with the pool label gpu, which no node fails.
+func gpuPool() *incidentv1alpha1.Match {
+	return poolMatch("'" + poolLabel + "' in node.metadata.labels && node.metadata.labels['" + poolLabel + "'] == 'gpu'")
+}
+
+// nodeListCounter is a cache that counts the lists of the Nodes.
+type nodeListCounter struct {
+	ctrlcache.Cache
+
+	// lists counts the lists of the Nodes.
+	lists atomic.Int32
+}
+
+// List counts a list of the Nodes, and lists from the cache.
+func (c *nodeListCounter) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, isNodeList := list.(*corev1.NodeList); isNodeList {
+		c.lists.Add(1)
+	}
+
+	return c.Cache.List(ctx, list, opts...)
 }
 
 // expectNotQuarantined checks that the stage did not quarantine the node.
@@ -473,6 +516,118 @@ var _ = Describe("The circuit breakers", func() {
 		}),
 	)
 
+	It("count, admit and reserve only the nodes that the match of a breaker selects", func(ctx context.Context) {
+		circuitBreaker := incidentv1alpha1.CircuitBreaker{
+			Match:                  gpuPool(),
+			MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%")),
+		}
+		policy := breakerPolicy(circuitBreaker, errorRule())
+		testStage := newStage(ctx, policy)
+		otherNodes := failingNodes(ctx, "pool-other", 6)
+		gpuNodes := failingNodes(ctx, "pool-gpu", 2, inPool("gpu"))
+
+		for _, name := range otherNodes {
+			testStage.settle(ctx, name)
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+		}
+
+		testStage.settle(ctx, gpuNodes[0])
+		Expect(getNode(ctx, gpuNodes[0]).Spec.Unschedulable).To(BeTrue(), "half of the 2 nodes of the pool is 1 node")
+
+		testStage.settle(ctx, gpuNodes[1])
+
+		expectNotQuarantined(ctx, gpuNodes[1])
+		expectWaiting(ctx, gpuNodes[1])
+		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+	})
+
+	It("count a node that a label change moves into the pool of a breaker", func(ctx context.Context) {
+		circuitBreaker := incidentv1alpha1.CircuitBreaker{
+			Match:                  gpuPool(),
+			MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%")),
+		}
+		policy := breakerPolicy(circuitBreaker, errorRule())
+		testStage := newStage(ctx, policy)
+		gpuNode := failingNodes(ctx, "joined-gpu", 1, inPool("gpu"))[0]
+		joined := failingNodes(ctx, "joined", 2, inPool("cpu"))
+
+		for _, name := range joined {
+			updateNode(ctx, name, inPool("gpu"))
+		}
+
+		testStage.settle(ctx, gpuNode)
+		testStage.settle(ctx, joined[0])
+		Expect(getNode(ctx, joined[0]).Spec.Unschedulable).To(BeTrue(), "half of the 3 nodes of the pool rounds up to 2")
+
+		testStage.settle(ctx, joined[1])
+
+		expectWaiting(ctx, joined[1])
+		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
+	})
+
+	It("refuse the quarantines of a policy with an error while the match of a breaker fails on a node",
+		func(ctx context.Context) {
+			circuitBreaker := incidentv1alpha1.CircuitBreaker{
+				Match:                  poolMatch("node.metadata.labels['" + poolLabel + "'] == 'gpu'"),
+				MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1)),
+			}
+			policy := breakerPolicy(circuitBreaker, errorRule())
+			testStage := newStage(ctx, policy)
+			unlabeled := uniqueName("failed-match-unlabeled")
+			createNode(ctx, unlabeled)
+			name := failingNodes(ctx, "failed-match", 1, inPool("gpu"))[0]
+
+			_, err := testStage.pass(ctx, name)
+
+			Expect(err).To(MatchError(ContainSubstring("the match fails on 1 of the nodes")))
+			expectNotQuarantined(ctx, name)
+
+			updateNode(ctx, unlabeled, inPool("cpu"))
+			Eventually(func() error {
+				_, err := testStage.pass(ctx, name)
+
+				return err
+			}).Should(Succeed())
+			testStage.settle(ctx, name)
+			expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+		})
+
+	It("admit with the node count of the Node informer, with no list of the Nodes", func(ctx context.Context) {
+		circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromString("50%"))}
+		policy := breakerPolicy(circuitBreaker, errorRule())
+		testStage := newStage(ctx, policy)
+		names := failingNodes(ctx, "no-list", 4)
+		counting := &nodeListCounter{Cache: testStage.informers}
+		policies, err := pipelinepolicy.Load(ctx, env.Client)
+		Expect(err).NotTo(HaveOccurred())
+		breaker.Reset()
+		Expect(breaker.Load(ctx, breakerConfig(policies, counting))).To(Succeed())
+
+		for _, name := range names[:2] {
+			testStage.settle(ctx, name)
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
+		}
+
+		testStage.settle(ctx, names[2])
+
+		expectWaiting(ctx, names[2])
+		Expect(counting.lists.Load()).To(BeZero())
+	})
+
+	It("accept a window of at most 10m", func(ctx context.Context) {
+		circuitBreaker := incidentv1alpha1.CircuitBreaker{
+			Window:                 &metav1.Duration{Duration: 10 * time.Minute},
+			MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1)),
+		}
+		createPolicies(ctx, breakerPolicy(circuitBreaker, errorRule()))
+
+		circuitBreaker.Window = &metav1.Duration{Duration: 10*time.Minute + time.Second}
+		err := env.Client.Create(ctx, breakerPolicy(circuitBreaker, errorRule()))
+
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "want an invalid policy, got %v", err)
+		Expect(err).To(MatchError(ContainSubstring("must be from 1s to 10m")))
+	})
+
 	It("check the breakers for the first quarantine of a node that needs no patch", func(ctx context.Context) {
 		circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1))}
 		policy := breakerPolicy(circuitBreaker, cordonRule("gpu-errors", matchAll()))
@@ -677,7 +832,8 @@ var _ = Describe("The circuit breakers", func() {
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = breaker.Load(ctx, breakerConfig(policies, env.Client))
+			informers := startCache(ctx, healthcache.Options(policies, nil, nil, nil))
+			err = breaker.Load(ctx, breakerConfig(policies, informers))
 
 			Expect(err).To(MatchError(And(ContainSubstring(foreign.Name), ContainSubstring(breaker.ConfigMapLabel))))
 			Expect(getBreakerConfigMap(ctx, policy).Data).To(Equal(foreign.Data))
@@ -693,7 +849,8 @@ var _ = Describe("The circuit breakers", func() {
 		policies, err := pipelinepolicy.Load(ctx, env.Client)
 		Expect(err).NotTo(HaveOccurred())
 
-		err = breaker.Load(ctx, breakerConfig(policies, env.Client))
+		informers := startCache(ctx, healthcache.Options(policies, nil, nil, nil))
+		err = breaker.Load(ctx, breakerConfig(policies, informers))
 
 		Expect(err).To(MatchError(And(ContainSubstring(configMap.Name), ContainSubstring(`"OPEN"`))))
 	})

@@ -20,6 +20,7 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -147,7 +148,7 @@ func loadBreakers(ctx context.Context, policies *pipelinepolicy.Policies) {
 }
 
 // breakerConfig returns the input of the load of the circuit breakers of policies, which counts the Nodes of cache.
-func breakerConfig(policies *pipelinepolicy.Policies, cache client.Reader) breaker.Config {
+func breakerConfig(policies *pipelinepolicy.Policies, cache ctrlcache.Cache) breaker.Config {
 	return breaker.Config{
 		Policies:   policies,
 		ConfigMaps: env.Clientset.CoreV1().ConfigMaps(metav1.NamespaceDefault),

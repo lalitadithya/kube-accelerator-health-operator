@@ -7,10 +7,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -24,27 +26,6 @@ func eventuallyQuarantined(ctx context.Context, name string) {
 		g.Expect(incident.Status.Quarantine).NotTo(BeNil())
 		g.Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
 	}).Should(Succeed())
-}
-
-// settledPasses waits until the passes of the stage stop for a second, and returns their number.
-func settledPasses() float64 {
-	GinkgoHelper()
-
-	var settled float64
-
-	Eventually(func(g Gomega) bool {
-		first, err := testenv.Passes(Name)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		time.Sleep(time.Second)
-
-		settled, err = testenv.Passes(Name)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		return first == settled
-	}).Should(BeTrue())
-
-	return settled
 }
 
 var _ = Describe("The controller", func() {
@@ -83,15 +64,10 @@ var _ = Describe("The controller", func() {
 		})
 
 	It("runs no pass for an update of the Node that changes only a field that the cache drops", func(ctx context.Context) {
-		name := uniqueName("dropped-field")
-		createPolicies(ctx, pipelinePolicy(uniqueName("policy"), xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))))
-		createNode(ctx, name)
-		createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
+		name := quarantinedNode(ctx)
 
-		runController(env.Config, 1)
-		eventuallyQuarantined(ctx, name)
-
-		before := settledPasses()
+		before, err := testenv.SettledPasses(ctx, Name)
+		Expect(err).NotTo(HaveOccurred())
 
 		node := getNode(ctx, name)
 		node.Status.NodeInfo.KernelVersion = "6.8.0-" + uniqueName("kernel")
@@ -101,4 +77,112 @@ var _ = Describe("The controller", func() {
 			WithTimeout(2 * time.Second).
 			Should(Equal(before))
 	})
+
+	It("runs no pass for a status write of another stage, such as the drain", func(ctx context.Context) {
+		name := quarantinedNode(ctx)
+
+		before, err := testenv.SettledPasses(ctx, Name)
+		Expect(err).NotTo(HaveOccurred())
+
+		incident := getIncident(ctx, name)
+		drained := incidentv1alpha1.StageCondition(
+			incident,
+			incidentv1alpha1.ConditionDrained,
+			metav1.ConditionTrue,
+			incidentv1alpha1.ReasonSucceeded,
+			"Drained by the spec",
+		)
+		drain := &incidentv1alpha1.IncidentStatus{Drain: &incidentv1alpha1.DrainStatus{
+			Plan:               &incidentv1alpha1.DrainPlan{},
+			ObservedGeneration: incident.Generation,
+		}}
+		applyStatus(ctx, name, drainStage, drain, drained)
+
+		Consistently(func() (float64, error) { return testenv.Passes(Name) }).
+			WithTimeout(2 * time.Second).
+			Should(Equal(before))
+	})
+
+	DescribeTable("runs a pass for a change of each field of the Incident that the quarantine reads",
+		func(ctx context.Context, change func(ctx context.Context, name string)) {
+			name := quarantinedNode(ctx)
+
+			before, err := testenv.SettledPasses(ctx, Name)
+			Expect(err).NotTo(HaveOccurred())
+
+			change(ctx, name)
+
+			Eventually(func() (float64, error) { return testenv.Passes(Name) }).
+				Should(BeNumerically(">", before))
+		},
+		Entry("a new generation", func(ctx context.Context, name string) {
+			setPaused(ctx, name, true)
+		}),
+		Entry("the delete", func(ctx context.Context, name string) {
+			markDeleted(ctx, name)
+		}),
+		Entry("the condition Remediated", func(ctx context.Context, name string) {
+			incident := getIncident(ctx, name)
+			remediated := incidentv1alpha1.StageCondition(
+				incident,
+				incidentv1alpha1.ConditionRemediated,
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Remediating by the spec",
+			)
+			applyStatus(ctx, name, remediationStage, &incidentv1alpha1.IncidentStatus{}, remediated)
+		}),
+		Entry("its condition Quarantined", func(ctx context.Context, name string) {
+			incident := getIncident(ctx, name)
+			condition := *quarantined(ctx, name)
+			condition.Message = "Changed by the spec"
+			section := &incidentv1alpha1.IncidentStatus{Quarantine: incident.Status.Quarantine}
+			applyStatus(ctx, name, Name, section, condition)
+		}),
+		Entry("its section", func(ctx context.Context, name string) {
+			quarantine := getIncident(ctx, name).Status.Quarantine.DeepCopy()
+			quarantine.ObservedGeneration = 0
+			section := &incidentv1alpha1.IncidentStatus{Quarantine: quarantine}
+			applyStatus(ctx, name, Name, section, *quarantined(ctx, name))
+		}),
+	)
 })
+
+// quarantinedNode runs the controller on a node with an open failure, and returns the name of the quarantined node.
+func quarantinedNode(ctx context.Context) string {
+	GinkgoHelper()
+
+	name := uniqueName("inputs")
+	createPolicies(ctx, pipelinePolicy(uniqueName("policy"), xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))))
+	createNode(ctx, name)
+	createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
+
+	runController(env.Config, 1)
+	eventuallyQuarantined(ctx, name)
+
+	return name
+}
+
+// markDeleted deletes the Incident name while a finalizer of another owner keeps it.
+func markDeleted(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	incident := getIncident(ctx, name)
+	incident.Finalizers = append(incident.Finalizers, holdFinalizer)
+	Expect(env.Client.Update(ctx, incident)).To(Succeed())
+	Expect(env.Client.Delete(ctx, incident)).To(Succeed())
+}
+
+// applyStatus applies section and condition to the Incident name as the field manager of the stage owner.
+func applyStatus(
+	ctx context.Context,
+	name string,
+	owner string,
+	section *incidentv1alpha1.IncidentStatus,
+	condition metav1.Condition,
+) {
+	GinkgoHelper()
+
+	_, err := stage.Record(ctx, env.Client, getIncident(ctx, name), owner, section, condition)
+	Expect(err).NotTo(HaveOccurred())
+}

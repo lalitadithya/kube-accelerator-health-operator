@@ -15,22 +15,25 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// newSlidingWindowBreaker returns the CLOSED breaker circuitBreaker of policy, with an empty window.
+// newSlidingWindowBreaker returns the CLOSED breaker circuitBreaker of policy, with an empty window and an empty pool.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: NewSlidingWindowBreaker
 func newSlidingWindowBreaker(
 	policy string,
 	circuitBreaker incidentv1alpha1.CircuitBreaker,
 ) (*slidingWindowBreaker, error) {
-	if circuitBreaker.Match != nil {
-		return nil, errors.New("match is not supported yet")
+	nodePool, err := newPool(policy, circuitBreaker)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the pool: %w", err)
 	}
 
 	breaker := &slidingWindowBreaker{
 		policy:         policy,
 		circuitBreaker: circuitBreaker,
+		pool:           nodePool,
 		bucketSize:     time.Second,
 		startTime:      time.Now(),
 		state:          StateClosed,
+		quarantined:    sets.New[string](),
 		nodeToIndex:    make(map[string]int),
 		indexToNodes:   make(map[int]map[string]bool),
 	}
@@ -193,7 +196,6 @@ func (b *slidingWindowBreaker) tripThreshold(totalNodes int) (int, string, error
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.standingBoundReached
 func (b *slidingWindowBreaker) boundReached(
 	ctx context.Context,
-	quarantined sets.Set[string],
 	nodeName string,
 	totalNodes int,
 	now time.Time,
@@ -208,16 +210,17 @@ func (b *slidingWindowBreaker) boundReached(
 	b.slideWindow(now)
 
 	recentCordonedNodes := b.sumBuckets()
-	if _, counted := b.nodeToIndex[nodeName]; !counted {
-		recentCordonedNodes++
-	}
-
 	b.recordWindow(totalNodes, recentCordonedNodes, threshold, bound)
 
-	reached := threshold > 0 && recentCordonedNodes > threshold
-	cordonedNodes := quarantined.Len()
+	windowNodes := recentCordonedNodes
+	if _, counted := b.nodeToIndex[nodeName]; !counted {
+		windowNodes++
+	}
 
-	if !quarantined.Has(nodeName) {
+	reached := threshold > 0 && windowNodes > threshold
+	cordonedNodes := b.quarantined.Len()
+
+	if !b.quarantined.Has(nodeName) {
 		cordonedNodes++
 	}
 

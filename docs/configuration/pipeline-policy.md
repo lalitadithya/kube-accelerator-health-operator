@@ -88,10 +88,13 @@ Examples:
 
 ```text
 incident.type in ['NodeFailed', 'DeviceFailed']
-incident.impact.exists(i, !i.resolved && i.reason == 'GpuXidError')
+incident.impact.exists(i, i.reason == 'GpuXidError')
 incident.impact.exists(i, i.entity != null && i.entity.kind == 'gpu')
 incident.impact.all(i, i.agent.startsWith('gpu-health/'))
 ```
+
+A rule with a quarantine section must also match the entry after its impacts resolve, else the stage cannot release the
+node. See [Quarantine](../quarantine.md#rule-based-decisions-with-cel).
 
 ### The Node Variable
 

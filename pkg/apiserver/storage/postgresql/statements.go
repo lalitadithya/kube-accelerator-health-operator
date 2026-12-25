@@ -31,7 +31,7 @@ type statementField struct {
 	// sql points to the SQL of the statement in its spec.
 	sql *string
 
-	// ddl tells that the statement changes the schema: PostgreSQL cannot PREPARE it, and only the setup runs it.
+	// ddl tells that the statement changes the schema: PostgreSQL cannot PREPARE it.
 	ddl bool
 }
 
@@ -115,6 +115,7 @@ func statementFields(spec *incidentv1alpha1.PostgreSQLStatementsSpec) []statemen
 		{name: "createMeta", sql: &spec.CreateMeta, ddl: true},
 		{name: "createCounter", sql: &spec.CreateCounter},
 		{name: "createObjects", sql: &spec.CreateObjects, ddl: true},
+		{name: "createHistoryObjects", sql: &spec.CreateHistoryObjects, ddl: true},
 		{name: "createEvents", sql: &spec.CreateEvents, ddl: true},
 		{name: "createEventsKey", sql: &spec.CreateEventsKey, ddl: true},
 		{name: "readRevision", sql: &spec.ReadRevision},
@@ -131,5 +132,9 @@ func statementFields(spec *incidentv1alpha1.PostgreSQLStatementsSpec) []statemen
 		{name: "readRetentionBoundary", sql: &spec.ReadRetentionBoundary},
 		{name: "deleteExpiredEvents", sql: &spec.DeleteExpiredEvents},
 		{name: "readTableSizes", sql: &spec.ReadTableSizes},
+		{name: "setLockTimeout", sql: &spec.SetLockTimeout},
+		{name: "readPartitions", sql: &spec.ReadPartitions},
+		{name: "createPartition", sql: &spec.CreatePartition, ddl: true},
+		{name: "dropPartition", sql: &spec.DropPartition, ddl: true},
 	}
 }

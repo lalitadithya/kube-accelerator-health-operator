@@ -63,7 +63,7 @@ func (d *Driver) snapshotRange(
 		return nil, fmt.Errorf("failed to read the current revision: %w", err)
 	}
 
-	revision, err := revisionOfRead(request.Revision, current, oldestEvent)
+	revision, err := revisionOfRead(request.Revision, current, oldestEvent, d.partitions != nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check the revision %d: %w", request.Revision, err)
 	}
@@ -91,8 +91,8 @@ func (d *Driver) snapshotRange(
 	return mvcc.NewRangeResponse(request, entries, revision, count), nil
 }
 
-// revisionOfRead returns the revision of a read at requested, or current for 0, when the driver keeps each later event.
-func revisionOfRead(requested, current int64, oldestEvent sql.NullInt64) (int64, error) {
+// revisionOfRead returns the revision of a read at requested, or current for 0, while the later events or history stay.
+func revisionOfRead(requested, current int64, oldestEvent sql.NullInt64, history bool) (int64, error) {
 	laterEventsKept := oldestEvent.Valid && oldestEvent.Int64 <= requested+1
 
 	switch {
@@ -100,7 +100,7 @@ func revisionOfRead(requested, current int64, oldestEvent sql.NullInt64) (int64,
 		return current, nil
 	case requested > current:
 		return 0, mvcc.ErrFutureRevision
-	case requested == current || laterEventsKept:
+	case requested == current || laterEventsKept || history:
 		return requested, nil
 	default:
 		return 0, fmt.Errorf("%w: the events after the revision %d are deleted", mvcc.ErrTooOld, requested)

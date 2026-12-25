@@ -4,14 +4,16 @@
 
 In the PostgreSQL mode, the apiserver keeps the `Incident`s and the `IncidentReport`s in a PostgreSQL server of your
 own. The writes commit in groups, one transaction for each group, and each watch holds a `LISTEN` connection. Once a
-minute, one replica deletes the expired events of each resource. This page covers the alert
-`AcceleratorHealthPostgreSQLRetentionFailures`, and the failed connections.
+minute, one replica deletes the expired events of each resource, and rotates the weekly partitions of the
+`IncidentReport`s. This page covers the alerts `AcceleratorHealthPostgreSQLRetentionFailures` and
+`AcceleratorHealthPostgreSQLPartitionFailures`, and the failed connections.
 
 ## Symptoms
 
 - The apiserver pods do not start, or they are not ready.
 - The alerts of [Datastore Connection](datastore-connection.md) fire.
-- The log of the apiserver has `failed to connect to PostgreSQL`, or `Failed to delete the expired events`.
+- The log of the apiserver has `failed to connect to PostgreSQL`, `Failed to delete the expired events`, or
+  `Failed to rotate the weekly partitions of the history`.
 
 ## Procedure
 
@@ -70,3 +72,35 @@ rate(accelerator_health_postgresql_pool_waits_total[5m])
 
 When the pool stays full, the operations wait for a connection. Raise `apiserver.postgresql.maxOpenConnections`, and
 `max_connections` of the server. See [PostgreSQL Store Configuration](../configuration/postgresql-store.md).
+
+### 5. A Failed Rotation of the Partitions
+
+The alert `AcceleratorHealthPostgreSQLPartitionFailures` fires when the rotations of the weekly partitions of the
+`IncidentReport`s fail for 15 minutes. Then the expired reports stay. The partitions reach two weeks ahead. When the
+rotations fail for longer, the creates of the reports fail, and the history loses them:
+
+```promql
+accelerator_health_postgresql_oldest_partition_age_seconds
+rate(accelerator_health_postgresql_partition_misses_total[10m])
+```
+
+The log of the apiserver at the level 2 has the error:
+
+| Error | Cause | What to do |
+| --- | --- | --- |
+| `lock timeout` | A long query on the table of the reports holds its lock, such as a large export or a backup. A create or a drop waits at most 2 seconds for the lock. | Find the query, and stop it, or let it end. The next minute tries again. |
+| `has no week in its name`, or `does not start on a Monday` | The table has a partition that the apiserver did not create, such as a default partition. | Detach and drop that partition. |
+| `permission denied`, or `must be owner` | The user cannot create or drop the partitions. | Give the user the right `CREATE` on the schema. The user must own the table of the reports. |
+
+At the start of a pod, the apiserver rotates the partitions first. A long query on the table of the reports can then
+make the rotation fail with a lock timeout. Then the start fails, and the pod starts again.
+
+Find the long queries on the table of the reports, and list its partitions:
+
+```sql
+SELECT pid, now() - query_start AS age, state, query FROM pg_stat_activity
+WHERE query ILIKE '%incidentreports_objects%' ORDER BY age DESC;
+SELECT partitions.relname FROM pg_inherits
+JOIN pg_class AS partitions ON partitions.oid = pg_inherits.inhrelid
+WHERE pg_inherits.inhparent = 'accelerator_health.incidentreports_objects'::regclass;
+```

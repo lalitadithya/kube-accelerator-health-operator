@@ -34,6 +34,16 @@ var (
 		[]string{labelNode},
 	)
 
+	// remediationFailed is the time of the failed remediation of each node whose quarantine holds.
+	remediationFailed = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "accelerator_health_incident_remediation_failed_time_seconds",
+			Help: "The Unix time of the last transition of the Remediated condition of the node, while Remediated has " +
+				"the reason Failed and Quarantined is True: the quarantine stage holds the node.",
+		},
+		[]string{labelNode},
+	)
+
 	// openFailureStart is the start of the failure of each node with an open entry.
 	openFailureStart = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
@@ -47,7 +57,7 @@ var (
 
 // init registers the metrics of the controller.
 func init() {
-	metrics.Registry.MustRegister(deletions, drainStart, openFailureStart)
+	metrics.Registry.MustRegister(deletions, drainStart, remediationFailed, openFailureStart)
 }
 
 // setDrainStart sets the gauge of a drain of the Incident that runs at its generation with no pause, or deletes it.
@@ -63,6 +73,21 @@ func setDrainStart(incident *incidentv1alpha1.Incident) {
 
 	drained := meta.FindStatusCondition(incident.Status.Conditions, incidentv1alpha1.ConditionDrained)
 	drainStart.WithLabelValues(incident.Name).Set(float64(drained.LastTransitionTime.Unix()))
+}
+
+// setRemediationFailed sets the gauge of a failed remediation of a node whose quarantine holds, or deletes it.
+func setRemediationFailed(incident *incidentv1alpha1.Incident) {
+	remediated := meta.FindStatusCondition(incident.Status.Conditions, incidentv1alpha1.ConditionRemediated)
+
+	nodeHeld := remediated != nil && remediated.Reason == incidentv1alpha1.ReasonFailed &&
+		meta.IsStatusConditionTrue(incident.Status.Conditions, incidentv1alpha1.ConditionQuarantined)
+	if !nodeHeld {
+		remediationFailed.DeleteLabelValues(incident.Name)
+
+		return
+	}
+
+	remediationFailed.WithLabelValues(incident.Name).Set(float64(remediated.LastTransitionTime.Unix()))
 }
 
 // setOpenFailureStart sets the gauge of the oldest open entry of the Incident from the conditions of node, or deletes.
@@ -88,5 +113,6 @@ func setOpenFailureStart(incident *incidentv1alpha1.Incident, node *corev1.Node)
 // deleteGauges deletes the gauges of the node of an Incident that is gone.
 func deleteGauges(nodeName string) {
 	drainStart.DeleteLabelValues(nodeName)
+	remediationFailed.DeleteLabelValues(nodeName)
 	openFailureStart.DeleteLabelValues(nodeName)
 }

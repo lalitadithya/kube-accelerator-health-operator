@@ -167,6 +167,7 @@ spec:
             {{- end }}
             - --history-enabled={{ .Values.apiserver.history.enabled }}
             - --history-max-watches={{ .Values.apiserver.history.maxWatches | int }}
+            - --history-retention={{ .Values.apiserver.history.retention }}
             {{- if .Values.apiserver.overrideRules }}
             # The override rules of the incident service.
             - --override-config=/etc/accelerator-health/overrides/overrides.yaml
@@ -207,6 +208,7 @@ spec:
             - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.mongodb.uriSecret.key is necessary with MongoDB" .uriSecret.key }}
             - --mongodb-database={{ required "apiserver.mongodb.database is necessary with MongoDB" .database }}
             - --mongodb-timeout={{ required "apiserver.mongodb.timeout is necessary with MongoDB" .timeout }}
+            - --mongodb-start-timeout={{ int .startTimeoutSeconds }}s
             - --mongodb-group-max-writes={{ int .groupCommit.maxWrites }}
             - --mongodb-group-max-bytes={{ int .groupCommit.maxBytes }}
             {{- if .tlsSecret.name }}
@@ -269,11 +271,14 @@ spec:
             - name: grpc
               containerPort: {{ .Values.apiserver.grpcPort }}
               protocol: TCP
-          # The liveness probe counts only after the start: up to apiserver.startupSeconds, plus
-          # apiserver.postgresql.startTimeoutSeconds in the PostgreSQL mode.
+          # The liveness probe counts only after the start: up to apiserver.startupSeconds, plus the
+          # startTimeoutSeconds of the database mode.
           {{- $startupSeconds := int .Values.apiserver.startupSeconds }}
           {{- if $postgreSQL }}
           {{- $startupSeconds = add $startupSeconds (int .Values.apiserver.postgresql.startTimeoutSeconds) }}
+          {{- end }}
+          {{- if $mongoDB }}
+          {{- $startupSeconds = add $startupSeconds (int .Values.apiserver.mongodb.startTimeoutSeconds) }}
           {{- end }}
           startupProbe:
             httpGet:

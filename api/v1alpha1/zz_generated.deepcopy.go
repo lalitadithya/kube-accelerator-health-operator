@@ -406,6 +406,10 @@ func (in *DrainStatus) DeepCopyInto(out *DrainStatus) {
 		*out = new(DrainPlan)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.StartedAt != nil {
+		in, out := &in.StartedAt, &out.StartedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Requests != nil {
 		in, out := &in.Requests, &out.Requests
 		*out = make([]StageRequest, len(*in))

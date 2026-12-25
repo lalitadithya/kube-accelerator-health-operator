@@ -139,10 +139,10 @@ var _ = Describe("The drain modes and the pod policies", Ordered, func() {
 				incidentv1alpha1.ReasonInProgress,
 			)
 
-			incident, err := f.GetIncident(ctx, nodeName)
-			Expect(err).NotTo(HaveOccurred())
+			startedAt := drainOf(ctx, nodeName).StartedAt
+			Expect(startedAt).NotTo(BeNil(), "the first step of the drain records its start")
 
-			start := incident.CreationTimestamp.Time
+			start := startedAt.Time
 
 			By("Evict: the drain evicts the pods at once, also a pod that its labels select")
 			f.WaitForPodsDeleted(ctx, immediateNamespace, immediatePods)
@@ -176,7 +176,7 @@ var _ = Describe("The drain modes and the pod policies", Ordered, func() {
 				labelledNamespace:        {labelledPods["protected"], labelledPods["unmatched"]},
 			})
 
-			By("DeleteAfterTimeout: the pods stay until the timeout from the creation of the Incident")
+			By("DeleteAfterTimeout: the pods stay until the timeout from the start of the drain")
 
 			if remaining := time.Until(start.Add(deleteTimeout - 5*time.Second)); remaining > 0 {
 				consistentlyPodsStay(ctx, remaining, map[string][]string{

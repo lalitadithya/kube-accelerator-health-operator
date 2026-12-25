@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	gomegatypes "github.com/onsi/gomega/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -19,17 +21,59 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
+// reportCreates gives a client of the API server whose creates of IncidentReports wait, and counts them.
+type reportCreates struct {
+	// delay is the wait of each create of an IncidentReport.
+	delay time.Duration
+	// waiting counts the creates of IncidentReports that wait now.
+	waiting atomic.Int32
+	// most is the most creates of IncidentReports that waited at one time.
+	most atomic.Int32
+}
+
+// client returns a client of the API server that waits delay before each create of an IncidentReport.
+func (r *reportCreates) client() client.WithWatch {
+	return interceptor.NewClient(env.Client, interceptor.Funcs{
+		Create: func(ctx context.Context, apiClient client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, isReport := obj.(*incidentv1alpha1.IncidentReport); isReport {
+				if err := r.wait(ctx); err != nil {
+					return err
+				}
+			}
+
+			return apiClient.Create(ctx, obj, opts...)
+		},
+	})
+}
+
+// wait waits delay, or until ctx ends, and counts the most creates that wait at one time.
+func (r *reportCreates) wait(ctx context.Context) error {
+	waiting := r.waiting.Add(1)
+	defer r.waiting.Add(-1)
+
+	for most := r.most.Load(); waiting > most && !r.most.CompareAndSwap(most, waiting); most = r.most.Load() {
+	}
+
+	select {
+	case <-time.After(r.delay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // refusedReason is the reason of the incidents whose reports the admission policy of a spec refuses.
 const refusedReason = "RefusedByThePolicy"
 
-// uuidName matches the name that the service gives to a report: a UUID in lowercase.
-const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+// uuidV7Name matches the name that the service gives to a report: a UUIDv7 in lowercase, which sorts by time.
+const uuidV7Name = `^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
 
 // reportOf returns the IncidentReport of an incident of the agent for the node, as the service creates it.
 func reportOf(nodeName string, incident *incidentv1.Incident) *incidentv1alpha1.IncidentReport {
@@ -85,7 +129,7 @@ func expectReport(
 	Expect(reports).NotTo(BeEmpty(), "the reports of %s", incident.GetReason())
 
 	for _, report := range reports {
-		Expect(report.Name).To(MatchRegexp(uuidName))
+		Expect(report.Name).To(MatchRegexp(uuidV7Name))
 		Expect(report.ManagedFields).To(ContainElement(HaveField("Manager", FieldManager)))
 	}
 
@@ -240,7 +284,7 @@ var _ = Describe("The history of the incident service", func() {
 
 			var stored incidentv1alpha1.IncidentReport
 			Expect(list.Items).To(ContainElement(HaveField("Spec.Node", name), &stored))
-			Expect(stored.Name).To(MatchRegexp(uuidName))
+			Expect(stored.Name).To(MatchRegexp(uuidV7Name))
 			Expect(stored.Spec.Measurements).To(HaveLen(len(measurements)))
 
 			for key, measurement := range measurements {
@@ -319,6 +363,50 @@ var _ = Describe("The history of the incident service", func() {
 			expectReport(ctx, missing, gone)
 			expectReport(ctx, missing, ecc)
 		})
+
+	It("creates the reports of a call at the same time", func(ctx SpecContext) {
+		name := uniqueName("together")
+		createNode(ctx, name)
+		cleanupIncident(name)
+
+		incidents := []*incidentv1.Incident{
+			failure(name, "DeviceFellOffBus"),
+			failure(name, "GpuDoubleBitEccError"),
+			failure(name, "GpuXidError"),
+		}
+		creates := &reportCreates{delay: 500 * time.Millisecond}
+
+		Expect(report(ctx, serviceOf(creates.client(), env.Client, true, nil), name, incidents...)).To(Succeed())
+
+		Expect(creates.most.Load()).To(BeEquivalentTo(len(incidents)), "the creates of the reports that wait at one time")
+
+		for _, incident := range incidents {
+			expectReport(ctx, name, incident)
+		}
+	})
+
+	DescribeTable("waits 1 second at most for the history after the write of the Incident, and stops the reports that "+
+		"are left",
+		func(ctx SpecContext, delay time.Duration, reports gomegatypes.GomegaMatcher) {
+			name := uniqueName("bounded-history")
+			createNode(ctx, name)
+			cleanupIncident(name)
+
+			creates := &reportCreates{delay: delay}
+			incidentService := serviceOf(creates.client(), env.Client, true, nil)
+			incidentService.historyWait = defaultHistoryWait
+			incident := failure(name, "DeviceFellOffBus")
+			start := time.Now()
+
+			Expect(report(ctx, incidentService, name, incident)).To(Succeed())
+
+			Expect(time.Since(start)).To(BeNumerically("<", 15*time.Second), "the call does not wait for a late report")
+			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
+			Expect(reportsOf(ctx, name, incident)).To(reports)
+		},
+		Entry("a report with no delay", time.Duration(0), HaveLen(1)),
+		Entry("a report with a delay of 30 seconds", 30*time.Second, BeEmpty()),
+	)
 
 	It("replies OK to a call with a report that fails, and creates the other reports", func(ctx SpecContext) {
 		refuseReports(ctx)

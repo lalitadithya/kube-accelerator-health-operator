@@ -315,17 +315,43 @@ var _ = Describe("The PostgreSQL driver with a LISTEN connection", func() {
 			Expect(counter.queries.Load()).To(BeNumerically("<=", queriesAtWait+2))
 		})
 
-	It("ends the watch with 410 Expired when its LISTEN connection ends, so that the cache lists again",
+	It("reads no events for a notification of a revision that the watch sent", func(ctx SpecContext) {
+		schemaName := server.NewSchema()
+		counted, counter := countedClient()
+		store, driver := newStore(ctx, counted, schemaName)
+		writer, _ := newStore(ctx, client, schemaName)
+
+		watcher := watchFrom(ctx, store, createPod(ctx, writer, "a"))
+		sent := createPod(ctx, writer, "b")
+		Expect(nextEvent(watcher).Object).To(HaveField("ObjectMeta.Name", "b"))
+
+		queriesAtWait := counter.queries.Load()
+		Consistently(counter.queries.Load).
+			WithTimeout(time.Second).
+			Should(Equal(queriesAtWait))
+
+		_, err := server.Admin().ExecContext(ctx, "SELECT pg_notify($1, $2)", driver.channel, fmt.Sprint(sent))
+		Expect(err).NotTo(HaveOccurred())
+		Consistently(counter.queries.Load).
+			WithTimeout(time.Second).
+			Should(Equal(queriesAtWait))
+	})
+
+	It("listens again when its LISTEN connection ends, and sends the writes after its last revision",
 		func(ctx SpecContext) {
 			store, driver := newStore(ctx, client, server.NewSchema())
 			watcher := watchFrom(ctx, store, createPod(ctx, store, "a"))
 
 			terminate(ctx, listenerOf(ctx, driver))
-			expectExpired(watcher)
-		})
+			next := createPod(ctx, store, "b")
 
-	It("pings an idle LISTEN connection, and ends the watch with 410 Expired when the frozen server does not answer "+
-		"within the timeout",
+			event := nextEvent(watcher)
+			Expect(event.Type).To(Equal(watch.Added), "%v", event.Object)
+			Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(next)))
+		},
+	)
+
+	It("pings an idle LISTEN connection, and listens again after the frozen server answers again",
 		func(ctx SpecContext) {
 			frozenServer, err := postgresqltest.Start(ctx, postgresqltest.Options{})
 			Expect(err).NotTo(HaveOccurred())
@@ -354,10 +380,17 @@ var _ = Describe("The PostgreSQL driver with a LISTEN connection", func() {
 				}
 			})
 
-			expectExpired(watcher)
+			Consistently(watcher.ResultChan()).
+				WithTimeout(3*shortKeepalive + shortTimeout).
+				ShouldNot(Receive())
 			Expect(frozenServer.Unpause(ctx)).To(Succeed())
 
 			paused = false
+			next := createPod(ctx, store, "b")
+
+			event := nextEvent(watcher)
+			Expect(event.Type).To(Equal(watch.Added), "%v", event.Object)
+			Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(next)))
 		})
 
 	It("ends the watch with 410 Expired when the retention deleted the events after its revision", func(ctx SpecContext) {

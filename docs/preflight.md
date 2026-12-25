@@ -43,6 +43,9 @@ Each check gets these parts:
 
 The pod also gets the label `accelerator-health.node.x-k8s.io/preflight: "true"`.
 
+The webhook copies the name of each image pull secret, not the Secret. The pod finds the Secret in its own namespace.
+Thus create a pull Secret with this name in each namespace of the workloads. Else the image of the check does not pull.
+
 ### Report a Failure
 
 A check reports its incidents to the socket of the node-agent, with no token. By default, the node-agent sends each
@@ -51,20 +54,25 @@ of these ways:
 
 - Let the node-agent relay the status of each incident. See
   [The node-agent](node-agent.md#let-the-pipeline-act-on-relayed-incidents).
-- Add an override rule that raises the incidents of the checks. A rule runs after the RBAC, so it can raise an `INFO`
-  incident:
+- Add an override rule that raises the incidents of a check that reports only its failures. A rule runs after the
+  RBAC, so it can raise an `INFO` incident. Such a check sends no end of the failure. Thus the rule raises only an
+  incident with validation tests, whose pass resolves the impact:
 
 ```yaml
 apiserver:
   overrideRules:
   - name: raise-preflight
-    when: "report.agent == 'kube-accelerator-health-operator/node-agent' && report.reason == 'PreflightDcgmDiagFailed'"
+    when: "report.agent == 'kube-accelerator-health-operator/node-agent' && report.reason == 'PreflightDcgmDiagFailed' && size(report.validationTests) > 0"
     override:
       status: CRITICAL
       recoveryLadder:
       - scope: NODE
         action: REBOOT
 ```
+
+With `infoOnly`, the relay also sends the recovery of a check as `INFO`. A rule on the agent and the reason raises
+that recovery to `CRITICAL` too, and starts a new response. For a check that reports its recovery, relay the statuses
+of the check, and add no override rule.
 
 ### Gangs (Multi-node Checks)
 
@@ -148,6 +156,11 @@ sends no pod of another namespace to the webhook.
 The webhook mounts the folder of the relay socket with a `hostPath` volume. Thus preflight runs only in the namespaces
 that allow `hostPath` volumes: the Pod Security level `privileged`. In another namespace, the admission refuses the
 pod.
+
+The level `privileged` turns off the checks of Pod Security for each pod of the namespace. Thus use preflight only in a
+namespace whose writers you trust, such as a namespace of its own for the workloads with checks. Else, limit the pods
+of the namespace with other admission rules, such as a `ValidatingAdmissionPolicy`. When you can do neither, do not use
+preflight in that namespace.
 
 ### Fail Closed
 

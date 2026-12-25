@@ -50,24 +50,39 @@ The drain ignores these pods:
 
 No pass waits. A change of a pod or of a `DrainRequest`, or a time limit, starts the next pass. One pass reads the
 clock once. When a step fails, the message of `Drained` shows the error, and the controller tries again. For example, a
-`PodDisruptionBudget` can refuse an eviction.
+`PodDisruptionBudget` can refuse an eviction. The message lists the errors in the order of the pods.
+
+A change of a `Node` label that a drain rule reads also starts a pass. This pass is only for a quarantined `Incident`
+of the node with no plan yet. Thus a node that gets the label of a drain rule later drains then.
 
 ### Drain Modes
 
 | Mode | What the drain does | Use |
 | --- | --- | --- |
 | `Evict` | Evicts the pods with the Eviction API, which respects the PodDisruptionBudgets. The grace period of each pod is the eviction timeout. | Workloads that can move at once. |
-| `DeleteAfterTimeout` | Waits until the pods exit. Deletes the pods that are left at the timeout. | Jobs that need time for a checkpoint. |
+| `DeleteAfterTimeout` | Waits until the pods exit, and does not stop them. At the timeout, force-deletes the pods that are left, with no grace period. | Jobs that end by themselves within the timeout. For a checkpoint at `SIGTERM`, use `Evict`. |
 | `WaitForCompletion` | Waits with no time limit until the pods exit. | Jobs that must end by themselves. |
 | `External` | Gives the pods to a drain plugin in a `DrainRequest`, and waits for the plugin. | Workloads of a scheduler of their own, such as Slurm. |
 | `Skip` | Leaves the pods on the node. The drain does not wait for them. | Pods that can stay on a failed node. |
 | `EvictionRequest` | Not supported yet. A drain section with this mode stops the start. | |
 
-The timeout of `DeleteAfterTimeout` counts from the creation of the `Incident`, and is at least `1m`.
+The timeout of `DeleteAfterTimeout` counts from the first step of the drain, and is at least `1m`. The `Incident` keeps
+the start in `status.drain.startedAt`, also across a restart. A new plan starts the timeout again, for example a drain
+that widens to the whole node. Thus a drain that starts late, after a pause or after a circuit breaker, gives the pods
+the whole timeout.
+
+While the drain waits for this timeout, the message of `Drained` names the pods to delete, at most 5. It also gives the
+time of the delete.
+
+`DeleteAfterTimeout` never starts the termination of a pod. At the timeout, it deletes the pods with the grace period
+0, so a pod gets no time to save a checkpoint. For a job that saves a checkpoint when it gets `SIGTERM`, use `Evict`:
+an eviction gives the pod the eviction timeout as its grace period.
 
 Each eviction sends the eviction timeout as the grace period of the pod, as NVSentinel does. The flag
 `--drainer-eviction-timeout` sets it: 60 seconds by default. Thus the grace period of the pod spec does not apply to
-a drain. In a partial drain, an `Evict` pod that stays longer than the eviction timeout after its deletion time is
+a drain.
+
+In a partial drain, an `Evict` pod that stays longer than the eviction timeout after its deletion time is
 overdue. The drain force-deletes only the overdue pods, and evicts the other `Evict` pods with the Eviction API. This
 is a deliberate difference from the node-drainer of NVSentinel. When one pod is overdue, NVSentinel force-deletes all
 the `Evict` pods of the node. Thus a pod that runs keeps the protection of its `PodDisruptionBudget`.
@@ -76,6 +91,12 @@ the `Evict` pods of the node. Thus a pod that runs keeps the protection of its `
 > With `WaitForCompletion`, a pod that does not exit by itself stays on the node. A StatefulSet pod is an example.
 > Then the drain does not end, and the remediation does not start. The alert `AcceleratorHealthDrainTooLong` fires
 > after two hours.
+
+> [!WARNING]
+> A drain of the whole node ignores a pod that is not ready for longer than `--drainer-not-ready-timeout`, also with
+> `WaitForCompletion`. Thus `Drained` can become `True` while such a pod runs, and a reboot can start before the pod
+> exits. `Drained` `True` does not prove that each pod exited. For a pod that must stop cleanly, such as a database,
+> check its shutdown directly before the repair.
 
 ### Pod Policies
 

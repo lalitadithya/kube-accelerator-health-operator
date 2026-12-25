@@ -61,8 +61,8 @@ func createReport(
 	return code, created, result.Into(created)
 }
 
-// uuidName matches the name that the apiserver gives to a report: a UUID in lowercase.
-const uuidName = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+// uuidV7Name matches the name that the apiserver gives to a report: a UUIDv7 in lowercase, which sorts by time.
+const uuidV7Name = `^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
 
 // getReport gets the report with the name as the user of config.
 func getReport(ctx context.Context, config *rest.Config, name string) (*incidentv1alpha1.IncidentReport, error) {
@@ -78,7 +78,7 @@ func getReport(ctx context.Context, config *rest.Config, name string) (*incident
 }
 
 var _ = Describe("The apiserver, as the API that accepts the IncidentReports", func() {
-	It("creates a report for a user with the writer role: 201, a UUID as the name, and the metadata",
+	It("creates a report for a user with the writer role: 201, a UUIDv7 as the name, and the metadata",
 		func(ctx SpecContext) {
 			report := newReport("node-create")
 
@@ -86,7 +86,7 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusCreated))
 
-			Expect(created.Name).To(MatchRegexp(uuidName))
+			Expect(created.Name).To(MatchRegexp(uuidV7Name))
 			Expect(created.Annotations).To(BeEmpty())
 			Expect(created.UID).NotTo(BeEmpty())
 			Expect(created.CreationTimestamp.Time).To(BeTemporally("==", now))
@@ -125,15 +125,17 @@ var _ = Describe("The apiserver, as the API that accepts the IncidentReports", f
 		},
 	)
 
-	It("refuses a report with a name that is not a UUID: the reply is Invalid", func(ctx SpecContext) {
-		report := newReport("node-named")
-		report.Name = "report-1"
+	It("refuses a report with a name that is not a UUIDv7, such as a UUID of version 4: the reply is Invalid",
+		func(ctx SpecContext) {
+			report := newReport("node-named")
+			report.Name = "3f6c2a9e-8b1d-4e7f-a052-9c4d1e6b7a38"
 
-		code, _, err := createReport(ctx, writer, report)
-		Expect(code).To(Equal(http.StatusUnprocessableEntity))
-		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(ContainSubstring("must be a UUID")))
-	})
+			code, _, err := createReport(ctx, writer, report)
+			Expect(code).To(Equal(http.StatusUnprocessableEntity))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+			Expect(err).To(MatchError(ContainSubstring("must be a UUIDv7")))
+		},
+	)
 
 	It("refuses a report that the checks refuse, with the error of each field", func(ctx SpecContext) {
 		report := newReport("node-invalid")

@@ -19,6 +19,7 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -32,8 +33,16 @@ import (
 // namespace is the namespace of the pods of the specs.
 const namespace = metav1.NamespaceDefault
 
-// drainStage is the field manager of the drain stage, with which the specs record Drained.
-const drainStage = "drainer"
+// The field managers of the other stages, with which the specs record their conditions.
+const (
+	// drainStage is the field manager of the drain stage.
+	drainStage = "drainer"
+	// remediationStage is the field manager of the remediation stage.
+	remediationStage = "remediation"
+)
+
+// holdFinalizer is a finalizer of another owner, which keeps a deleted Incident.
+const holdFinalizer = "example.com/hold"
 
 // agent is the agent of the impacts of the specs: the namespace/name of its service account.
 const agent = "monitors/health-monitor"
@@ -120,7 +129,7 @@ func loadBreakers(ctx context.Context, policies *pipelinepolicy.Policies) {
 }
 
 // breakerConfig returns the input of the load of the circuit breakers of policies, which counts the Nodes of cache.
-func breakerConfig(policies *pipelinepolicy.Policies, cache client.Reader) breaker.Config {
+func breakerConfig(policies *pipelinepolicy.Policies, cache ctrlcache.Cache) breaker.Config {
 	return breaker.Config{
 		Policies:   policies,
 		ConfigMaps: env.Clientset.CoreV1().ConfigMaps(namespace),

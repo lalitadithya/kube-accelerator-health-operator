@@ -14,8 +14,8 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// reportName is the name of the reports of the specs: a UUID in lowercase.
-const reportName = "3f6c2a9e-8b1d-4e7f-a052-9c4d1e6b7a38"
+// reportName is the name of the reports of the specs: a UUIDv7 in lowercase.
+const reportName = "019b5a3e-8b1d-7e7f-a052-9c4d1e6b7a38"
 
 // measurement returns a measurement with an Int64Value.
 func measurement(value int) runtime.RawExtension {
@@ -101,7 +101,7 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 		Expect(ValidateIncidentReport(report)).To(BeEmpty())
 	})
 
-	DescribeTable("refuse a name that is not a UUID in lowercase",
+	DescribeTable("refuse a name that is not a UUIDv7 in lowercase",
 		func(name string) {
 			report := validReport()
 			report.Name = name
@@ -109,7 +109,7 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 			Expect(ValidateIncidentReport(report)).To(ConsistOf(And(
 				HaveField("Type", field.ErrorTypeInvalid),
 				HaveField("Field", "metadata.name"),
-				HaveField("Detail", ContainSubstring("must be a UUID in lowercase")),
+				HaveField("Detail", ContainSubstring("must be a UUIDv7 in lowercase")),
 			)))
 		},
 		Entry("a UUID in uppercase", strings.ToUpper(reportName)),

@@ -20,6 +20,8 @@ const (
 const (
 	// lostCancelled is a report that a cancel of the call by the client stopped.
 	lostCancelled = "cancelled"
+	// lostLate is a report that the call stopped: the history did not end in historyWait after the write.
+	lostLate = "late"
 	// lostFailed is a report whose create failed.
 	lostFailed = "failed"
 )
@@ -45,14 +47,15 @@ const (
 )
 
 var (
-	// lostReports counts the IncidentReports that the report path did not create, by reason: cancelled or failed.
+	// lostReports counts the IncidentReports that the report path did not create, by reason: cancelled, late or failed.
 	lostReports = metrics.NewCounterVec(
 		&metrics.CounterOpts{
 			Namespace: metricsNamespace,
 			Subsystem: metricsSubsystem,
 			Name:      "lost_reports_total",
 			Help: "The IncidentReports that the incident service did not create, by reason: cancelled, when the client " +
-				"cancelled the call before the report, or failed.",
+				"cancelled the call before the report; late, when the history did not end 1 second after the write of " +
+				"the Incident; or failed.",
 			StabilityLevel: metrics.ALPHA,
 		},
 		[]string{"reason"},
@@ -102,7 +105,7 @@ func RegisterMetrics() {
 	registerOnce.Do(func() {
 		legacyregistry.MustRegister(lostReports, incidentsReceived, incidentWrites, impactChanges)
 
-		for _, reason := range []string{lostCancelled, lostFailed} {
+		for _, reason := range []string{lostCancelled, lostLate, lostFailed} {
 			lostReports.WithLabelValues(reason)
 		}
 

@@ -12,7 +12,7 @@ The chart value `nodeAgent.incidentRelay.hostDir` sets the folder of the socket 
 
 - A check logs `connection refused` or `no such file or directory` for the socket.
 - A check gets `UNAVAILABLE` or `PERMISSION_DENIED` from the socket.
-- The pipeline keeps the incidents of a check only in the history.
+- The pipeline does not act on the incidents of a check. With the history on, it keeps them only as reports.
 
 ## Procedure
 

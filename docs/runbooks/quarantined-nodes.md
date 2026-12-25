@@ -2,8 +2,12 @@
 
 ## Overview
 
-Use this page when a node stays in the pipeline too long. The alert `AcceleratorHealthDrainTooLong` fires when a drain
-waits for its pods for more than two hours. The time of a pause, and a drain of an older generation, do not count.
+Use this page when a node stays in the pipeline too long. These alerts name such a node:
+
+| Alert | Fires when |
+| --- | --- |
+| `AcceleratorHealthDrainTooLong` | A drain waits for its pods for more than two hours. The time of a pause, and a drain of an older generation, do not count. |
+| `AcceleratorHealthRemediationFailed` | The remediation of a node failed, and the quarantine stage holds the node. The label `node` names the node. Go to step 6. |
 
 The label `accelerator-health.node.x-k8s.io/state` shows the stage of each node. The conditions of the `Incident`
 tell why the stage waits.
@@ -16,8 +20,15 @@ tell why the stage waits.
 kubectl get nodes -L accelerator-health.node.x-k8s.io/state
 ```
 
-A node with no label has no quarantine of the pipeline. Another system cordoned such a node. Do not use this page for
-it.
+A node with no label has no current state in the pipeline: no `Incident` of the node holds a quarantine. It can still
+have the marks of an old quarantine, because the delete of an `Incident` leaves them. Before you release such a node,
+find the cause of its cordon:
+
+- An operator deleted its `Incident`: the audit log of the kube-apiserver, or of the apiserver in a database mode, has
+  the delete.
+- The TTL rule deleted its `Incident`: the log of the incident controller has the line `Deleted the Incident` with the
+  node, and `accelerator_health_ttl_incident_deletions_total` grows.
+- A maintenance, or another system, cordoned the node.
 
 ### 2. Read the Incident of the Node
 
@@ -71,12 +82,10 @@ does not end.
 
 ### 6. End the Response by Hand
 
-To return a node to service after a repair by hand, delete its `Incident`, and lift the quarantine:
+After a failed remediation, the quarantine stage holds the node. A later `RESOLVED` report does not release it. The
+metric `accelerator_health_incident_remediation_failed_time_seconds` has a series for each such node. First check that
+the node works: run its health checks, or the tests of its `ValidationTest`s.
 
-```bash
-kubectl delete incident <node>
-kubectl uncordon <node>
-```
-
-Remove the taints and the labels of the quarantine by hand. The next report of an open failure starts a new
-response. See [Stop the Response](../cancelling-breakfix.md).
+To return a node to service after a repair by hand, record the quarantine plan of its `Incident`, and delete the
+`Incident`. Then remove only the marks of the plan, and keep a cordon that the plan does not have. See
+[How to Delete](../cancelling-breakfix.md#how-to-delete). The next report of an open failure starts a new response.

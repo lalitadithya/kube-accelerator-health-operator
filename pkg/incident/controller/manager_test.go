@@ -1,14 +1,20 @@
 package controller
 
 import (
+	"context"
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
 var _ = Describe("The incident controller in a manager, with the rules of the chart", func() {
@@ -137,4 +143,86 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 			"Remediated is not at the new generation, so no other pass resolves",
 		)
 	})
+
+	It("runs no pass for a status write of a stage that changes no condition and no request, such as a plan",
+		func(ctx SpecContext) {
+			name, _ := remediatingNode(ctx)
+
+			before, err := testenv.SettledPasses(ctx, Name)
+			Expect(err).NotTo(HaveOccurred())
+
+			incident := getIncident(ctx, name)
+			plan := &incidentv1alpha1.IncidentStatus{LogCollection: &incidentv1alpha1.LogCollectionStatus{
+				Plan:               &incidentv1alpha1.LogCollectionPlan{Type: incidentv1alpha1.IncidentTypeDeviceFailed},
+				ObservedGeneration: incident.Generation,
+			}}
+			owner := stageManagers[incidentv1alpha1.ConditionLogCollected]
+			_, err = stage.Record(ctx, env.Client, incident, owner, plan, metav1.Condition{})
+			Expect(err).NotTo(HaveOccurred())
+
+			Consistently(func() (float64, error) { return testenv.Passes(Name) }).
+				WithTimeout(2 * time.Second).
+				Should(Equal(before))
+		})
+
+	DescribeTable("runs a pass for a change of each field of the Incident that a case of a pass reads",
+		func(ctx SpecContext, change func(ctx context.Context, name string, impact incidentv1alpha1.Impact)) {
+			name, impact := remediatingNode(ctx)
+
+			before, err := testenv.SettledPasses(ctx, Name)
+			Expect(err).NotTo(HaveOccurred())
+
+			change(ctx, name, impact)
+
+			Eventually(func() (float64, error) { return testenv.Passes(Name) }).
+				Should(BeNumerically(">", before))
+		},
+		Entry("a new generation", func(ctx context.Context, name string, _ incidentv1alpha1.Impact) {
+			setPaused(ctx, name, true)
+		}),
+		Entry("the delete", func(ctx context.Context, name string, _ incidentv1alpha1.Impact) {
+			deleteIncident(ctx, name)
+		}),
+		Entry("its finalizer", func(ctx context.Context, name string, _ incidentv1alpha1.Impact) {
+			incident := getIncident(ctx, name)
+			controllerutil.RemoveFinalizer(incident, incidentv1alpha1.NodeConditionsFinalizer)
+			Expect(env.Client.Update(ctx, incident)).To(Succeed())
+		}),
+		Entry("the condition of a stage", func(ctx context.Context, name string, _ incidentv1alpha1.Impact) {
+			recordStage(ctx, name, incidentv1alpha1.ConditionDrained, incidentv1alpha1.ReasonInProgress, 1)
+		}),
+		Entry("the requests of a stage", func(ctx context.Context, name string, impact incidentv1alpha1.Impact) {
+			recordRequests(
+				ctx,
+				name,
+				incidentv1alpha1.ReasonInProgress,
+				escalation(incidentv1alpha1.IncidentTypeDeviceFailed, impact),
+			)
+		}),
+	)
 })
+
+// remediatingNode runs the controller on a node in remediation for a GPU failure, and returns the node and impact.
+func remediatingNode(ctx context.Context) (string, incidentv1alpha1.Impact) {
+	GinkgoHelper()
+
+	name := uniqueName("inputs")
+	node := createNode(ctx, name)
+	impact := widerLadder("GPU-0", xidError)
+	createIncident(
+		ctx,
+		name,
+		node.UID,
+		deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed, impact),
+		nodeEntry(incidentv1alpha1.IncidentTypeNodeFailed, name),
+	)
+	recordStage(ctx, name, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonSucceeded, 1)
+	recordRemediated(ctx, name, incidentv1alpha1.ReasonInProgress)
+
+	startManager(ctx, configWithChartRules(ctx), &writes{})
+
+	Eventually(func() incidentv1alpha1.NodeState { return stateOf(ctx, name) }).
+		Should(Equal(incidentv1alpha1.NodeStateRemediating))
+
+	return name, impact
+}

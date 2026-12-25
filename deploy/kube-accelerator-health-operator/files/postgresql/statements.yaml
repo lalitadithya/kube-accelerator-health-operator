@@ -30,6 +30,14 @@ spec:
       mod_revision bigint NOT NULL,
       create_revision bigint NOT NULL
     )
+  # The history has a range partition of its keys for each week, and no default partition.
+  createHistoryObjects: |-
+    CREATE TABLE IF NOT EXISTS {objects} (
+      key bytea PRIMARY KEY,
+      value bytea NOT NULL,
+      mod_revision bigint NOT NULL,
+      create_revision bigint NOT NULL
+    ) PARTITION BY RANGE (key)
   # An event holds the value before and after its write, and its time.
   createEvents: |-
     CREATE TABLE IF NOT EXISTS {events} (
@@ -44,8 +52,12 @@ spec:
   # The reads of an older revision use this index.
   createEventsKey: CREATE INDEX IF NOT EXISTS {eventsKey} ON {events} (key, revision)
   readRevision: SELECT revision FROM {meta}
-  # The statistics of PostgreSQL give the estimate, with no scan of the table $1. With no statistics, the estimate is 0.
-  estimateObjects: SELECT coalesce((SELECT n_live_tup FROM pg_stat_user_tables WHERE relid = to_regclass($1)), 0)
+  # The statistics of PostgreSQL give the estimate, with no scan of the table $1 and its partitions. With no
+  # statistics, the estimate is 0.
+  estimateObjects: |-
+    SELECT coalesce(sum(n_live_tup), 0)::bigint
+    FROM pg_stat_user_tables
+    WHERE relid = to_regclass($1) OR relid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = to_regclass($1))
   # One statement reads the counter and the entry of the key $1, in one snapshot.
   readEntry: |-
     SELECT meta.revision, objects.value, objects.mod_revision, objects.create_revision
@@ -148,5 +160,31 @@ spec:
   deleteExpiredEvents: |-
     DELETE FROM {events}
     WHERE revision IN (SELECT revision FROM {events} WHERE revision < $1 ORDER BY revision LIMIT $2)
-  # The size of the tables $1 and $2, with their indexes and their TOAST data.
-  readTableSizes: SELECT pg_total_relation_size(to_regclass($1)), pg_total_relation_size(to_regclass($2))
+  # The size of the tables $1, with its partitions, and $2, with their indexes and their TOAST data.
+  readTableSizes: |-
+    SELECT (
+        SELECT coalesce(sum(pg_total_relation_size(relid)), 0)::bigint
+        FROM (
+          SELECT to_regclass($1) AS relid
+          UNION ALL
+          SELECT inhrelid FROM pg_inherits WHERE inhparent = to_regclass($1)
+        ) AS tables
+      ),
+      pg_total_relation_size(to_regclass($2))
+  # The lock timeout $1 of the rest of the transaction. A rotation of the partitions sets it after the lock of the setup.
+  # Thus its create or drop waits only a short time behind a long read, and so do the writes in the queue behind it.
+  setLockTimeout: SELECT set_config('lock_timeout', $1, true)
+  # The partitions of the table $1 of the entries of the history. The name of a partition ends with its week.
+  readPartitions: |-
+    SELECT partitions.relname
+    FROM pg_inherits
+    JOIN pg_class AS partitions ON partitions.oid = pg_inherits.inhrelid
+    WHERE pg_inherits.inhparent = to_regclass($1)
+  # The partition of one week of the history. The apiserver replaces {partition} with its quoted name, {start} with its
+  # first key and {end} with the first key after it, both in hex. The rotation of the partitions runs under the lock of
+  # the setup.
+  createPartition: |-
+    CREATE TABLE IF NOT EXISTS {partition} PARTITION OF {objects}
+    FOR VALUES FROM (decode('{start}', 'hex')) TO (decode('{end}', 'hex'))
+  # The drop of the partition {partition} deletes the entries of its week, with no event.
+  dropPartition: DROP TABLE IF EXISTS {partition}

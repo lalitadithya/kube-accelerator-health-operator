@@ -256,7 +256,7 @@ var _ = Describe("The groups of writes of the PostgreSQL driver", func() {
 			Expect(receive(blocker).err).NotTo(HaveOccurred())
 			Expect(receive(refused).err).To(MatchError(mvcc.ErrConflict))
 			Consistently(late).
-				WithTimeout(lateCommit * time.Second / 4).
+				WithTimeout(lateCommit*time.Second/4).
 				ShouldNot(Receive(), "the commit of the group still runs")
 			Expect(receive(late).err).NotTo(HaveOccurred())
 		})

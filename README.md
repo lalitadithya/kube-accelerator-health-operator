@@ -14,10 +14,10 @@ When a node or a GPU fails, the pipeline does these steps:
   turns the log collection on.
 - **Remediation**: it asks a remediation plugin to reboot the node or to reset
   the GPU. Then it waits for the end of the failure, for not more than the
-  cool-down (10 minutes by default). After the end of the failure, it tests
-  the node with the tests of its rule. It also tests the node after the reset
-  of a GPU. The condition `Remediated` is `True` when the tests pass, or when
-  the rule names no test.
+  cool-down (10 minutes by default). After the end of the failure, it runs
+  the tests of its rule, and the tests that the agent named. It also tests the
+  node after the reset of a GPU. The condition `Remediated` is `True` when the
+  tests pass, or when the rule and the agent name no test.
 - **Release**: it uncordons the node after `Remediated` is `True`. When the
   remediation fails, the node stays cordoned. When the failure ends before the
   remediation starts, it uncordons the node with no test.
@@ -25,10 +25,16 @@ When a node or a GPU fails, the pipeline does these steps:
 Each step records its progress in the `Incident` resource of the node. When
 the policy turns a step off, the pipeline stops at that step. The log
 collection is an exception: when it is off, the remediation starts after the
-drain. The apiserver writes the `Incident` from the reports of the health
-checks. A user can change only `spec.responsePaused` of an `Incident`: `true`
-pauses the quarantine, the drain, the log collection and the remediation of
-its node.
+drain.
+
+The apiserver writes the `Incident` from the reports of the health checks. A
+user sets `spec.responsePaused` of an `Incident` to `true` to pause the
+quarantine, the drain, the log collection and the remediation of its node. A
+pause is not a cancel: a plugin can still run an open `RemediationRequest`.
+Before maintenance, check the open requests with the owner of the plugin. A
+database mode, or the webhook of the CRD mode, lets a user change only
+`spec.responsePaused`. With the webhook off, the default, a user who can patch
+an `Incident` can change all of its spec.
 
 The incident controller deletes the `Incident` of a released node. It also
 deletes each `Incident` with no activity for 14 days, but not a paused
@@ -225,13 +231,14 @@ kubectl get incidentreports
 
 ```text
 NAME                                   NODE                         AGENT                                                  REASON                 STATUS     AGE
-22e1cf9b-4053-437c-a6a6-831a2c2fcbbf   accelerator-health-worker2   kube-accelerator-health-operator/health-check-client   GpuDoubleBitEccError   CRITICAL   3m
-353531a0-9ae5-4666-8108-e7a221101917   accelerator-health-worker    kube-accelerator-health-operator/health-check-client   DeviceFellOffBus       RESOLVED   7m
-54d11e23-4265-48ae-8239-c692ea5d3ed5   accelerator-health-worker    kube-accelerator-health-operator/health-check-client   DeviceFellOffBus       CRITICAL   9m
-cecb269a-655f-4160-9d83-58960c36c2a6   accelerator-health-worker2   kube-accelerator-health-operator/health-check-client   GpuDoubleBitEccError   RESOLVED   1m
+01a2aca4-a100-7bde-acfb-ee4632c7a183   accelerator-health-worker    kube-accelerator-health-operator/health-check-client   DeviceFellOffBus       CRITICAL   9m
+01a2aca6-75c0-7c02-8a89-671bbceaea4c   accelerator-health-worker    kube-accelerator-health-operator/health-check-client   DeviceFellOffBus       RESOLVED   7m
+01a2acaa-1f40-7a55-aa26-0c477e3a1d66   accelerator-health-worker2   kube-accelerator-health-operator/health-check-client   GpuDoubleBitEccError   CRITICAL   3m
+01a2acab-f400-7f7b-8360-24d1ad846604   accelerator-health-worker2   kube-accelerator-health-operator/health-check-client   GpuDoubleBitEccError   RESOLVED   1m
 ```
 
-The name of each report is a new UUID. A report that a health check sends again gets a new IncidentReport.
+The name of each report is a new UUIDv7, so the list is in the order of time. A report that a health check sends again
+gets a new IncidentReport.
 
 ### 6. Clean up
 

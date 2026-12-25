@@ -46,7 +46,8 @@ Then follow the page of the mode: [MongoDB Connection](mongodb-connection.md) or
 ### 3. A Watch That Is Behind
 
 The metric `accelerator_health_storage_watch_proof_time_seconds` holds the time of the last proof of each watch. A
-watch that ends lists again, and the metric `accelerator_health_storage_watch_ends_total` counts the ends by reason:
+missed event, or a failure that lasts longer than the tries of the watch, ends the watch. A watch that ends lists
+again, and the metric `accelerator_health_storage_watch_ends_total` counts the ends by reason:
 
 ```promql
 sum by (pod, reason) (increase(accelerator_health_storage_watch_ends_total{resource="incidents"}[30m]))

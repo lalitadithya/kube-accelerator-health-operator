@@ -46,6 +46,10 @@ type PostgreSQLStatementsSpec struct {
 	// +required
 	CreateObjects string `json:"createObjects"`
 
+	// CreateHistoryObjects creates the table of the current entries of the history, with a range partition for each week.
+	// +required
+	CreateHistoryObjects string `json:"createHistoryObjects"`
+
 	// CreateEvents creates the table of the events.
 	// +required
 	CreateEvents string `json:"createEvents"`
@@ -109,4 +113,20 @@ type PostgreSQLStatementsSpec struct {
 	// ReadTableSizes reads the size of the tables $1 and $2 in bytes.
 	// +required
 	ReadTableSizes string `json:"readTableSizes"`
+
+	// SetLockTimeout sets the lock timeout $1 of the transaction.
+	// +required
+	SetLockTimeout string `json:"setLockTimeout"`
+
+	// ReadPartitions reads the names of the partitions of the table $1.
+	// +required
+	ReadPartitions string `json:"readPartitions"`
+
+	// CreatePartition creates the partition {partition} of the table of the entries, for the keys from {start} to {end}.
+	// +required
+	CreatePartition string `json:"createPartition"`
+
+	// DropPartition drops the partition {partition}.
+	// +required
+	DropPartition string `json:"dropPartition"`
 }

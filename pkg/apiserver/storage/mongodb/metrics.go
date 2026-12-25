@@ -161,6 +161,18 @@ var (
 		[]string{labelReason},
 	)
 
+	// oldestEntryAge is the age of the oldest entry of the history, from the time of its insert.
+	oldestEntryAge = metrics.NewGaugeVec(
+		&metrics.GaugeOpts{
+			Namespace:      metricsNamespace,
+			Subsystem:      subsystemMongoDB,
+			Name:           "oldest_entry_age_seconds",
+			Help:           "The age of the oldest entry of the history from the time of its insert, by resource.",
+			StabilityLevel: metrics.ALPHA,
+		},
+		[]string{labelResource},
+	)
+
 	// registerMetricsOnce adds the metrics to the registry once.
 	registerMetricsOnce sync.Once
 )
@@ -179,6 +191,7 @@ func RegisterMetrics() {
 			poolCheckedOut,
 			poolCheckoutDuration,
 			poolCheckoutFailures,
+			oldestEntryAge,
 		)
 
 		poolCheckoutFailures.WithLabelValues(event.ReasonTimedOut)

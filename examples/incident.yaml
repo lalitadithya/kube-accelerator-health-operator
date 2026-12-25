@@ -1,4 +1,4 @@
-# An Incident, as the incident service of the apiserver writes it for the node gpu-node-17, with the status that the stages report. kubectl apply ignores the status. A user changes only spec.responsePaused.
+# An Incident, as the incident service of the apiserver writes it for the node gpu-node-17, with the status that the stages report. kubectl apply ignores the status. A user changes only spec.responsePaused: a database mode, or the webhook of the CRD mode (apiserver.incidentWebhook.enabled), refuses other changes of a user.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: Incident
 metadata:

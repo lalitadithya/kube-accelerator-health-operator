@@ -47,6 +47,10 @@ func (s CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--history-max-watches must be positive, got %d", s.HistoryMaxWatches))
 	}
 
+	if s.HistoryRetention <= 0 {
+		errs = append(errs, fmt.Errorf("--history-retention must be positive, got %s", s.HistoryRetention))
+	}
+
 	if s.IncidentWebhookEnabled && !s.CRDMode() {
 		errs = append(errs, errors.New(
 			"--incident-webhook-enabled needs the CRD mode: a database mode checks the Incidents in the apiserver",
@@ -112,6 +116,10 @@ func (s CompletedOptions) validateMongoDB() []error {
 
 	if s.MongoDBTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("--mongodb-timeout must be positive, got %s", s.MongoDBTimeout))
+	}
+
+	if s.MongoDBStartTimeout < 0 {
+		errs = append(errs, fmt.Errorf("--mongodb-start-timeout must not be negative, got %s", s.MongoDBStartTimeout))
 	}
 
 	errs = append(errs, validateGroupCaps("mongodb", s.MongoDBGroupMaxWrites, s.MongoDBGroupMaxBytes)...)

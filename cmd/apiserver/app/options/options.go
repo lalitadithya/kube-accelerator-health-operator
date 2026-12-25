@@ -71,6 +71,9 @@ type ServerRunOptions struct {
 	// MongoDBTimeout is the longest time of one operation on MongoDB, with its retries.
 	MongoDBTimeout time.Duration
 
+	// MongoDBStartTimeout is the longest time of the pings of the primary of MongoDB at the start.
+	MongoDBStartTimeout time.Duration
+
 	// MongoDBCAFile is the file of the CA certificates of the server certificate of MongoDB.
 	MongoDBCAFile string
 
@@ -150,6 +153,9 @@ type ServerRunOptions struct {
 	// HistoryMaxWatches is the most watches of the IncidentReports that each replica serves at one time.
 	HistoryMaxWatches int
 
+	// HistoryRetention is the age after which a database mode deletes an IncidentReport.
+	HistoryRetention time.Duration
+
 	// OverrideConfig is the YAML file of the OverrideConfiguration of the incident service, or empty for none.
 	OverrideConfig string
 
@@ -207,6 +213,9 @@ const (
 	// defaultMongoDBTimeout is the default of MongoDBTimeout.
 	defaultMongoDBTimeout = 10 * time.Second
 
+	// defaultMongoDBStartTimeout is the default of MongoDBStartTimeout: longer than an election of a primary.
+	defaultMongoDBStartTimeout = 2 * time.Minute
+
 	// defaultPostgreSQLTimeout is the default of PostgreSQLTimeout.
 	defaultPostgreSQLTimeout = 10 * time.Second
 
@@ -216,6 +225,9 @@ const (
 	// defaultPostgreSQLStartTimeout is the default of PostgreSQLStartTimeout: longer than a failover.
 	defaultPostgreSQLStartTimeout = 2 * time.Minute
 )
+
+// DefaultHistoryRetention is the default of HistoryRetention: four weeks.
+const DefaultHistoryRetention = 4 * 7 * 24 * time.Hour
 
 // NewServerRunOptions returns the ServerRunOptions with the default values.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: NewWardleServerOptions
@@ -263,7 +275,9 @@ func NewServerRunOptions() *ServerRunOptions {
 		PrimaryLimits:      grpcratelimit.DefaultPrimaryLimits,
 		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
 		HistoryMaxWatches:  incidentreport.DefaultMaxWatches,
+		HistoryRetention:   DefaultHistoryRetention,
 
+		MongoDBStartTimeout:   defaultMongoDBStartTimeout,
 		MongoDBGroupMaxWrites: groupcommit.DefaultMaxWrites,
 		MongoDBGroupMaxBytes:  groupcommit.DefaultMaxBytes,
 
@@ -321,6 +335,12 @@ func (s *ServerRunOptions) addMongoDBFlags(fs *pflag.FlagSet) {
 		"mongodb-timeout",
 		s.MongoDBTimeout,
 		"Set the longest time of one operation on MongoDB.",
+	)
+	fs.DurationVar(
+		&s.MongoDBStartTimeout,
+		"mongodb-start-timeout",
+		s.MongoDBStartTimeout,
+		"Set the longest time of the pings of the primary of MongoDB at the start, or 0s for one ping.",
 	)
 	fs.StringVar(
 		&s.MongoDBCAFile,
@@ -618,6 +638,12 @@ func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 		"history-max-watches",
 		s.HistoryMaxWatches,
 		"Set the most watches of the IncidentReports that the apiserver serves at one time in a database mode.",
+	)
+	fs.DurationVar(
+		&s.HistoryRetention,
+		"history-retention",
+		s.HistoryRetention,
+		"Set the age after which a database mode deletes an IncidentReport.",
 	)
 }
 

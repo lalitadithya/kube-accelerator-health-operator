@@ -21,7 +21,8 @@ policy. The policy of a quarantine is the policy of the rule of its plan. The `I
 The quarantine stage asks the breakers of the policy before each new quarantine of a node. This includes a node that
 already has the parts of the quarantine, such as the cordon of an operator. Each breaker counts the node once:
 
-1. A breaker counts all the nodes of the cluster.
+1. A breaker counts the nodes of its pool: the nodes that its `match` selects, or all the nodes with no `match`. It
+   does not count or limit a node out of its pool. See [Pools](#pools).
 2. It counts the new quarantines in its window. The window moves with the time, and counts each node once.
 3. It counts the nodes whose quarantine holds.
 4. It trips when the new quarantine would pass `maxQuarantinedInWindow`.
@@ -57,8 +58,10 @@ The replica that becomes the leader loads the breakers before the stages start t
 
 1. It reads the state of each breaker from its ConfigMap. It creates a ConfigMap that does not exist, with each breaker
    `CLOSED`. It never writes over a stored state.
-2. It lists the `Incidents`, and counts again the nodes whose quarantine holds, for `maxQuarantined`.
-3. Each window starts empty, as in NVSentinel. Only the new quarantines after the start fill it.
+2. It counts the nodes of each pool from the cache of the Nodes, and waits for the first list.
+3. It lists the `Incidents`, and counts again the nodes whose quarantine holds, for `maxQuarantined`. A breaker counts
+   only the nodes of its pool. A node that is gone counts in each breaker of the policy.
+4. Each window starts empty, as in NVSentinel. Only the new quarantines after the start fill it.
 
 Until the load ends, the stages wait. A failed load stops the controller-manager, and its pod starts again.
 
@@ -67,13 +70,38 @@ Thus a restart keeps the states and the count of the quarantines that hold. But 
 
 ### Bounds
 
-Each bound is a number of nodes, or a percentage of the nodes of the cluster. A percentage rounds up. A failed count
-is an error, never a count under the bound.
+Each bound is a number of nodes, or a percentage of the nodes of the pool. A percentage rounds up. A failed count is an
+error, never a count under the bound.
 
 | Bound | Counts | Example |
 | --- | --- | --- |
 | `maxQuarantinedInWindow` | The new quarantines of the policy in the window. | `10%`: at most 10 new quarantines in the window on 100 nodes. |
 | `maxQuarantined` | The nodes in quarantine at the same time. | `20%`: at most 20 quarantined nodes on 100 nodes. |
+
+### Pools
+
+A cluster can have accelerator nodes and other nodes. A breaker with no `match` counts all the nodes. Then a percentage
+can allow a quarantine of each accelerator node. Give the breaker a `match` with Node rules, so that it counts and
+limits only the nodes of the pool:
+
+```yaml
+  circuitBreakers:
+  - name: accelerators
+    match:
+      all:
+      - kind: Node
+        expression: "'example.com/accelerator' in node.metadata.labels"
+    maxQuarantinedInWindow: 10%
+    maxQuarantined: 20%
+```
+
+The controller counts the nodes of each pool from the cache of the Nodes. A change of a label can move a node into a
+pool or out of it, and the count follows. A quarantine counts in a breaker when the pool of the breaker has the node at
+the admission.
+
+A `match` that fails on a node, such as a read of a label that the node does not have, makes the count unknown. Then
+each new quarantine of the policy waits, `Quarantined` gives the error, and the log of the controller-manager names
+the node. Use `in` or `has()` for a label that some nodes do not have.
 
 ### Small Clusters
 
@@ -100,10 +128,10 @@ spec:
 | Field | Description |
 | --- | --- |
 | `name` | The name of the breaker in the ConfigMap of its policy, the logs and the metrics. |
-| `window` | The window of `maxQuarantinedInWindow`: from `1s` to `24h`. The default is `5m`. |
+| `window` | The window of `maxQuarantinedInWindow`: from `1s` to `10m`. The default is `5m`. |
 | `maxQuarantinedInWindow` | The limit of the new quarantines in the window: a number from 1, or a percentage from `1%` to `100%`. |
 | `maxQuarantined` | The limit of the nodes in quarantine at the same time, in the same form. |
-| `match` | Not supported yet. A breaker with `match` stops the start of the controller-manager. |
+| `match` | The Node rules of the nodes of the pool of the breaker, with `all` or `any`. With no `match`, the pool has all the nodes. See [Pools](#pools). |
 
 A breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`.
 
@@ -140,7 +168,7 @@ ConfigMap.
 # The breakers that are TRIPPED
 accelerator_health_quarantine_breaker_state{state="TRIPPED"} == 1
 
-# The new quarantines of the window divided by the number of the nodes, at the last check
+# The new quarantines of the window divided by the number of the nodes of the pool
 accelerator_health_quarantine_breaker_utilization
 
 # The share of the window bound that the new quarantines use
@@ -152,8 +180,9 @@ accelerator_health_quarantine_breaker_quarantined_nodes
   / accelerator_health_quarantine_breaker_quarantined_threshold_nodes
 ```
 
-The gauges hold the values of the last check of a breaker: the last new quarantine of its policy. The label `bound` of
-the window bound is `fleetSize` when `maxQuarantinedInWindow` is more than the number of the nodes.
+The gauges hold the values of the last check of a breaker: the last new quarantine of its pool. After an admission, the
+utilization includes the admitted node. The label `bound` of the window bound is `fleetSize` when
+`maxQuarantinedInWindow` is more than the number of the nodes of the pool.
 
 The `PrometheusRule` of the chart has the alert `AcceleratorHealthCircuitBreakerTripped`. Its description gives the
 reset steps. See [Metrics](METRICS.md) and the [runbook](runbooks/circuit-breaker.md).
@@ -236,10 +265,15 @@ The reset does not uncordon a node. It only lets the stage quarantine new nodes 
 - Start with low bounds, and raise them as your trust in the agents grows.
 - Alert on `AcceleratorHealthCircuitBreakerTripped`, and page an operator.
 - Give breakers to each policy whose rules quarantine nodes. A breaker counts only the quarantines of its policy.
+- In a cluster with other nodes, give a breaker a `match` for the accelerator nodes. Else a percentage counts all the
+  nodes.
 
 ## Known Limits
 
-- A breaker counts all the nodes of the cluster. It cannot count only the nodes of a pool.
+- The window is at most `10m`. After a quiet time, the first check moves the window, and a long window makes this
+  check slow. Each stage of each policy waits for the check.
+- `maxQuarantined` counts the `Incident`s whose quarantine holds, not the cordoned nodes. A deleted `Incident` frees
+  its slot, and its node stays cordoned. See the [runbook](runbooks/circuit-breaker.md).
 - Each window starts empty at the start of the leader: a restart, a change of the leader or a reset. Only
   `maxQuarantined` counts the quarantines from before the start.
 - A crash can come after the patch of a Node and before the write of its `Incident`. Then the next leader does not

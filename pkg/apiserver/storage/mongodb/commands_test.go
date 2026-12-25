@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -95,6 +96,14 @@ func monitoredClient(ctx context.Context) (*mongo.Client, *commandLog) {
 	GinkgoHelper()
 
 	log := &commandLog{}
+
+	return clientWithMonitor(ctx, log.monitor()), log
+}
+
+// clientWithMonitor returns a client with the options of Connect and the command monitor, until the end of the spec.
+func clientWithMonitor(ctx context.Context, monitor *event.CommandMonitor) *mongo.Client {
+	GinkgoHelper()
+
 	clientOptions := options.Client().
 		ApplyURI(server.URI).
 		SetAppName(appName).
@@ -102,14 +111,14 @@ func monitoredClient(ctx context.Context) (*mongo.Client, *commandLog) {
 		SetReadPreference(readpref.Primary()).
 		SetReadConcern(readconcern.Majority()).
 		SetWriteConcern(writeconcern.Majority()).
-		SetMonitor(log.monitor())
+		SetMonitor(monitor)
 
 	monitored, err := mongo.Connect(clientOptions)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(monitored.Ping(ctx, readpref.Primary())).To(Succeed())
 	DeferCleanup(func() { Expect(Disconnect(monitored)).To(Succeed()) })
 
-	return monitored, log
+	return monitored
 }
 
 // slotOf returns the slot of revision in the document of the counter, and reports whether the slot holds revision.
@@ -121,6 +130,43 @@ func slotOf(ctx context.Context, driver *Driver, revision int64) (bson.Timestamp
 
 	return at, ok
 }
+
+var _ = Describe("The commands of a get of the MongoDB driver", func() {
+	It("reads the current revision and the entry of a key with one command, also for a key with no entry",
+		func(ctx SpecContext) {
+			var reads atomic.Int32
+
+			countReads := func(_ context.Context, startedEvent *event.CommandStartedEvent) {
+				if startedEvent.CommandName == "find" || startedEvent.CommandName == "aggregate" {
+					reads.Add(1)
+				}
+			}
+
+			monitored := clientWithMonitor(ctx, &event.CommandMonitor{Started: countReads})
+			driver := open(ctx, monitored, server.NewDatabase())
+			revision := write(ctx, driver, "/pods/ns/a", []byte("a"), 0)
+
+			reads.Store(0)
+			entry, current, err := driver.Get(ctx, "/pods/ns/a")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entry).To(Equal(&mvcc.Entry{
+				Key:            "/pods/ns/a",
+				Value:          []byte("a"),
+				ModRevision:    revision,
+				CreateRevision: revision,
+			}))
+			Expect(current).To(Equal(revision))
+			Expect(reads.Load()).To(BeEquivalentTo(1))
+
+			reads.Store(0)
+			absent, current, err := driver.Get(ctx, "/pods/ns/b")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(absent).To(BeNil())
+			Expect(current).To(Equal(revision))
+			Expect(reads.Load()).To(BeEquivalentTo(1))
+		},
+	)
+})
 
 var _ = Describe("The commands of a write of the MongoDB driver", func() {
 	It("records the slot of a write in the increment of the next write of the process, with no command of its own, "+

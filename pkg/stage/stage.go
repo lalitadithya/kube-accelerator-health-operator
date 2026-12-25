@@ -19,7 +19,12 @@ import (
 func IncidentRequests(ctx context.Context, reader client.Reader, nodeName string) []reconcile.Request {
 	list := &incidentv1alpha1.IncidentList{}
 
-	err := reader.List(ctx, list, client.MatchingFields{healthcache.IncidentNodeField: nodeName})
+	err := reader.List(
+		ctx,
+		list,
+		client.MatchingFields{healthcache.IncidentNodeField: nodeName},
+		client.UnsafeDisableDeepCopy,
+	)
 	if err != nil {
 		klog.FromContext(ctx).Error(err, "Failed to list the Incidents of a node", "node", nodeName)
 

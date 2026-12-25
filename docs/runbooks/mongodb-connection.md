@@ -27,6 +27,7 @@ kubectl -n kube-accelerator-health-operator logs deployment/apiserver | grep -i 
 | `certificate` or `x509` | The CA of `tlsSecret` does not sign the server certificate, or a certificate expired. | Renew the certificate, or correct the Secret. |
 | `Authentication failed` | The user, the password or the client certificate is wrong. | Correct the Secret, or create the user. |
 | `not authorized` | The user lacks the role `readWrite` on the database, or the action `changeStream`. | Grant the role. |
+| `failed to run collMod to set the retention` | The retention changed, and the user lacks the action `collMod`. | Grant the action, or set the retention in the TTL index. See [The User](../configuration/mongodb-store.md#the-user). |
 | `Transaction numbers are only allowed on a replica set member` | The server is not a replica set. | Use a replica set. |
 
 ### 2. Check the Replica Set
@@ -41,8 +42,15 @@ A replica set with no majority has no primary. Then the writes of the apiserver 
 
 ### 3. Check the Connection String and the TLS Files
 
+Do not print the whole connection string: it can hold a password. Check that the Secret has the key of
+`apiserver.mongodb.uriSecret.key`, `uri` by default. Then print only the hosts and the replica set:
+
 ```bash
-kubectl -n kube-accelerator-health-operator get secret <uriSecret> -o jsonpath='{.data.uri}' | base64 -d
+kubectl -n kube-accelerator-health-operator get secret <uriSecret> -o json | jq -r '.data | keys[]'
+kubectl -n kube-accelerator-health-operator get secret <uriSecret> -o jsonpath='{.data.uri}' | base64 -d |
+  sed -E 's#^mongodb(\+srv)?://([^/]*@)?([^/?]*).*#\3#'
+kubectl -n kube-accelerator-health-operator get secret <uriSecret> -o jsonpath='{.data.uri}' | base64 -d |
+  grep -o 'replicaSet=[^&]*'
 kubectl -n kube-accelerator-health-operator get secret <tlsSecret> -o jsonpath='{.data.ca\.crt}' | base64 -d |
   openssl x509 -noout -subject -enddate
 ```

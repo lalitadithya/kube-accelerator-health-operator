@@ -299,24 +299,43 @@ var _ = Describe("A failed test of a GPU whose next recovery step reboots the no
 				Should(Succeed())
 		})
 
-	It("releases the node when an operator uncordons it and deletes the Incident", func(ctx SpecContext) {
-		Expect(f.UpdateNode(ctx, nodeName, func(node *corev1.Node) {
-			node.Spec.Unschedulable = false
-			node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(taint corev1.Taint) bool {
-				return taint.Key == basicMatchTaint.Key
-			})
-		})).To(Succeed())
+	It("releases the node when an operator deletes the Incident and then removes the marks of its plan",
+		func(ctx SpecContext) {
+			held, err := f.GetIncident(ctx, nodeName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(held.Status.Quarantine).NotTo(BeNil())
+			plan := held.Status.Quarantine.Plan.DeepCopy()
+			Expect(plan).NotTo(BeNil())
 
-		incident := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
-		Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
+			incident := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+			Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
 
-		deleted := states.WaitForDeletion(ctx)
-		remediatedReason := incidentv1alpha1.ConditionReason(deleted.Status.Conditions, incidentv1alpha1.ConditionRemediated)
-		Expect(remediatedReason).To(Equal(incidentv1alpha1.ReasonFailed))
+			deleted := states.WaitForDeletion(ctx)
+			remediatedReason := incidentv1alpha1.ConditionReason(
+				deleted.Status.Conditions,
+				incidentv1alpha1.ConditionRemediated,
+			)
+			Expect(remediatedReason).To(Equal(incidentv1alpha1.ReasonFailed))
 
-		node, err := f.GetNode(ctx, nodeName)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(node.Spec.Unschedulable).To(BeFalse())
-		Expect(node.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
-	})
+			Expect(f.UpdateNode(ctx, nodeName, func(node *corev1.Node) {
+				for _, taint := range plan.Taints {
+					node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(onNode corev1.Taint) bool {
+						return onNode.Key == taint.Key && onNode.Effect == taint.Effect
+					})
+				}
+
+				for _, label := range plan.Labels {
+					delete(node.Labels, label.Key)
+				}
+
+				if plan.Cordon != nil {
+					node.Spec.Unschedulable = false
+				}
+			})).To(Succeed())
+
+			node, err := f.GetNode(ctx, nodeName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(node.Spec.Unschedulable).To(BeFalse())
+			Expect(node.Spec.Taints).NotTo(ContainElement(HaveField("Key", basicMatchTaint.Key)))
+		})
 })

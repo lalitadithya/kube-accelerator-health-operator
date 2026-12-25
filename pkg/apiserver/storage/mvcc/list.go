@@ -20,6 +20,9 @@ import (
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: maxLimit
 const maxLimit = 10000
 
+// maxFilteredScan is the most entries that one list with a selector of an immutable resource reads.
+const maxFilteredScan = 10 * maxLimit
+
 // The messages of the error Expired.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go
 const (
@@ -49,11 +52,19 @@ type listing struct {
 	// paging tells that the client set a limit.
 	paging bool
 
-	// fetched counts the entries that the list read, for the list metrics.
+	// scanLimited tells that the list reads at most maxScanned entries: a list with a selector of an immutable resource.
+	scanLimited bool
+
+	// fetched counts the entries that the list read, for the list metrics and maxScanned.
 	fetched int
 
 	// evaluated counts the entries of the list that decoded, for the list metrics.
 	evaluated int
+}
+
+// full reports whether the list has the limit of the client.
+func (l *listing) full() bool {
+	return l.paging && int64(l.items.Len()) >= l.pred.Limit
 }
 
 // GetList implements storage.Interface. It reads the driver in pages at one revision.
@@ -84,10 +95,11 @@ func (s *Store) GetList(ctx context.Context, key string, opts storage.ListOption
 	}
 
 	list := &listing{
-		pred:    opts.Predicate,
-		items:   items,
-		newItem: newItemFunc(items),
-		paging:  opts.Predicate.Limit > 0,
+		pred:        opts.Predicate,
+		items:       items,
+		newItem:     newItemFunc(items),
+		paging:      opts.Predicate.Limit > 0,
+		scanLimited: s.scanLimited(opts),
 	}
 	request := s.listRequest(keyPrefix, continueKey, withRev, opts)
 
@@ -166,10 +178,15 @@ func (s *Store) listRequest(keyPrefix, continueKey string, withRev int64, opts s
 		request.Start = continueKey
 	}
 
+	scanLimitedWithNoLimit := s.scanLimited(opts) && opts.Predicate.Limit <= 0
+	if scanLimitedWithNoLimit {
+		request.Limit = int64(min(maxLimit, s.maxScanned))
+	}
+
 	return request
 }
 
-// readPages reads larger pages until the list has its limit, and returns the last key, More and Count.
+// readPages reads larger pages up to the limit of the list or maxScanned entries: the last key, More and Count.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.pagedChunks
 func (s *Store) readPages(
 	ctx context.Context,
@@ -190,17 +207,48 @@ func (s *Store) readPages(
 		}
 
 		hasMore := response.More || limitReached
-		listFull := list.paging && int64(list.items.Len()) >= list.pred.Limit
 
-		if limitReached || !response.More || listFull {
+		if limitReached || !response.More || list.full() {
 			return lastKey, hasMore, response.Count, nil
 		}
 
-		request.Start = response.Entries[len(response.Entries)-1].Key + "\x00"
-		if request.Limit < maxLimit {
-			request.Limit = min(request.Limit*2, maxLimit)
+		if list.scanLimited && list.fetched >= s.maxScanned {
+			return s.endScan(list, lastKey, response.Count)
 		}
+
+		request.Start = response.Entries[len(response.Entries)-1].Key + "\x00"
+		request.Limit = s.nextLimit(list, request.Limit)
 	}
+}
+
+// scanLimited reports whether a list reads at most maxScanned entries: a list with a selector of an immutable resource.
+func (s *Store) scanLimited(opts storage.ListOptions) bool {
+	return s.immutable && !opts.Predicate.Empty()
+}
+
+// endScan ends a list with a selector that read maxScanned entries: its page, or BadRequest for a list with no limit.
+func (s *Store) endScan(list *listing, lastKey string, count int64) (string, bool, int64, error) {
+	if !list.paging {
+		message := fmt.Sprintf("a list with a selector and no limit reads at most %d objects", s.maxScanned)
+
+		return "", false, 0, apierrors.NewBadRequest(message)
+	}
+
+	return lastKey, true, count, nil
+}
+
+// nextLimit returns the limit of the next page: twice limit up to maxLimit, and within maxScanned for a limited scan.
+func (s *Store) nextLimit(list *listing, limit int64) int64 {
+	next := limit
+	if limit < maxLimit {
+		next = min(limit*2, maxLimit)
+	}
+
+	if list.scanLimited {
+		next = min(next, int64(s.maxScanned-list.fetched))
+	}
+
+	return next
 }
 
 // readPage reads one page into the list, and sets the revision of the request at the first page.
@@ -239,8 +287,7 @@ func (s *Store) appendEntries(ctx context.Context, list *listing, entries []Entr
 	var lastKey string
 
 	for i := range entries {
-		listFull := list.paging && int64(list.items.Len()) >= list.pred.Limit
-		if listFull {
+		if list.full() {
 			return lastKey, true, nil
 		}
 

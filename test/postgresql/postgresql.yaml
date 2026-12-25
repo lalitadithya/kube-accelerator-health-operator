@@ -111,7 +111,7 @@ spec:
             - hba_file=/etc/postgresql-config/pg_hba.conf
             # Each apiserver replica opens at most 37 connections: 27, and
             # 10 for the watches of the IncidentReports. The autoscaler of
-            # the chart starts at most 10 replicas.
+            # the chart starts at most 4 replicas.
             - -c
             - max_connections=400
           env:

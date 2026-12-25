@@ -62,8 +62,7 @@ type PipelineRule struct {
 	// +required
 	Name string `json:"name"`
 
-	// Priority is the priority of the rule: for each stage, of the rules that match and have its section, the rule with
-	// the highest priority wins.
+	// Priority orders the rules: for each stage, of the rules that match and have its section, the highest wins.
 	// +optional
 	Priority int32 `json:"priority,omitempty"`
 
@@ -190,7 +189,7 @@ type PodPolicy struct {
 	// +required
 	Mode DrainMode `json:"mode"`
 
-	// Timeout is the time from the creation of the Incident until DeleteAfterTimeout deletes the pods that are left.
+	// Timeout is the time from the start of the drain until DeleteAfterTimeout deletes the pods that are left.
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
@@ -282,18 +281,18 @@ type CircuitBreaker struct {
 	// +required
 	Name string `json:"name"`
 
-	// Match selects the nodes that the breaker guards, such as the nodes of a pool, with Node rules.
+	// Match selects the pool of the breaker with Node rules: the nodes that it counts and limits. None is all the nodes.
 	// +optional
 	Match *Match `json:"match,omitempty"`
 
 	// Window is the period before now in which `maxQuarantinedInWindow` counts the quarantines.
 	//nolint:lll // kubebuilder marker must stay on one line
-	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('24h')",message="must be from 1s to 24h"
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('10m')",message="must be from 1s to 10m"
 	// +kubebuilder:default="5m"
 	// +optional
 	Window *metav1.Duration `json:"window,omitempty"`
 
-	// MaxQuarantinedInWindow is the limit of the quarantines in the window: a number, or a percentage of the nodes.
+	// MaxQuarantinedInWindow is the limit of the quarantines in the window: a number, or a percentage of the pool.
 	// +kubebuilder:validation:XIntOrString
 	// +kubebuilder:validation:MaxLength=4
 	//nolint:lll // kubebuilder marker must stay on one line
@@ -301,7 +300,7 @@ type CircuitBreaker struct {
 	// +optional
 	MaxQuarantinedInWindow *intstr.IntOrString `json:"maxQuarantinedInWindow,omitempty"`
 
-	// MaxQuarantined is the limit of the nodes in quarantine at the same time: a number, or a percentage of the nodes.
+	// MaxQuarantined is the limit of the nodes in quarantine at the same time: a number, or a percentage of the pool.
 	// +kubebuilder:validation:XIntOrString
 	// +kubebuilder:validation:MaxLength=4
 	//nolint:lll // kubebuilder marker must stay on one line

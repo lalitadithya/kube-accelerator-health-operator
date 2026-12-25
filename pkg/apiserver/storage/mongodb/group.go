@@ -261,6 +261,10 @@ func (d *Driver) writeDocuments(ctx context.Context, passed []*groupcommit.Write
 		switch {
 		case write.Replaced == nil:
 			created := document(id, write.Value, revision, revision, false)
+			if d.history != nil {
+				created = append(created, bson.E{Key: fieldCreatedAt, Value: d.history.Clock.Now()})
+			}
+
 			models = append(models, mongo.NewInsertOneModel().SetDocument(created))
 		case write.Value != nil:
 			updated := document(id, write.Value, revision, write.Replaced.CreateRevision, false)

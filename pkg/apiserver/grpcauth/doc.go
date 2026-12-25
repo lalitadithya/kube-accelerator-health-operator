@@ -10,8 +10,9 @@
 // agent is namespace/name of the service account.
 //
 // The checks fail closed, and the log never has the token. A cache keeps an accepted token and an allowed answer for 2
-// minutes, and a denial for 30 seconds. The misses of one key share one review. After an error that can go away, only
-// a TokenReview tries again, for up to 8 seconds. Then the reply is Unavailable (AUTH_BACKEND_UNAVAILABLE).
+// minutes, and a denied token or answer for 30 seconds. The misses of one key share one review. After an error that
+// can go away, only a TokenReview tries again, for up to 8 seconds. Then the reply is Unavailable
+// (AUTH_BACKEND_UNAVAILABLE).
 //
 // Each interceptor counts its refusals by the gRPC code of the reply.
 package grpcauth

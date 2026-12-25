@@ -1496,7 +1496,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 		})
 
 	DescribeTable("ends a ladder at an escalation with no open impact as Failed after a failed validation with only "+
-		"the tests of the rule, else with success",
+		"the tests of the rule, or after a failed step when it escalated nothing, else with success",
 		func(
 			ctx SpecContext,
 			entry incidentv1alpha1.IncidentEntry,
@@ -1540,7 +1540,8 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			BeEmpty(),
 		),
 		Entry(
-			"no failed validation: a reset that fails after its impact resolves ends the ladder with no test",
+			"no failed validation: a reset that fails after its impact resolves keeps its failure: the escalation has "+
+				"nothing to do",
 			rebootAfterReset("GPU-0"),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
 				mustPass(ctx, reconciler, name)
@@ -1554,12 +1555,12 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 				)
 				mustPass(ctx, reconciler, name)
 			},
-			beCondition(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, "Remediated with no test: gpu GPU-0"),
+			beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonFailed, " failed: reset failed"),
 			BeEmpty(),
 		),
 		Entry(
 			"a passed validation of one GPU, and a reset of a second GPU that fails after its impact resolves: the "+
-				"message names each group",
+				"failure of the second GPU",
 			rebootAfterReset("GPU-0", "GPU-1"),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
 				resolvedAfterSuccess(ctx, reconciler, name)
@@ -1579,12 +1580,50 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 				)
 				mustPass(ctx, reconciler, name)
 			},
+			beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonFailed, " failed: reset failed"),
+			BeEmpty(),
+		),
+		Entry(
+			"a passed validation of one GPU, and a second GPU whose reset fails while its impact is open: the "+
+				"escalation runs, and the message names each group",
+			rebootAfterReset("GPU-0", "GPU-1"),
+			func(ctx context.Context, reconciler *Reconciler, name string) {
+				first := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+				mustPass(ctx, reconciler, name)
+				remediationSucceeded(ctx, first)
+				mustPass(ctx, reconciler, name)
+
+				deviceEntry := rebootAfterReset("GPU-0", "GPU-1")
+				deviceEntry.Impact[0].Resolved = true
+				setEntries(ctx, name, deviceEntry)
+				collectLogs(ctx, name)
+				mustPass(ctx, reconciler, name)
+				endValidation(ctx, first, incidentv1alpha1.ValidationPhaseSucceeded)
+				mustPass(ctx, reconciler, name)
+				reportRemediationRequest(
+					ctx,
+					remediationrequests.RequestName(name, gpu("GPU-1"), reset),
+					metav1.ConditionTrue,
+					metav1.ConditionFalse,
+					"reset failed",
+				)
+				mustPass(ctx, reconciler, name)
+				Expect(remediatedOf(ctx, name)).To(beCondition(
+					metav1.ConditionFalse,
+					incidentv1alpha1.ReasonInProgress,
+					"Escalate: waiting for the impacts of gpu GPU-1",
+				))
+
+				resolveAll(ctx, name)
+				collectLogs(ctx, name)
+				mustPass(ctx, reconciler, name)
+			},
 			beCondition(
 				metav1.ConditionTrue,
 				incidentv1alpha1.ReasonSucceeded,
 				"Remediated and validated: gpu GPU-0; remediated with no test: gpu GPU-1",
 			),
-			BeEmpty(),
+			Equal([]incidentv1alpha1.StageRequest{escalationOf("GPU-1")}),
 		),
 		Entry(
 			"tests on the impact: the failed validation gives the open impact to the node, and the escalation ends "+

@@ -324,8 +324,10 @@ func walk(ctx context.Context, ladderSteps []steps.Step) (steps.Result, bool, er
 			return result, len(validate.Tests) > 0, nil
 		case isValidate && len(validate.Tests) > 0:
 			failedValidation = result
-		case holds(step, result, failedValidation):
-			return failedValidation, false, nil
+		}
+
+		if held, holding := holds(step, result, last, failedValidation); holding {
+			return held, false, nil
 		}
 
 		last = result
@@ -344,10 +346,20 @@ func skips(last steps.Result, step steps.Step) bool {
 	}
 }
 
-// holds reports whether step is an Escalate with no open impact after a failed validation, and with no ImpactTests.
-func holds(step steps.Step, result, failedValidation steps.Result) bool {
-	escalate, ok := step.(*steps.Escalate)
+// holds returns the failure that an Escalate with nothing to do keeps: a failed test, or a failed step before it.
+func holds(step steps.Step, result, last, failedValidation steps.Result) (steps.Result, bool) {
+	escalate, isEscalate := step.(*steps.Escalate)
 
-	return ok && result.State == steps.Succeeded && failedValidation.State == steps.Failed &&
-		len(escalate.ImpactTests) == 0
+	nothingToDo := isEscalate && result.State == steps.Succeeded && len(escalate.ImpactTests) == 0
+
+	switch {
+	case !nothingToDo:
+		return steps.Result{}, false
+	case failedValidation.State == steps.Failed:
+		return failedValidation, true
+	case last.State == steps.Failed && !escalate.Escalated():
+		return last, true
+	}
+
+	return steps.Result{}, false
 }

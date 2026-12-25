@@ -31,7 +31,7 @@ The apiserver serves its metrics at `/metrics` on its secure port, `10250`.
 | `accelerator_health_incident_service_incidents_received_total` | Counter | | The incidents of the valid calls, after the override rules. |
 | `accelerator_health_incident_service_incident_writes_total` | Counter | `result` | The writes of the `Incident` of a call: `created`, `updated`, `unchanged`, `no_node`, `earlier_node`, `deleted`, `invalid` or `error`. |
 | `accelerator_health_incident_service_impact_changes_total` | Counter | | The impacts whose state a write changed: an impact that opened, or that resolved. |
-| `accelerator_health_incident_service_lost_reports_total` | Counter | `reason` | The `IncidentReport`s that the history did not create: `cancelled` or `failed`. |
+| `accelerator_health_incident_service_lost_reports_total` | Counter | `reason` | The `IncidentReport`s that the history did not create: `cancelled`, `late` or `failed`. |
 | `accelerator_health_incident_service_overrides_applied_total` | Counter | `rule`, `field` | The fields that the override rules changed, by rule and field: `status` or `recoveryLadder`. |
 | `accelerator_health_incident_service_override_evaluation_errors_total` | Counter | | The evaluations of the override rules that failed. Each fails its call. |
 
@@ -60,7 +60,7 @@ The reasons of `accelerator_health_storage_watch_ends_total`:
 | Mode | Reasons |
 | --- | --- |
 | MongoDB | `too_old`, `open_failed`, `closed_cursor`, `new_cursor`, `stream_error` |
-| PostgreSQL | `too_old`, `open_failed`, `connection_lost`, `read_failed` |
+| PostgreSQL | `too_old`, `open_failed`, `connection_lost` |
 
 The generic API server counts the watches of the `IncidentReport`s. The gauge
 `apiserver_longrunning_requests{resource="incidentreports",verb="WATCH"}` holds the open watches of a replica. The
@@ -79,13 +79,19 @@ limit `apiserver.history.maxWatches`.
 | `accelerator_health_mongodb_pool_checked_out_connections` | Gauge | | The connections of the pool that are in use. |
 | `accelerator_health_mongodb_pool_checkout_duration_seconds` | Histogram | | The time to get a connection of the pool. |
 | `accelerator_health_mongodb_pool_checkout_failures_total` | Counter | `reason` | The connections that the pool did not give, by reason. |
+| `accelerator_health_mongodb_oldest_entry_age_seconds` | Gauge | `resource` | The age of the oldest `IncidentReport`, from its create, or 0 for none. Each minute. |
 
 ### PostgreSQL
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_postgresql_retention_failures_total` | Counter | `resource` | The failed deletes of the expired events of the watches. A timer tries again. |
-| `accelerator_health_postgresql_table_size_bytes` | Gauge | `resource`, `table` | The size of the tables `objects` and `events` of each resource, with their indexes. Each minute. |
+| `accelerator_health_postgresql_table_size_bytes` | Gauge | `resource`, `table` | The size of the tables `objects` and `events` of each resource, with their indexes and partitions. Each minute. |
+| `accelerator_health_postgresql_partitions_created_total` | Counter | `resource` | The weekly partitions of the `IncidentReport`s that the apiserver created. |
+| `accelerator_health_postgresql_partitions_dropped_total` | Counter | `resource` | The weekly partitions of the `IncidentReport`s that the apiserver dropped after the retention. |
+| `accelerator_health_postgresql_partition_failures_total` | Counter | `resource` | The failed rotations of the weekly partitions. A timer tries again each minute. |
+| `accelerator_health_postgresql_partition_misses_total` | Counter | `resource` | The creates of `IncidentReport`s that no weekly partition holds. |
+| `accelerator_health_postgresql_oldest_partition_age_seconds` | Gauge | `resource` | The age of the first day of the oldest weekly partition. Each minute. |
 | `accelerator_health_postgresql_pool_open_connections` | Gauge | | The open connections of the pool, in use or idle. |
 | `accelerator_health_postgresql_pool_in_use_connections` | Gauge | | The connections of the pool that an operation uses. |
 | `accelerator_health_postgresql_pool_idle_connections` | Gauge | | The idle connections of the pool. |
@@ -108,7 +114,7 @@ controllers, so only the leader has the values of the controller metrics.
 | `accelerator_health_stage_transitions_total` | Counter | `stage`, `condition`, `status`, `reason` | The changes of the condition of a stage, by stage, condition, status and reason. |
 | `accelerator_health_incident_recovery_duration_seconds` | Histogram | | The time from the creation of an `Incident` to the release of the quarantine of its node. A release with no quarantine before it adds no sample. |
 | `accelerator_health_rule_set_matches_total` | Counter | `stage`, `rule_set` | The decisions that a rule won, by stage and rule. |
-| `accelerator_health_rule_set_errors_total` | Counter | `stage`, `rule_set` | The evaluations of a rule that failed, by stage and rule. |
+| `accelerator_health_rule_set_errors_total` | Counter | `stage`, `rule_set` | The evaluations of a rule that failed, by stage and rule. The stage `circuit-breaker` counts the failed matches of the breakers, by `<policy>/<breaker>`. |
 
 The `stage` label of `accelerator_health_stage_transitions_total` has the values `quarantine`, `drainer`,
 `logcollector` and `remediation`. The rule metrics also have `revalidation` and `newnode`. The apiserver serves the
@@ -121,10 +127,10 @@ rule metrics with the stages `incident-service` and `preflight`.
 | `accelerator_health_quarantine_part_changes_total` | Counter | `part`, `direction` | The parts of a quarantine that a `Node` patch changed: by part (`cordon`, `taint` or `label`) and direction (`applied` or `removed`). |
 | `accelerator_health_quarantine_repairs_total` | Counter | | The passes that applied a quarantine again after someone removed a part of it. |
 | `accelerator_health_quarantine_breaker_state` | Gauge | `policy`, `breaker`, `state` | 1 for the state of a circuit breaker, and 0 for its other state: `CLOSED` or `TRIPPED`. |
-| `accelerator_health_quarantine_breaker_nodes` | Gauge | `policy`, `breaker` | The number of the nodes that a breaker scales its percentages with, at the last check. |
-| `accelerator_health_quarantine_breaker_utilization` | Gauge | `policy`, `breaker` | The new quarantines of the window of a breaker divided by the number of the nodes, at the last check. |
-| `accelerator_health_quarantine_breaker_threshold_nodes` | Gauge | `policy`, `breaker`, `bound` | The most new quarantines in the window, in nodes, at the last check. The bound is `maxQuarantinedInWindow`, or `fleetSize` when the bound is more than the number of the nodes. |
-| `accelerator_health_quarantine_breaker_quarantined_nodes` | Gauge | `policy`, `breaker` | The quarantines of the policy that hold, with the node of the check. Only for a breaker with `maxQuarantined`. |
+| `accelerator_health_quarantine_breaker_nodes` | Gauge | `policy`, `breaker` | The number of the nodes of the pool of a breaker, which scales its percentages, at the last check. |
+| `accelerator_health_quarantine_breaker_utilization` | Gauge | `policy`, `breaker` | The new quarantines of the window of a breaker divided by the number of the nodes of its pool, after the last check or admission. |
+| `accelerator_health_quarantine_breaker_threshold_nodes` | Gauge | `policy`, `breaker`, `bound` | The most new quarantines in the window, in nodes, at the last check. The bound is `maxQuarantinedInWindow`, or `fleetSize` when the bound is more than the number of the nodes of the pool. |
+| `accelerator_health_quarantine_breaker_quarantined_nodes` | Gauge | `policy`, `breaker` | The quarantines of the policy that hold on the nodes of the pool, with the node of the check. Only for a breaker with `maxQuarantined`. |
 | `accelerator_health_quarantine_breaker_quarantined_threshold_nodes` | Gauge | `policy`, `breaker` | The most quarantines of the policy that can hold, in nodes: `maxQuarantined`, at the last check. |
 | `accelerator_health_quarantine_breaker_check_duration_seconds` | Histogram | `policy`, `breaker` | The duration of a check of a breaker that is not `TRIPPED`. |
 
@@ -150,6 +156,7 @@ The watch of the leader counts each end once. An end at a change of the leader c
 | --- | --- | --- | --- |
 | `accelerator_health_ttl_incident_deletions_total` | Counter | | The `Incident`s that a TTL rule deleted. |
 | `accelerator_health_incident_drain_start_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Drained` of the node, while its drain runs: `Drained` is `InProgress` and `Quarantined` is `True` at the generation of the `Incident`, with no pause. |
+| `accelerator_health_incident_remediation_failed_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Remediated` of the node, while `Remediated` has the reason `Failed` and `Quarantined` is `True`: the quarantine stage holds the node. |
 | `accelerator_health_incident_open_failure_start_time_seconds` | Gauge | `node` | The Unix time when the oldest open entry of the `Incident` of the node opened: the last transition of its `Node` condition. |
 
 ### Lifecycle
@@ -203,11 +210,14 @@ With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with
 | `AcceleratorHealthClientThrottled` | `warning` | The client rate limiter delays 1% of the requests by more than 1 second. |
 | `AcceleratorHealthIncidentWriteFailures` | `warning` | The incident service fails to write `Incident`s. |
 | `AcceleratorHealthReportsLost` | `info` | The history lost `IncidentReport`s in 10 minutes. |
+| `AcceleratorHealthAPIServerDown` | `critical` | Prometheus gets the metrics of no replica of the apiserver for 5 minutes, also in the CRD mode. The rule reads `accelerator_health_incident_service_incidents_received_total`, so Prometheus must scrape the apiserver. |
+| `AcceleratorHealthRemediationFailed` | `warning` | A remediation failed, and the quarantine stage holds the node. The label `node` names the node. |
 | `AcceleratorHealthAPIServiceUnavailable` | `critical` | The kube-apiserver marks the `APIService` of the `Incident`s unavailable for 5 minutes. Database modes only. |
 | `AcceleratorHealthCacheInconsistent` | `critical` | A consistency check of the watch cache of the apiserver failed. Database modes only. |
 | `AcceleratorHealthWatchBehind` | `warning` | The watch of the `Incident`s in the database is not caught up. Database modes only. |
 | `AcceleratorHealthWatchLagUnknown` | `warning` | The watch of the `Incident`s in the database has no known lag. Database modes only. |
 | `AcceleratorHealthPostgreSQLRetentionFailures` | `warning` | The deletes of the expired events in PostgreSQL fail for 15 minutes. PostgreSQL mode only. |
+| `AcceleratorHealthPostgreSQLPartitionFailures` | `warning` | The rotations of the weekly partitions of the `IncidentReport`s fail for 15 minutes. PostgreSQL mode only. |
 
 ## Metrics Configuration
 
@@ -229,13 +239,26 @@ metrics:
   podMonitor:
     enabled: true
     interval: 30s
+    labels:
+      release: prometheus
     relabelings: []
   prometheusRule:
     enabled: true
+    labels:
+      release: prometheus
   reader:
     serviceAccount:
       name: prometheus-k8s
       namespace: monitoring
+```
+
+A Prometheus of the Prometheus Operator reads only the `PodMonitor`s that its `podMonitorSelector` selects, and only
+the `PrometheusRule`s that its `ruleSelector` selects. Its `podMonitorNamespaceSelector` and `ruleNamespaceSelector`
+must also select the namespace of the release. Find the selectors, and set their labels in `metrics.podMonitor.labels`
+and `metrics.prometheusRule.labels`:
+
+```bash
+kubectl get prometheus -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.spec.podMonitorSelector} {.spec.ruleSelector}{"\n"}{end}'
 ```
 
 With `metrics.podMonitor.enabled`, the chart creates a `PodMonitor` of the Prometheus Operator. It also creates the

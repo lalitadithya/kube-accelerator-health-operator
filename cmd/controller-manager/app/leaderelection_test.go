@@ -172,7 +172,7 @@ var _ = Describe("The leader election of the controller-manager", func() {
 			Expect(follower.metric(reconcileMetric, incidentController)).To(Equal(-1.0))
 			Expect(follower.metric(leaderMetric, leaseLabel)).NotTo(Equal(1.0))
 
-			By("the leader stops: the other replica takes over before the lease of 15s expires")
+			By("the leader stops: the other replica takes over before the lease of 60s expires")
 			leader.stop()
 			Eventually(follower.metric).
 				WithArguments(leaderMetric, leaseLabel).

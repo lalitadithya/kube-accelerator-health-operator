@@ -74,10 +74,10 @@ spec:
 | Field | Default | Description |
 | --- | --- | --- |
 | `name` | | The name of the breaker in the ConfigMap of its policy, the logs and the metrics: at most 63 lowercase letters, digits and dashes. |
-| `window` | `5m` | The window of `maxQuarantinedInWindow`: from `1s` to `24h`. |
+| `window` | `5m` | The window of `maxQuarantinedInWindow`: from `1s` to `10m`. |
 | `maxQuarantinedInWindow` | | The limit of the cordons in the window: a number from 1, or a percentage from `1%` to `100%`. |
 | `maxQuarantined` | | The limit of the nodes in quarantine at the same time, in the same form. |
-| `match` | | Not supported yet. A breaker with `match` stops the start of the quarantine controller. |
+| `match` | | The Node rules of the nodes of the pool of the breaker, with `all` or `any`. The bounds count only these nodes. With no `match`, the pool has all the nodes. |
 
 A breaker needs at least one of `maxQuarantinedInWindow` and `maxQuarantined`. A policy has at most 8 breakers. The
 ConfigMap of the policy keeps the state of each breaker. The ConfigMap has the name of the policy, in the namespace of

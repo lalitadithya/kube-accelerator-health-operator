@@ -42,7 +42,7 @@ The drain ignores a pod that no pod policy selects.
 | `podSelector` | A label selector of the pods. |
 | `ownerKinds` | The kinds of the controller of the pod in its owner reference, such as `StatefulSet` or `Job`: up to 16. |
 | `mode` | The mode of the pods: `Evict`, `DeleteAfterTimeout`, `WaitForCompletion`, `External` or `Skip`. |
-| `timeout` | The time from the creation of the `Incident` until the drain deletes the pods that are left. Only with `DeleteAfterTimeout`, and at least `1m`. |
+| `timeout` | The time from the first step of the drain until the drain deletes the pods that are left. Only with `DeleteAfterTimeout`, and at least `1m`. |
 | `onlyPodRequestingDevices` | In a drain of the whole node: move only the pods of the policy that use a device of a device kind. |
 
 The mode `EvictionRequest` is in the API, but the drainer does not support it yet. A section with it stops the start of

@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -48,17 +49,20 @@ func (r *Reconciler) runExternalDrain(
 	name := drainRequestName(incident, plan)
 
 	drainRequests := &incidentv1alpha1.DrainRequestList{}
-	if err := r.client.List(ctx, drainRequests, client.InNamespace(r.namespace)); err != nil {
+
+	err := r.client.List(
+		ctx,
+		drainRequests,
+		client.InNamespace(r.namespace),
+		client.MatchingFields{healthcache.DrainRequestIncidentField: string(incident.UID)},
+	)
+	if err != nil {
 		return nil, fmt.Errorf("failed to list the DrainRequests from the cache: %w", err)
 	}
 
 	var running *incidentv1alpha1.DrainRequest
 
 	for _, drainRequest := range drainRequests.Items {
-		if !metav1.IsControlledBy(&drainRequest, incident) {
-			continue
-		}
-
 		complete := meta.IsStatusConditionTrue(drainRequest.Status.Conditions, incidentv1alpha1.ConditionDrainComplete)
 
 		switch {

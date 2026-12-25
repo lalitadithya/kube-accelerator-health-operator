@@ -27,6 +27,15 @@ const (
 	boundaryWrites = 30
 )
 
+// The errors of the fail points of the watch specs.
+const (
+	// codeNotWritablePrimary is NotWritablePrimary, the error of a member that is no longer the primary.
+	codeNotWritablePrimary = 10107
+
+	// codeChangeStreamHistoryLost is ChangeStreamHistoryLost: the oplog no longer holds the resume point of a stream.
+	codeChangeStreamHistoryLost = 286
+)
+
 // expectExpired checks that the next event of the watch is the ERROR event Expired (410), and that the watch ends.
 func expectExpired(watcher watch.Interface) {
 	GinkgoHelper()
@@ -138,6 +147,24 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 			}
 		})
 
+	It("keeps a watch when the client of MongoDB starts the stream again on a new cursor after a failover, and the "+
+		"cursor sends the next revision",
+		func(ctx SpecContext) {
+			store, _ := newStore(ctx, client, server.NewDatabase())
+			watcher := watchFrom(ctx, store, createPod(ctx, store, "a"))
+
+			failCommand(ctx, 1, []string{"getMore"}, bson.D{
+				{Key: "errorCode", Value: codeNotWritablePrimary},
+				{Key: "errorLabels", Value: bson.A{"ResumableChangeStreamError"}},
+			})
+			next := createPod(ctx, store, "b")
+
+			event := nextEvent(watcher)
+			Expect(event.Type).To(Equal(watch.Added), "%v", event.Object)
+			Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(next)))
+		},
+	)
+
 	It("sends DELETED, then ADDED, for a delete and a create of the same name", func(ctx SpecContext) {
 		store, _ := newStore(ctx, client, server.NewDatabase())
 		createPod(ctx, store, "a")
@@ -166,23 +193,15 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 		))
 	})
 
-	DescribeTable("ends the watch with 410 Expired at an error of a getMore of the stream, so that the cache lists again",
-		func(ctx SpecContext, data bson.D) {
+	It("ends the watch with 410 Expired when a getMore of the stream finds its history lost: "+
+		"ChangeStreamHistoryLost (286), so that the cache lists again",
+		func(ctx SpecContext) {
 			store, _ := newStore(ctx, client, server.NewDatabase())
 			watcher := watchFrom(ctx, store, listAll(ctx, store))
 
-			failCommand(ctx, 1, []string{"getMore"}, data)
+			failCommand(ctx, 1, []string{"getMore"}, bson.D{{Key: "errorCode", Value: codeChangeStreamHistoryLost}})
 			expectExpired(watcher)
 		},
-		Entry("a lost history: ChangeStreamHistoryLost (286)", bson.D{{Key: "errorCode", Value: 286}}),
-		Entry(
-			"a failover: NotWritablePrimary (10107) with the label ResumableChangeStreamError, and the client of "+
-				"MongoDB starts the stream again on a new cursor",
-			bson.D{
-				{Key: "errorCode", Value: 10107},
-				{Key: "errorLabels", Value: bson.A{"ResumableChangeStreamError"}},
-			},
-		),
 	)
 
 	It("ends the watch with 410 Expired when the stream does not open: for example a user with no action "+

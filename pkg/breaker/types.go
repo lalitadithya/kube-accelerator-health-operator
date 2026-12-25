@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -54,8 +55,8 @@ type Config struct {
 	// APIReader lists the Incidents from the API server.
 	APIReader client.Reader
 
-	// Cache counts the Nodes.
-	Cache client.Reader
+	// Cache has the informer of the Nodes, which counts the Nodes of each breaker, and gives the Nodes to the load.
+	Cache ctrlcache.Cache
 }
 
 // breakers is the state of the package: the circuit breakers of each policy, and the clients of the admissions.
@@ -65,12 +66,9 @@ type breakers struct {
 
 	// configMaps reads and writes the ConfigMaps of the policies.
 	configMaps typedcorev1.ConfigMapInterface
-
-	// cache counts the Nodes.
-	cache client.Reader
 }
 
-// policyBreakers are the circuit breakers of one PipelinePolicy, with the quarantined slots that they share.
+// policyBreakers are the circuit breakers of one PipelinePolicy.
 type policyBreakers struct {
 	// policy is the name of the policy and of its ConfigMap.
 	policy string
@@ -80,9 +78,6 @@ type policyBreakers struct {
 
 	// breakers are the breakers of the policy, in the order of the policy.
 	breakers []*slidingWindowBreaker
-
-	// quarantined are the quarantined slots: the nodes whose quarantine holds or has a reservation.
-	quarantined sets.Set[string]
 }
 
 // slidingWindowBreaker is a circuit breaker of a policy: its bounds, its window of 1-second buckets, and its state.
@@ -91,8 +86,14 @@ type slidingWindowBreaker struct {
 	// policy is the name of the policy of the breaker, for the metric labels.
 	policy string
 
-	// circuitBreaker is the breaker in the policy: its name, its window and its bounds.
+	// circuitBreaker is the breaker in the policy: its name, its match, its window and its bounds.
 	circuitBreaker incidentv1alpha1.CircuitBreaker
+
+	// pool counts the Nodes that the breaker guards. The handler of the Node informer changes it with no lock.
+	pool *pool
+
+	// quarantined are the quarantined slots: the nodes of the pool whose quarantine holds or has a reservation.
+	quarantined sets.Set[string]
 
 	// bucketSize is the duration of a bucket: one second.
 	bucketSize time.Duration

@@ -80,6 +80,9 @@ The apiserver also takes a string of `key=value` pairs. A connection string that
 `sslcert`, `sslkey`, `connect_timeout`, `idle_in_transaction_session_timeout` or `target_session_attrs` stops the start.
 The apiserver sets them from its flags.
 
+The apiserver also sets `binary_parameters=yes`, unless the connection string sets `binary_parameters`. Then each
+statement with parameters takes one round trip, and the keys and the values go as binary data.
+
 ### TLS and the Authentication
 
 | `sslmode` | TLS |
@@ -129,8 +132,9 @@ spec:
 ```
 
 The names in braces are placeholders: `{schema}`, `{meta}`, `{objects}`, `{events}` and `{eventsKey}`. For each
-resource, the apiserver puts the quoted names of its schema, tables and index in their place. Each of these errors
-stops the start:
+resource, the apiserver puts the quoted names of its schema, tables and index in their place. A partition of the
+history has three more: `{partition}` is its quoted name. `{start}` is its first key, and `{end}` is the first key
+after it, both in hex. Each of these errors stops the start:
 
 - The file is absent.
 - The file has an unknown name, or it has no statement for a name.
@@ -162,8 +166,11 @@ WAL, and one wait for the synchronous standby.
 A write that a stored object refuses, such as a create of an object that exists, gets its answer at once. Under the
 row lock, the read sees only the commits that ended, and a commit ends after the synchronous standby has it. Each
 other write gets its answer after the commit of its group.
+
 A watch waits for a notification on a `LISTEN` connection of its own, with no poll: the watch cache of the `Incident`s,
-and each watch of the `IncidentReport`s.
+and each watch of the `IncidentReport`s. A notification of a revision that the watch sent starts no read. After a lost
+connection or a failed read, the watch listens again, with a longer wait at each try, for up to 5 minutes. Then it
+reads the events after its last revision.
 
 Once a minute, the apiserver deletes the events older than 5 minutes. For each resource, only the replica with an
 advisory lock deletes. It deletes 1,000 events in each transaction, and each transaction commits. Thus a large backlog
@@ -172,6 +179,33 @@ minutes.
 
 PostgreSQL ends the transaction of a frozen apiserver after the timeout of the client. The apiserver never cancels a
 commit: the deadline of the connection limits it. See [Synchronous Replication](#synchronous-replication).
+
+### The Partitions of the History
+
+The table of the `IncidentReport`s, `incidentreports_objects`, has a range partition of its keys for each UTC week. A
+key is the name of a report, a UUIDv7, after a prefix. Thus the keys of a week are a range of the keys. The name of a
+partition ends with the first day of its week, a Monday: for example, `incidentreports_objects_20261221`.
+
+At its start and each minute, a replica rotates the partitions in one transaction, under the advisory lock of the
+setup:
+
+1. It drops each partition whose newest report is older than `apiserver.history.retention`. Thus a report stays for
+   the retention, plus up to one week. A drop sends no event to a watch.
+2. It creates the absent partitions from the week of its clock to two weeks ahead. Thus a replica with a clock that is
+   some days ahead still finds its partition.
+
+A create or a drop of a partition locks the whole table of the reports, and the writes of the reports wait behind it.
+Thus the rotation waits at most 2 seconds for its lock behind a long query, with `lock_timeout`. Then it fails, and
+the next minute tries again. The partitions of two weeks ahead give time for these tries. At the start of a replica,
+the same timeout fails the start, and the pod starts again.
+
+The table has no default partition. A create of a report that no partition holds fails with the error
+`no weekly partition of ... holds the key`, and the counter `accelerator_health_postgresql_partition_misses_total`
+counts it. Such a name is older than the oldest week, or more than two weeks ahead of the clocks of the replicas. A
+partition of another name, such as a default partition, fails each rotation.
+
+The alert `AcceleratorHealthPostgreSQLPartitionFailures` fires when the rotations fail for 15 minutes. See
+[PostgreSQL Connection](../runbooks/postgresql-connection.md#5-a-failed-rotation-of-the-partitions).
 
 ## Connections
 
@@ -190,7 +224,7 @@ chart starts one more replica. A replica that stops keeps its connections for up
 (autoscaling.maxReplicas + 2) × (maxOpenConnections + 2 + history.maxWatches) + superuser_reserved_connections
 ```
 
-At 10 replicas with the defaults, the sum is 12 × 37 + 3 = 447. With no watch of the reports, it is 12 × 27 + 3 = 327.
+At 4 replicas with the defaults, the sum is 6 × 37 + 3 = 225. With no watch of the reports, it is 6 × 27 + 3 = 165.
 Also add the connections of your other clients. A connection pooler in transaction mode cannot carry `LISTEN`. Thus
 connect the apiserver to the server directly.
 
@@ -281,5 +315,5 @@ apiserver:
 ## Metrics
 
 The storage metrics have the prefix `accelerator_health_storage_`, and the PostgreSQL metrics have the prefix
-`accelerator_health_postgresql_`: the retention failures, the pool of the connections and the size of the tables. See
-[Metrics](../METRICS.md#postgresql).
+`accelerator_health_postgresql_`: the retention failures, the partitions of the history, the pool of the connections
+and the size of the tables. See [Metrics](../METRICS.md#postgresql).

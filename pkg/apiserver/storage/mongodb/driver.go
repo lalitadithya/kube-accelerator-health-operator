@@ -64,7 +64,13 @@ const (
 
 	// fieldAt is the cluster time of a slot.
 	fieldAt = "at"
+
+	// fieldCreatedAt is the time of the insert of an entry of the history: a BSON date that the TTL index reads.
+	fieldCreatedAt = "createdAt"
 )
+
+// matchStage is the stage of a pipeline of MongoDB that selects documents.
+const matchStage = "$match"
 
 // The suffixes of the names of the collections of a resource.
 const (
@@ -124,6 +130,15 @@ type Driver struct {
 
 	// closed tells that Close ran: a group then sets no timer.
 	closed bool
+
+	// history holds the retention and the clock of the history, or is nil for another resource.
+	history *History
+
+	// stopAgeReads stops the reads of the age of the oldest entry of the history.
+	stopAgeReads context.CancelFunc
+
+	// ageReads waits for the goroutine of the reads of the age.
+	ageReads sync.WaitGroup
 }
 
 // slotTime is a revision and the cluster time of the state of exactly that revision.
@@ -208,6 +223,15 @@ type sharedTime struct {
 	At bson.Timestamp `bson:"at"`
 }
 
+// counterAndEntry is the result of the read of a Get: the value of the counter, and the document of the key or none.
+type counterAndEntry struct {
+	// Value is the value of the counter: the current revision.
+	Value int64 `bson:"value"`
+
+	// Entries holds the document of the key, or nothing for no entry.
+	Entries []object `bson:"entries"`
+}
+
 // counterFilter selects the document of the counter in <resource>_meta.
 var counterFilter = bson.D{{Key: fieldID, Value: revisionID}}
 
@@ -250,8 +274,13 @@ func nonNil(value []byte) []byte {
 	return value
 }
 
-// NewDecorator returns a generic.StorageDecorator of the collections of each resource, with a committer of the options.
-func NewDecorator(client *mongo.Client, database string, groupOptions groupcommit.Options) generic.StorageDecorator {
+// NewDecorator returns a generic.StorageDecorator of the collections of each resource and of the TTL of the history.
+func NewDecorator(
+	client *mongo.Client,
+	database string,
+	groupOptions groupcommit.Options,
+	history History,
+) generic.StorageDecorator {
 	return func(
 		config *storagebackend.ConfigForResource,
 		resourcePrefix string,
@@ -263,6 +292,10 @@ func NewDecorator(client *mongo.Client, database string, groupOptions groupcommi
 		indexers *toolscache.Indexers,
 	) (storage.Interface, factory.DestroyFunc, error) {
 		open := func() (mvcc.Driver, error) {
+			if config.GroupResource == history.Resource {
+				return OpenHistory(context.Background(), client, database, groupOptions, history)
+			}
+
 			return Open(context.Background(), client, database, config.GroupResource.Resource, groupOptions)
 		}
 
@@ -289,6 +322,29 @@ func Open(
 	resource string,
 	groupOptions groupcommit.Options,
 ) (*Driver, error) {
+	return newDriver(ctx, client, database, resource, groupOptions, nil)
+}
+
+// OpenHistory returns the driver of the history in the database, with the TTL index that deletes its old entries.
+func OpenHistory(
+	ctx context.Context,
+	client *mongo.Client,
+	database string,
+	groupOptions groupcommit.Options,
+	history History,
+) (*Driver, error) {
+	return newDriver(ctx, client, database, history.Resource.Resource, groupOptions, &history)
+}
+
+// newDriver returns the driver of resource in the database, with the history or nil, after the bootstrap.
+func newDriver(
+	ctx context.Context,
+	client *mongo.Client,
+	database string,
+	resource string,
+	groupOptions groupcommit.Options,
+	history *History,
+) (*Driver, error) {
 	RegisterMetrics()
 
 	mongoDatabase := client.Database(database)
@@ -301,6 +357,7 @@ func Open(
 		counter:  mongoDatabase.Collection(resource+metaSuffix, linearizableReads),
 		shared:   sharedTimes,
 		delay:    slotDelay,
+		history:  history,
 	}
 
 	if err := driver.bootstrap(ctx); err != nil {
@@ -308,6 +365,19 @@ func Open(
 	}
 
 	registerSeries(resource)
+
+	ageCtx, stopAgeReads := context.WithCancel(context.Background())
+	driver.stopAgeReads = stopAgeReads
+
+	if history != nil {
+		if err := driver.createTTLIndex(ctx); err != nil {
+			stopAgeReads()
+
+			return nil, fmt.Errorf("failed to prepare the TTL index of the history: %w", err)
+		}
+
+		driver.ageReads.Go(func() { driver.readAges(ageCtx) })
+	}
 
 	driver.committer = groupcommit.New(resource, driver, groupOptions)
 
@@ -337,9 +407,11 @@ func (d *Driver) bootstrap(ctx context.Context) error {
 	return nil
 }
 
-// Close implements mvcc.Driver: it stops the committer and the timer, and records the pending slots, or logs a failure.
+// Close implements mvcc.Driver: it stops the committer, the timer and the reads of the age, and records the slots.
 func (d *Driver) Close() error {
 	d.committer.Close()
+	d.stopAgeReads()
+	d.ageReads.Wait()
 
 	d.pendingMu.Lock()
 	defer d.pendingMu.Unlock()
@@ -394,32 +466,35 @@ func readCounter(ctx context.Context, collection *mongo.Collection) (int64, erro
 	return document.Value, nil
 }
 
-// Get implements mvcc.Driver. One snapshot reads the counter and the entry.
+// Get implements mvcc.Driver. One aggregation reads the counter and the entry, in one snapshot.
 func (d *Driver) Get(ctx context.Context, key string) (*mvcc.Entry, int64, error) {
-	var (
-		result   *mvcc.Entry
-		revision int64
-	)
+	var read counterAndEntry
+
+	matchKey := bson.D{{Key: matchStage, Value: bson.D{{Key: fieldID, Value: encodeKey(key)}}}}
+	entryOfKey := bson.D{
+		{Key: "from", Value: d.objects.Name()},
+		{Key: "pipeline", Value: mongo.Pipeline{matchKey}},
+		{Key: "as", Value: "entries"},
+	}
+	pipeline := mongo.Pipeline{
+		{{Key: matchStage, Value: counterFilter}},
+		{{Key: "$project", Value: counterValue}},
+		{{Key: "$lookup", Value: entryOfKey}},
+	}
 
 	_, err := d.snapshot(ctx, nil, func(ctx context.Context) error {
-		var err error
-		if revision, err = readCounter(ctx, d.meta); err != nil {
-			return fmt.Errorf("failed to read the current revision: %w", err)
-		}
-
-		var stored object
-
-		err = d.objects.FindOne(ctx, bson.D{{Key: fieldID, Value: encodeKey(key)}}).Decode(&stored)
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			return nil
-		}
-
+		cursor, err := d.meta.Aggregate(ctx, pipeline)
 		if err != nil {
-			return fmt.Errorf("failed to find the document of the key: %w", err)
+			return fmt.Errorf("failed to read the counter and the entry: %w", err)
+		}
+		defer closeCursor(ctx, cursor)
+
+		if !cursor.Next(ctx) {
+			return errors.Join(fmt.Errorf("the collection %s has no counter", d.meta.Name()), cursor.Err())
 		}
 
-		if result, err = stored.entry(); err != nil {
-			return fmt.Errorf("failed to read the document of the key: %w", err)
+		if err := cursor.Decode(&read); err != nil {
+			return fmt.Errorf("failed to decode the counter and the entry: %w", err)
 		}
 
 		return nil
@@ -428,7 +503,23 @@ func (d *Driver) Get(ctx context.Context, key string) (*mvcc.Entry, int64, error
 		return nil, 0, fmt.Errorf("failed to get the entry: %w", err)
 	}
 
-	return result, revision, nil
+	if len(read.Entries) == 0 {
+		return nil, read.Value, nil
+	}
+
+	entry, err := read.Entries[0].entry()
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to read the document of the key: %w", err)
+	}
+
+	return entry, read.Value, nil
+}
+
+// closeCursor closes a cursor, and only logs a failure: the server ends an abandoned cursor.
+func closeCursor(ctx context.Context, cursor *mongo.Cursor) {
+	if err := cursor.Close(context.WithoutCancel(ctx)); err != nil {
+		klog.V(4).InfoS("Failed to close a cursor", "err", err)
+	}
 }
 
 // Revision implements mvcc.Driver with a linearizable read, which is never older than a write that a client saw.

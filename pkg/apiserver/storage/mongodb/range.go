@@ -15,6 +15,10 @@ import (
 
 // Range implements mvcc.Driver in one snapshot, and records the time of the snapshot for the revision of the read.
 func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.RangeResponse, error) {
+	if d.history != nil {
+		return d.historyRange(ctx, request)
+	}
+
 	var recorded *bson.Timestamp
 
 	if request.Revision != 0 {
@@ -40,6 +44,62 @@ func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.Ra
 
 	d.times.add(listTimes, response.Revision, at)
 	mvcc.RecordRevision(d.resource, response.Revision)
+
+	return response, nil
+}
+
+// historyRange reads a range of the history in the newest snapshot: at an older revision, its kept entries up to it.
+func (d *Driver) historyRange(ctx context.Context, request mvcc.RangeRequest) (*mvcc.RangeResponse, error) {
+	var (
+		response *mvcc.RangeResponse
+		current  int64
+	)
+
+	at, err := d.snapshot(ctx, nil, func(ctx context.Context) error {
+		var err error
+		if current, err = readCounter(ctx, d.meta); err != nil {
+			return fmt.Errorf("failed to read the current revision: %w", err)
+		}
+
+		revision := current
+		if request.Revision != 0 {
+			revision = request.Revision
+		}
+
+		if revision > current {
+			return fmt.Errorf("failed to check the revision %d: %w", revision, mvcc.ErrFutureRevision)
+		}
+
+		filter := bson.D{
+			{Key: fieldID, Value: idRange(request)},
+			{Key: fieldCreateRev, Value: bson.D{{Key: "$lte", Value: revision}}},
+		}
+
+		entries, err := d.find(ctx, filter, pageLimit(request.Limit))
+		if err != nil {
+			return fmt.Errorf("failed to find the entries: %w", err)
+		}
+
+		var count int64
+		if request.Count {
+			if count, err = d.objects.CountDocuments(ctx, filter); err != nil {
+				return fmt.Errorf("failed to count the entries: %w", err)
+			}
+		}
+
+		response = mvcc.NewRangeResponse(request, entries, revision, count)
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the range of the history: %w", err)
+	}
+
+	if response.Revision == current {
+		d.times.add(listTimes, current, at)
+	}
+
+	mvcc.RecordRevision(d.resource, current)
 
 	return response, nil
 }

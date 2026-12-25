@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -14,14 +15,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan recommends the QuarantinePlan of spec and the policy of its rule: Quarantine, else Unquarantine with no policy.
+// plan recommends the QuarantinePlan of incident and the policy of its rule: Quarantine, else Unquarantine, no policy.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.planPass
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateSessionActions
 func (r *Reconciler) plan(
 	ctx context.Context,
-	spec *incidentv1alpha1.IncidentSpec,
+	incident *incidentv1alpha1.Incident,
 ) (plan *incidentv1alpha1.QuarantinePlan, policy string, enabled bool, err error) {
 	logger := klog.FromContext(ctx)
+	spec := &incident.Spec
 	name := incidentv1alpha1.NodeName(spec)
 	plan = &incidentv1alpha1.QuarantinePlan{Operation: incidentv1alpha1.QuarantineOperationUnquarantine}
 
@@ -43,21 +45,18 @@ func (r *Reconciler) plan(
 		return nil, "", false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	for _, entry := range entries {
-		rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Quarantine, entry, node)
-		if err != nil {
-			return nil, "", false, fmt.Errorf("failed to find the rule of the entry %s: %w", entry.Type, err)
-		}
+	policy, enabled, err = r.addSections(ctx, plan, entries, node)
+	if err != nil {
+		return nil, "", false, err
+	}
 
-		if rule.Section != nil && rule.Section.Enabled {
-			enabled = true
+	quarantineHolds := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
+	if !enabled && quarantineHolds {
+		logger.Info("Kept the quarantine: no rule with an enabled quarantine matches the entries of the node",
+			"node", name,
+			"operation", plan.Operation)
 
-			withSection(plan, rule.Section)
-		}
-
-		if selected != nil {
-			policy = rule.Policy
-		}
+		return nil, "", false, nil
 	}
 
 	if !enabled {
@@ -76,6 +75,33 @@ func (r *Reconciler) plan(
 		"labels", plan.Labels)
 
 	return plan, policy, true, nil
+}
+
+// addSections adds to plan the enabled sections of the rules of entries, and returns the rule policy and if one is on.
+func (r *Reconciler) addSections(
+	ctx context.Context,
+	plan *incidentv1alpha1.QuarantinePlan,
+	entries []*incidentv1alpha1.IncidentEntry,
+	node *corev1.Node,
+) (policy string, enabled bool, err error) {
+	for _, entry := range entries {
+		rule, err := pipelinepolicy.Decide(ctx, r.policies, pipelinepolicy.Quarantine, entry, node)
+		if err != nil {
+			return "", false, fmt.Errorf("failed to find the rule of the entry %s: %w", entry.Type, err)
+		}
+
+		if rule.Section != nil && rule.Section.Enabled {
+			enabled = true
+
+			withSection(plan, rule.Section)
+		}
+
+		if plan.Operation == incidentv1alpha1.QuarantineOperationQuarantine {
+			policy = rule.Policy
+		}
+	}
+
+	return policy, enabled, nil
 }
 
 // planEntries returns the entries whose rules give a plan: the selected entry, or with none each entry with impacts.

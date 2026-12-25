@@ -6,13 +6,19 @@ Its [`values.yaml`](../../deploy/kube-accelerator-health-operator/values.yaml) h
 
 ## Install the Chart
 
-The chart needs Kubernetes 1.34 or later, and two values: the certificate of the apiserver and its CA. The namespace
-of the release needs the Pod Security level `privileged`. The node-agent, the apiserver and the default log collector
-pod mount `hostPath` folders. The init container of the apiserver runs as root.
+The chart needs Kubernetes 1.34 or later, and three PEM files of the certificate of the apiserver:
+
+- `tls.crt`: the certificate of the Service `apiserver`.
+- `tls.key`: the key of the certificate.
+- `ca.crt`: the CA of the certificate.
+
+The namespace of the release needs the Pod Security level `privileged`. The node-agent, the apiserver and the default
+log collector pod mount `hostPath` folders. The init container of the apiserver runs as root.
 
 ```bash
 kubectl create namespace kube-accelerator-health-operator
 kubectl label namespace kube-accelerator-health-operator pod-security.kubernetes.io/enforce=privileged
+kubectl -n kube-accelerator-health-operator create secret tls apiserver-tls --cert=tls.crt --key=tls.key
 helm install kube-accelerator-health-operator deploy/kube-accelerator-health-operator \
   --namespace kube-accelerator-health-operator \
   --set image.repository=registry.example.com/kube-accelerator-health-operator \
@@ -35,25 +41,101 @@ metrics-server. See [Replicas and Resources](apiserver.md#replicas-and-resources
 
 ## Uninstall the Chart
 
+> [!WARNING]
+> In the CRD mode, `helm uninstall` deletes the CRDs of the `Incident`s and the `IncidentReport`s. Thus it deletes
+> each `Incident` and each report of the history. In a database mode, the `Incident`s and the history stay in the
+> database. See [The Data That Stays](#the-data-that-stays).
+
+Do these steps in this order.
+
+### 1. Stop the Gate of the New Nodes
+
+After the uninstall, no controller removes the gate taint of the new nodes, so a new node with the gate taint takes no
+pods. The chart value `controllerManager.lifecycle.newNodeGateTaint` names the gate taint. For each pool of nodes that
+gets this taint at its registration, do these steps:
+
+1. Find the nodes with the gate taint:
+
+   ```bash
+   kubectl get nodes -o json | jq -r '.items[] | select(any(.spec.taints[]?; .key == "<key of the gate taint>")) | .metadata.name'
+   ```
+
+2. Let the validation of these nodes end, or give it to another system. A node with `NewNodeValidated` `False` keeps
+   the taint: test it, and then remove the taint by hand.
+3. Remove the gate taint from the registration taints of the pool, such as `--register-with-taints` of the kubelet.
+
+### 2. Record the Quarantines
+
+The delete of an `Incident` leaves the quarantine of its node: the cordon, the taints and the labels of its plan.
+Record the plan of each node that the quarantine stage did not release:
+
+```bash
+kubectl get incidents -o json | jq '[.items[] | select(.status.quarantine.plan) | select(any(.status.conditions[]?; .type == "Quarantined" and .reason == "Unquarantined") | not) | {node: .metadata.name, plan: .status.quarantine.plan}]' > quarantine-plans.json
+```
+
+### 3. Delete the Incidents and Uninstall the Release
+
 The incident controller keeps a finalizer on each `Incident` while the `Node` has its conditions or its state label.
-Thus delete the `Incident`s first, while the controller-manager runs. Then uninstall the release:
+Thus delete the `Incident`s while the controller-manager runs, and wait until they are gone:
 
 ```bash
 kubectl delete incidents --all
+kubectl wait --for=delete incidents --all --timeout=5m
+kubectl get incidents
+```
+
+A report can create an `Incident` after the delete, and then `kubectl get incidents` lists it. Record its plan with the
+command of step 2 in the file `quarantine-plans-2.json`, and delete it. When no `Incident` stays, uninstall the
+release:
+
+```bash
 helm uninstall kube-accelerator-health-operator --namespace kube-accelerator-health-operator
 ```
 
-When the controller-manager stops first, the `Incident`s keep their finalizer. A report can also create an `Incident`
-after the delete. In the CRD mode, the CRD of the `Incident`s then stays in the state `Terminating`. To end it, remove
-the finalizer of each `Incident` that stays. Then remove the conditions and the label from the `Node`s yourself:
+When the controller-manager stops first, the `Incident`s keep their finalizer. In the CRD mode, the CRD of the
+`Incident`s then stays in the state `Terminating`. To end it, remove the finalizer of each `Incident` that stays. Then
+remove the conditions and the label from the `Node`s yourself:
 
 ```bash
 kubectl get incidents -o name | xargs -r -n 1 kubectl patch --type merge -p '{"metadata":{"finalizers":null}}'
 ```
 
-The delete of an `Incident` leaves the quarantine of its node. Uncordon the node, and remove the taint and the label of
-the quarantine: see [No Finalizer](../quarantine.md#no-finalizer). In a database mode, the data stays in the database.
+### 4. Remove the Marks of the Quarantines
+
+Print the commands that remove the marks of the recorded plans:
+
+```bash
+jq -r '.[] | .node as $node | .plan | (.taints[]? | "kubectl taint node \($node) \(.key):\(.effect)-"), (.labels[]? | "kubectl label node \($node) \(.key)-"), (select(.cordon) | "kubectl uncordon \($node)")' quarantine-plans*.json
+```
+
+Run only the commands of the marks that no longer apply. Keep the marks of a node with a failure until you repair the
+node. A plan with no `cordon` did not cordon its node. Keep the cordon of such a node, such as the cordon of a
+maintenance.
+
+### The Data That Stays
+
 Helm keeps the CRDs of the folder `crds` of the chart, such as the CRD of the `PipelinePolicy`s.
+
+In a database mode, the data of the apiserver stays. A new install on the same database reads the old `Incident`s and
+reports again. To remove the data, check the name and the content first. Then remove only the data of the apiserver:
+
+- In the MongoDB mode, the collections `incidents_meta`, `incidents_objects`, `incidentreports_meta` and
+  `incidentreports_objects` stay in the database of `apiserver.mongodb.database`, by default `accelerator-health`:
+
+  ```javascript
+  const database = db.getSiblingDB("accelerator-health")
+  database.getCollectionNames()
+  ["incidents_meta", "incidents_objects", "incidentreports_meta", "incidentreports_objects"].forEach(name => database.getCollection(name).drop())
+  ```
+
+- In the PostgreSQL mode, the tables of the `incidents` and the `incidentreports` stay in the schema of
+  `apiserver.postgresql.schema`, by default `accelerator_health`. Drop the schema only when the list has only these
+  tables: their names start with `incidents_` or `incidentreports_`.
+
+  ```sql
+  SELECT table_name FROM information_schema.tables WHERE table_schema = 'accelerator_health' ORDER BY table_name;
+  DROP SCHEMA accelerator_health CASCADE;
+  ```
 
 The uninstall also leaves two folders on the nodes:
 

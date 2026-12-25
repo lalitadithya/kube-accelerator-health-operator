@@ -14,6 +14,20 @@ runs the controllers. This page covers these alerts:
 
 ## No Leader
 
+The alert fires in two cases:
+
+- The gauge `leader_election_master_status` is 0 on each replica: no replica holds the lease.
+- The series is absent: Prometheus gets no metrics of the controller-manager. Either no replica runs, or the scrape
+  fails while a leader runs.
+
+When the lease renews, a leader runs: its `spec.renewTime` is recent. Then check the scrape target first: the
+`PodMonitor`, the token of the ServiceAccount `metrics-reader`, and the `NetworkPolicy`. See
+[Metrics Configuration](../METRICS.md#metrics-configuration).
+
+```bash
+kubectl -n kube-accelerator-health-operator get lease controller-manager -o jsonpath='{.spec.holderIdentity} {.spec.renewTime}{"\n"}'
+```
+
 ### 1. Check the Pods
 
 ```bash
@@ -36,10 +50,25 @@ kube-apiserver.
 
 ## Failed Passes
 
-The alert names the controller. Read the log of the leader, and find the errors of that controller:
+The alert names the controller. Find the pods whose passes fail:
+
+```promql
+sum by (controller, pod) (rate(controller_runtime_reconcile_errors_total{namespace="kube-accelerator-health-operator"}[10m])) > 0
+```
+
+The controller `pod-device-mapper` runs in each node-agent pod. For it, read the log of the node-agent pod that the
+query names:
 
 ```bash
-kubectl -n kube-accelerator-health-operator logs deployment/controller-manager | grep <controller>
+kubectl -n kube-accelerator-health-operator logs <node-agent pod> | grep -i error
+```
+
+The other controllers run in the leader of the controller-manager. Read the log of the leader, and find the errors of
+the controller. The lease names the leader before the character `_`:
+
+```bash
+LEADER=$(kubectl -n kube-accelerator-health-operator get lease controller-manager -o jsonpath='{.spec.holderIdentity}' | cut -d_ -f1)
+kubectl -n kube-accelerator-health-operator logs "$LEADER" | grep <controller>
 ```
 
 The condition of the stage on the `Incident` also shows the error, for example the message of `Drained`. The table

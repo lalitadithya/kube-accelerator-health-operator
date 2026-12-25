@@ -153,11 +153,10 @@ The prototype has these limits. They are not promises of later work.
 - In the database modes, a watch of the IncidentReports needs the `resourceVersion` of a recent list: the events of
   5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.
-- A circuit breaker counts all the nodes of the cluster. A breaker with `match` stops the start.
 - The drain mode `EvictionRequest` stops the start.
 - No component writes a status into a `PipelinePolicy` or a `LifecyclePolicy`.
 - An `Incident` holds at most 8 impacts, and keeps them until its delete. A ninth impact gets `UNAVAILABLE`.
-- No component deletes the `IncidentReport`s of the history.
+- In the CRD mode, no component deletes the `IncidentReport`s of the history.
 - The apiserver reads the policies, the tests and the override rules only at its start. The controller-manager reads
   the policies and the tests only at its start.
 

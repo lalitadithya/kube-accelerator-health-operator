@@ -85,6 +85,9 @@ These rules apply:
   `NewNode` rule stops the start of the controller-manager.
 - A `NewNode` rule with `groupBy` needs a batch period. With no batch period, it stops the start.
 - The kubelet of each new node must set the gate taint at its registration, such as with `--register-with-taints`.
+  Set it only in the pools that a `NewNode` rule selects. Else a new node keeps the taint.
+- The pods that the readiness criteria need, such as the pods of a DRA driver, must tolerate the exact gate taint. See
+  [The Gate Taint](../validation.md#the-gate-taint).
 
 ### Readiness Criteria
 

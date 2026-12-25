@@ -37,12 +37,17 @@ The replicas elect a leader with the lease `controller-manager` in the namespace
 lease when it stops, so another replica takes over before the lease expires. At shutdown, the manager waits up to 20
 seconds for the passes that run. Thus the termination grace period of the pod must be longer.
 
+The long defaults keep the leader during a slow API. A renewal reads and writes the `Lease`. During a backlog of 10,000
+`Incident`s, a measurement saw each call take up to 7.5 seconds. Two renewals then fit in the renew deadline of 40
+seconds. With a renew deadline of 10 seconds, the leader lost its lease, and all the controllers stopped. The cost: when
+the leader stops with no release of the lease, such as at a crash, another replica takes over after up to 60 seconds.
+
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--leader-elect` | `true` | Elect a leader before the controllers start. |
-| `--leader-elect-lease-duration` | `15s` | The time that a candidate waits after the last renewal of the leader. |
-| `--leader-elect-renew-deadline` | `10s` | The time in which the leader must renew its lease. |
-| `--leader-elect-retry-period` | `2s` | The time between two tries to get or renew the lease. |
+| `--leader-elect-lease-duration` | `60s` | The time that a candidate waits after the last renewal of the leader. |
+| `--leader-elect-renew-deadline` | `40s` | The time in which the leader must renew its lease. |
+| `--leader-elect-retry-period` | `5s` | The time between two tries to get or renew the lease. |
 | `--leader-elect-resource-namespace` | The namespace of the pod | The namespace of the lease. The chart sets the namespace of the release. |
 
 ### Credentials of Each Controller
@@ -90,8 +95,9 @@ controllerManager:
 
 The chart creates one `PriorityLevelConfiguration` and one `FlowSchema` for the ServiceAccounts of the release: the
 controller-manager, each controller, the apiserver and the node-agent. The `FlowSchema` gives each ServiceAccount a
-flow of its own. Thus a burst of one controller does not slow the other controllers. All the node-agent pods use one
-ServiceAccount, so they share one flow. A burst of the node-agents, such as at a rollout of the `DaemonSet`, does not
+flow of its own. Thus a burst of one controller does not slow the other controllers.
+
+All the node-agent pods use one ServiceAccount, so they share one flow. A burst of the node-agents, such as at a rollout of the `DaemonSet`, does not
 slow the controllers. A second `FlowSchema` sends the lease requests of the leader election to the built-in priority
 level `leader-election`. 30 of the 245 shares of the built-in levels give about 11% of the seats of each API server.
 
@@ -116,9 +122,10 @@ controllerManager:
       memory: 4Gi
 ```
 
-The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. This is just
-below the default limits of the circuit breakers. The CPU limit is two times the request, because its size is not
-known.
+The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. The 9% is an
+input of the size only: a policy has no circuit breaker by default, so nothing keeps the quarantines below it. Set
+`maxQuarantined` or `maxQuarantinedInWindow` in the circuit breakers of each policy. See
+[Circuit Breakers](../circuit-breaker.md). The CPU limit is two times the request, because its size is not known.
 
 When the cluster serves the API `autoscaling.k8s.io/v1` `VerticalPodAutoscaler`, the chart creates one for the
 controller-manager. The `VerticalPodAutoscaler` sets the requests from `resources.requests` up to `maxAllowed`: the

@@ -87,7 +87,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&incidentv1alpha1.Incident{}).
+		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(quarantineInputsDiffer))).
 		Watches(
 			&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.incidentOfNode),
@@ -138,7 +138,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if observedGeneration != incident.Generation {
 		ctx = tracing.Step(ctx, tracing.StepDecide)
 
-		plan, policy, enabled, err := r.plan(ctx, &incident.Spec)
+		plan, policy, enabled, err := r.plan(ctx, incident)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf(
 				"failed to plan the quarantine of node %s: %w",

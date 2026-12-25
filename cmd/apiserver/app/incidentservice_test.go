@@ -340,7 +340,7 @@ func expectWritten(ctx context.Context, kubeClient client.Client, node *corev1.N
 	))
 
 	Expect(reportsOf(ctx, kubeClient, node.Name, failure)).To(ContainElement(And(
-		HaveField("Name", MatchRegexp(uuidName)),
+		HaveField("Name", MatchRegexp(uuidV7Name)),
 		HaveField("ManagedFields", ContainElement(HaveField("Manager", incidentservice.FieldManager))),
 	)))
 }

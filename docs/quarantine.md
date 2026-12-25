@@ -63,7 +63,11 @@ Examples:
 - Quarantine each failure: `incident.type in ['NodeFailed', 'DeviceFailed']`.
 - Read a node label:
   `'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'training'`.
-- Read an impact: `incident.impact.exists(i, i.reason == 'GpuXidError' && !i.resolved)`.
+- Read an impact: `incident.impact.exists(i, i.reason == 'GpuXidError')`.
+
+A quarantine rule must also match the entry after its impacts resolve. The release reads the rules of the resolved
+entries. A rule that reads `!i.resolved` does not match them, so the stage keeps the node quarantined after the end of
+the failure, and logs it.
 
 See [PipelinePolicy Configuration](configuration/pipeline-policy.md) for the variables.
 
@@ -105,9 +109,12 @@ spec:
 
 ### Level Triggered Repair
 
-The stage applies its plan again on each pass. When someone removes a part of a quarantine, the stage adds it again.
-Thus a manual uncordon does not cancel a quarantine. The metric `accelerator_health_quarantine_repairs_total` counts
-these repairs. To stop the response, see [Stop the Response](cancelling-breakfix.md).
+The stage applies its plan again on each pass. When someone removes a part of a quarantine, the stage adds it again,
+also while it holds the node for the remediation. Thus a manual uncordon does not cancel a quarantine. NVSentinel ends
+the quarantine at a manual uncordon. The metric `accelerator_health_quarantine_repairs_total` counts these repairs.
+
+To uncordon a quarantined node by hand, first pause its `Incident` with `spec.responsePaused: true`. Then the stage does
+not act on it. See [Stop the Response](cancelling-breakfix.md).
 
 ### One Rule Decides
 
@@ -117,7 +124,8 @@ release, the stage lifts the parts of the rules of all the entries.
 ### Escalation
 
 A new entry of a higher type gives a new plan. The stage lifts the parts that only the old plan has, and adds the new
-parts. A plan of a lower type does not lift a quarantine while `Remediated` is `InProgress` or `Failed`.
+parts. A plan of a lower type does not lift a quarantine while `Remediated` is `InProgress` or `Failed`. The stage
+then adds again the parts of the held plan that the node lacks.
 
 ### Cached Node Fields
 

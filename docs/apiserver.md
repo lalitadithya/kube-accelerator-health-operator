@@ -120,16 +120,39 @@ With `apiserver.history.enabled`, the apiserver creates one `IncidentReport` for
 the steps 3 to 10:
 
 - It creates a report also for an `INFO` incident, a dry run, and a dropped incident.
-- The name of each report is a new UUID. A report that an agent sends again gets a new `IncidentReport`.
+- The name of each report is a new UUIDv7, so the names sort by the time of the create. A report that an agent sends
+  again gets a new `IncidentReport`. In a database mode, the apiserver refuses a report with another name. In the CRD
+  mode, the webhook of the apiserver refuses it when `apiserver.incidentWebhook.enabled` is on.
 - A failed create of a report does not fail the call. The metric
   `accelerator_health_incident_service_lost_reports_total` counts the reports that the apiserver did not create.
-- No component deletes the reports. In the CRD mode, delete old reports yourself. In a database mode, the API has no
-  delete: remove old reports from the database.
+- In a database mode, the storage deletes the reports after the retention `apiserver.history.retention`
+  (`--history-retention`), 4 weeks by default. See [Retention](#retention).
+- In the CRD mode, no component deletes the reports, and `--history-retention` does nothing. Keep the history off in
+  the CRD mode, or delete the old reports yourself. At thousands of reports a second, the history can fill etcd: use a
+  database mode.
 - A reader lists the reports, and watches them from the `resourceVersion` of the list. See
   [Write an Exporter](event-exporter.md).
 - In a database mode, a list with no `limit` gets all the reports, up to 1,000. With more reports, it gets
   `400 BadRequest`: set a `limit`, and send the `continue` token of each page to get the next page. The largest page
   has 1,000 reports, and a page has no `remainingItemCount`. `kubectl get` lists in pages of 500.
+- A list with a selector reads at most 100,000 reports for one page. A page can then have fewer reports than its
+  `limit`, or none, and a `continue` token. A list with a selector and no `limit` gets `400 BadRequest` when it reads
+  more reports.
+- A page at the `resourceVersion` of its `continue` token has the reports up to that revision. Thus a long export
+  does not get `410 Gone` for its next page. The page does not have the reports that the retention deleted after that
+  revision.
+
+#### Retention
+
+The retention of a database mode deletes the reports with no `DELETED` event. A watch of the reports does not see the
+delete. A reader sees it when it lists again. Long-term history goes to a log store, through an exporter that watches
+the reports. See [Write an Exporter](event-exporter.md).
+
+| Mode | How the reports go | How long a report stays |
+| --- | --- | --- |
+| PostgreSQL | Each UTC week of the UUIDv7 names has a partition of the table of the reports. The apiserver drops a partition when its newest report is older than the retention. | The retention, plus up to one week. |
+| MongoDB | A TTL index deletes each report after the retention, from the time of its create. The TTL monitor of MongoDB runs each 60 seconds. | The retention, plus up to 60 seconds, and more when MongoDB is busy. |
+| CRD | No component deletes the reports. | Until you delete them. |
 
 ### The Preflight Webhook
 
@@ -188,7 +211,7 @@ apiserver:
 ### High Availability
 
 - Each replica serves the same APIs, keeps no state that another replica needs, and runs no controller.
-- The chart runs 2 to 10 replicas with a `HorizontalPodAutoscaler`, a `PodDisruptionBudget` and a spread across nodes.
+- The chart runs 2 to 4 replicas with a `HorizontalPodAutoscaler`, a `PodDisruptionBudget` and a spread across nodes.
 - A gRPC connection closes after 10 minutes, so that a rollout spreads the agents over the new replicas.
 - A connection with no call for 30 seconds closes. Keep the default load balancer `pick_first` of gRPC in an agent.
 
@@ -236,7 +259,7 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 ## Troubleshooting
 
 - For each refusal of a call and its fix, see [Write an Agent](agents.md#troubleshoot-a-refused-call).
-- The line `gRPC call` of the log of the apiserver gives the code and the message of each call.
+- The line `gRPC call` of the log of the apiserver gives the code and the message of each call that fails.
 - `kubectl -n kube-accelerator-health-operator logs deployment/apiserver` shows the log of one replica.
 
 ## Known Limits

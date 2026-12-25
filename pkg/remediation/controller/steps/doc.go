@@ -13,6 +13,6 @@
 // Validate creates the ValidationRequest of its recovery step. With no test it passes, and with more than MaxTests it
 // fails. A pass counts while the impacts stay resolved.
 //
-// Escalate requests the escalation of each open impact of its entity, also one with tests. It succeeds when none is
-// open. After a failed test, the controller can fail the ladder there.
+// Escalate requests the escalation of each open impact of its entity, also one with tests, and succeeds when none is
+// open. After a failed test or step, the controller can fail the ladder there.
 package steps

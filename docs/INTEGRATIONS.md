@@ -102,17 +102,18 @@ Someone else can also cordon a node. To know that the pipeline quarantined a nod
 
 ### Configure a Taint
 
+This quarantine has a taint and no cordon:
+
 ```yaml
 quarantine:
   enabled: true
-  cordon: {}
   taint:
     key: example.com/accelerator-failed
     value: "true"
     effect: NoSchedule
 ```
 
-A pod that must run on a failed node tolerates the taint:
+A pod that must run on a failed node, such as a pod of a repair, tolerates the taint:
 
 ```yaml
 tolerations:
@@ -121,6 +122,10 @@ tolerations:
   value: "true"
   effect: NoSchedule
 ```
+
+A toleration of the taint of the quarantine does not let a pod pass a cordon. On a cordoned node, the scheduler places
+only a pod that also tolerates the taint `node.kubernetes.io/unschedulable`. Thus quarantine with a taint and no cordon
+when such pods must run on the node.
 
 The CRD refuses the effect `NoExecute`: only the drain stage moves the pods of a node.
 
@@ -180,7 +185,7 @@ See [Incident Controller](incident-controller.md#node-conditions).
 kube_node_status_condition{condition=~"NodeFailed|DeviceFailed",status="true"} == 1
 
 # The count of the nodes with an open failure or degradation
-count(kube_node_status_condition{condition=~"(Node|Device)(Failed|Degraded)",status="true"} == 1)
+count(count by (node) (kube_node_status_condition{condition=~"(Node|Device)(Failed|Degraded)",status="true"} == 1))
 ```
 
 ```yaml

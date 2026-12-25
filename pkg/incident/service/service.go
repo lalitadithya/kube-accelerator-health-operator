@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
@@ -55,6 +56,9 @@ type IncidentService struct {
 	// history tells whether the service creates the IncidentReports.
 	history bool
 
+	// historyWait is the longest time that a call waits for its history after the write of its Incident.
+	historyWait time.Duration
+
 	// policies are the PipelinePolicies that the service read at its start, or nil to drop no impact.
 	policies *pipelinepolicy.Policies
 
@@ -97,12 +101,13 @@ func NewIncidentService(
 	RegisterMetrics()
 
 	incidentService := &IncidentService{
-		client:    client.WithFieldOwner(apiClient, FieldManager),
-		nodes:     nodes,
-		history:   history,
-		policies:  policies,
-		aggregate: map[incidentv1alpha1.IncidentType][]string{},
-		tracer:    noTracer,
+		historyWait: defaultHistoryWait,
+		client:      client.WithFieldOwner(apiClient, FieldManager),
+		nodes:       nodes,
+		history:     history,
+		policies:    policies,
+		aggregate:   map[incidentv1alpha1.IncidentType][]string{},
+		tracer:      noTracer,
 	}
 
 	for _, option := range options {
@@ -131,7 +136,7 @@ func NewIncidentService(
 	return incidentService, nil
 }
 
-// Report writes the call of an agent after its history: OK, InvalidArgument for a changed ladder, or else Unavailable.
+// Report writes a call and its history: OK, InvalidArgument for a changed ladder, the end of the call, or Unavailable.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents) (*emptypb.Empty, error) {
 	defer grpcratelimit.ReservationsFromContext(ctx).Settle()
@@ -151,10 +156,20 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 
 	incidentsReceived.Add(float64(len(incidents)))
 
-	history := s.startHistory(ctx, nodeName, agent, incidents, rules)
+	historyCtx, stopHistory := context.WithCancelCause(ctx)
+	defer stopHistory(nil)
+
+	history := s.startHistory(historyCtx, nodeName, agent, incidents, rules)
 	err = s.processIncidents(ctx, nodeName, agent, incidents)
 
-	<-history
+	s.awaitHistory(history, stopHistory)
+
+	callEnded := err != nil && ctx.Err() != nil
+	if callEnded {
+		klog.FromContext(ctx).V(2).Info("The call ended before its write", "err", err)
+
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 
 	if err != nil {
 		incidentWrites.WithLabelValues(writeError(err)).Inc()

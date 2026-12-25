@@ -67,6 +67,27 @@ func (s *Escalate) Execute(ctx context.Context) (result Result, err error) {
 	}, nil
 }
 
+// Escalated reports whether the remediation section of the Incident records an escalation of an impact of the entity.
+func (s *Escalate) Escalated() bool {
+	remediation := s.Incident.Status.Remediation
+	if remediation == nil {
+		return false
+	}
+
+	entity := incidentv1alpha1.EntityOf(s.Entity)
+
+	for _, request := range remediation.Requests {
+		escalation := request.Type == incidentv1alpha1.StageRequestEscalation &&
+			request.IncidentType == s.Type &&
+			request.Entity == entity
+		if escalation {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Cancel reports that an Escalate starts no request of its own, so it can stop at any time.
 func (s *Escalate) Cancel(context.Context) (bool, error) {
 	return true, nil

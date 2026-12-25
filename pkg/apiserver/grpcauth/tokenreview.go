@@ -125,6 +125,12 @@ func NewValidator(clientset kubernetes.Interface, audience string, opts ...Valid
 // Authenticate returns the identity of the caller of the token, from the cache or from a TokenReview.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: Validator.Authenticate
 func (v *Validator) Authenticate(ctx context.Context, token string) (*Identity, error) {
+	if refusal := v.cache.refusal(token); refusal != nil {
+		tokenCacheRequests.WithLabelValues(cacheHit).Inc()
+
+		return nil, refusal
+	}
+
 	identity, cached := v.cache.get(token)
 	if cached {
 		tokenCacheRequests.WithLabelValues(cacheHit).Inc()
@@ -174,14 +180,24 @@ func (v *Validator) sharedReview(ctx context.Context, token string) (*Identity, 
 	}
 }
 
-// review returns the identity of the token from the cache, or from a TokenReview whose identity it keeps in the cache.
+// review returns the identity of the token from the cache, or from a TokenReview whose verdict it keeps in the cache.
 // NVSentinel: platform-connectors/pkg/transformers/metadata/transformer.go: Augmentor.readMetadata
 func (v *Validator) review(ctx context.Context, token string) (Identity, error) {
+	if refusal := v.cache.refusal(token); refusal != nil {
+		return Identity{}, refusal
+	}
+
 	if identity, cached := v.cache.get(token); cached {
 		return *identity, nil
 	}
 
 	identity, err := v.authenticateUncached(ctx, token)
+
+	denied := status.Code(err) == codes.Unauthenticated
+	if denied {
+		v.cache.deny(token, err)
+	}
+
 	if err != nil {
 		return Identity{}, err
 	}

@@ -295,13 +295,13 @@ sequenceDiagram
 ### gRPC to IncidentReport
 
 With the history on, the apiserver creates one `IncidentReport` for each incident of a call. The token gives the node
-and the agent. The name is a new UUID:
+and the agent. The name is a new UUIDv7, which sorts by time:
 
 ```yaml
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: IncidentReport
 metadata:
-  name: 6b0e7d3c-1f42-4a8e-9c55-2d71f0a3b9e4
+  name: 01a2aca5-d1b0-70de-ab44-8d0338084c3c
 spec:
   node: gpu-node-17
   agent: gpu-health/gpu-health-check

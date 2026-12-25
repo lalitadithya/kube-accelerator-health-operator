@@ -157,7 +157,7 @@ func managerKubeconfig(ctx context.Context, user, serviceAccount string) string 
 			Rules: []rbacv1.PolicyRule{
 				{
 					APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
-					Resources: []string{"incidents", "validationrequests"},
+					Resources: []string{"incidents", "validationrequests", "drainrequests"},
 					Verbs:     []string{"list", "watch"},
 				},
 				{

@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/clock"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
@@ -19,7 +21,7 @@ import (
 // seedTimeout is the timeout of the client of SeedReports.
 const seedTimeout = 10 * time.Second
 
-// SeedReports writes reports to the database of MongoDB with no check, as the apiserver stores them.
+// SeedReports writes reports to the database of MongoDB with no check, as the apiserver with the default retention.
 func SeedReports(
 	ctx context.Context,
 	replicaSet *mongodbtest.Server,
@@ -43,7 +45,13 @@ func SeedReports(
 		Timeout:   seedTimeout,
 	}
 
-	opts := server.RESTOptions(incidentreport.Resource, mongodb.NewDecorator(client, database, groupOptions))
+	history := mongodb.History{
+		Resource:  incidentreport.Resource,
+		Retention: apiserveroptions.DefaultHistoryRetention,
+		Clock:     clock.RealClock{},
+	}
+
+	opts := server.RESTOptions(incidentreport.Resource, mongodb.NewDecorator(client, database, groupOptions, history))
 
 	storage, destroy, err := opts.Decorator(
 		opts.StorageConfig,

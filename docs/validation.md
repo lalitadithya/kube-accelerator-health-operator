@@ -134,6 +134,36 @@ The condition `NewNodeValidated` has these states:
 | `True` | `Request <name>: the tests passed, the request skipped the tests <names>, and the gate taint is removed` |
 | `False` | `Request <name>:` and the reason of the failure |
 
+### Test a Repaired Node Again
+
+A node of a failed request keeps its gate taint, and `NewNodeValidated` stays `False`. A wait, a restart or a delete of
+the request does not start a new test. To test the node again after a repair:
+
+1. Repair the node.
+2. Check that the tests of the old request ended: no test pod runs on the node.
+
+   ```bash
+   kubectl get pods -A -l accelerator-health.node.x-k8s.io/validation-test=true --field-selector spec.nodeName=<node>
+   ```
+
+3. Find the index of `NewNodeValidated` in the conditions of the node. The first condition has the index 0:
+
+   ```bash
+   kubectl get node <node> -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\n"}{end}'
+   ```
+
+4. Remove only this condition. The `test` operations stop the patch when the index names another condition:
+
+   ```bash
+   kubectl patch node <node> --subresource=status --type=json -p '[{"op": "test", "path": "/status/conditions/<index>/type", "value": "NewNodeValidated"}, {"op": "test", "path": "/status/conditions/<index>/status", "value": "False"}, {"op": "remove", "path": "/status/conditions/<index>"}]'
+   ```
+
+5. The node is new again, so the controller creates a new `ValidationRequest` for it. Watch the condition:
+
+   ```bash
+   kubectl get node <node> -o jsonpath='{.status.conditions[?(@.type=="NewNodeValidated")].message}'
+   ```
+
 ### The Gate Taint
 
 The gate taint tells a new node from an old node. Set it in two places:
@@ -145,6 +175,28 @@ The gate taint tells a new node from an old node. Set it in two places:
 A `NewNode` rule needs the gate taint. With no gate taint, a `NewNode` rule stops the start of the controller-manager.
 A `NewNode` rule with `groupBy` also needs a batch period, the chart value
 `controllerManager.lifecycle.newNodeBatchPeriod`.
+
+Set the registration taint only in the pools that a `NewNode` rule selects. A node with the gate taint that no
+`NewNode` rule selects gets no request, so it keeps the taint. When a node keeps the gate taint with no condition
+`NewNodeValidated`, first compare the node with the `match` of each `NewNode` rule.
+
+The gate taint stops each pod that does not tolerate it, also a pod that the readiness criteria need. For example, the
+DRA driver of a criterion must publish the `ResourceSlice` of a gated node. Give such pods a toleration of the exact
+gate taint, with its key, its value and its effect:
+
+```yaml
+tolerations:
+- key: example.com/new-node
+  operator: Equal
+  value: pending
+  effect: NoSchedule
+```
+
+Then check on one gated node that its `ResourceSlice` shows:
+
+```bash
+kubectl get resourceslices --field-selector spec.nodeName=<node>
+```
 
 ### Readiness Criteria
 

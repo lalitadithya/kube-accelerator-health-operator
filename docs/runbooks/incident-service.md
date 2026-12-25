@@ -12,11 +12,13 @@ each node, and the `IncidentReport`s of the history. This page covers these aler
 | `AcceleratorHealthReportsRateLimited` | A rate limit refused reports in 10 minutes. |
 | `AcceleratorHealthIncidentWriteFailures` | The writes of the `Incident`s fail. |
 | `AcceleratorHealthReportsLost` | The history lost `IncidentReport`s in 10 minutes. |
+| `AcceleratorHealthAPIServerDown` | No replica of the apiserver runs for 5 minutes. |
 
-The log of the apiserver has a line `gRPC call` for each call, with its code and its message:
+The log of the apiserver has a line `gRPC call` for each call that fails, with its code and its message. The alerts
+add the calls of all the replicas, so read the logs of all the apiserver pods:
 
 ```bash
-kubectl -n kube-accelerator-health-operator logs deployment/apiserver | grep 'gRPC call'
+kubectl -n kube-accelerator-health-operator logs -l app.kubernetes.io/component=apiserver --prefix --tail=-1 | grep 'gRPC call'
 ```
 
 ## Refused Credentials
@@ -51,15 +53,56 @@ does not answer, the call gets `Unavailable`, and the agents cannot report failu
 ## Rate Limits
 
 The labels of the alert name the limit and the tier. A refused report can hold a failure or its end. The relay of the
-node-agent does not send a refused report again. Find the agent that sends too many reports first. The message of
-each refused call names the node of the primary limit, or the impact of the secondary limit:
+node-agent does not send a refused report again.
+
+### The Limits `primary` and `secondary`
+
+Find the agent that sends too many reports first. The message of each refused call names the node of the primary
+limit, or the impact of the secondary limit:
 
 ```bash
-kubectl -n kube-accelerator-health-operator logs deployment/apiserver | grep 'gRPC call' | grep ResourceExhausted
+kubectl -n kube-accelerator-health-operator logs -l app.kubernetes.io/component=apiserver --prefix --tail=-1 | grep 'gRPC call' | grep ResourceExhausted
 ```
 
 A device that changes its state often can use all the state changes of an impact. Correct the agent before you raise
 a limit. The values `apiserver.grpc.primaryRateLimit` and `apiserver.grpc.secondaryRateLimit` set the limits.
+
+### The Limit `inflight`
+
+A replica refuses a call over its limit of calls in flight with `Unavailable`, before it reads the call. Thus the log
+has no line of the call, and the audit has no event. Check these points:
+
+1. The rate of the refusals of each replica:
+
+   ```promql
+   sum by (pod) (rate(accelerator_health_grpc_rate_limit_refusals_total{limit="inflight"}[5m]))
+   ```
+
+2. The time of the calls. Slow calls stay in flight longer, so the limit refuses more calls:
+
+   ```promql
+   histogram_quantile(0.99, sum by (le, pod) (rate(grpc_server_handling_seconds_bucket{grpc_method="Report"}[5m])))
+   ```
+3. The health of the backend: the kube-apiserver in the CRD mode, or the database in a database mode. A slow write of
+   the `Incident`s keeps the calls in flight. See [Failed Writes and Lost Reports](#failed-writes-and-lost-reports).
+4. The limit: the value `apiserver.grpc.maxCallsInFlight`, 500 calls by default for each replica. Raise it only when
+   the backend has capacity, or add replicas.
+
+## No Replica of the Apiserver
+
+The alert `AcceleratorHealthAPIServerDown` fires in each storage mode when Prometheus gets the metrics of no replica of
+the apiserver for 5 minutes. The rule reads a metric of the incident service, which each replica serves. Thus
+Prometheus must scrape the apiserver: with the `PodMonitor` of the chart (`metrics.podMonitor.enabled`), or with a
+scrape of your own. With no replica, the agents cannot report, and in a database mode the API of the `Incident`s is not
+available. Find why the pods do not start:
+
+```bash
+kubectl -n kube-accelerator-health-operator get pods -l app.kubernetes.io/component=apiserver
+kubectl -n kube-accelerator-health-operator describe deployment apiserver
+```
+
+A pod that does not start often has a bad TLS `Secret`, a bad CA bundle, or no access to its database. Read the
+log of the last start of a pod with `kubectl logs --previous`.
 
 ## Failed Writes and Lost Reports
 
@@ -70,4 +113,6 @@ The metric `accelerator_health_incident_service_incident_writes_total` counts th
 - In a database mode, check the database. See [Datastore Connection](datastore-connection.md).
 
 The metric `accelerator_health_incident_service_lost_reports_total` counts the `IncidentReport`s that the history did
-not write. The reason `cancelled` is a call that ended before its report. The reason `failed` is a failed write.
+not write. The reason `cancelled` is a call that ended before its report. The reason `late` is a report that the call
+stopped: the history did not end 1 second after the write of the `Incident`, for example while the database is slow.
+The reason `failed` is a failed write.

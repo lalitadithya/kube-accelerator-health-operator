@@ -18,10 +18,14 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
+	"k8s.io/klog/v2"
 )
 
 // appName is the name of the client in the logs and the metrics of MongoDB.
 const appName = "kube-accelerator-health-apiserver"
+
+// pingRetryInterval is the wait between two pings of the primary at the start of Connect.
+const pingRetryInterval = time.Second
 
 // ConnectOption sets an option of Connect.
 type ConnectOption func(*connectOptions)
@@ -32,6 +36,16 @@ type connectOptions struct {
 	tracerProvider trace.TracerProvider
 	// tls is the TLS of the connections, or nil for the TLS of the connection string.
 	tls *tls.Config
+
+	// startTimeout is the longest time of the pings of the primary at the start, or 0 for one ping.
+	startTimeout time.Duration
+}
+
+// WithStartTimeout pings the primary again each second until it answers, for at most startTimeout.
+func WithStartTimeout(startTimeout time.Duration) ConnectOption {
+	return func(connectOpts *connectOptions) {
+		connectOpts.startTimeout = startTimeout
+	}
 }
 
 // WithTracerProvider gives each command a span of the provider, as a child of the span of its context.
@@ -83,11 +97,36 @@ func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...Con
 		return nil, fmt.Errorf("failed to create the client: %w", err)
 	}
 
-	if err := client.Ping(ctx, readpref.Primary()); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to ping the primary: %w", err), Disconnect(client))
+	if err := pingPrimary(ctx, client, connectOpts.startTimeout); err != nil {
+		return nil, errors.Join(err, Disconnect(client))
 	}
 
 	return client, nil
+}
+
+// pingPrimary pings the primary until it answers, for at most startTimeout, and logs each failed ping but the last one.
+func pingPrimary(ctx context.Context, client *mongo.Client, startTimeout time.Duration) error {
+	deadline := time.Now().Add(startTimeout)
+
+	for {
+		err := client.Ping(ctx, readpref.Primary())
+		if err == nil {
+			return nil
+		}
+
+		lastTry := time.Now().Add(pingRetryInterval).After(deadline)
+		if lastTry {
+			return fmt.Errorf("failed to ping the primary: %w", err)
+		}
+
+		klog.ErrorS(err, "Failed to reach the primary of MongoDB at the start: the apiserver tries again after one second")
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("failed to ping the primary: %w", errors.Join(err, ctx.Err()))
+		case <-time.After(pingRetryInterval):
+		}
+	}
 }
 
 // setTLS sets config as the TLS of clientOptions, and the X.509 authentication in $external for a client certificate.

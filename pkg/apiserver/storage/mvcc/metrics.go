@@ -119,8 +119,8 @@ var (
 			Subsystem: subsystemStorage,
 			Name:      "watch_ends_total",
 			Help: "The watches of the storage that ended with an error, by resource and reason. MongoDB: too_old, " +
-				"open_failed, closed_cursor, new_cursor or stream_error. PostgreSQL: too_old, open_failed, " +
-				"connection_lost or read_failed. The watch cache then lists again.",
+				"open_failed, closed_cursor, new_cursor or stream_error. PostgreSQL: too_old, open_failed or " +
+				"connection_lost. The watch cache then lists again.",
 			StabilityLevel: metrics.ALPHA,
 		},
 		[]string{labelResource, "reason"},

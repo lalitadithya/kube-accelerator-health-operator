@@ -7,6 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
 	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -32,6 +33,9 @@ const IncidentNodeField = ".spec.nodeMeta.name"
 
 // GangIndex is the field index of the gang pods by the name of the ConfigMap of their gang volume.
 const GangIndex = ".spec.volumes.gangConfigMap"
+
+// DrainRequestIncidentField indexes the DrainRequests by the UID of the Incident that controls them.
+const DrainRequestIncidentField = ".metadata.ownerReferences.incidentUID"
 
 // noDaemonSetPods selects the pods with no label pod-template-generation, which Kubernetes sets on each DaemonSet pod.
 var noDaemonSetPods = labels.NewSelector().Add(noLabel(extensionsv1beta1.DaemonSetTemplateGenerationKey))
@@ -101,6 +105,11 @@ func Setup(ctx context.Context, cache ctrlcache.Cache, kinds incidentv1alpha1.De
 		return fmt.Errorf("failed to index the Incidents by node: %w", err)
 	}
 
+	err = cache.IndexField(ctx, &incidentv1alpha1.DrainRequest{}, DrainRequestIncidentField, drainRequestIncident)
+	if err != nil {
+		return fmt.Errorf("failed to index the DrainRequests by Incident: %w", err)
+	}
+
 	if len(kinds) == 0 {
 		return nil
 	}
@@ -139,6 +148,16 @@ func incidentNode(obj client.Object) []string {
 	}
 
 	return nil
+}
+
+// drainRequestIncident returns the UID of the Incident that controls a DrainRequest, the index value, or none.
+func drainRequestIncident(obj client.Object) []string {
+	owner := metav1.GetControllerOf(obj)
+	if owner == nil || owner.Kind != "Incident" {
+		return nil
+	}
+
+	return []string{string(owner.UID)}
 }
 
 // podGang returns the ConfigMap of the gang volume of a pod, the value of GangIndex, or none.

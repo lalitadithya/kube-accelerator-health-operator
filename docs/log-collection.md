@@ -119,8 +119,43 @@ controllerManager:
               fieldPath: spec.nodeName
 ```
 
-The pod runs on a quarantined node, so tolerate each taint of your quarantine sections. The pod gets the node only:
-read the failure from the `Incident` of the node, if the pod needs it.
+The pod runs on a quarantined node, so tolerate each taint of your quarantine sections. The pod gets the node only.
+A pod that needs the failure reads it from the `Incident` of the node. Such a pod needs a token and the right to get
+`incidents`: give it a ServiceAccount of its own with `automountServiceAccountToken: true`, and bind a `ClusterRole` to
+it. In a database mode, use the group `api.accelerator-health.node.x-k8s.io`. Keep the default pod with no token and
+no rights.
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: log-uploader
+  namespace: kube-accelerator-health-operator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: log-uploader
+rules:
+- apiGroups: ["accelerator-health.node.x-k8s.io"]
+  resources: ["incidents"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: log-uploader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: log-uploader
+subjects:
+- kind: ServiceAccount
+  name: log-uploader
+  namespace: kube-accelerator-health-operator
+```
+
+Then set `serviceAccountName: log-uploader` and `automountServiceAccountToken: true` in the pod file.
 
 The default pod requests 10m of CPU and 16Mi of memory, with limits of 20m and 64Mi. The CPU limit can slow a large
 collection. To give the pod more CPU, raise the request and the limit together. The controller does not change the

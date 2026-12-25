@@ -210,6 +210,34 @@ spec:
               {{`{{ $value | humanize }}`}} writes of Incidents failed with the
               result {{`{{ $labels.result }}`}} in 10 minutes. The log of the
               apiserver gives the errors.
+        # No replica of the apiserver serves its metrics, so the agents cannot report.
+        - alert: AcceleratorHealthAPIServerDown
+          expr: |
+            absent(accelerator_health_incident_service_incidents_received_total{ {{- $ns }}})
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            runbook_url: {{ $runbooks }}/incident-service.md
+            summary: No replica of the apiserver runs.
+            description: >-
+              Prometheus gets the metrics of no replica of the apiserver in the
+              namespace {{ .Release.Namespace }}. The agents cannot report
+              incidents, and in a database mode the API of the Incidents is
+              not available.
+        # A remediation failed, so the quarantine stage keeps the node until an operator releases it.
+        - alert: AcceleratorHealthRemediationFailed
+          expr: |
+            max by (namespace, node) (accelerator_health_incident_remediation_failed_time_seconds{ {{- $ns }}}) > 0
+          labels:
+            severity: warning
+          annotations:
+            runbook_url: {{ $runbooks }}/quarantined-nodes.md
+            summary: A remediation failed, and the node stays quarantined.
+            description: >-
+              The remediation of the node {{`{{ $labels.node }}`}} failed. The
+              quarantine stage keeps the node cordoned until an operator
+              releases it.
         # The incident service lost some IncidentReports: the history has gaps.
         - alert: AcceleratorHealthReportsLost
           expr: |
@@ -265,5 +293,21 @@ spec:
               {{`{{ $labels.resource }}`}} failed in 10 minutes. The table of
               the events grows. The log of the apiserver at the level 2 gives
               the errors.
+        # The rotations of the weekly partitions of the history fail. Thus the expired reports stay, and the creates
+        # of the reports fail when the partitions of the next two weeks run out.
+        - alert: AcceleratorHealthPostgreSQLPartitionFailures
+          expr: |
+            sum by (namespace, resource) (increase(accelerator_health_postgresql_partition_failures_total{ {{- $ns }}}[10m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            runbook_url: {{ $runbooks }}/postgresql-connection.md
+            summary: The apiserver fails to rotate the weekly partitions of the history in PostgreSQL.
+            description: >-
+              {{`{{ $value | humanize }}`}} rotations of the weekly partitions
+              of {{`{{ $labels.resource }}`}} failed in 10 minutes. The expired
+              reports stay. The log of the apiserver at the level 2 gives the
+              errors.
         {{- end }}
 {{- end }}

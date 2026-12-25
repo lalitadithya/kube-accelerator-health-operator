@@ -258,10 +258,12 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `UNAVAILABLE` | `at most 8 impacts` | Send the call again after the delete of the `Incident`. The `Incident` keeps its 8 impacts until its delete. |
 | `UNAVAILABLE` | `failed to write the Incident` | Send the call again. Another write changed the `Incident`, or the `Incident` waits for its delete. |
 | `UNAVAILABLE` | `failed to apply the override rules` | Fix the override rule of the message. |
+| `CANCELLED` or `DEADLINE_EXCEEDED` | `context` | The agent cancelled the call, or its deadline passed before the write. Send the call again, with a longer deadline. |
 
 A message of the validation starts with the reason of the incident, such as `incident "GpuXidError": `.
 
-The log of the apiserver has a line `gRPC call` for each call, with its code and its message.
+The log of the apiserver has a line `gRPC call` for each call that fails, with its code and its message. At the log
+level 4, it also has a line for each call that succeeds.
 
 ## Related Documentation
 

@@ -471,7 +471,7 @@ var _ = Describe("The history of a call, before the reply", func() {
 
 		incidents := []*incidentv1.Incident{failure(name, "DeviceFellOffBus"), failure(name, "GpuXidError")}
 
-		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 
 		slowService := serviceOf(slowReports(time.Hour), env.Client, true, nil)

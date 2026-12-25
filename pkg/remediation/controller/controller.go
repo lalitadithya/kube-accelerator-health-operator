@@ -99,7 +99,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&incidentv1alpha1.Incident{}).
+		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(remediationInputsDiffer))).
 		Watches(
 			&incidentv1alpha1.RemediationRequest{},
 			handler.EnqueueRequestsFromMapFunc(incidentOfRequest),

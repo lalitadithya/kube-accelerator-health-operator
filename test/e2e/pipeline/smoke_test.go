@@ -351,7 +351,8 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 
 		// NVSentinel: tests/smoke_test.go: TestFatalUnsupportedHealthEvent: Can send healthy event
 		// NVSentinel: tests/smoke_test.go: TestFatalUnsupportedHealthEvent: Node is uncordoned
-		It("holds the node with no test after the end of the failure, until an operator releases it and deletes the Incident",
+		It("holds the node with no test after the end of the failure, until an operator deletes the Incident and removes "+
+			"the marks of its plan",
 			func(ctx SpecContext) {
 				f.Report(ctx, gpuFailure(nodeName, gpu1, contactSupport).Resolved())
 
@@ -378,12 +379,11 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 				waitForCordon(ctx, nodeName, true)
 				waitForState(ctx, nodeName, incidentv1alpha1.NodeStateRemediationFailed)
 
-				Expect(f.UpdateNode(ctx, nodeName, func(node *corev1.Node) {
-					node.Spec.Unschedulable = false
-					node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(taint corev1.Taint) bool {
-						return taint.Key == aggregatedNodeHealthTaint.Key
-					})
-				})).To(Succeed())
+				held, err := f.GetIncident(ctx, nodeName)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(held.Status.Quarantine).NotTo(BeNil())
+				plan := held.Status.Quarantine.Plan.DeepCopy()
+				Expect(plan).NotTo(BeNil())
 
 				incident := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
 				Expect(f.DeleteAndWait(ctx, incident)).To(Succeed())
@@ -396,6 +396,22 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 					incidentv1alpha1.ConditionRemediated,
 				)
 				Expect(remediatedReason).To(Equal(incidentv1alpha1.ReasonFailed))
+
+				Expect(f.UpdateNode(ctx, nodeName, func(node *corev1.Node) {
+					for _, taint := range plan.Taints {
+						node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(onNode corev1.Taint) bool {
+							return onNode.Key == taint.Key && onNode.Effect == taint.Effect
+						})
+					}
+
+					for _, label := range plan.Labels {
+						delete(node.Labels, label.Key)
+					}
+
+					if plan.Cordon != nil {
+						node.Spec.Unschedulable = false
+					}
+				})).To(Succeed())
 
 				node, err := f.GetNode(ctx, nodeName)
 				Expect(err).NotTo(HaveOccurred())

@@ -27,8 +27,8 @@ var (
 	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: errChangeStreamClosed
 	errClosedCursor = errors.New("the server closed the cursor of the change stream")
 
-	// errNewCursor tells that the client started the change stream again on a new cursor, as after a failover.
-	errNewCursor = errors.New("the change stream started again on a new cursor")
+	// errNewCursor tells that the change stream started again on a new cursor, as after a failover, with a gap.
+	errNewCursor = errors.New("the change stream started again on a new cursor with no next revision")
 )
 
 // The types of the events of a change stream that the driver writes.
@@ -75,7 +75,12 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 			return
 		}
 
-		stream, err := d.objects.Watch(ctx, mongo.Pipeline{}, options.ChangeStream().SetStartAtOperationTime(&start))
+		pipeline := mongo.Pipeline{}
+		if d.history != nil {
+			pipeline = mongo.Pipeline{noExpiries}
+		}
+
+		stream, err := d.objects.Watch(ctx, pipeline, options.ChangeStream().SetStartAtOperationTime(&start))
 		if err != nil {
 			if ctx.Err() == nil {
 				mvcc.CountWatchEnd(d.resource, endOpenFailed)
@@ -90,6 +95,7 @@ func (d *Driver) Watch(ctx context.Context, after int64) iter.Seq2[mvcc.Event, e
 			stream: stream,
 			cursor: stream.ID(),
 			after:  after,
+			last:   after,
 			proof:  proof,
 		}
 
@@ -166,6 +172,9 @@ type changeStream struct {
 	// after is the revision of the start of the watch: the stream drops the writes up to it.
 	after int64
 
+	// last is the revision of the last event that the stream sent, or after.
+	last int64
+
 	// tombstone is the ID of the document of the last tombstone, until the delete that follows it.
 	tombstone string
 
@@ -198,13 +207,17 @@ func (s *changeStream) next(ctx context.Context) (mvcc.Event, bson.Timestamp, er
 			continue
 		}
 
-		if id := s.stream.ID(); id != 0 && id != s.cursor {
-			return mvcc.Event{}, bson.Timestamp{}, errNewCursor
-		}
-
 		var decoded change
 		if err := s.stream.Decode(&decoded); err != nil {
 			return mvcc.Event{}, bson.Timestamp{}, fmt.Errorf("failed to decode an event of the change stream: %w", err)
+		}
+
+		if id := s.stream.ID(); id != 0 && id != s.cursor {
+			if !s.continues(&decoded) {
+				return mvcc.Event{}, bson.Timestamp{}, errNewCursor
+			}
+
+			s.cursor = id
 		}
 
 		event, skip, err := s.event(&decoded)
@@ -213,6 +226,8 @@ func (s *changeStream) next(ctx context.Context) (mvcc.Event, bson.Timestamp, er
 		}
 
 		if !skip {
+			s.last = event.Revision
+
 			return event, decoded.ClusterTime, nil
 		}
 	}
@@ -228,10 +243,22 @@ func (s *changeStream) ended(ctx context.Context) error {
 		return fmt.Errorf("failed to read the change stream: %w", s.stream.Err())
 	case s.stream.ID() == 0:
 		return errClosedCursor
-	case s.stream.ID() != s.cursor:
-		return errNewCursor
 	default:
 		return nil
+	}
+}
+
+// continues reports whether the first event of a new cursor follows the last event of the stream, with no gap.
+func (s *changeStream) continues(changeEvent *change) bool {
+	switch changeEvent.OperationType {
+	case operationInsert, operationReplace:
+		doc := changeEvent.FullDocument
+
+		return doc != nil && (doc.Rev == s.last+1 || doc.Rev <= s.after)
+	case operationDelete:
+		return changeEvent.DocumentKey.ID == s.tombstone
+	default:
+		return false
 	}
 }
 

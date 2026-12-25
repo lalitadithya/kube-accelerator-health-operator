@@ -18,7 +18,7 @@ apiserver:
   autoscaling:
     enabled: true
     minReplicas: 2
-    maxReplicas: 10
+    maxReplicas: 4
     targetCPUUtilizationPercentage: 70
   podDisruptionBudget:
     enabled: true
@@ -42,9 +42,15 @@ apiserver:
         memory: 32Mi
 ```
 
-The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. This is just
-below the default limits of the circuit breakers. The `HorizontalPodAutoscaler` adds replicas at 70% of the CPU
-request, up to 10 replicas for 100,000 nodes. With `autoscaling.enabled`, the Deployment has no `replicas` field.
+The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. The 9% is an
+input of the size only: a policy has no circuit breaker by default, so nothing keeps the quarantines below it. Set
+`maxQuarantined` or `maxQuarantinedInWindow` in the circuit breakers of each policy. See
+[Circuit Breakers](../circuit-breaker.md). The `HorizontalPodAutoscaler` adds replicas at 70% of the CPU request, up to
+4 replicas for 100,000 nodes. With `autoscaling.enabled`, the Deployment has no `replicas` field.
+
+The limit of 4 replicas comes from the database modes. Each replica writes the same revision counter of the database,
+so more replicas wait for each other. In a measurement, 4 replicas wrote 600 changes a second to MongoDB and 400 to
+PostgreSQL, but 10 replicas wrote only 400 and 300.
 
 The `HorizontalPodAutoscaler` reads the CPU use from the resource metrics API `metrics.k8s.io`, such as from the
 metrics-server. With no such API, the apiserver keeps `autoscaling.minReplicas` replicas, and the chart notes tell
@@ -153,6 +159,7 @@ apiserver:
   history:
     enabled: false
     maxWatches: 10
+    retention: 672h
 ```
 
 With `history.enabled` (`--history-enabled`), the apiserver creates an `IncidentReport` for each incident of each call.
@@ -161,6 +168,10 @@ In the CRD mode, the chart then installs the CRD of the `IncidentReport`s. See [
 In a database mode, each replica serves at most `history.maxWatches` (`--history-max-watches`) watches of the
 `IncidentReport`s at one time. Each watch holds a connection to the database. Over the limit, a watch gets
 `429 TooManyRequests` with a `Retry-After` of 1 second.
+
+In a database mode, the storage deletes an `IncidentReport` after `history.retention` (`--history-retention`), 4 weeks
+by default. The value must be positive. In the CRD mode, the flag does nothing. See
+[Retention](../apiserver.md#retention).
 
 ### Override Rules
 
@@ -275,8 +286,9 @@ apiserver:
   logLevel: 2
 ```
 
-At the level 2, the apiserver logs each write of an `Incident` and each gRPC call. At the level 4, it also logs the
-authentication of each call, each `SubjectAccessReview` and each `IncidentReport`.
+At the level 2, the apiserver logs each write of an `Incident` and each gRPC call that fails. At the level 4, it also
+logs each gRPC call that succeeds, the authentication of each call, each `SubjectAccessReview` and each
+`IncidentReport`. It also logs each incident that the service skips: an `INFO` or a dry run.
 
 ### Cache Check
 

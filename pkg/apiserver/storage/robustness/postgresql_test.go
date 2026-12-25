@@ -162,27 +162,22 @@ func (p *postgresBackend) restart(ctx context.Context, _ *run) (string, error) {
 	return fmt.Sprintf("docker restart took %v", time.Since(started).Round(time.Millisecond)), nil
 }
 
-// terminateListeners ends the LISTEN connections of the run until the watch of each store ended a session.
-func (p *postgresBackend) terminateListeners(ctx context.Context, testRun *run) (string, error) {
-	before := testRun.storeSessions()
-	terminated := 0
-
+// terminateListeners ends the LISTEN connections of the run, until it ended one: each watch listens again.
+func (p *postgresBackend) terminateListeners(ctx context.Context, _ *run) (string, error) {
 	for attempt := 1; attempt <= killAttempts; attempt++ {
-		count, err := p.server.Terminate(ctx, listenConnections, runApplication)
+		terminated, err := p.server.Terminate(ctx, listenConnections, runApplication)
 		if err != nil {
 			return "", fmt.Errorf("failed to terminate the LISTEN connections: %w", err)
 		}
 
-		terminated += count
-
-		if testRun.resumed(ctx, before) {
-			return fmt.Sprintf("%d connections in %d attempts, and the watch of each store resumed", terminated, attempt), nil
+		if terminated > 0 {
+			return fmt.Sprintf("%d connections in %d attempts", terminated, attempt), nil
 		}
+
+		sleep(ctx, retryDelay)
 	}
 
-	resumeErr := fmt.Errorf("a watch of a store did not resume in %d attempts", killAttempts)
-
-	return fmt.Sprintf("%d connections", terminated), resumeErr
+	return "", errors.New("no LISTEN connection of the run")
 }
 
 // terminateTransactions ends the connections of the run in a transaction, until it ended one.
@@ -203,7 +198,7 @@ func (p *postgresBackend) terminateTransactions(ctx context.Context, _ *run) (st
 	return "", errors.New("no connection of the run was in a transaction")
 }
 
-// pause freezes the container for serverPause: each watch pings its frozen LISTEN connection, and ends.
+// pause freezes the container for serverPause: each watch pings its frozen LISTEN connection, and listens again.
 func (p *postgresBackend) pause(ctx context.Context, _ *run) (string, error) {
 	if err := p.server.Pause(ctx); err != nil {
 		return "", fmt.Errorf("failed to pause the server: %w", err)

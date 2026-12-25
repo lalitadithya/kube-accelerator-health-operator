@@ -34,6 +34,15 @@ kubectl get incidents
 
 The `Incident`s whose condition `Quarantined` has the message `Waiting for a circuit breaker` wait for the reset.
 
+`maxQuarantined` counts the `Incident`s whose quarantine holds, not the cordoned nodes. Thus a node can be cordoned
+and not count:
+
+- A deleted `Incident` frees its slot, but its node stays cordoned. Then the breaker can quarantine one more node.
+- A node that an operator cordons does not count.
+
+To keep the slot of a node, do not delete its `Incident`. Set `spec.responsePaused: true`, and keep the `Incident`
+until you release the node yourself.
+
 ### 3. Find the Cause
 
 Read the `Incident` and the conditions of each quarantined node:

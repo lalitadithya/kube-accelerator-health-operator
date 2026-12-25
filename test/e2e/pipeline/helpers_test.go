@@ -162,17 +162,18 @@ func remediationRequestsOfNode(ctx context.Context, nodeName string) ([]string, 
 	return names, nil
 }
 
-// drainStart returns the creation of the Incident of the node, which has a drain: the timeouts count from it.
+// drainStart returns the start of the drain of the Incident of the node, from which the timeouts count.
 func drainStart(ctx context.Context, nodeName string) time.Time {
 	GinkgoHelper()
 
 	incident := getIncident(ctx, nodeName)
 	Expect(incident.Status.Drain).NotTo(BeNil(), "the Incident %s has no drain", nodeName)
+	Expect(incident.Status.Drain.StartedAt).NotTo(BeNil(), "the drain of the Incident %s has no start", nodeName)
 
-	return incident.CreationTimestamp.Time
+	return incident.Status.Drain.StartedAt.Time
 }
 
-// pastTimeout returns a time after the DeleteAfterTimeout timeout and drainerMargin from the creation of the Incident.
+// pastTimeout returns a time after the DeleteAfterTimeout timeout and drainerMargin from the start of the drain.
 func pastTimeout(start time.Time) time.Time {
 	return start.Add(deleteAfterTimeout + drainerMargin + 5*time.Second)
 }

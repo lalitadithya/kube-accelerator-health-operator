@@ -2,7 +2,6 @@ package cache
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,7 +26,7 @@ var entryTypes = []incidentv1alpha1.IncidentType{
 // conditionsField is the JSON name of the conditions in the status of a Node.
 const conditionsField = "conditions"
 
-// nodeTransform returns the transform that keeps of a Node the fields that any controller reads, for keys.
+// nodeTransform returns the transform that keeps the fields of a Node that a controller reads, and copies none of them.
 // NVSentinel: node-drainer/pkg/informers/informers.go: nodeTransform
 // NVSentinel: fault-quarantine/pkg/nodecache/nodecache.go: Keys.Transform
 func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
@@ -48,7 +47,7 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 
 		// needed by the Node rules of quarantine, drainer, remediation and lifecycle: the metadata that a rule can read
 		if keys.HasNodeRule() {
-			kept.ObjectMeta = *node.ObjectMeta.DeepCopy()
+			kept.ObjectMeta = node.ObjectMeta
 			kept.ManagedFields = nil
 		}
 
@@ -62,7 +61,7 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 		)
 
 		// needed by quarantine (the cordon and the taints), lifecycle (the gate taint) and the Node rules
-		kept.Spec = *node.Spec.DeepCopy()
+		kept.Spec = node.Spec
 
 		status, err := keptStatus(&node.Status, keys)
 		if err != nil {
@@ -114,11 +113,11 @@ func keptStatus(status *corev1.NodeStatus, keys nodecache.Keys) (corev1.NodeStat
 	return kept, nil
 }
 
-// keptMap returns a copy of source when prune is false, else retained, or nil for an empty retained with no Node rule.
+// keptMap returns source when prune is false, else retained, or nil for an empty retained with no Node rule.
 // NVSentinel: node-drainer/pkg/informers/informers.go: withoutEmpty
 func keptMap(source map[string]string, prune bool, retained map[string]string, hasNodeRule bool) map[string]string {
 	if !prune {
-		return maps.Clone(source)
+		return source
 	}
 
 	if len(retained) > 0 || hasNodeRule {

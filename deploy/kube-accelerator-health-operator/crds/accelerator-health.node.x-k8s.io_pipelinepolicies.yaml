@@ -52,8 +52,9 @@ spec:
                     nodes fail at the same time.
                   properties:
                     match:
-                      description: Match selects the nodes that the breaker guards,
-                        such as the nodes of a pool, with Node rules.
+                      description: 'Match selects the pool of the breaker with Node
+                        rules: the nodes that it counts and limits. None is all the
+                        nodes.'
                       properties:
                         all:
                           description: All matches when every rule matches.
@@ -140,7 +141,7 @@ spec:
                       - type: integer
                       - type: string
                       description: 'MaxQuarantined is the limit of the nodes in quarantine
-                        at the same time: a number, or a percentage of the nodes.'
+                        at the same time: a number, or a percentage of the pool.'
                       maxLength: 4
                       x-kubernetes-int-or-string: true
                       x-kubernetes-validations:
@@ -152,7 +153,7 @@ spec:
                       - type: integer
                       - type: string
                       description: 'MaxQuarantinedInWindow is the limit of the quarantines
-                        in the window: a number, or a percentage of the nodes.'
+                        in the window: a number, or a percentage of the pool.'
                       maxLength: 4
                       x-kubernetes-int-or-string: true
                       x-kubernetes-validations:
@@ -171,9 +172,9 @@ spec:
                         counts the quarantines.
                       type: string
                       x-kubernetes-validations:
-                      - message: must be from 1s to 24h
+                      - message: must be from 1s to 10m
                         rule: duration(self) >= duration('1s') && duration(self) <=
-                          duration('24h')
+                          duration('10m')
                   required:
                   - name
                   type: object
@@ -295,9 +296,9 @@ spec:
                                 type: object
                                 x-kubernetes-map-type: atomic
                               timeout:
-                                description: Timeout is the time from the creation
-                                  of the Incident until DeleteAfterTimeout deletes
-                                  the pods that are left.
+                                description: Timeout is the time from the start of
+                                  the drain until DeleteAfterTimeout deletes the pods
+                                  that are left.
                                 type: string
                             required:
                             - mode
@@ -423,9 +424,8 @@ spec:
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     priority:
-                      description: |-
-                        Priority is the priority of the rule: for each stage, of the rules that match and have its section, the rule with
-                        the highest priority wins.
+                      description: 'Priority orders the rules: for each stage, of
+                        the rules that match and have its section, the highest wins.'
                       format: int32
                       type: integer
                     quarantine:

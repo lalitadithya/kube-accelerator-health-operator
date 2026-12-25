@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -19,13 +20,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// apply runs the next step of plan on the pods of the node now, also as a repair, and the step of its DrainRequest.
+// maxNamedPods is the most pods that the condition Drained names.
+const maxNamedPods = 5
+
+// apply runs the next step of plan, which started at startedAt, on the pods of the node now, and of its DrainRequest.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrains
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrain
 func (r *Reconciler) apply(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.DrainPlan,
+	startedAt *metav1.Time,
 ) (metav1.Condition, time.Duration, error) {
 	logger := klog.FromContext(ctx)
 
@@ -65,18 +70,50 @@ func (r *Reconciler) apply(
 		return drainedCondition(incident, reasonSucceeded, "Drained "+scopeOf(plan)), 0, nil
 	}
 
-	timeout, err := r.runAction(ctx, action, name, incident.CreationTimestamp.Time, now)
+	deleteAt, err := r.runAction(ctx, action, name, startedAt.Time, now)
 	if err != nil {
 		err = fmt.Errorf("failed to run the %s step of the drain: %w", action.Action, err)
 
 		return drainedCondition(incident, reasonRunning, running.Message+": "+err.Error()), 0, err
 	}
 
-	requeueAfter := untilFirst(now, action.NextDeadline, timeout)
+	requeueAfter := untilFirst(now, action.NextDeadline, deleteAt)
 
 	logger.V(4).Info("The drain runs", "node", name, "action", action.Action, "requeueAfter", requeueAfter)
 
+	running.Message += forcedDeletes(action, deleteAt, now)
+
 	return running, requeueAfter, nil
+}
+
+// forcedDeletes names the first pods that the step of DeleteAfterTimeout deletes at deleteAt while it waits, else "".
+// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.DeletePodsAfterTimeout
+func forcedDeletes(action *evaluator.DrainActionResult, deleteAt time.Time, now time.Time) string {
+	waitsToDelete := action.Action == evaluator.ActionEvictWithTimeout && deleteAt.After(now)
+	if !waitsToDelete {
+		return ""
+	}
+
+	names := make([]string, 0, len(action.Pods))
+
+	for _, pod := range action.Pods {
+		names = append(names, pod.Namespace+"/"+pod.Name)
+	}
+
+	slices.Sort(names)
+
+	message := fmt.Sprintf(
+		": waiting for these pods to finish, or the drain deletes them at %s: %s",
+		deleteAt.UTC().Format(time.RFC3339),
+		strings.Join(names[:min(len(names), maxNamedPods)], ", "),
+	)
+
+	unnamed := len(names) - maxNamedPods
+	if unnamed > 0 {
+		message += fmt.Sprintf(", and %d more", unnamed)
+	}
+
+	return message
 }
 
 // podPolicies compiles the pod policies of plan, after a check of the device kinds and of the label keys of the cache.

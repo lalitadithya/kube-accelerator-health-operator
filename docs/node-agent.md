@@ -82,8 +82,9 @@ The node and the agent of each relayed incident come from the token of the node-
 ### Let the Pipeline Act on Relayed Incidents
 
 By default, the relay sends each incident as `INFO`, and the chart binds the ServiceAccount `node-agent` to the `Role`
-`reporter-incidents-info`. The pipeline then keeps the incidents only in the history. To let the pipeline act on them,
-do both steps:
+`reporter-incidents-info`. The pipeline does not act on an `INFO` incident. Only the history keeps it, and only when
+`apiserver.history.enabled` is on. With the history off, the default, the pipeline keeps no record of the relayed
+incidents. To let the pipeline act on the real status of each incident, do both steps:
 
 1. Bind the ServiceAccount `node-agent` to the `Role` `reporter-incidents-all`:
 

@@ -72,17 +72,17 @@ var pascalCase = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 // lowercase is the format of a component kind and of the kind of a device: lowercase letters only, such as gpu.
 var lowercase = regexp.MustCompile(`^[a-z]+$`)
 
-// uuidName is the format of the name of a report: a UUID in lowercase.
-var uuidName = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+// uuidV7Name is the format of the name of a report: a UUIDv7 in lowercase, which sorts by its time.
+var uuidV7Name = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// ValidateIncidentReport checks a new report: a UUID name, no generateName, no resourceVersion, and the spec.
+// ValidateIncidentReport checks a new report: a UUIDv7 name, no generateName, no resourceVersion, and the spec.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/apis/wardle/validation/validation.go: ValidateFlunder
 func ValidateIncidentReport(report *incidentv1alpha1.IncidentReport) field.ErrorList {
 	allErrs := field.ErrorList{}
 	metadata := field.NewPath("metadata")
 
-	if !uuidName.MatchString(report.Name) {
-		allErrs = append(allErrs, field.Invalid(metadata.Child("name"), report.Name, "must be a UUID in lowercase"))
+	if !uuidV7Name.MatchString(report.Name) {
+		allErrs = append(allErrs, field.Invalid(metadata.Child("name"), report.Name, "must be a UUIDv7 in lowercase"))
 	}
 
 	if report.GenerateName != "" {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -12,7 +13,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -202,6 +202,28 @@ var _ = Describe("The webhook of the Incidents and the IncidentReports in the CR
 		},
 	)
 
+	It("refuses the create of an IncidentReport whose name is a UUID of version 4, and takes the same report with a "+
+		"UUIDv7 name",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+
+			spec, err := convert.IncidentReportSpec(node.Name, agent, nodeFailure(node.Name))
+			Expect(err).NotTo(HaveOccurred())
+
+			report := &incidentv1alpha1.IncidentReport{
+				ObjectMeta: metav1.ObjectMeta{Name: uuid.Must(uuid.NewRandom()).String()},
+				Spec:       spec,
+			}
+
+			err = env.Client.Create(ctx, report.DeepCopy())
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+			Expect(err).To(MatchError(ContainSubstring("must be a UUIDv7")))
+
+			report.Name = uuid.Must(uuid.NewV7()).String()
+			Expect(env.Client.Create(ctx, report)).To(Succeed())
+		},
+	)
+
 	It("refuses the create of an IncidentReport that fails the check of the database modes", func(ctx SpecContext) {
 		node := newNode(ctx)
 
@@ -212,7 +234,7 @@ var _ = Describe("The webhook of the Incidents and the IncidentReports in the CR
 		spec.RecoveryLadder = append(spec.RecoveryLadder, deviceStep)
 
 		report := &incidentv1alpha1.IncidentReport{
-			ObjectMeta: metav1.ObjectMeta{Name: string(uuid.NewUUID())},
+			ObjectMeta: metav1.ObjectMeta{Name: uuid.Must(uuid.NewV7()).String()},
 			Spec:       spec,
 		}
 

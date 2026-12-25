@@ -10,7 +10,7 @@ The pipeline can send OpenTelemetry traces to a collector of your own. A trace f
 
 ### Why Do You Need This?
 
-- **Find a slow step**: a trace shows the time of each stage, and of each step of a stage.
+- **Find a slow step**: a trace shows the work of each pass of each stage, and the time between the passes.
 - **Follow a failure**: one trace connects the report of an agent to the reboot request of the plugin.
 - **Find the cause of a stop**: a span with an error shows the step that failed.
 
@@ -86,6 +86,9 @@ each action.
 
 The attribute `accelerator_health.node.name` names the node of a span. An error of a step marks its span.
 
+A span covers the work of one pass, often some milliseconds. A stage that waits, for a plugin or for an agent, waits
+between two passes, and no span covers the wait. Thus a slow repair shows no long span.
+
 ### Trace Context of the Objects
 
 These objects get the annotation `accelerator-health.node.x-k8s.io/traceparent`:
@@ -138,9 +141,11 @@ records the change of an `Incident`.
 ### Example: a Slow Remediation
 
 1. Find the trace of the `Incident` of the node.
-2. Compare the spans of the passes: the drain, the log collection and the remediation.
-3. A long `remediation.remediate` span shows a slow plugin. A long `remediation.cool_off` span shows an agent that
-   resolves the failure late.
+2. Compare the start times of the passes: the drain, the log collection and the remediation. A long gap between two
+   passes shows a wait.
+3. To measure a wait, compare the times of the conditions. The `lastTransitionTime` of `Accepted` and `Succeeded` of
+   the `RemediationRequest` show the time of the plugin. The span `incidentservice.write` of the report that resolved
+   the impact shows the time of the agent.
 
 ### Example: Why Did the Node Not Return to Service?
 

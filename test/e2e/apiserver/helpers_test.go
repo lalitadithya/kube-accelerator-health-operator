@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -14,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -89,14 +89,14 @@ func (c *reportsClient) list(
 	return list, nil
 }
 
-// create creates report, with a new UUID name when it has none, and returns the status code and the report or error.
+// create creates report, with a new UUIDv7 name when it has none, and returns the status code and the report or error.
 func (c *reportsClient) create(
 	ctx context.Context,
 	report *incidentv1alpha1.IncidentReport,
 ) (int, *incidentv1alpha1.IncidentReport, error) {
 	named := report.DeepCopy()
 	if named.Name == "" {
-		named.Name = string(uuid.NewUUID())
+		named.Name = uuid.Must(uuid.NewV7()).String()
 	}
 
 	result := c.group.Post().

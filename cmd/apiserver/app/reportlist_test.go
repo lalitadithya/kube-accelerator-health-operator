@@ -6,12 +6,12 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
@@ -25,7 +25,7 @@ import (
 // errFirstWatch ends the first watch of the informer of the specs, so that it lists again.
 var errFirstWatch = errors.New("the spec ends the first watch")
 
-// seedReports writes count reports of a GPU failure, each with a new UUID name, to the database.
+// seedReports writes count reports of a GPU failure, each with a new UUIDv7 name, to the database.
 func seedReports(ctx context.Context, database string, count int) {
 	GinkgoHelper()
 
@@ -33,7 +33,7 @@ func seedReports(ctx context.Context, database string, count int) {
 
 	for range count {
 		report := gpuReport.DeepCopy()
-		report.Name = string(uuid.NewUUID())
+		report.Name = uuid.Must(uuid.NewV7()).String()
 		reports = append(reports, report)
 	}
 
