@@ -82,8 +82,12 @@ Use one database mode at a time. The chart refuses both modes.
 The connection string comes from a file, because it can hold a password. It names the hosts and the replica set:
 
 ```text
-mongodb://accelerator-health:<password>@mongodb-0.mongodb:27017,mongodb-1.mongodb:27017,mongodb-2.mongodb:27017/?replicaSet=rs0&tls=true
+mongodb://accelerator-health:<password>@mongodb-0.mongodb:27017,mongodb-1.mongodb:27017,mongodb-2.mongodb:27017/?replicaSet=rs0&tls=true&authSource=accelerator-health
 ```
+
+With a password, `authSource` names the database where `createUser` made the user: here `accelerator-health`. With
+no `authSource` and no database in the path, the driver looks for the user in `admin`, and the login fails. The X.509
+authentication does not use `authSource`: the apiserver sets the database `$external`.
 
 The apiserver reads and writes on the primary, with the read concern and the write concern `majority`.
 
@@ -112,6 +116,46 @@ db.getSiblingDB("$external").createUser({
 
 With `clientCertificate: false`, the Secret needs only `ca.crt`, and the connection string has the user and the
 password.
+
+### Rotate the Password
+
+The apiserver reads the connection string only at its start. A new connection string in the Secret changes the
+mounted file, but each replica keeps the old password. Thus rotate the password in these steps:
+
+1. Create a second user with the same role, and keep the old user:
+
+   ```javascript
+   db.getSiblingDB("accelerator-health").createUser({
+     user: "accelerator-health-2",
+     pwd: passwordPrompt(),
+     roles: ["acceleratorHealthApiserver"],
+   })
+   ```
+
+2. Write the connection string of the new user into a file with an editor, and replace the Secret:
+
+   ```bash
+   chmod 600 mongodb-uri
+   kubectl -n kube-accelerator-health-operator create secret generic mongodb-uri --from-file=uri=mongodb-uri \
+     --dry-run=client -o yaml | kubectl replace -f -
+   rm mongodb-uri
+   ```
+
+3. Restart the apiserver, and wait until each new replica is ready. A replica is ready only after it reads MongoDB:
+
+   ```bash
+   kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
+   kubectl -n kube-accelerator-health-operator rollout status deployment/apiserver
+   ```
+
+4. Remove the old user only after the rollout ends:
+
+   ```javascript
+   db.getSiblingDB("accelerator-health").dropUser("accelerator-health")
+   ```
+
+A client certificate of the X.509 authentication needs no restart: the apiserver loads it again when it changes. A
+certificate with a new subject needs the user of that subject in `$external` first.
 
 ## The Data
 

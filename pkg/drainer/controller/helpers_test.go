@@ -478,23 +478,25 @@ func evictPolicy(ctx context.Context) string {
 	return incidentv1alpha1.RuleName(policy, "drain")
 }
 
-// evictPlan returns the plan of evictPolicy for an entry of the type: the devices, or the whole node with no device.
+// evictPlan returns the plan of evictPolicy for an entry of the type with one impact: the devices, or the whole node.
 func evictPlan(
 	entryType incidentv1alpha1.IncidentType,
 	devices ...incidentv1alpha1.EntitySelector,
 ) *incidentv1alpha1.DrainPlan {
 	return &incidentv1alpha1.DrainPlan{
-		Type:     entryType,
-		Devices:  devices,
-		Policies: []incidentv1alpha1.PodPolicy{{Mode: incidentv1alpha1.DrainModeEvict}},
+		Type:       entryType,
+		Devices:    devices,
+		Policies:   []incidentv1alpha1.PodPolicy{{Mode: incidentv1alpha1.DrainModeEvict}},
+		Occurrence: 1,
 	}
 }
 
-// timeoutPlan returns the plan of a rule with timeoutPolicy for every pod, for an entry of the whole node.
+// timeoutPlan returns the plan of a rule with timeoutPolicy for every pod, for a node entry with one impact.
 func timeoutPlan(timeout time.Duration) *incidentv1alpha1.DrainPlan {
 	return &incidentv1alpha1.DrainPlan{
-		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
-		Policies: []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, timeout)},
+		Type:       incidentv1alpha1.IncidentTypeNodeFailed,
+		Policies:   []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, timeout)},
+		Occurrence: 1,
 	}
 }
 

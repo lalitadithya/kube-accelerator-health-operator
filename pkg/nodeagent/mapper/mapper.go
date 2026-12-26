@@ -130,12 +130,8 @@ func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (r
 			Pods(pod.Namespace).
 			Get(ctx, pod.Name, metav1.GetOptions{})
 
-		podGone := apierrors.IsNotFound(getErr)
-		podReplaced := getErr == nil && current.UID != pod.UID
-		podEnded := getErr == nil && hasEnded(current.Status.Phase)
-
-		if podGone || podReplaced || podEnded {
-			logger.V(2).Info("Did not write the device annotation: the pod no longer exists or has ended")
+		if noLongerRuns(pod, current, getErr) {
+			logger.V(2).Info("Did not write the device annotation: the pod no longer exists, has ended or terminates")
 
 			return reconcile.Result{}, nil
 		}
@@ -149,6 +145,16 @@ func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (r
 	}
 
 	return reconcile.Result{}, mapper.updateAnnotation(ctx, pod, deviceAnnotation)
+}
+
+// noLongerRuns reports whether current, the pod in the API server, shows that pod is gone, replaced, ended or deleted.
+func noLongerRuns(pod KubeletPod, current *corev1.Pod, getErr error) bool {
+	podGone := apierrors.IsNotFound(getErr)
+	podReplaced := getErr == nil && current.UID != pod.UID
+	podEnded := getErr == nil && hasEnded(current.Status.Phase)
+	podTerminating := getErr == nil && current.DeletionTimestamp != nil
+
+	return podGone || podReplaced || podEnded || podTerminating
 }
 
 // hasEnded reports whether a pod in the phase has ended: it succeeded or failed.

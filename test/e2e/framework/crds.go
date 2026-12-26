@@ -2,9 +2,12 @@ package framework
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,6 +17,9 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// aggregateToValidation is the label of the ClusterRoles that the chart aggregates for the validation controller.
+const aggregateToValidation = "accelerator-health.node.x-k8s.io/aggregate-to-validation"
 
 // InstallCRD creates the CRD of a namespaced stand-in kind for the spec, and waits until the API server serves it.
 func (f *Framework) InstallCRD(ctx context.Context, gvk schema.GroupVersionKind) {
@@ -90,4 +96,54 @@ func toUnstructured(obj runtime.Object) *unstructured.Unstructured {
 	unstructured.RemoveNestedField(object.Object, "metadata", "creationTimestamp")
 
 	return object
+}
+
+// AllowValidation gives the validation controller the rights on the kind in its namespace, as a test runner does.
+func (f *Framework) AllowValidation(ctx context.Context, gvk schema.GroupVersionKind) {
+	ginkgo.GinkgoHelper()
+
+	resource, _ := meta.UnsafeGuessKindToResource(gvk)
+	plural := resource.Resource
+	verbs := []string{"get", "create", "patch", "delete"}
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "e2e-validation-" + plural,
+			Labels: map[string]string{aggregateToValidation: "true"},
+		},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{gvk.Group},
+			Resources: []string{plural},
+			Verbs:     verbs,
+		}},
+	}
+
+	gomega.Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(gomega.Succeed())
+	gomega.Expect(f.Client.Create(ctx, role.DeepCopy(), client.FieldOwner(FieldOwner))).To(gomega.Succeed())
+
+	ginkgo.DeferCleanup(func(ctx context.Context) {
+		gomega.Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(gomega.Succeed())
+	})
+
+	user := fmt.Sprintf("system:serviceaccount:%s:%s", Namespace, ServiceAccountOf(Validation))
+
+	for _, verb := range verbs {
+		gomega.Eventually(ctx, func(g gomega.Gomega) {
+			review := &authorizationv1.SubjectAccessReview{
+				Spec: authorizationv1.SubjectAccessReviewSpec{
+					User: user,
+					ResourceAttributes: &authorizationv1.ResourceAttributes{
+						Namespace: Namespace,
+						Verb:      verb,
+						Group:     gvk.Group,
+						Resource:  plural,
+					},
+				},
+			}
+			g.Expect(f.Client.Create(ctx, review)).To(gomega.Succeed())
+			g.Expect(review.Status.Allowed).To(gomega.BeTrue(), "%s cannot %s %s: %s", user, verb, plural, review.Status.Reason)
+		}).
+			WithTimeout(Timeout).
+			WithPolling(Interval).
+			Should(gomega.Succeed())
+	}
 }

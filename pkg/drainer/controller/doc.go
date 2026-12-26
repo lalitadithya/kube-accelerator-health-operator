@@ -3,8 +3,8 @@
 //
 // A pass is level triggered, trusts the cache, and holds the lock of pkg/incident/lock. It acts on an Incident that
 // is not deleted or paused, with Quarantined Succeeded at the generation. For a new generation, plan makes the
-// DrainPlan of stage.SelectedEntry from its rule and the cached Node. No rule on gives no write. A plan error gives
-// Drained Failed, and keeps the stored plan.
+// DrainPlan of stage.SelectedEntry, with its occurrence, from its rule and the cached Node. No rule on gives no write.
+// A plan error gives Drained Failed, and keeps the stored plan.
 //
 // apply runs the new plan, never the stored plan: an eviction cannot be undone. A nil plan gives Stopped. Else apply
 // moves the selected pods, also after Succeeded. The first step of a plan records its start, from which

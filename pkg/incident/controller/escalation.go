@@ -17,12 +17,6 @@ import (
 // escalationManager is the field manager of the copies of the controller.
 const escalationManager = "escalation"
 
-// nextTypes are the types of the copies of the entries of each type: the next scope, with the same severity.
-var nextTypes = map[incidentv1alpha1.IncidentType]incidentv1alpha1.IncidentType{
-	incidentv1alpha1.IncidentTypeDeviceFailed:   incidentv1alpha1.IncidentTypeNodeFailed,
-	incidentv1alpha1.IncidentTypeDeviceDegraded: incidentv1alpha1.IncidentTypeNodeDegraded,
-}
-
 // errNoAgent means that the controller has no agent for its copies: its identity is not a service account.
 var errNoAgent = errors.New("the incident controller has no agent: it does not run as a service account")
 
@@ -35,13 +29,13 @@ func (r *Reconciler) wantedCopies(incident *incidentv1alpha1.Incident) ([]incide
 			continue
 		}
 
-		next, ok := nextTypes[request.IncidentType]
+		next := incidentv1alpha1.CopyType(request.IncidentType)
 		nextEntry := findEntry(incident.Spec.Incidents, next)
 
 		switch {
 		case r.agent == "":
 			return nil, fmt.Errorf("failed to copy the impact %s of %s: %w", request.Reason, request.Agent, errNoAgent)
-		case !ok:
+		case next == "":
 			return nil, fmt.Errorf(
 				"failed to copy the impact %s of %s: the entry type %s has no next scope",
 				request.Reason,
@@ -57,7 +51,7 @@ func (r *Reconciler) wantedCopies(incident *incidentv1alpha1.Incident) ([]incide
 			)
 		}
 
-		source := findImpact(&incident.Spec, request.IncidentType, request.Entity, request.Reason, request.Agent)
+		source := findImpact(incident.Spec.Incidents, request.IncidentType, request.Entity, request.Reason, request.Agent)
 		if source == nil {
 			return nil, fmt.Errorf(
 				"failed to copy the impact %s of %s: the entry %s has no impact of the entity %q",
@@ -68,31 +62,53 @@ func (r *Reconciler) wantedCopies(incident *incidentv1alpha1.Incident) ([]incide
 			)
 		}
 
-		entries = r.withCopy(entries, next, source)
+		current := request.ReopenCount == source.ReopenCount
+		entries = r.withCopy(&incident.Spec, entries, next, source, current)
 	}
 
 	return entries, nil
 }
 
-// withCopy returns entries with the copy of source in the entry next: open while a source of the copy is open.
+// withCopy returns entries with the copy of source in the entry next: open while the source of a current request is.
 func (r *Reconciler) withCopy(
+	spec *incidentv1alpha1.IncidentSpec,
 	entries []incidentv1alpha1.IncidentEntry,
 	next incidentv1alpha1.IncidentType,
 	source *incidentv1alpha1.Impact,
+	current bool,
 ) []incidentv1alpha1.IncidentEntry {
-	entry := findEntry(entries, next)
-	if entry == nil {
-		entries = append(entries, incidentv1alpha1.IncidentEntry{Type: next})
-		entry = &entries[len(entries)-1]
-	}
-
-	for i := range entry.Impact {
-		copied := &entry.Impact[i]
-		if copied.Entity == source.Entity && copied.Reason == source.Reason {
-			copied.Resolved = copied.Resolved && source.Resolved
-
+	copied := findImpact(entries, next, source.Entity, source.Reason, r.agent)
+	if copied == nil {
+		stored := findImpact(spec.Incidents, next, source.Entity, source.Reason, r.agent)
+		if stored == nil && !current {
 			return entries
 		}
+
+		entries, copied = withImpact(entries, next, r.firstCopy(stored, source))
+	}
+
+	if !current {
+		return entries
+	}
+
+	copied.Resolved = copied.Resolved && source.Resolved
+
+	sourcesCount := incidentv1alpha1.CopyReopenCount(spec, next, source.Entity, source.Reason)
+	if sourcesCount > copied.ReopenCount {
+		copied.ReopenCount = sourcesCount
+		copied.ValidationTests = slices.Clone(source.ValidationTests)
+	}
+
+	return entries
+}
+
+// firstCopy returns the start of a wanted copy, resolved until a current request: the stored copy, or a new copy.
+func (r *Reconciler) firstCopy(stored, source *incidentv1alpha1.Impact) incidentv1alpha1.Impact {
+	if stored != nil {
+		copied := stored.DeepCopy()
+		copied.Resolved = true
+
+		return *copied
 	}
 
 	var ladder []incidentv1alpha1.RecoveryStep
@@ -103,24 +119,41 @@ func (r *Reconciler) withCopy(
 		}
 	}
 
-	entry.Impact = append(entry.Impact, incidentv1alpha1.Impact{
+	return incidentv1alpha1.Impact{
 		Entity:          source.Entity,
 		Reason:          source.Reason,
 		Agent:           r.agent,
-		Resolved:        source.Resolved,
+		Resolved:        true,
 		ValidationTests: slices.Clone(source.ValidationTests),
 		RecoveryLadder:  ladder,
-	})
-
-	return entries
+	}
 }
 
-// copiesChanged reports whether spec does not have a copy of copies, or has it with another resolved.
+// withImpact returns entries with impact at the end of the entry of entryType, and a pointer to the added impact.
+func withImpact(
+	entries []incidentv1alpha1.IncidentEntry,
+	entryType incidentv1alpha1.IncidentType,
+	impact incidentv1alpha1.Impact,
+) ([]incidentv1alpha1.IncidentEntry, *incidentv1alpha1.Impact) {
+	entry := findEntry(entries, entryType)
+	if entry == nil {
+		entries = append(entries, incidentv1alpha1.IncidentEntry{Type: entryType})
+		entry = &entries[len(entries)-1]
+	}
+
+	entry.Impact = append(entry.Impact, impact)
+
+	return entries, &entry.Impact[len(entry.Impact)-1]
+}
+
+// copiesChanged reports whether spec does not have a copy of copies, or has it with another resolved or count.
 func copiesChanged(spec *incidentv1alpha1.IncidentSpec, copies []incidentv1alpha1.IncidentEntry) bool {
 	for _, entry := range copies {
 		for _, copied := range entry.Impact {
-			stored := findImpact(spec, entry.Type, copied.Entity, copied.Reason, copied.Agent)
-			if stored == nil || stored.Resolved != copied.Resolved {
+			stored := findImpact(spec.Incidents, entry.Type, copied.Entity, copied.Reason, copied.Agent)
+
+			changed := stored == nil || stored.Resolved != copied.Resolved || stored.ReopenCount != copied.ReopenCount
+			if changed {
 				return true
 			}
 		}
@@ -186,16 +219,16 @@ func findEntry(
 	return nil
 }
 
-// findImpact returns the impact of spec in the entry of the type with the key entity, reason and agent, or nil.
+// findImpact returns the impact of entries in the entry of the type with the key entity, reason and agent, or nil.
 func findImpact(
-	spec *incidentv1alpha1.IncidentSpec,
+	entries []incidentv1alpha1.IncidentEntry,
 	entryType incidentv1alpha1.IncidentType,
 	entity string,
 	reason string,
 	agent string,
 ) *incidentv1alpha1.Impact {
-	for i := range spec.Incidents {
-		entry := &spec.Incidents[i]
+	for i := range entries {
+		entry := &entries[i]
 		if entry.Type != entryType {
 			continue
 		}

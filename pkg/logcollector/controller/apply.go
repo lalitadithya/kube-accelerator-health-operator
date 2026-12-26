@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,9 +29,10 @@ const podLabelValue = "true"
 // collectingMessage starts the message of LogCollected while the pod of the plan runs: the name of the pod follows.
 const collectingMessage = "Collecting the logs of the node in the pod "
 
-// PodName returns the name of the pod of the Incident with the UID uid for its entry of entryType.
-func PodName(uid types.UID, entryType incidentv1alpha1.IncidentType) string {
-	return "log-collector-" + string(uid) + "-" + strings.ToLower(string(entryType))
+// PodName returns the name of the pod of the Incident with the UID uid for an occurrence of its entry of entryType.
+func PodName(uid types.UID, entryType incidentv1alpha1.IncidentType, occurrence int32) string {
+	return "log-collector-" + string(uid) + "-" + strings.ToLower(string(entryType)) + "-" +
+		strconv.FormatInt(int64(occurrence), 10)
 }
 
 // apply makes the pod of plan when it does not exist, and returns Succeeded for an ended, timed-out or refused pod.
@@ -48,7 +50,7 @@ func (r *Reconciler) apply(
 		return logCollectedCondition(incident, reasonSucceeded, "No rule turns the log collection on"), 0, nil
 	}
 
-	name := PodName(incident.UID, plan.Type)
+	name := PodName(incident.UID, plan.Type, plan.Occurrence)
 	pod := &corev1.Pod{}
 
 	err := r.client.Get(ctx, client.ObjectKey{Namespace: r.namespace, Name: name}, pod)

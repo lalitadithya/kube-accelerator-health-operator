@@ -97,7 +97,7 @@ The first error stops the drain with `Drained` `Failed`. The other errors make t
 | `--drain-request-namespace` | The namespace of the release | The namespace of the pod | The namespace of the `DrainRequest`s. |
 | `--drainer-qps` | `controllerManager.drainer.qps` | `500` | The QPS of the client of the controller. |
 | `--drainer-burst` | `controllerManager.drainer.burst` | `1000` | The burst of the client of the controller. |
-| `--drainer-concurrent-reconciles` | `controllerManager.drainer.concurrentReconciles` | `4` | The passes that run at the same time. |
+| `--drainer-concurrent-reconciles` | `controllerManager.drainer.concurrentReconciles` | `16` | The passes that run at the same time. |
 | `--drainer-eviction-timeout` | `controllerManager.drainer.evictionTimeout` | `60s` | The grace period of an eviction, and the time after it until the drainer force-deletes the pod. |
 | `--drainer-not-ready-timeout` | `controllerManager.drainer.notReadyTimeout` | `5m` | The time after which a drain of the whole node ignores a pod that is not ready. |
 

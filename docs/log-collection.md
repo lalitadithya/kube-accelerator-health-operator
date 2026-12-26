@@ -40,15 +40,16 @@ controller to run, also when you collect no logs.
 
 Over the pod file, the controller sets these fields:
 
-- The name `log-collector-<incident UID>-<entry type>`, in lower case.
+- The name `log-collector-<incident UID>-<entry type>-<occurrence>`, in lower case.
 - The namespace of the release.
 - The label `accelerator-health.node.x-k8s.io/log-collector: "true"`.
 - The `Incident` as the controller of the pod, so the garbage collector deletes the pod with the `Incident`.
 - `spec.nodeName`: the node of the `Incident`.
 - `spec.activeDeadlineSeconds`: 300.
 
-The controller makes one pod for each `Incident` and entry type. An escalation to a new entry type gets a new pod. The
-controller never deletes a pod, and makes a deleted pod again.
+The controller makes one pod for each occurrence of an entry: the number of times the impacts of the entry opened. A
+new impact, a repeated failure, or an escalation to a new entry type gets a new pod. The controller never deletes a
+pod, and makes a deleted pod again.
 
 ## What Logs Are Collected
 
@@ -167,7 +168,7 @@ resources of your pod.
 | `--log-collector-namespace` | The namespace of the release | The namespace of the pod | The namespace of the log collector pods. |
 | `--logcollector-qps` | `controllerManager.logCollector.qps` | `300` | The QPS of the client of the controller. |
 | `--logcollector-burst` | `controllerManager.logCollector.burst` | `600` | The burst of the client of the controller. |
-| `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `4` | The passes that run at the same time. |
+| `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `16` | The passes that run at the same time. |
 
 ## Key Features
 

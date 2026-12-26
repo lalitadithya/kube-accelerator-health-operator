@@ -21,9 +21,9 @@ data:
               containers:
               - name: test
                 image: busybox
-                # The container exits 0, so the test passes. Its termination message is the result that the core records in the ValidationRequest.
+                # The container exits 0, so the Job completes, and the test passes.
                 command:
                 - sh
                 - -c
-                - echo '{"message":"Simulated DCGM diagnostics passed"}' > /dev/termination-log
+                - echo "Simulated DCGM diagnostics passed"
       timeout: 5m

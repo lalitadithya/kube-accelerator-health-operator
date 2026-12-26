@@ -240,48 +240,52 @@ var _ = Describe("A drain that runs", func() {
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/pod using another device of the entity type keeps running
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestFindEvictablePodsInNamespaceAndNode_ConfiguredEntityType_UsesItsDevices/CPU-only pod is neither drained nor blocks the drain
 	// NVSentinel: tests/node_drainer_test.go: TestNodeDrainerPartialDrain: Skip partial drain if pods using unhealthy GPU are already drained
-	It("evicts only the pods of a failed GPU, and a second failure of the GPU joins it", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
-		createPod(ctx, namespace, "gpu-1", node.Name, onGPU("GPU-1"))
-		createPod(ctx, namespace, "cpu", node.Name)
-		createIncident(ctx, node.Name, gpuEntry("GPU-0"))
-		quarantine(ctx, node)
-		reconciler := newDrainer(ctx, gpuKinds())
+	It("evicts only the pods of a failed GPU, and a second failure of the GPU gives a new plan of the same pods",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
+			createPod(ctx, namespace, "gpu-1", node.Name, onGPU("GPU-1"))
+			createPod(ctx, namespace, "cpu", node.Name)
+			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, gpuKinds())
 
-		recorded := startDrain(ctx, reconciler, node.Name)
-		Expect(recorded.Devices).To(Equal([]incidentv1alpha1.EntitySelector{gpu("GPU-0")}))
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(
-			metav1.ConditionFalse,
-			incidentv1alpha1.ReasonInProgress,
-			"Draining the pods of gpu GPU-0",
-		))
+			recorded := startDrain(ctx, reconciler, node.Name)
+			Expect(recorded.Devices).To(Equal([]incidentv1alpha1.EntitySelector{gpu("GPU-0")}))
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Draining the pods of gpu GPU-0",
+			))
 
-		mustPass(ctx, reconciler, node.Name)
-		Expect(evicted(ctx, namespace, "gpu-0")).To(BeTrue())
+			mustPass(ctx, reconciler, node.Name)
+			Expect(evicted(ctx, namespace, "gpu-0")).To(BeTrue())
 
-		addReason(ctx, node.Name, "XidError")
-		catchUp(ctx, node.Name)
+			addReason(ctx, node.Name, "XidError")
+			catchUp(ctx, node.Name)
 
-		Expect(mustPass(ctx, reconciler, node.Name)).To(
-			deadlineResult(2*evictionTimeout),
-			"the partial drain waits until the evicted pod is overdue",
-		)
-		Expect(drainPlan(ctx, node.Name)).To(Equal(recorded), "an impact that joins keeps the drain and its start")
+			Expect(mustPass(ctx, reconciler, node.Name)).To(
+				deadlineResult(2*evictionTimeout),
+				"the partial drain waits until the evicted pod is overdue",
+			)
+			Expect(drainPlan(ctx, node.Name)).To(
+				And(HaveField("Devices", Equal(recorded.Devices)), HaveField("Occurrence", BeEquivalentTo(2))),
+				"a new impact of the entry is a new occurrence",
+			)
 
-		endPod(ctx, namespace, "gpu-0")
+			endPod(ctx, namespace, "gpu-0")
 
-		mustPass(ctx, reconciler, node.Name)
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(
-			metav1.ConditionTrue,
-			incidentv1alpha1.ReasonSucceeded,
-			"Drained the pods of gpu GPU-0",
-		))
-		Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse(), "the pod does not use GPU-0")
-		Expect(evicted(ctx, namespace, "cpu")).To(BeFalse(), "the pod does not use GPU-0")
-	})
+			mustPass(ctx, reconciler, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionTrue,
+				incidentv1alpha1.ReasonSucceeded,
+				"Drained the pods of gpu GPU-0",
+			))
+			Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse(), "the pod does not use GPU-0")
+			Expect(evicted(ctx, namespace, "cpu")).To(BeFalse(), "the pod does not use GPU-0")
+		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_HeldFaults_DrainAndRecordSucceeded/a GPU drain goes on after its fault cleared
 	It("goes on for a GPU whose impact is resolved while the impact of another GPU is open", func(ctx SpecContext) {
@@ -493,9 +497,10 @@ var _ = Describe("A drain that runs", func() {
 			quarantine(ctx, node)
 
 			plan := &incidentv1alpha1.DrainPlan{
-				Type:     incidentv1alpha1.IncidentTypeDeviceFailed,
-				Devices:  []incidentv1alpha1.EntitySelector{gpu("GPU-123")},
-				Policies: []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, time.Minute)},
+				Type:       incidentv1alpha1.IncidentTypeDeviceFailed,
+				Devices:    []incidentv1alpha1.EntitySelector{gpu("GPU-123")},
+				Policies:   []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, time.Minute)},
+				Occurrence: 1,
 			}
 			seedDrain(ctx, node.Name, plan, 2*time.Minute, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
 			reconciler := newDrainer(ctx, gpuKinds())
@@ -557,9 +562,10 @@ var _ = Describe("A drain that runs", func() {
 			quarantine(ctx, node)
 
 			plan := &incidentv1alpha1.DrainPlan{
-				Type:     incidentv1alpha1.IncidentTypeDeviceFailed,
-				Devices:  []incidentv1alpha1.EntitySelector{gpu("GPU-1")},
-				Policies: []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, time.Minute)},
+				Type:       incidentv1alpha1.IncidentTypeDeviceFailed,
+				Devices:    []incidentv1alpha1.EntitySelector{gpu("GPU-1")},
+				Policies:   []incidentv1alpha1.PodPolicy{timeoutPolicy(nil, time.Minute)},
+				Occurrence: 1,
 			}
 			seedDrain(ctx, node.Name, plan, 2*time.Minute, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
 			reconciler := newDrainer(ctx, gpuKinds())
@@ -895,6 +901,29 @@ var _ = Describe("A drain that runs", func() {
 			Expect(mustPass(ctx, reconciler, node.Name)).To(deadlineResult(time.Hour))
 			Expect(gone(ctx, namespace, "cpu")).To(BeFalse(), "the pods of the new plan get the whole timeout")
 			Expect(gone(ctx, namespace, "gpu-0")).To(BeFalse())
+			Expect(drainSection(ctx, node.Name).StartedAt.Time).To(BeTemporally(">", time.Now().Add(-time.Minute)))
+		})
+
+	It("with the mode DeleteAfterTimeout starts the timeout again for a repeated failure of the same devices",
+		func(ctx SpecContext) {
+			createPolicy(ctx, drainRule(timeoutPolicy(nil, time.Hour)))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
+			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, gpuKinds())
+
+			startDrain(ctx, reconciler, node.Name)
+			ageDrain(ctx, node.Name, 2*time.Hour)
+
+			updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
+				spec.Incidents[0].Impact[0].ReopenCount = 1
+			})
+			catchUp(ctx, node.Name)
+
+			Expect(mustPass(ctx, reconciler, node.Name)).To(deadlineResult(time.Hour))
+			Expect(gone(ctx, namespace, "gpu-0")).To(BeFalse(), "the pods of the repeated failure get the whole timeout")
 			Expect(drainSection(ctx, node.Name).StartedAt.Time).To(BeTemporally(">", time.Now().Add(-time.Minute)))
 		})
 
@@ -1250,9 +1279,10 @@ var _ = Describe("The pod policies of a drain", func() {
 			quarantine(ctx, node)
 
 			plan := &incidentv1alpha1.DrainPlan{
-				Type:     incidentv1alpha1.IncidentTypeDeviceFailed,
-				Devices:  []incidentv1alpha1.EntitySelector{gpu("GPU-0")},
-				Policies: mixedPolicies(namespace, time.Minute).Drain.Policies,
+				Type:       incidentv1alpha1.IncidentTypeDeviceFailed,
+				Devices:    []incidentv1alpha1.EntitySelector{gpu("GPU-0")},
+				Policies:   mixedPolicies(namespace, time.Minute).Drain.Policies,
+				Occurrence: 1,
 			}
 			seedDrain(ctx, node.Name, plan, 2*time.Minute, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
 			reconciler := newDrainer(ctx, gpuKinds())

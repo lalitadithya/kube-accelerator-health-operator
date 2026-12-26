@@ -83,6 +83,26 @@ gets `503 Service Unavailable` with `Retry-After: 1`, and the client sends it ag
 The startup probe checks `/livez` each 10 seconds. A slow list of the policies or a slow database can slow the start.
 The liveness probe starts only after the start, so a slow start does not restart the pod.
 
+### Spread of the Requests
+
+```yaml
+apiserver:
+  goawayChance: 0.01
+```
+
+| Value | Flag | Default | Description |
+| --- | --- | --- | --- |
+| `goawayChance` | `--goaway-chance` | `0` | The fraction of the HTTP/2 requests of the secure port that get a GOAWAY, from 0 to 0.02. The chart sets `0.01`. |
+
+In a database mode, the kube-apiserver sends the `Incident` requests of all the controllers over one HTTP/2
+connection to one replica. That replica then sends all the `SubjectAccessReview`s, and its client of these reviews has
+a fixed rate of 200 a second. A GOAWAY closes the connection after the requests in flight. The kube-apiserver then
+connects again, and the new connection can go to another replica.
+
+In a measurement with 4 replicas, the value `0.01` spread the requests over all the replicas. At 20 new `Incident`s a
+second, the pipeline then completed 29% more `Incident`s a second. Kubernetes recommends `0.001` as a start, and
+`0.02` at most. With one replica, set `0`.
+
 ### Incident gRPC API
 
 ```yaml

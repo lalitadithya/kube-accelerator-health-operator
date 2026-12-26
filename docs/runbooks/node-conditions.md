@@ -2,11 +2,13 @@
 
 ## Overview
 
-The incident controller writes one Node condition for each entry type of the `Incident` of a node. Examples are
-`DeviceFailed` and `NodeFailed`. The status is `True` while the entry has an open impact.
+With the flag `--incident-node-conditions`, the chart value `controllerManager.incident.nodeConditions`, the incident
+controller writes one Node condition for each entry type of the `Incident` of a node. Examples are `DeviceFailed` and
+`NodeFailed`. The status is `True` while the entry has an open impact.
 
 The alert `AcceleratorHealthOpenFailureOld` fires when a failure of a node stays open for more than one day. Its value
-starts at the last transition of the oldest open condition of the node.
+starts at the last transition of the oldest open condition of the node. Thus the chart adds the alert only with the
+Node conditions on. With them off, read the impacts of the `Incident` in step 1.
 
 Use this page for two cases:
 
@@ -42,7 +44,7 @@ its entries and requests, also those of the other failures of the node. Thus che
 2. List the open requests of the node:
 
    ```bash
-   kubectl get remediationrequests,validationrequests,drainrequests -o json | jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>")) | "\(.kind)/\(.metadata.name)"'
+   kubectl get remediationrequests,validationrequests,drainrequests -A -o json | jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>")) | "\(.kind)/\(.metadata.name) \(.metadata.namespace // "")"'
    ```
 
 3. Delete the `Incident`, and release the node, only when each fault is clear and no request runs. See

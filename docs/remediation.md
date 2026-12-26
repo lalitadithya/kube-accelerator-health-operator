@@ -55,7 +55,7 @@ The wait lasts not more than the cool-down: 10 minutes by default. The condition
 as:
 
 ```text
-CoolOff: waiting up to 10m0s for the impacts of Node gpu-node-17 to resolve after the RemediationRequest 7c89ede6f1e1fb17-reboot
+CoolOff: waiting up to 10m0s for the impacts of Node gpu-node-17 to resolve after the RemediationRequest 7c89ede6f1e1fb17-reboot-1
 ```
 
 The stage records the result in the condition `CoolOff` of the `RemediationRequest`. `CoolOffSuccess` tells that the
@@ -82,12 +82,16 @@ quarantine stage releases the node.
 
 A recovery step on the node in the ladder of a device moves the failure to the node:
 
-1. The stage records an `Escalation` request for each open impact of the device in `status.remediation.requests`.
+1. The stage records an `Escalation` request for each open impact of the device in `status.remediation.requests`. The
+   request has the reopen count of the impact. The request of a repeated failure replaces the request of the earlier
+   failure.
 2. The incident controller copies each impact into the node entry of the same severity: `DeviceFailed` to
    `NodeFailed`, and `DeviceDegraded` to `NodeDegraded`.
 3. The copy has the node steps of the ladder, and the agent of the incident controller.
 4. The node entry now has the highest type. The stages drain the whole node, and remediate the node.
 5. The copy resolves when its source impacts resolve. Then the escalation step of the device succeeds.
+6. A request of an earlier failure does not open the copy again. Thus a repeated failure first gets the steps of its
+   device, and the node steps only after a new escalation.
 
 A recovery step on a node group fails the ladder: the core does not support node groups.
 
@@ -155,8 +159,14 @@ first.
 ### Requests that Stay
 
 The stage never deletes a request. The `Incident` controls each request, so the garbage collector deletes the requests
-with the `Incident`. A request name holds a hash of the node and the entity, and the action. Thus a new pass finds the
-request of an earlier pass.
+with the `Incident`. A request name holds a hash of the node and the entity, the action, and the occurrence of the
+entity. Thus a new pass finds the request of an earlier pass.
+
+The occurrence is the number of times the impacts of the entity opened: one for each impact, and one for each reopen.
+It counts the impacts of the entity in both entries of its scope: `DeviceFailed` and `DeviceDegraded` for a device,
+and `NodeFailed` and `NodeDegraded` for the node. A resolve does not change it. Thus a repeated failure, or a new impact
+of the entity, gets new requests. Its ladder starts again at the first step, and the tests of the earlier occurrence
+do not count.
 
 ### Plan Changes
 
@@ -164,6 +174,9 @@ When an entry of a higher type opens, the stage cancels the old steps. A started
 The new plan waits for each request of the old plan that runs and that its steps lack. This applies also to an
 entity of the new plan. A new plan of the same type waits in the same way. A request of the same name goes on in
 the new steps. When the new plan has a lower type, or no plan, the stage first finishes the old steps.
+
+An impact that opens while a repair of its entity runs is a new occurrence. Thus the entity gets a second repair after
+the first repair ends.
 
 An entry of a higher type waits for the drain and the log collection. In this time, the stage only follows the
 requests of the old plan that run. It starts no new step of the old plan. Thus a failed repair of a device does not

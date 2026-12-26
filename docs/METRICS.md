@@ -148,7 +148,7 @@ The label `breaker` is the name of the rule of the breaker in its policy.
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_remediation_requests_total` | Counter | `action`, `result` | The `RemediationRequest`s that ended, by action and result: `Succeeded`, `Failed` or `Refused`. |
+| `accelerator_health_remediation_requests_total` | Counter | `action`, `result` | The `RemediationRequest`s that ended, by action and result: `Succeeded`, `Failed` or `Refused`. Each result of each action of `--remediation-action-priority` starts at 0. Another action starts at its first end, so `increase()` does not see that end. |
 
 The watch of the leader counts each end once. An end at a change of the leader can stay uncounted.
 
@@ -159,7 +159,7 @@ The watch of the leader counts each end once. An end at a change of the leader c
 | `accelerator_health_ttl_incident_deletions_total` | Counter | | The `Incident`s that a TTL rule deleted. |
 | `accelerator_health_incident_drain_start_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Drained` of the node, while its drain runs: `Drained` is `InProgress` and `Quarantined` is `True` at the generation of the `Incident`, with no pause. |
 | `accelerator_health_incident_remediation_failed_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Remediated` of the node, while `Remediated` has the reason `Failed` and `Quarantined` is `True`: the quarantine stage holds the node. |
-| `accelerator_health_incident_open_failure_start_time_seconds` | Gauge | `node` | The Unix time when the oldest open entry of the `Incident` of the node opened: the last transition of its `Node` condition. |
+| `accelerator_health_incident_open_failure_start_time_seconds` | Gauge | `node` | The Unix time when the oldest open entry of the `Incident` of the node opened: the last transition of its `Node` condition. It has a value only with `--incident-node-conditions`. |
 
 ### Lifecycle
 
@@ -202,7 +202,7 @@ With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with
 | --- | --- | --- |
 | `AcceleratorHealthCircuitBreakerTripped` | `critical` | A circuit breaker of the quarantine stage is `TRIPPED`. The description gives the reset steps. |
 | `AcceleratorHealthDrainTooLong` | `warning` | A drain waits for its pods for more than two hours. A paused `Incident` and a drain of an older generation do not count. |
-| `AcceleratorHealthOpenFailureOld` | `warning` | A failure of a node stays open for more than one day. |
+| `AcceleratorHealthOpenFailureOld` | `warning` | A failure of a node stays open for more than one day. The chart adds it only with `controllerManager.incident.nodeConditions`. |
 | `AcceleratorHealthCredentialAbuseSuspected` | `warning` | The gRPC API refuses the credentials of callers for 10 minutes. |
 | `AcceleratorHealthAuthReviewsUnavailable` | `critical` | The gRPC API refuses calls with `Unavailable` for 5 minutes: the reviews of the kube-apiserver fail. |
 | `AcceleratorHealthReportsRateLimited` | `warning` | A rate limit of the gRPC API refused reports in 10 minutes. |
@@ -280,7 +280,7 @@ port `metrics` of the node-agent. See [Authentication](configuration/authenticat
 ## Example Queries
 
 ```promql
-# The nodes with an open failure, oldest first
+# The nodes with an open failure, oldest first, with the Node conditions of the incident controller
 sort(accelerator_health_incident_open_failure_start_time_seconds)
 
 # The rate of the changes of a stage condition to Failed

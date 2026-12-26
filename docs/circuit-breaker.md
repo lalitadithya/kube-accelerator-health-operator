@@ -31,7 +31,7 @@ already has the parts of the quarantine, such as the cordon of an operator. The 
 The breakers count a node before its patch. A patch that fails keeps the count, and the retry of the node does not count
 it again.
 
-The quarantine stage runs 4 passes at the same time by default. The breakers admit one new quarantine at a time. Near
+The quarantine stage runs 16 passes at the same time by default. The breakers admit one new quarantine at a time. Near
 a bound, the order of the passes decides which nodes the breaker admits. The order of the reports does not.
 
 A breaker has two states, `CLOSED` and `TRIPPED`. A policy is `TRIPPED` when the breaker of one of its rules is
@@ -231,9 +231,11 @@ kubectl get nodes -L accelerator-health.node.x-k8s.io/state
 kubectl get incidents
 ```
 
+The column of the state label needs the flag `--incident-node-state-label` of the incident controller.
+
 ### Step 2: Find the Cause
 
-For each quarantined node, read its `Incident` and its Node conditions:
+For each quarantined node, read its `Incident`, and its Node conditions with `--incident-node-conditions`:
 
 ```bash
 kubectl get incident <node> -o yaml

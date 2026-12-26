@@ -44,7 +44,16 @@ func (r *Reconciler) plan(
 		return nil, "", nil
 	}
 
-	logger.V(2).Info("Planned the log collection", "node", name, "entryType", entry.Type, "rule", rule.Name)
+	plan := &incidentv1alpha1.LogCollectionPlan{
+		Type:       entry.Type,
+		Occurrence: stage.EntryOccurrence(entry),
+	}
 
-	return &incidentv1alpha1.LogCollectionPlan{Type: entry.Type}, rule.Policy, nil
+	logger.V(2).Info("Planned the log collection",
+		"node", name,
+		"entryType", entry.Type,
+		"occurrence", plan.Occurrence,
+		"rule", rule.Name)
+
+	return plan, rule.Policy, nil
 }

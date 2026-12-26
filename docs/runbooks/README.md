@@ -30,4 +30,6 @@ kubectl get nodes -L accelerator-health.node.x-k8s.io/state
 kubectl get incidents
 ```
 
+The column of the state label needs the flag `--incident-node-state-label` of the incident controller.
+
 To stop the response on one node while you work, pause its `Incident`. See [Stop the Response](../cancelling-breakfix.md).

@@ -48,7 +48,7 @@ var _ = Describe("A TRIPPED circuit breaker of the policy of the remediation rul
 		loadBreakers(ctx, policies)
 		name := drainedNode(ctx, rebootEntries)
 		mustPass(ctx, newRemediation(policies, clock.RealClock{}), name)
-		remediationSucceeded(ctx, remediationrequests.RequestName(name, nodeSelector(name), reboot))
+		remediationSucceeded(ctx, remediationrequests.RequestName(name, nodeSelector(name), reboot, 1))
 		reconciler := newRemediation(policies, afterCoolDown())
 		mustPass(ctx, reconciler, name)
 		ended := remediatedOf(ctx, name)

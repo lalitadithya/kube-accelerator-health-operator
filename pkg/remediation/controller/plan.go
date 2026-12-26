@@ -65,7 +65,7 @@ func (r *Reconciler) plan(
 
 	plan = &incidentv1alpha1.RemediationPlan{
 		Type:       entry.Type,
-		Targets:    r.plannedTargets(entry),
+		Targets:    r.plannedTargets(spec),
 		Parameters: maps.Clone(rule.Section.Parameters),
 		Tests:      revalidationTests(revalidation.Section),
 	}
@@ -96,8 +96,10 @@ func revalidationTests(section *incidentv1alpha1.RevalidationSection) []string {
 	return tests
 }
 
-// plannedTargets returns a target for each entity of entry, resolved or not, in the order of their first impacts.
-func (r *Reconciler) plannedTargets(entry *incidentv1alpha1.IncidentEntry) []incidentv1alpha1.RemediationTarget {
+// plannedTargets returns a target for each entity of the selected entry of spec, resolved or not, in impact order.
+func (r *Reconciler) plannedTargets(spec *incidentv1alpha1.IncidentSpec) []incidentv1alpha1.RemediationTarget {
+	entry := stage.SelectedEntry(spec)
+
 	var targets []incidentv1alpha1.RemediationTarget
 
 	for _, impact := range entry.Impact {
@@ -113,6 +115,7 @@ func (r *Reconciler) plannedTargets(entry *incidentv1alpha1.IncidentEntry) []inc
 			target := incidentv1alpha1.RemediationTarget{
 				Entity:         entity,
 				RecoveryLadder: r.mergedLadder(entry, entity),
+				Occurrence:     occurrence(spec, entity),
 			}
 			targets = append(targets, target)
 			targetIndex = len(targets) - 1
@@ -126,6 +129,22 @@ func (r *Reconciler) plannedTargets(entry *incidentv1alpha1.IncidentEntry) []inc
 	}
 
 	return targets
+}
+
+// occurrence returns how many times the impacts of entity in spec opened: one for each impact and for each reopen.
+func occurrence(spec *incidentv1alpha1.IncidentSpec, entity incidentv1alpha1.EntitySelector) int32 {
+	var opens int32
+
+	for _, entry := range spec.Incidents {
+		for _, impact := range entry.Impact {
+			impactEntity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
+			if ok && impactEntity == entity {
+				opens += impact.ReopenCount + 1
+			}
+		}
+	}
+
+	return opens
 }
 
 // mergedLadder returns each step of the ladders of entity once: one ladder in its order, several by scope and priority.

@@ -26,15 +26,15 @@ Check these causes:
 
 ## Remove a Stale Failure
 
-An agent resolves its own impacts. When the agent is gone and the failure ended, delete the `Incident`:
+An agent resolves its own impacts. When the agent is gone and the failure ended, its impact stays open. The delete of
+the `Incident` also drops the open impacts of the other agents, so an uncordon can release a node with another fault.
+Thus do these steps:
 
-```bash
-kubectl delete incident <node>
-kubectl uncordon <node>
-```
-
-The delete does not change the node. Remove the taints and the labels of the quarantine by hand. See
-[Stop the Response](../cancelling-breakfix.md).
+1. Check each open impact and each open request of the node, as
+   [A Failure Stays Open](node-conditions.md#2-a-failure-stays-open) says. Keep the `Incident` and its quarantine until
+   each fault is clear and no request runs.
+2. Record the quarantine plan, delete the `Incident`, and remove only the marks of the plan, as
+   [How to Delete](../cancelling-breakfix.md#how-to-delete) says. Keep a cordon of a maintenance.
 
 ## An Incident of a Gone Node
 

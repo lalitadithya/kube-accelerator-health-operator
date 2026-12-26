@@ -83,6 +83,7 @@ func (s *Remediate) find(ctx context.Context) (*incidentv1alpha1.RemediationRequ
 			ctx,
 			s.Client,
 			s.Incident,
+			s.Name,
 			s.Entity,
 			s.Action,
 			maps.Clone(s.Parameters),

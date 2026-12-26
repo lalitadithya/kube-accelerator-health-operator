@@ -58,7 +58,7 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 | `template` | | The object of each run: a `batch/v1` `Job`, a `v1` `Pod`, or the custom resource of a runner. |
 | `timeout` | `30m` | The longest time of one attempt. At least `1s`. |
 | `retries` | `0` | The attempts after a failed attempt, before the run fails: from 0 to 10. |
-| `passIf` | | A CEL expression on the variable `status`: the result of the test. A false result fails a passed test. |
+| `passIf` | | A CEL expression on the variable `status`: the status of the custom resource of a run. A false result fails a passed run. Only for a runner. |
 | `supportsBatchingNodes` | `false` | True: one run tests all the nodes of a request. Only for a runner. |
 | `minimumNodesPerBatch` | `1` | The smallest number of nodes in one run. |
 | `batchFailurePolicy` | `Fail` | `Fail` fails the request when it has too few nodes. `Ignore` skips the test, and records it in `status.skipped.tests`. A revalidation section cannot name a test with `Ignore` and more than one node in a run. |
@@ -80,9 +80,8 @@ The core sets these fields over the template of a Job or a Pod:
 - For a Job: `backoffLimit: 0`, and no TTL after the end.
 - The `PriorityClass` of the `ValidationRequest`, when it has one.
 
-A Job or a Pod runs on one node, so it takes no `supportsBatchingNodes`. The test reports its outcome with an exit
-code and a termination message. See
-[Validation](../validation.md#test-outcomes).
+A Job or a Pod runs on one node, so it takes no `supportsBatchingNodes`. A Job passes or fails from its conditions,
+and a Pod from its phase, so a Job or a Pod takes no `passIf`. See [Validation](../validation.md#test-outcomes).
 
 ### Runner Tests
 
@@ -91,19 +90,15 @@ A runner template needs `nodesPath`, `successCondition` and `failureCondition`. 
 
 ### The passIf Expression
 
-The variable `status` has the result of the test:
-
-| Field | Type | Description |
-| --- | --- | --- |
-| `status.errorCode` | string | The error code of the result. |
-| `status.metrics` | map of strings | The metrics of the result. |
-| `status.message` | string | The message of the result. |
+A runner test can have a `passIf` expression. The variable `status` has the `status` of the custom resource of the
+run, as the runner wrote it. The expression runs only on a run that meets its `successCondition`:
 
 ```yaml
-passIf: double(status.metrics.busbw_gbps) >= 400.0
+passIf: double(status.busBandwidthGBps) >= 400.0
 ```
 
-An error of the expression gives the outcome `Unknown`.
+A false result gives the outcome `Failed`, with the message `the status does not match passIf`. An error of the
+expression gives the outcome `Unknown`.
 
 ## Rules of the Files
 
@@ -112,6 +107,7 @@ The apiserver and the controller-manager check each file at their start. Each er
 - A field that the API does not have, or a second YAML document in a file.
 - A template that is not a valid object.
 - A Job or a Pod with a field that the API does not have.
+- A Job or a Pod test with `passIf`, or with a field of a runner.
 - Two tests with one name.
 - A timeout under 1 second, more than 10 retries, or a glob pattern that does not parse.
 - A rule that names a test of no file. A revalidation section or a `NewNode` rule stops the controller-manager. A

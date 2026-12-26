@@ -22,5 +22,7 @@ func TestRemediation(t *testing.T) {
 
 var _ = BeforeSuite(func(ctx SpecContext) {
 	f = framework.Setup(ctx)
+	f.InstallCRD(ctx, gpuRunnerGVK)
+	f.AllowValidation(ctx, gpuRunnerGVK)
 	f.UsePolicies(ctx, pipelinePolicies()...)
 })

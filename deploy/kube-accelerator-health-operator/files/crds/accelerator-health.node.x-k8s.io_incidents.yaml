@@ -100,6 +100,12 @@ spec:
                             maxItems: 16
                             type: array
                             x-kubernetes-list-type: atomic
+                          reopenCount:
+                            description: ReopenCount is the number of times the impact
+                              opened again after its end.
+                            format: int32
+                            minimum: 0
+                            type: integer
                           resolved:
                             description: Resolved is true after the end of the impact,
                               and false again when the impact opens again; an apply
@@ -282,6 +288,12 @@ spec:
                         maxItems: 8
                         type: array
                         x-kubernetes-list-type: atomic
+                      occurrence:
+                        description: 'Occurrence is the number of times the impacts
+                          of the entry opened: one for each impact, one for each reopen.'
+                        format: int32
+                        minimum: 1
+                        type: integer
                       policies:
                         description: Policies are the pod policies of the drain section
                           of the rule, in order.
@@ -432,6 +444,12 @@ spec:
                           maxLength: 32
                           pattern: ^[A-Z][A-Za-z0-9]*$
                           type: string
+                        reopenCount:
+                          description: ReopenCount is the reopen count of the impact
+                            at the request.
+                          format: int32
+                          minimum: 0
+                          type: integer
                         type:
                           description: Type is the kind of the request.
                           enum:
@@ -465,6 +483,12 @@ spec:
                     description: Plan is the log collection plan of the generation,
                       or empty when no rule turns the log collection on.
                     properties:
+                      occurrence:
+                        description: 'Occurrence is the number of times the impacts
+                          of the entry opened: one for each impact, one for each reopen.'
+                        format: int32
+                        minimum: 1
+                        type: integer
                       type:
                         description: Type is the type of the entry of the plan.
                         enum:
@@ -603,6 +627,12 @@ spec:
                           maxLength: 32
                           pattern: ^[A-Z][A-Za-z0-9]*$
                           type: string
+                        reopenCount:
+                          description: ReopenCount is the reopen count of the impact
+                            at the request.
+                          format: int32
+                          minimum: 0
+                          type: integer
                         type:
                           description: Type is the kind of the request.
                           enum:
@@ -672,6 +702,13 @@ spec:
                               required:
                               - kind
                               type: object
+                            occurrence:
+                              description: 'Occurrence is the number of times the
+                                impacts of the entity opened: one for each impact,
+                                one for each reopen.'
+                              format: int32
+                              minimum: 1
+                              type: integer
                             recoveryLadder:
                               description: RecoveryLadder is the steps of the impacts
                                 of the entity, each step once, the narrowest scope
@@ -770,6 +807,12 @@ spec:
                           maxLength: 32
                           pattern: ^[A-Z][A-Za-z0-9]*$
                           type: string
+                        reopenCount:
+                          description: ReopenCount is the reopen count of the impact
+                            at the request.
+                          format: int32
+                          minimum: 0
+                          type: integer
                         type:
                           description: Type is the kind of the request.
                           enum:

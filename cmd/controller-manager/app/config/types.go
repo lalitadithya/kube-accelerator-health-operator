@@ -110,4 +110,8 @@ type IncidentControllerConfiguration struct {
 	ConcurrentReconciles int
 	// IncidentTTL is the time with no activity before the delete of an Incident whose response is not paused.
 	IncidentTTL time.Duration
+	// NodeConditions turns on the conditions of the entry types of the Incidents on their Nodes.
+	NodeConditions bool
+	// NodeStateLabel turns on the state label of the pipeline on the Nodes of the Incidents.
+	NodeStateLabel bool
 }

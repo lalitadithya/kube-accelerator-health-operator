@@ -21,7 +21,7 @@ The drain controller acts on an `Incident` with `Quarantined` `True` at its gene
 1. It selects the open entry of the highest type, as the quarantine stage does.
 2. It finds the top rule of the `PipelinePolicy`s with a drain section that matches this entry and the `Node`.
 3. For a node entry, the plan drains the whole node. For a device entry, the plan drains only the pods of the devices
-   of the entry: a partial drain.
+   of the entry, also of the devices whose impacts resolved: a partial drain.
 4. With no open entry, the plan is empty. After an older plan, `Drained` gets the reason `Stopped`.
 5. With no rule, or with `enabled: false`, the stage does not write, and the later stages do not start.
 6. When the plan fails, `Drained` becomes `False` with the reason `Failed` and the error. For example, a drain rule
@@ -68,7 +68,7 @@ of the node with no plan yet. Thus a node that gets the label of a drain rule la
 
 The timeout of `DeleteAfterTimeout` counts from the first step of the drain, and is at least `1m`. The `Incident` keeps
 the start in `status.drain.startedAt`, also across a restart. A new plan starts the timeout again, for example a drain
-that widens to the whole node. Thus a drain that starts late, after a pause or after a circuit breaker, gives the pods
+that widens to the whole node. A new impact or a repeated failure of the entry also gives a new plan. Thus a drain that starts late, after a pause or after a circuit breaker, gives the pods
 the whole timeout.
 
 While the drain waits for this timeout, the message of `Drained` names the pods to delete, at most 5. It also gives the
@@ -137,7 +137,11 @@ See [Drain Configuration](configuration/drainer.md) for each field and flag.
 ### Partial Drain
 
 When a device fails and its first recovery step acts on the device, the entry is a device entry. Then the drain moves
-only the pods that use the failed devices. The other pods of the node continue to run.
+only the pods that use the devices of the selected entry. The other pods of the node continue to run.
+
+The devices are each device of an impact of the entry, also a device whose impact resolved. The remediation has the
+same scope. Thus a pod that uses only a recovered GPU moves when another GPU keeps the entry open. The plan lists the
+devices in `.status.drain.plan.devices` of the `Incident`.
 
 The drain finds the pods of a device from the annotation `accelerator-health.node.x-k8s.io/devices`, which the
 [node-agent](node-agent.md) writes. The device kinds of the `DeviceConfiguration` tell the drain which resources and

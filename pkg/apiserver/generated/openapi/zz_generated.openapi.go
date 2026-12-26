@@ -533,6 +533,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan
 							},
 						},
 					},
+					"occurrence": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Occurrence is the number of times the impacts of the entry opened: one for each impact, one for each reopen.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
 			},
 		},
@@ -1129,6 +1136,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
+						},
+					},
+					"reopenCount": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReopenCount is the number of times the impact opened again after its end.",
+							Type:        []string{"integer"},
+							Format:      "int32",
 						},
 					},
 					"validationTests": {
@@ -1906,6 +1920,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollec
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"occurrence": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Occurrence is the number of times the impacts of the entry opened: one for each impact, one for each reopen.",
+							Type:        []string{"integer"},
+							Format:      "int32",
 						},
 					},
 				},
@@ -3552,6 +3573,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							},
 						},
 					},
+					"occurrence": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Occurrence is the number of times the impacts of the entity opened: one for each impact, one for each reopen.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
 				Required: []string{"entity"},
 			},
@@ -3789,6 +3817,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_StageRequ
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"reopenCount": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ReopenCount is the reopen count of the impact at the request.",
+							Type:        []string{"integer"},
+							Format:      "int32",
 						},
 					},
 				},
@@ -4425,7 +4460,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					},
 					"passIf": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PassIf is a CEL expression that the result of a run must match for the test to pass.",
+							Description: "PassIf is a CEL expression on the status of the custom resource of a test runner that a run must match to pass.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

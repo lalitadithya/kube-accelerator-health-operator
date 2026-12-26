@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
@@ -163,6 +165,7 @@ func escalation(entryType incidentv1alpha1.IncidentType, impact incidentv1alpha1
 		Agent:        impact.Agent,
 		Entity:       impact.Entity,
 		Reason:       impact.Reason,
+		ReopenCount:  impact.ReopenCount,
 	}
 }
 
@@ -606,9 +609,11 @@ func clockAt(ctx context.Context, name string, age time.Duration) *testingclock.
 	return testingclock.NewFakePassiveClock(getIncident(ctx, name).CreationTimestamp.Add(age))
 }
 
-// newReconciler returns the reconciler as the controller-manager wires it, with the cache client and the fake clock.
+// newReconciler returns the reconciler with both Node writes, as the e2e values wire it, with the client and clock.
 func newReconciler(kubeClient client.Client, fakeClock *testingclock.FakePassiveClock) *Reconciler {
-	return NewReconciler(kubeClient, env.Client, testTTL, fakeClock, controllerAgent)
+	nodeConditions, nodeStateLabel := true, true
+
+	return NewReconciler(kubeClient, env.Client, testTTL, fakeClock, controllerAgent, nodeConditions, nodeStateLabel)
 }
 
 // synced waits until reader has the Incident and the Node named name as the API server has them.
@@ -785,6 +790,33 @@ func clientOf(reader client.Reader) client.WithWatch {
 	return readerClient
 }
 
+// errNodeRead is the error of a read of a Node from the API server in a spec that allows no such read.
+var errNodeRead = errors.New("the pass read a Node from the API server")
+
+// noNodeReads returns a reader of the API server that refuses each read of a Node with errNodeRead.
+func noNodeReads() client.Reader {
+	return interceptor.NewClient(env.Client, interceptor.Funcs{
+		Get: func(
+			ctx context.Context,
+			wrapped client.WithWatch,
+			key client.ObjectKey,
+			obj client.Object,
+			opts ...client.GetOption,
+		) error {
+			gvk, err := apiutil.GVKForObject(obj, env.Scheme)
+			if err != nil {
+				return fmt.Errorf("failed to find the kind of the object: %w", err)
+			}
+
+			if gvk.Kind == "Node" {
+				return errNodeRead
+			}
+
+			return wrapped.Get(ctx, key, obj, opts...)
+		},
+	})
+}
+
 // splitReader reads the Incidents with incidents, and the Nodes with nodes.
 type splitReader struct {
 	// incidents reads the Incidents.
@@ -807,13 +839,22 @@ func (r splitReader) List(ctx context.Context, list client.ObjectList, opts ...c
 	return r.incidents.List(ctx, list, opts...)
 }
 
-// chartRules are the rules of the ClusterRole of the controller in the chart, which needs no other rule.
+// chartRules are the rules of the ClusterRole of the controller in the chart with the defaults: no Node write.
 var chartRules = []rbacv1.PolicyRule{
 	{
 		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
 		Resources: []string{"incidents"},
 		Verbs:     []string{"get", "list", "watch", "patch", "delete"},
 	},
+	{
+		APIGroups: []string{"authentication.k8s.io"},
+		Resources: []string{"selfsubjectreviews"},
+		Verbs:     []string{"create"},
+	},
+}
+
+// nodeWriteRules are the rules that the chart adds to chartRules when the values turn on both Node writes.
+var nodeWriteRules = []rbacv1.PolicyRule{
 	{
 		APIGroups: []string{""},
 		Resources: []string{"nodes"},
@@ -824,19 +865,36 @@ var chartRules = []rbacv1.PolicyRule{
 		Resources: []string{"nodes/status"},
 		Verbs:     []string{"patch"},
 	},
-	{
-		APIGroups: []string{"authentication.k8s.io"},
-		Resources: []string{"selfsubjectreviews"},
-		Verbs:     []string{"create"},
-	},
 }
 
-// configWithChartRules returns a config of a user with only chartRules, after the authorizer allows the rules.
-func configWithChartRules(ctx context.Context) *rest.Config {
+// configWithChartRules returns a config of a user with only the chart rules, and nodeWriteRules with nodeWrites.
+func configWithChartRules(ctx context.Context, nodeWrites bool) *rest.Config {
 	GinkgoHelper()
 
+	rules := slices.Clone(chartRules)
+	checkedAttributes := []*authorizationv1.ResourceAttributes{
+		{
+			Verb:     "delete",
+			Group:    incidentv1alpha1.GroupVersion.Group,
+			Resource: "incidents",
+		},
+	}
+
+	if nodeWrites {
+		rules = append(rules, nodeWriteRules...)
+		checkedAttributes = append(
+			checkedAttributes,
+			&authorizationv1.ResourceAttributes{Verb: "patch", Resource: "nodes"},
+			&authorizationv1.ResourceAttributes{
+				Verb:        "patch",
+				Resource:    "nodes",
+				Subresource: "status",
+			},
+		)
+	}
+
 	user := uniqueName("incident-controller")
-	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: chartRules}
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: rules}
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: user},
 		RoleRef: rbacv1.RoleRef{
@@ -860,20 +918,6 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 		})
 	}
 
-	checkedAttributes := []*authorizationv1.ResourceAttributes{
-		{
-			Verb:     "delete",
-			Group:    incidentv1alpha1.GroupVersion.Group,
-			Resource: "incidents",
-		},
-		{Verb: "patch", Resource: "nodes"},
-		{
-			Verb:        "patch",
-			Resource:    "nodes",
-			Subresource: "status",
-		},
-	}
-
 	Eventually(func(g Gomega) {
 		for _, attributes := range checkedAttributes {
 			review := &authorizationv1.SubjectAccessReview{
@@ -893,8 +937,8 @@ func configWithChartRules(ctx context.Context) *rest.Config {
 	return config
 }
 
-// startManager runs the controller in a manager with the clients of config, and counts its writes in counts.
-func startManager(ctx context.Context, config *rest.Config, counts *writes) {
+// startManager runs the controller in a manager with the clients of config and both Node writes with nodeWrites.
+func startManager(ctx context.Context, config *rest.Config, counts *writes, nodeWrites bool) {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
@@ -914,7 +958,15 @@ func startManager(ctx context.Context, config *rest.Config, counts *writes) {
 	live, err := client.New(config, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper()})
 	Expect(err).NotTo(HaveOccurred())
 
-	reconciler := NewReconciler(countWrites(cachedClient, counts), live, testTTL, clock.RealClock{}, controllerAgent)
+	reconciler := NewReconciler(
+		countWrites(cachedClient, counts),
+		live,
+		testTTL,
+		clock.RealClock{},
+		controllerAgent,
+		nodeWrites,
+		nodeWrites,
+	)
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, cancel := context.WithCancel(context.Background())

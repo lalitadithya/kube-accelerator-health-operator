@@ -226,6 +226,11 @@ type Impact struct {
 	// +required
 	Resolved bool `json:"resolved"`
 
+	// ReopenCount is the number of times the impact opened again after its end.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	ReopenCount int32 `json:"reopenCount,omitempty"`
+
 	// ValidationTests are the names of the ValidationTests that the agent asks for; their pass resolves the impact.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MinLength=1
@@ -337,6 +342,11 @@ type StageRequest struct {
 	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z0-9]*$`
 	// +required
 	Reason string `json:"reason"`
+
+	// ReopenCount is the reopen count of the impact at the request.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	ReopenCount int32 `json:"reopenCount,omitempty"`
 }
 
 // RemediationPlan is the remediation and the validation that the rule of the entry gives each impacted entity.
@@ -380,6 +390,11 @@ type RemediationTarget struct {
 	// +listType=atomic
 	// +optional
 	Tests []string `json:"tests,omitempty"`
+
+	// Occurrence is the number of times the impacts of the entity opened: one for each impact, one for each reopen.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Occurrence int32 `json:"occurrence,omitempty"`
 }
 
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: NodeDrainerStatus
@@ -428,6 +443,11 @@ type DrainPlan struct {
 	// +listType=atomic
 	// +optional
 	Policies []PodPolicy `json:"policies,omitempty"`
+
+	// Occurrence is the number of times the impacts of the entry opened: one for each impact, one for each reopen.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Occurrence int32 `json:"occurrence,omitempty"`
 }
 
 // LogCollectionStatus is the log collection of a drained Incident: its plan, and the generation of its apply.
@@ -451,6 +471,11 @@ type LogCollectionPlan struct {
 	// Type is the type of the entry of the plan.
 	// +required
 	Type IncidentType `json:"type"`
+
+	// Occurrence is the number of times the impacts of the entry opened: one for each impact, one for each reopen.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Occurrence int32 `json:"occurrence,omitempty"`
 }
 
 // QuarantineStatus is the quarantine of an Incident: its plan, and the generation of its apply.

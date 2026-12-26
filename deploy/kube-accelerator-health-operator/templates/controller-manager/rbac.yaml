@@ -367,7 +367,7 @@ subjects:
     namespace: {{ .Release.Namespace }}
 ---
 # The rights of the validation controller: the ValidationRequests and their status, the Nodes of the tests, and the
-# pods of the test Jobs.
+# reads of the Pods of the Pod tests.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -403,7 +403,6 @@ rules:
       - pods
     verbs:
       - get
-      - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -595,9 +594,11 @@ subjects:
     name: {{ ternary "preflight-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved, the copies of
-# the escalations and its finalizer to them with server-side apply. It reads the UIDs of the Nodes, and applies its
-# conditions and its state label to them. At its start, a SelfSubjectReview gives the agent of its copies.
+# The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved and the copies
+# of the escalations to them with server-side apply. At its start, a SelfSubjectReview gives the agent of its copies.
+# With a Node write on, it also applies its finalizer, and reads the field managers of the Nodes. It applies its
+# conditions to nodes/status, and its state label to nodes.
+{{- $incident := .Values.controllerManager.incident }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -615,6 +616,7 @@ rules:
       - watch
       - patch
       - delete
+  {{- if or $incident.nodeConditions $incident.nodeStateLabel }}
   - apiGroups:
       - ""
     resources:
@@ -623,13 +625,18 @@ rules:
       - get
       - list
       - watch
+      {{- if $incident.nodeStateLabel }}
       - patch
+      {{- end }}
+  {{- end }}
+  {{- if $incident.nodeConditions }}
   - apiGroups:
       - ""
     resources:
       - nodes/status
     verbs:
       - patch
+  {{- end }}
   - apiGroups:
       - authentication.k8s.io
     resources:

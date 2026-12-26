@@ -14,11 +14,11 @@
 // A stage reads the other stages only through their conditions and the spec, never their sections. It starts when
 // the condition of the stage before it has the Incident generation; Reports also checks its reason.
 //
-// SelectedEntry gives the entry of a plan, and TypeRank orders two types. IncidentRequests finds the Incidents of a
+// SelectedEntry gives the entry of a plan; TypeRank orders two types. IncidentRequests finds the Incidents of a
 // node, and InputsChanged passes only their updates that change an input of the controller.
 //
-// Record writes the section and the condition of a stage in one server-side apply. A condition keeps its own
-// generation. AddRequests keeps the stored requests.
+// Record writes the section and condition of a stage in one server-side apply. A condition keeps its own generation.
+// AddRequests keeps one request for each impact.
 //
 // RegisterTransitions adds 0 for each reason.
 package stage

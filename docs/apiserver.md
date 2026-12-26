@@ -40,7 +40,8 @@ Each `Report` call goes through these steps, in order. The first step that refus
 A call over the limit of calls in flight gets no audit event. The metric
 `accelerator_health_grpc_rate_limit_refusals_total` with the label `limit="inflight"` counts it.
 
-The apiserver takes all the incidents of a call, or none. One bad incident refuses the call.
+One bad incident refuses the call, and a refused call writes nothing. A failed write can still leave a part of the call
+in the `Incident`.
 
 ### The Merge into the Incident
 
@@ -50,7 +51,7 @@ The apiserver writes each call into the `Incident` with the name of the node of 
 2. It reads the live `Incident`, or starts an empty one with four entries.
 3. A `RESOLVED` incident resolves the open impacts of its reason and entity that the agent opened.
 4. Each `CRITICAL` or `WARNING` incident adds or updates one impact for each entity, by the key entity, reason and
-   agent.
+   agent. A resolved impact that opens again gets a `reopenCount` one higher. A new impact starts at 0.
 5. It drops the new impacts of an entry that no rule of the `PipelinePolicy`s selects. It never drops the end of a
    failure.
 6. It refuses the write when a check fails. It does not write when no impact changed.
@@ -64,6 +65,12 @@ The write checks refuse these calls:
 
 Each refusal of the write, apart from a changed ladder, replies `UNAVAILABLE`. A call that loses a race with another
 write of the `Incident` also gets `UNAVAILABLE`: send it again.
+
+A refusal writes nothing, but the write is not one step. For a new node, the apiserver first creates an empty
+`Incident`. Then it sends one apply for each entry type and entity whose impacts the call changes. When an apply
+fails, such as after a lost race, the reply is `UNAVAILABLE`, and the `Incident` keeps the earlier applies. The stages
+can act on them. The agent sends the whole call again, and the apiserver applies only the changes that the `Incident`
+still needs.
 
 ### Override Rules
 

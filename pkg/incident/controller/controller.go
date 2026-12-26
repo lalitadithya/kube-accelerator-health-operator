@@ -60,39 +60,50 @@ type Reconciler struct {
 	clock clock.PassiveClock
 	// agent is the agent of the copies as namespace/name: the service account of the controller, or empty with none.
 	agent string
+	// nodeConditions turns on the conditions of the entry types on the Nodes: case 5.
+	nodeConditions bool
+	// nodeStateLabel turns on the state label on the Nodes: case 6.
+	nodeStateLabel bool
 }
 
-// NewReconciler returns a Reconciler with the cache client, the API reader, the TTL, the clock and the agent of copies.
+// NewReconciler returns a Reconciler with the clients, the TTL, the clock, the agent of copies and the Node writes.
 func NewReconciler(
 	kubeClient client.Client,
 	apiReader client.Reader,
 	ttl time.Duration,
 	passiveClock clock.PassiveClock,
 	agent string,
+	nodeConditions bool,
+	nodeStateLabel bool,
 ) *Reconciler {
 	return &Reconciler{
-		client:    kubeClient,
-		apiReader: apiReader,
-		ttl:       ttl,
-		clock:     passiveClock,
-		agent:     agent,
+		client:         kubeClient,
+		apiReader:      apiReader,
+		ttl:            ttl,
+		clock:          passiveClock,
+		agent:          agent,
+		nodeConditions: nodeConditions,
+		nodeStateLabel: nodeStateLabel,
 	}
 }
 
-// SetupWithManager registers the controller with mgr, with a watch of the Incidents and of the Nodes.
+// SetupWithManager registers the controller with mgr, with a watch of the Incidents, and of the Nodes for Node writes.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
 	traced := stage.Traced[incidentv1alpha1.Incident](Name, mgr.GetCache(), withEvents)
 
-	err := ctrl.NewControllerManagedBy(mgr).
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(incidentInputsDiffer))).
-		Watches(&corev1.Node{}, handler.Funcs{
+		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(incidentInputsDiffer)))
+
+	if r.nodeConditions || r.nodeStateLabel {
+		controllerBuilder.Watches(&corev1.Node{}, handler.Funcs{
 			CreateFunc: stage.QueueNewNode(r.client),
 			UpdateFunc: r.queueChangedNode,
-		}).
-		Complete(traced)
-	if err != nil {
+		})
+	}
+
+	if err := controllerBuilder.Complete(traced); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
 	}
 
@@ -168,6 +179,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
+	if !r.nodeConditions && !r.nodeStateLabel {
+		return reconcile.Result{RequeueAfter: r.ttlWait(incident)}, nil
+	}
+
 	node, err := r.cachedNode(ctx, incidentv1alpha1.NodeName(&incident.Spec))
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to find the Node: %w", err)
@@ -186,14 +201,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{RequeueAfter: r.ttlWait(incident)}, nil
 	}
 
-	setOpenFailureStart(incident, node)
+	if r.nodeConditions {
+		setOpenFailureStart(incident, node)
+	}
 
 	ctx = tracing.Step(ctx, stepSyncConditions)
 
 	result, reply, synced, err := r.syncConditions(ctx, incident, node)
 	incidentlock.Record(reply)
 
-	if !synced {
+	if !synced || !r.nodeStateLabel {
 		return result, err
 	}
 

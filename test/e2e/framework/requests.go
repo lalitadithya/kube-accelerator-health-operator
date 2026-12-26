@@ -17,9 +17,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
-// RemediationRequestName returns the name of the RemediationRequest of action on entity of node.
+// RemediationRequestName returns the name of the RemediationRequest of action on entity of node, at occurrence 1.
 func RemediationRequestName(nodeName string, entity incidentv1alpha1.EntitySelector, action string) string {
-	return remediationrequests.RequestName(nodeName, entity, action)
+	return remediationrequests.RequestName(nodeName, entity, action, 1)
 }
 
 // WaitForRemediationRequest waits until the RemediationRequest exists, and returns it.

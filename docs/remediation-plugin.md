@@ -47,7 +47,7 @@ A `RemediationRequest` is a cluster-scoped custom resource of the group `acceler
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: RemediationRequest
 metadata:
-  name: 7c89ede6f1e1fb17-reboot
+  name: 7c89ede6f1e1fb17-reboot-1
   annotations:
     accelerator-health.node.x-k8s.io/traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
   ownerReferences:
@@ -93,7 +93,7 @@ stage sets a third condition, `CoolOff`. Do not set it.
 For a test by hand, the [README](../README.md) demo sets the conditions with `kubectl patch`:
 
 ```bash
-kubectl patch remediationrequest 7c89ede6f1e1fb17-reboot --subresource=status --type=merge -p "
+kubectl patch remediationrequest 7c89ede6f1e1fb17-reboot-1 --subresource=status --type=merge -p "
 status:
   conditions:
   - {type: Accepted, status: 'True', reason: Accepted, message: Rebooting the node, lastTransitionTime: $(date -u +%FT%TZ)}

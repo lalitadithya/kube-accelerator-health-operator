@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -81,9 +82,11 @@ func NewReconciler(
 	}
 }
 
-// SetupWithManager registers the controller with mgr: it watches the Incidents and their requests after the load.
+// SetupWithManager registers the controller with mgr, with the watches after the load, and the series of its actions.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.WatchNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	registerRequestEnds(r.priority)
+
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
 	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
 
@@ -244,7 +247,7 @@ func (r *Reconciler) persist(
 
 	condition.ObservedGeneration = generation
 
-	unchanged := !generationChanged && !stage.ConditionChanged(incident, condition) && len(allRequests) == len(stored)
+	unchanged := !generationChanged && !stage.ConditionChanged(incident, condition) && slices.Equal(allRequests, stored)
 	if unchanged {
 		return nil, nil
 	}

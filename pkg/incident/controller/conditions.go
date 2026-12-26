@@ -159,10 +159,14 @@ func (r *Reconciler) syncConditions(
 	}
 
 	if !wanted {
-		logger.V(2).Info("Skipped the conditions and the state: the Incident has no entry and no state, and the " +
-			"Node has no condition and no state label of the controller")
+		logger.V(2).Info("Skipped the conditions and the state: the Incident has no impact, and the Node has no " +
+			"condition and no state label of the controller")
 
 		return idle, nil, false, nil
+	}
+
+	if !r.nodeConditions {
+		return idle, nil, true, nil
 	}
 
 	current := ownConditions(node.Status.Conditions)
@@ -183,14 +187,9 @@ func (r *Reconciler) syncConditions(
 	return reconcile.Result{}, nil, false, nil
 }
 
-// wantsFinalizer reports whether the Incident needs the finalizer: entries or a state, or writes on the live Node.
+// wantsFinalizer reports whether the Incident needs the finalizer: an impact, or writes on the live Node.
 func (r *Reconciler) wantsFinalizer(ctx context.Context, incident *incidentv1alpha1.Incident) (bool, error) {
-	state, err := nodeState(incident)
-	if err != nil {
-		return false, fmt.Errorf("failed to find the state of the node: %w", err)
-	}
-
-	if len(incident.Spec.Incidents) > 0 || state != "" {
+	if hasImpact(&incident.Spec) {
 		return true, nil
 	}
 
@@ -200,6 +199,17 @@ func (r *Reconciler) wantsFinalizer(ctx context.Context, incident *incidentv1alp
 	}
 
 	return ownsConditions || ownsLabel, nil
+}
+
+// hasImpact reports whether an entry of spec has an impact, open or resolved.
+func hasImpact(spec *incidentv1alpha1.IncidentSpec) bool {
+	for _, entry := range spec.Incidents {
+		if len(entry.Impact) > 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // persistFinalizer adds or removes the finalizer of the Incident as conditionsManager, and returns the reply or nil.
@@ -476,8 +486,12 @@ func ownConditions(conditions []corev1.NodeCondition) []corev1.NodeCondition {
 	return own
 }
 
-// liveOwners reports whether conditionsManager and stateManager own fields of the Node, from the API server.
+// liveOwners reports whether the managers of the turned-on Node writes own fields of the Node, from the API server.
 func (r *Reconciler) liveOwners(ctx context.Context, nodeName string) (ownsConditions, ownsLabel bool, err error) {
+	if !r.nodeConditions && !r.nodeStateLabel {
+		return false, false, nil
+	}
+
 	liveNode := nodeMetadata()
 
 	err = r.apiReader.Get(ctx, client.ObjectKey{Name: nodeName}, liveNode)
@@ -489,7 +503,10 @@ func (r *Reconciler) liveOwners(ctx context.Context, nodeName string) (ownsCondi
 		return false, false, fmt.Errorf("failed to read the managed fields of the Node %s: %w", nodeName, err)
 	}
 
-	return owns(liveNode, conditionsManager, statusSubresource), owns(liveNode, stateManager, ""), nil
+	ownsConditions = r.nodeConditions && owns(liveNode, conditionsManager, statusSubresource)
+	ownsLabel = r.nodeStateLabel && owns(liveNode, stateManager, "")
+
+	return ownsConditions, ownsLabel, nil
 }
 
 // nodeMetadata returns an empty object for a read of the metadata of a Node from the API server.

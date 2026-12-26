@@ -2,8 +2,8 @@
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: RemediationRequest
 metadata:
-  # The name has the first 16 hex digits of the SHA-256 of gpu-node-17/Node/gpu-node-17, the node and the entity of the step, and the action.
-  name: 7c89ede6f1e1fb17-reboot
+  # The name has the first 16 hex digits of the SHA-256 of gpu-node-17/Node/gpu-node-17, the node and the entity of the step. Then it has the action and the occurrence: 1 for a first failure.
+  name: 7c89ede6f1e1fb17-reboot-1
 spec:
   impactSelector:
     kind: Node

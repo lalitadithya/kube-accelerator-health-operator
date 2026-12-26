@@ -55,7 +55,7 @@ type ValidationTestSpec struct {
 	// +optional
 	FailureCondition *ConditionMatch `json:"failureCondition,omitempty"`
 
-	// PassIf is a CEL expression that the result of a run must match for the test to pass.
+	// PassIf is a CEL expression on the status of the custom resource of a test runner that a run must match to pass.
 	// +optional
 	PassIf string `json:"passIf,omitempty"`
 

@@ -180,19 +180,15 @@ func validateTemplate(
 	spec *incidentv1alpha1.ValidationTestSpec,
 	path *field.Path,
 ) field.ErrorList {
-	hasRunnerField := spec.NodesPath != "" || spec.SuccessCondition != nil || spec.FailureCondition != nil
-
 	if spec.Template == nil {
-		if hasRunnerField {
+		if hasRunnerField(spec) {
 			return field.ErrorList{field.Forbidden(path, "nodesPath, successCondition and failureCondition need a template")}
 		}
 
 		return nil
 	}
 
-	templatePath := path.Child("template")
-
-	gvk, allErrs := templateKind(ctx, spec.Template.Raw, templatePath)
+	gvk, allErrs := templateKind(ctx, spec.Template.Raw, path.Child("template"))
 	if len(allErrs) > 0 {
 		return allErrs
 	}
@@ -201,13 +197,34 @@ func validateTemplate(
 		return validateRunner(spec, path)
 	}
 
-	if hasRunnerField {
+	return validateJobOrPod(spec, gvk, path)
+}
+
+// hasRunnerField reports whether spec has a field of a test runner: nodesPath, successCondition or failureCondition.
+func hasRunnerField(spec *incidentv1alpha1.ValidationTestSpec) bool {
+	return spec.NodesPath != "" || spec.SuccessCondition != nil || spec.FailureCondition != nil
+}
+
+// validateJobOrPod checks a test with the template of a Job or a Pod: no field of a runner, no passIf, and a decode.
+func validateJobOrPod(
+	spec *incidentv1alpha1.ValidationTestSpec,
+	gvk schema.GroupVersionKind,
+	path *field.Path,
+) field.ErrorList {
+	allErrs := field.ErrorList{}
+
+	if hasRunnerField(spec) {
 		forbidden := field.Forbidden(path, "a Job or a Pod takes no nodesPath, successCondition or failureCondition")
 		allErrs = append(allErrs, forbidden)
 	}
 
+	if spec.PassIf != "" {
+		forbidden := field.Forbidden(path.Child("passIf"), "a Job or a Pod passes or fails by itself, with no passIf")
+		allErrs = append(allErrs, forbidden)
+	}
+
 	if _, _, err := codecs.UniversalDeserializer().Decode(spec.Template.Raw, nil, nil); err != nil {
-		allErrs = append(allErrs, field.Invalid(templatePath, gvk.Kind, err.Error()))
+		allErrs = append(allErrs, field.Invalid(path.Child("template"), gvk.Kind, err.Error()))
 	}
 
 	return allErrs

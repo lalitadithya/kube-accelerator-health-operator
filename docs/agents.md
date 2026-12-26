@@ -191,10 +191,19 @@ Follow these rules, so that the pipeline gets a correct state:
 - **Send the full state again**: send all of your state again at a period of 5 minutes or more. Then a lost call does
   no harm.
 - **Keep one ladder**: the ladder of a reason and an entity cannot change. Send the same ladder in each report.
-- **End a failure**: send the same reason and entity with the status `RESOLVED`.
+- **End a failure**: send the same reason and entity with the status `RESOLVED`. A later report of the failure opens the
+  impact again, and the apiserver raises its `reopenCount`. An agent does not send the count.
+- **Change the severity in two calls**: `CRITICAL` and `WARNING` open impacts in two entries, such as `DeviceFailed`
+  and `DeviceDegraded`. Neither severity replaces the other. To change the severity, send `RESOLVED` in one call, and
+  the new severity in the next call. The two calls are not one change: between them, the pipeline can see the end of
+  the failure.
 - **Name a test when you cannot judge**: send `validation_tests`, and do not send the incident again, or a `RESOLVED`.
 - **Use INFO for information**: an incident that needs no remediation has the status `INFO`.
 - **Retry with a backoff**: send a call again after `UNAVAILABLE` or `RESOURCE_EXHAUSTED`, with a backoff.
+- **Send the whole call again**: a call that a check refuses writes nothing. But a call that fails with `UNAVAILABLE`
+  and `failed to write the Incident`, or with `CANCELLED` or `DEADLINE_EXCEEDED`, can leave a part of its impacts in
+  the `Incident`. The stages can act on that part. Send the whole call again: the apiserver applies only the changes
+  that the `Incident` still needs.
 
 ## Test Your Agent
 
@@ -256,7 +265,7 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `UNAVAILABLE` | `unavailable` | Send the call again. The kube-apiserver did not answer a review. |
 | `UNAVAILABLE` | `which has validation tests` | Send no `RESOLVED` for an impact with tests. A passed test resolves it. |
 | `UNAVAILABLE` | `at most 8 impacts` | Send the call again after the delete of the `Incident`. The `Incident` keeps its 8 impacts until its delete. |
-| `UNAVAILABLE` | `failed to write the Incident` | Send the call again. Another write changed the `Incident`, or the `Incident` waits for its delete. |
+| `UNAVAILABLE` | `failed to write the Incident` | Send the whole call again. Another write changed the `Incident`, or the `Incident` waits for its delete. A part of the call can be in the `Incident`. |
 | `UNAVAILABLE` | `failed to apply the override rules` | Fix the override rule of the message. |
 | `CANCELLED` or `DEADLINE_EXCEEDED` | `context` | The agent cancelled the call, or its deadline passed before the write. Send the call again, with a longer deadline. |
 

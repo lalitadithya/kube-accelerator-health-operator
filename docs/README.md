@@ -39,7 +39,8 @@ The parts of the pipeline, in the order of the flow:
 - [Drain](drainer.md): the stage that moves the workloads off the node.
 - [Log Collection](log-collection.md): the stage that collects the logs of the node.
 - [Remediation](remediation.md): the stage that repairs and tests the node, with the recovery ladder.
-- [Incident Controller](incident-controller.md): the Node conditions, the state label and the TTL of the `Incident`s.
+- [Incident Controller](incident-controller.md): the TTL of the `Incident`s, and the Node conditions and the state label
+  of its flags.
 - [Validation](validation.md): the tests of the `ValidationRequest`s, and the gate of the new nodes.
 - [Preflight](preflight.md): the checks of the pods of a workload before they start.
 

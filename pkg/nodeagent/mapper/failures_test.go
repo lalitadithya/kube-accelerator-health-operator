@@ -13,9 +13,14 @@ import (
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
+
+// holdFinalizer keeps a deleted pod, as the kubelet keeps a pod until its containers stop.
+const holdFinalizer = "example.com/hold"
 
 // podList returns the body of a pod list whose items start with the pod, and continue with after.
 func podList(after string) func(pod string) string {
@@ -123,6 +128,36 @@ var _ = Describe("The reads and the writes of the pod device mapper", func() {
 			WithArguments(ctx, namespace, "workload").
 			Should(haveDevices(`{"nvidia.com/gpu":["GPU-1"]}`))
 	})
+
+	It("skip a pod in its delete that the PodResources API no longer finds, with no failed pass and no retry",
+		func(ctx SpecContext) {
+			kubelet := startKubelet()
+			namespace := createNamespace(ctx)
+			pod := createPod(ctx, namespace, kubelet.nodeName, "evicted", nil)
+			pod.Finalizers = append(pod.Finalizers, holdFinalizer)
+			Expect(env.Client.Update(ctx, pod)).To(Succeed())
+			Expect(env.Client.Delete(ctx, pod)).To(Succeed())
+
+			DeferCleanup(func(ctx SpecContext) {
+				noFinalizers := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+				Expect(client.IgnoreNotFound(env.Client.Patch(ctx, pod, noFinalizers))).To(Succeed())
+			})
+
+			reads := &atomic.Int32{}
+			kubelet.setGetErr(func() error {
+				reads.Add(1)
+
+				return status.Error(codes.NotFound, "pod evicted in namespace "+namespace+" not found")
+			})
+
+			source := startMapper(gpuKinds(), kubelet, chartUser, time.Hour)
+
+			Eventually(ready(source)).Should(Succeed())
+			Eventually(reads.Load).Should(BeEquivalentTo(1))
+			Consistently(reads.Load).
+				WithTimeout(2*time.Second).
+				Should(BeEquivalentTo(1), "a failed pass reads the PodResources API again after a backoff")
+		})
 
 	It("start the lists of the kubelet one period apart, also when a list takes a part of the period",
 		func() {

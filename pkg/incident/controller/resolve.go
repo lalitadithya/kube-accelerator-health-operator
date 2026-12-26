@@ -49,8 +49,8 @@ func (r *Reconciler) resolves(
 		return true
 	}
 
-	copied := findImpact(&incident.Spec, selectedType, impact.Entity, impact.Reason, r.agent)
-	escalatesToSelected := nextTypes[entryType] == selectedType
+	copied := findImpact(incident.Spec.Incidents, selectedType, impact.Entity, impact.Reason, r.agent)
+	escalatesToSelected := incidentv1alpha1.CopyType(entryType) == selectedType
 	openCopyWithTests := copied != nil && !copied.Resolved && len(copied.ValidationTests) > 0
 
 	if !escalatesToSelected || !openCopyWithTests {
@@ -63,6 +63,7 @@ func (r *Reconciler) resolves(
 		Agent:        impact.Agent,
 		Entity:       impact.Entity,
 		Reason:       impact.Reason,
+		ReopenCount:  impact.ReopenCount,
 	}
 
 	return slices.Contains(stageRequests(&incident.Status), escalationRequest)

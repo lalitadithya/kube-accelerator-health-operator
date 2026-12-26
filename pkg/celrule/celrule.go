@@ -42,8 +42,8 @@ const (
 	NodeVar = "node"
 	// PodVar is the CEL variable that a Pod rule reads.
 	PodVar = "pod"
-	// ResultVar is the CEL variable that the passIf expression of a ValidationTest reads: the result of a test.
-	ResultVar = "status"
+	// StatusVar is the CEL variable that the passIf expression of a ValidationTest reads: the status of a test runner.
+	StatusVar = "status"
 	// ReportVar is the CEL variable that an override rule reads: one incident of a call, as its IncidentReport has it.
 	ReportVar = "report"
 )
@@ -193,30 +193,30 @@ func (pr *PodRule) Evaluate(ctx context.Context, pod *corev1.Pod) (bool, error) 
 	return matched, nil
 }
 
-// ResultRule is the passIf expression of a ValidationTest.
-type ResultRule struct {
+// PassIfRule is the passIf expression of a ValidationTest.
+type PassIfRule struct {
 	// program is the compiled expression.
 	program cel.Program
 }
 
-// NewResultRule compiles the passIf expression of a ValidationTest, and fails when it cannot return a boolean.
-func NewResultRule(expression string) (*ResultRule, error) {
-	if err := CheckBooleanExpression(ResultVar, expression); err != nil {
+// NewPassIfRule compiles the passIf expression of a ValidationTest, and fails when it cannot return a boolean.
+func NewPassIfRule(expression string) (*PassIfRule, error) {
+	if err := CheckBooleanExpression(StatusVar, expression); err != nil {
 		return nil, fmt.Errorf("failed to create the passIf rule: %w", err)
 	}
 
-	program, err := compile(ResultVar, expression)
+	program, err := compile(StatusVar, expression)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the passIf rule: %w", err)
 	}
 
-	return &ResultRule{program: program}, nil
+	return &PassIfRule{program: program}, nil
 }
 
-// Evaluate evaluates the expression against result: a map with the keys errorCode, metrics and message.
-func (rr *ResultRule) Evaluate(ctx context.Context, result map[string]any) (bool, error) {
-	passed, err := evaluate(ctx, rr.program, map[string]any{
-		ResultVar: result,
+// Evaluate evaluates the expression against status: the status of the resource of a run of a test runner.
+func (pr *PassIfRule) Evaluate(ctx context.Context, status map[string]any) (bool, error) {
+	passed, err := evaluate(ctx, pr.program, map[string]any{
+		StatusVar: status,
 	})
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate the passIf expression: %w", err)

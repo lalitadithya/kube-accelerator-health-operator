@@ -170,4 +170,5 @@ the controller runs the pass again. Thus a stale cache cannot write its gaps ove
 
 - [Circuit Breakers](circuit-breaker.md) stop the quarantines when too many nodes fail.
 - [Integrations](INTEGRATIONS.md) shows how your systems find a quarantined node.
-- [Incident Controller](incident-controller.md) writes the Node conditions and the state label of the node.
+- [Incident Controller](incident-controller.md) writes the Node conditions and the state label of the node, with its
+  flags.

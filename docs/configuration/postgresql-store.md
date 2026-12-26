@@ -116,6 +116,48 @@ The apiserver sets `target_session_attrs=read-write`. Thus each new connection r
 server, such as an old primary. When a connection of the pool fails, the apiserver closes the idle connections of its
 pool. These connections likely go to the same failed server.
 
+### Rotate the Password
+
+The apiserver reads the connection string only at its start. A new connection string in the Secret changes the
+mounted file, but each replica keeps the old password. PostgreSQL keeps one password for each role. Thus rotate the
+password with a second role, in these steps:
+
+1. Create a second role that is a member of the role of the apiserver, and keep the old role. In `psql`, set its
+   password with `\password`, so that no log keeps the password:
+
+   ```sql
+   CREATE ROLE apiserver_2 LOGIN IN ROLE apiserver;
+   \password apiserver_2
+   ```
+
+2. Let the new role log in, with a line for it in `pg_hba.conf`, as the line of the old role.
+3. Write the connection string of the new role into a file with an editor, and replace the Secret:
+
+   ```bash
+   chmod 600 postgresql-uri
+   kubectl -n kube-accelerator-health-operator create secret generic postgresql-uri --from-file=uri=postgresql-uri \
+     --dry-run=client -o yaml | kubectl replace -f -
+   rm postgresql-uri
+   ```
+
+4. Restart the apiserver, and wait until each new replica is ready. A replica is ready only after it reads PostgreSQL:
+
+   ```bash
+   kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
+   kubectl -n kube-accelerator-health-operator rollout status deployment/apiserver
+   ```
+
+5. Only after the rollout ends, give the objects of the old role to the new role, and remove the old role:
+
+   ```sql
+   REASSIGN OWNED BY apiserver TO apiserver_2;
+   DROP OWNED BY apiserver;
+   DROP ROLE apiserver;
+   ```
+
+The client certificate needs no restart: the apiserver reads the TLS files again for each new connection. A
+certificate for a new role needs the common name of that role.
+
 ## The SQL Statements
 
 The apiserver reads its SQL from a YAML file at its start: a `PostgreSQLStatements` object. The chart puts

@@ -57,19 +57,19 @@ func StateOf(remediationRequest *incidentv1alpha1.RemediationRequest) (State, *m
 	return StateInProgress, nil
 }
 
-// Create applies the RemediationRequest of action on target with parameters, which incident controls.
+// Create applies the RemediationRequest name of action on target with parameters, which incident controls.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
 func Create(
 	ctx context.Context,
 	kubeClient client.Client,
 	incident *incidentv1alpha1.Incident,
+	name string,
 	target incidentv1alpha1.EntitySelector,
 	action string,
 	parameters map[string]string,
 ) (*incidentv1alpha1.RemediationRequest, error) {
 	logger := klog.FromContext(ctx)
 
-	name := RequestName(incidentv1alpha1.NodeName(&incident.Spec), target, action)
 	remediationRequest := &incidentv1alpha1.RemediationRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: incidentv1alpha1.RemediationRequestSpec{

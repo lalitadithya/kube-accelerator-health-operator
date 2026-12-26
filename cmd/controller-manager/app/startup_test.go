@@ -415,6 +415,15 @@ var _ = Describe("The start of the controller-manager", func() {
 			[]string{"failed to validate the ValidationTest dcgm-diag-test", "spec.timeout", "must be at least 1s"},
 		),
 		Entry(
+			"a ValidationTest with the template of a Job and a passIf",
+			withTests(fmt.Sprintf(jobTestFile, "passIf: status.passed", "")),
+			[]string{
+				"failed to validate the ValidationTest dcgm-diag-test",
+				"spec.passIf",
+				"a Job or a Pod passes or fails by itself, with no passIf",
+			},
+		),
+		Entry(
 			"a label of the template of a ValidationTest that the API server refuses",
 			withTests(badLabelTestFile),
 			[]string{

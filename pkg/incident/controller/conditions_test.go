@@ -53,6 +53,34 @@ var _ = Describe("The conditions of the open entries", func() {
 		))
 	})
 
+	It("adds the finalizer only after the first impact, so that it does not race the first report of the incident "+
+		"service",
+		func(ctx SpecContext) {
+			name := uniqueName("first-impact")
+			node := createNode(ctx, name)
+			createIncident(
+				ctx,
+				name,
+				node.UID,
+				deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed),
+				deviceEntry(incidentv1alpha1.IncidentTypeDeviceDegraded),
+				nodeEntry(incidentv1alpha1.IncidentTypeNodeFailed, name),
+				nodeEntry(incidentv1alpha1.IncidentTypeNodeDegraded, name),
+			)
+
+			reconciler := newReconciler(cached, newClock())
+
+			pass(ctx, reconciler, name)
+			Expect(getIncident(ctx, name).Finalizers).To(
+				BeEmpty(),
+				"the incident service creates the Incident with empty entries, and then applies the report",
+			)
+
+			Expect(report(ctx, name, openNodeEntry(name))).To(Succeed())
+			pass(ctx, reconciler, name)
+			Expect(getIncident(ctx, name).Finalizers).To(ConsistOf(incidentv1alpha1.NodeConditionsFinalizer))
+		})
+
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_MultipleCheckTypes
 	It("applies each entry type to its own condition: failed and degraded, of the node and of a device",
 		func(ctx SpecContext) {

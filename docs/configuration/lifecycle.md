@@ -129,12 +129,12 @@ controllerManager:
 | --- | --- | --- | --- |
 | `--validation-qps` | `controllerManager.validation.qps` | `700` | The QPS of the client of the validation controller. |
 | `--validation-burst` | `controllerManager.validation.burst` | `1400` | The burst of the client of the validation controller. |
-| `--validation-concurrent-reconciles` | `controllerManager.validation.concurrentReconciles` | `4` | The passes of the validation controller that run at the same time. |
+| `--validation-concurrent-reconciles` | `controllerManager.validation.concurrentReconciles` | `16` | The passes of the validation controller that run at the same time. |
 | `--newnode-qps` | `controllerManager.newNode.qps` | `200` | The QPS of the client of the newnode controller. |
 | `--newnode-burst` | `controllerManager.newNode.burst` | `400` | The burst of the client of the newnode controller. |
 | `--newnodegate-qps` | `controllerManager.newNodeGate.qps` | `300` | The QPS of the client of the newnodegate controller. |
 | `--newnodegate-burst` | `controllerManager.newNodeGate.burst` | `600` | The burst of the client of the newnodegate controller. |
-| `--newnodegate-concurrent-reconciles` | `controllerManager.newNodeGate.concurrentReconciles` | `4` | The passes of the newnodegate controller that run at the same time. |
+| `--newnodegate-concurrent-reconciles` | `controllerManager.newNodeGate.concurrentReconciles` | `16` | The passes of the newnodegate controller that run at the same time. |
 
 The newnode controller keeps its batches of new nodes in memory, so it runs one pass at a time. It has no flag of
 concurrent passes.

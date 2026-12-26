@@ -4,17 +4,15 @@
 //  1. The Incident is deleted: remove its conditions, then its state label, then the finalizer.
 //  2. A TTL rule matches: delete the Incident.
 //  3. Remediated is Succeeded: resolve the open impacts with validation tests.
-//  4. An Escalation request has no current copy: apply the copies.
+//  4. A copy differs from its Escalation requests at their current counts: apply the copies.
 //  5. The conditions of the entry types on the Node differ: apply the finalizer, then the conditions.
 //  6. The state label of the Node differs: apply or remove it.
 //
-// A pause stops case 3 and the TTL rule of no activity. The garbage collector deletes the Incident of a deleted or
-// replaced Node, its owner.
+// Cases 5 and 6 need their flags, off by default. With both off, the controller reads and writes no Node, and adds no
+// finalizer. The finalizer waits for the first impact: the incident service creates an empty Incident first. A pause
+// stops case 3 and the TTL rule of no activity. The garbage collector deletes the Incident of a deleted or replaced
+// Node.
 //
-// The state comes from the stage conditions at the generation of Quarantined, latest first. The quarantine keeps that
-// generation while it holds a node. Remediated, with its validation, gives `remediating`, `remediation-succeeded` or
-// `remediation-failed`. LogCollected gives `log-collecting` or `log-collection-succeeded`. Drained gives `draining`,
-// `drain-succeeded` or `drain-failed`. Else it is `quarantined`, and Quarantined not True gives no label. The label
-// follows the conditions: no transition checks. Rarely, it shows an earlier stage while the remediation ends older
-// steps.
+// The state comes from the latest stage condition at the generation of Quarantined: Remediated, LogCollected, Drained,
+// else `quarantined`. Quarantined not True gives no label. The label follows the conditions: no transition checks.
 package controller

@@ -49,7 +49,7 @@ var _ = Describe("A TRIPPED circuit breaker of the policy of the log collection 
 		reconciler, _ := newCollector(policies, podFile)
 		name := drainedNode(ctx, nodeEntries)
 		mustPass(ctx, reconciler, name)
-		podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed)
+		podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
 		endPod(ctx, podName, corev1.PodSucceeded)
 		syncPod(ctx, podName)
 		mustPass(ctx, reconciler, name)

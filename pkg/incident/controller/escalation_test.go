@@ -51,7 +51,8 @@ var _ = Describe("The escalation of a pass", func() {
 		),
 	)
 
-	It("resolves the copy when its source resolves, and opens it again when its source opens again",
+	It("resolves the copy when its source resolves, keeps it resolved when the source opens again, and opens it at "+
+		"the escalation of the repeated failure with the count and the tests of the source",
 		func(ctx SpecContext) {
 			name := uniqueName("sync")
 			node := createNode(ctx, name)
@@ -76,10 +77,27 @@ var _ = Describe("The escalation of a pass", func() {
 			Expect(impactOf(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed, copyOf(impact))).
 				To(Equal(resolvedImpact(copyOf(impact))))
 
-			Expect(report(ctx, name, deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed, impact))).To(Succeed())
+			By("the source opens again with other tests, and the request of the earlier failure stays")
+			repeated := withTests(impact)
+			repeated.ReopenCount = 1
+			Expect(report(ctx, name, deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed, repeated))).To(Succeed())
 			settle(ctx, reconciler, name)
 
-			Expect(impactOf(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed, copyOf(impact))).To(Equal(copyOf(impact)))
+			Expect(impactOf(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed, copyOf(impact))).To(
+				Equal(resolvedImpact(copyOf(impact))),
+				"the copy waits for the escalation of the repeated failure",
+			)
+
+			By("the remediation escalates the repeated failure")
+			recordRequests(
+				ctx,
+				name,
+				incidentv1alpha1.ReasonInProgress,
+				escalation(incidentv1alpha1.IncidentTypeDeviceFailed, repeated),
+			)
+			settle(ctx, reconciler, name)
+
+			Expect(impactOf(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed, copyOf(impact))).To(Equal(copyOf(repeated)))
 		})
 
 	It("keeps one copy of two sources with the same entity and reason, open while one of them is open",

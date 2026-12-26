@@ -98,8 +98,9 @@ The chart has no MongoDB server, because the server has the SSPL license.
 
 Put the connection string in a Secret, and turn the mode on. Do not type the password in a command, because the shell
 history keeps it. Write the connection string into a file with an editor, such as
-`mongodb://accelerator-health:<password>@mongodb-0.mongodb:27017,mongodb-1.mongodb:27017/?replicaSet=rs0&tls=true`.
-Then make the Secret from the file, and remove the file:
+`mongodb://accelerator-health:<password>@mongodb-0.mongodb:27017,mongodb-1.mongodb:27017/?replicaSet=rs0&tls=true&authSource=accelerator-health`.
+`authSource` names the database where `createUser` made the user. Then make the Secret from the file, and remove the
+file:
 
 ```bash
 chmod 600 mongodb-uri

@@ -57,7 +57,8 @@ The **controller-manager** runs the controllers. Each controller owns one step:
 - The [drain](drainer.md) stage moves the workloads off the node.
 - The [log collection](log-collection.md) stage collects the logs of the node in a pod.
 - The [remediation](remediation.md) stage asks a plugin to repair the node or the device, and then tests it.
-- The [incident controller](incident-controller.md) writes Node conditions and a state label, and deletes old Incidents.
+- The [incident controller](incident-controller.md) deletes old Incidents, and resolves the impacts with tests. With its
+  flags, it also writes Node conditions and a state label.
 - The [validation](validation.md) controller runs the tests. The [newnode](validation.md#new-nodes) and newnodegate
   controllers hold new nodes until their tests pass.
 - The [preflight](preflight.md) controller coordinates the checks of the gangs of a workload.

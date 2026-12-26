@@ -243,12 +243,17 @@ func newValidationTest(name string, template map[string]any, opts ...testOption)
 	return validationTest
 }
 
-// report is what a run of a test reports: the exit code and the termination message of its test container.
+// exitCodePassed is the exit code of a test container that passed.
+const exitCodePassed = 0
+
+// report is what a run of a test reports: the exit of its test container, or the status of a test runner resource.
 type report struct {
-	// exitCode is the exit code of the test container.
+	// exitCode is the exit code of the test container, or not 0 for the failure condition of a test runner.
 	exitCode int32
 	// message is the termination message of the test container, or the message of the condition of a test runner.
 	message string
+	// status are the fields of the status of a test runner resource next to its conditions.
+	status map[string]any
 }
 
 var (
@@ -1094,7 +1099,7 @@ func endPod(ctx context.Context, pod *corev1.Pod, runReport report) {
 	Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
 }
 
-// finishTestRun reports runReport with a condition of the run.
+// finishTestRun reports runReport with a condition of the run, and the status fields of runReport.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: updateObjectStatus
 func finishTestRun(ctx context.Context, key types.NamespacedName, runReport report) {
 	GinkgoHelper()
@@ -1126,6 +1131,10 @@ func finishTestRun(ctx context.Context, key types.NamespacedName, runReport repo
 		"reason":             "TestFinished",
 		"message":            runReport.message,
 		"lastTransitionTime": now.UTC().Format(time.RFC3339),
+	}
+
+	for field, value := range runReport.status {
+		Expect(unstructured.SetNestedField(testRun.Object, value, "status", field)).To(Succeed())
 	}
 
 	Expect(unstructured.SetNestedSlice(testRun.Object, []any{condition}, "status", "conditions")).To(Succeed())

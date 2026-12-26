@@ -66,7 +66,7 @@ var sharedKinds = []string{"nodes", "pods", "incidents", "validationrequests", "
 
 // One process runs each controller. The controllers share one informer of each kind.
 var _ = Describe("The controller-manager", func() {
-	It("runs each controller by default with 4 workers, the newnode controller with 1, and with one watch of each "+
+	It("runs each controller by default with 16 workers, the newnode controller with 1, and with one watch of each "+
 		"kind for all the controllers",
 		func(ctx SpecContext) {
 			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tests-" + utilrand.String(6)}}
@@ -86,15 +86,15 @@ var _ = Describe("The controller-manager", func() {
 			)
 
 			workers := map[string]float64{
-				"quarantine":          4,
-				"drainer":             4,
-				"logcollector":        4,
-				"remediation":         4,
-				"validation":          4,
+				"quarantine":          16,
+				"drainer":             16,
+				"logcollector":        16,
+				"remediation":         16,
+				"validation":          16,
 				"newnode":             1,
-				"newnodegate":         4,
-				"preflight":           4,
-				"incident-controller": 4,
+				"newnodegate":         16,
+				"preflight":           16,
+				"incident-controller": 16,
 			}
 			for name, count := range workers {
 				Eventually(controllerManager.metric).
@@ -117,7 +117,7 @@ var _ = Describe("The controller-manager", func() {
 
 		Eventually(controllerManager.metric).
 			WithArguments(workerMetric, incidentController).
-			Should(Equal(4.0))
+			Should(Equal(16.0))
 		Consistently(controllerManager.metric).
 			WithArguments(workerMetric, `controller="quarantine"`).
 			Should(Equal(-1.0))

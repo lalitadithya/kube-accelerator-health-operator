@@ -56,13 +56,9 @@ var _ = Describe("A drain with the mode External", func() {
 				"the Incident controls its DrainRequest",
 			)
 
-			By("a new generation with the same plan keeps the DrainRequest")
+			By("a new generation with the same plan keeps the DrainRequest: an entry of a lower type")
 			updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, incidentv1alpha1.Impact{
-					Reason:         "NodeNotReady",
-					Agent:          agent,
-					RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
-				})
+				spec.Incidents = append(spec.Incidents, gpuEntry("GPU-0"))
 			})
 			catchUp(ctx, node.Name)
 			endPod(ctx, namespace, "app")
@@ -169,6 +165,50 @@ var _ = Describe("A drain with the mode External", func() {
 			Expect(drainRequestsOf(ctx, node.Name)).To(HaveLen(2), "the drain creates one DrainRequest for each plan")
 			Expect(evicted(ctx, namespace, "gpu-0")).To(BeFalse())
 			Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse())
+		})
+
+	It("gives the pods of a repeated fault with the same devices to the drain plugin in a new DrainRequest",
+		func(ctx SpecContext) {
+			createPolicy(ctx, drainRule(externalPolicy()))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
+			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, gpuKinds())
+
+			mustPass(ctx, reconciler, node.Name)
+			first := onlyDrainRequest(ctx, node.Name)
+			setDrainComplete(ctx, first, metav1.ConditionTrue)
+			mustPass(ctx, reconciler, node.Name)
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionTrue,
+				incidentv1alpha1.ReasonSucceeded,
+				"Drained the pods of gpu GPU-0",
+			))
+
+			By("the failure of the GPU ends, and the GPU fails again")
+			updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
+				spec.Incidents[0].Impact[0].ReopenCount = 1
+			})
+			catchUp(ctx, node.Name)
+
+			mustPass(ctx, reconciler, node.Name)
+
+			drainRequests := drainRequestsOf(ctx, node.Name)
+			Expect(drainRequests).To(HaveLen(2), "the complete DrainRequest of the first failure does not count")
+
+			second := &drainRequests[0]
+			if second.UID == first.UID {
+				second = &drainRequests[1]
+			}
+
+			Expect(second.Spec.PodsToDrain).To(Equal(map[string][]string{namespace: {"gpu-0"}}))
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				waitingFor(second),
+			))
 		})
 
 	It("waits for the DrainRequest of the older plan when a new plan has no pod of the mode External left, and ends "+

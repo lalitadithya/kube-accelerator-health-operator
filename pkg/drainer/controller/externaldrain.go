@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,10 +23,10 @@ import (
 // hashLength is the number of hex digits of the hash of the scope of a plan in the name of a DrainRequest.
 const hashLength = 16
 
-// drainRequestName returns the name drain-<node>-<hash> of the DrainRequest of plan, from the Incident UID and devices.
+// drainRequestName returns the name drain-<node>-<hash> of the DrainRequest of plan, from the Incident UID and plan.
 // NVSentinel: node-drainer/pkg/customdrain/types.go: GenerateCRName
 func drainRequestName(incident *incidentv1alpha1.Incident, plan *incidentv1alpha1.DrainPlan) string {
-	scope := string(incident.UID)
+	scope := string(incident.UID) + "/" + string(plan.Type) + "/" + strconv.FormatInt(int64(plan.Occurrence), 10)
 	for _, device := range plan.Devices {
 		scope += "/" + device.Kind + "/" + device.Match
 	}

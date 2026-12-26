@@ -3,6 +3,7 @@ package steps
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
@@ -38,17 +39,9 @@ func (s *Escalate) Execute(ctx context.Context) (result Result, err error) {
 			entity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
 
 			openOnEntity := ok && entity == s.Entity && !impact.Resolved
-			if !openOnEntity {
-				continue
+			if openOnEntity {
+				requests = append(requests, escalationOf(&entry, &impact))
 			}
-
-			requests = append(requests, incidentv1alpha1.StageRequest{
-				Type:         incidentv1alpha1.StageRequestEscalation,
-				IncidentType: entry.Type,
-				Agent:        impact.Agent,
-				Entity:       impact.Entity,
-				Reason:       impact.Reason,
-			})
 		}
 	}
 
@@ -67,25 +60,44 @@ func (s *Escalate) Execute(ctx context.Context) (result Result, err error) {
 	}, nil
 }
 
-// Escalated reports whether the remediation section of the Incident records an escalation of an impact of the entity.
+// Escalated reports whether the remediation section records an escalation of an impact of the entity, at its count.
 func (s *Escalate) Escalated() bool {
 	remediation := s.Incident.Status.Remediation
 	if remediation == nil {
 		return false
 	}
 
-	entity := incidentv1alpha1.EntityOf(s.Entity)
+	for _, entry := range s.Incident.Spec.Incidents {
+		if entry.Type != s.Type {
+			continue
+		}
 
-	for _, request := range remediation.Requests {
-		escalation := request.Type == incidentv1alpha1.StageRequestEscalation &&
-			request.IncidentType == s.Type &&
-			request.Entity == entity
-		if escalation {
-			return true
+		for _, impact := range entry.Impact {
+			entity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
+			onEntity := ok && entity == s.Entity
+
+			if onEntity && slices.Contains(remediation.Requests, escalationOf(&entry, &impact)) {
+				return true
+			}
 		}
 	}
 
 	return false
+}
+
+// escalationOf returns the Escalation request of impact in entry, with the reopen count of the impact.
+func escalationOf(
+	entry *incidentv1alpha1.IncidentEntry,
+	impact *incidentv1alpha1.Impact,
+) incidentv1alpha1.StageRequest {
+	return incidentv1alpha1.StageRequest{
+		Type:         incidentv1alpha1.StageRequestEscalation,
+		IncidentType: entry.Type,
+		Agent:        impact.Agent,
+		Entity:       impact.Entity,
+		Reason:       impact.Reason,
+		ReopenCount:  impact.ReopenCount,
+	}
 }
 
 // Cancel reports that an Escalate starts no request of its own, so it can stop at any time.

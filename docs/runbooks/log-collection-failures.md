@@ -21,7 +21,7 @@ kubectl get incident <node> -o jsonpath='{.status.conditions[?(@.type=="LogColle
 kubectl -n kube-accelerator-health-operator get pods -l accelerator-health.node.x-k8s.io/log-collector=true -o wide
 ```
 
-The name of the pod is `log-collector-<incident UID>-<entry type>`. The message of the condition names it.
+The name of the pod is `log-collector-<incident UID>-<entry type>-<occurrence>`. The message of the condition names it.
 
 ### 2. Read the Pod
 
@@ -52,5 +52,5 @@ The pod file needs the tolerations of the taints of your quarantine rules.
 
 ### 4. Collect Again
 
-The controller makes one pod for each `Incident` and entry type, and keeps the pod after its end. To collect the logs
+The controller makes one pod for each occurrence of an entry, and keeps the pod after its end. To collect the logs
 again after the end of the stage, run the pod file by hand on the node.

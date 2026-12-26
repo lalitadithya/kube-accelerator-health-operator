@@ -101,7 +101,8 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(entryOfType(stored, incidentv1alpha1.IncidentTypeNodeFailed).Impact).To(openCopies)
 		})
 
-	It("opens a resolved impact again for a new report of it: resolved is false again, and no impact is added",
+	It("opens a resolved impact again for a new report of it: resolved is false again, the reopen count rises by one, "+
+		"and no impact is added",
 		func(ctx SpecContext) {
 			name := uniqueName("reopen")
 			createNode(ctx, name)
@@ -111,15 +112,22 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
 			Expect(report(ctx, service, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
 
-			resolvedImpact := HaveExactElements(beImpact("", "DeviceFellOffBus", true, "REBOOT"))
+			resolvedImpact := HaveExactElements(And(
+				beImpact("", "DeviceFellOffBus", true, "REBOOT"),
+				HaveField("ReopenCount", BeZero()),
+			))
 			nodeFailed := entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
 			Expect(nodeFailed).To(HaveField("Impact", resolvedImpact))
 
 			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
+			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
 
-			openImpact := HaveExactElements(beImpact("", "DeviceFellOffBus", false, "REBOOT"))
+			openImpact := HaveExactElements(And(
+				beImpact("", "DeviceFellOffBus", false, "REBOOT"),
+				HaveField("ReopenCount", BeEquivalentTo(1)),
+			))
 			nodeFailed = entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
-			Expect(nodeFailed).To(HaveField("Impact", openImpact))
+			Expect(nodeFailed).To(HaveField("Impact", openImpact), "a report of an open impact keeps its count")
 		})
 
 	DescribeTable("refuses with InvalidArgument the whole call that gives a stored impact another ladder, and writes "+

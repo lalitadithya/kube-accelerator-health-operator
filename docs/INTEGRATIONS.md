@@ -11,7 +11,8 @@ The integration has six parts:
    - The quarantine stage cordons, taints or labels a failed node, as the `PipelinePolicy` says.
    - Use these marks for the decisions of a scheduler and of your automation.
 2. **Why is a node bad?** Check the [Node conditions](#2-why-is-a-node-bad-check-the-node-conditions).
-   - The incident controller writes a Node condition for each type of failure, such as `NodeFailed`.
+   - With the flag `--incident-node-conditions`, the incident controller writes a Node condition for each type of
+     failure, such as `NodeFailed`.
    - Use the conditions for monitors, alerts and dashboards.
 3. **Can I use my own repair?** Write a [remediation plugin](#3-can-i-use-my-own-repair-write-a-remediation-plugin).
    - The remediation stage asks for each recovery action in a `RemediationRequest`.
@@ -22,6 +23,10 @@ The integration has six parts:
 6. **How do I report a failure?** Write an [agent](#6-how-do-i-report-a-failure-write-an-agent).
 
 ## Quick Start
+
+The state label and the Node conditions need the flags `--incident-node-state-label` and `--incident-node-conditions`
+of the incident controller: the chart values `controllerManager.incident.nodeStateLabel` and
+`controllerManager.incident.nodeConditions`. Both are off by default.
 
 **For decisions of a scheduler:**
 
@@ -95,7 +100,7 @@ Each rule of a `PipelinePolicy` chooses the marks of its quarantine:
 | Cordon | `quarantine.cordon: {}` | The scheduler sends no new pod to the node. |
 | Taint | `quarantine.taint` | A pod with a toleration can still run on the node. The effect is `NoSchedule` or `PreferNoSchedule`. |
 | Label | `quarantine.label` | Your tools select the quarantined nodes by label. |
-| State label | The incident controller, while the quarantine holds | `accelerator-health.node.x-k8s.io/state` shows the stage of the pipeline. |
+| State label | The incident controller with `--incident-node-state-label`, while the quarantine holds | `accelerator-health.node.x-k8s.io/state` shows the stage of the pipeline. |
 
 Someone else can also cordon a node. To know that the pipeline quarantined a node, read its state label, or its
 `Incident`.
@@ -149,8 +154,8 @@ kubectl get nodes -l accelerator-health.node.x-k8s.io/state=remediation-failed
 
 **Use the Node conditions for monitors, alerts and dashboards.**
 
-The marks of the quarantine tell you that a node is bad. The Node conditions tell you why. The incident controller
-writes one condition for each type of entry of the `Incident`:
+The marks of the quarantine tell you that a node is bad. The Node conditions tell you why. With the flag
+`--incident-node-conditions`, the incident controller writes one condition for each type of entry of the `Incident`:
 
 | Condition | Description |
 | --- | --- |
@@ -282,6 +287,8 @@ An agent reports the health of the entities of its node to the incident gRPC API
 
 ### A Node with a Failure of a GPU
 
+The node has the state label and the condition with both flags of the incident controller on.
+
 ```yaml
 apiVersion: v1
 kind: Node
@@ -305,8 +312,9 @@ status:
 
 ### A Node after its Repair
 
-After the release, the incident controller deletes the `Incident`. Then it removes the Node conditions and the state
-label of the `Incident`, and last its finalizer. Thus a repaired node has no condition and no label of the pipeline.
+After the release, the incident controller deletes the `Incident`. With a flag on, it then removes the Node conditions
+and the state label of the `Incident`, and last its finalizer. Thus a repaired node has no condition and no label of the
+pipeline.
 
 ## Responsibilities
 
@@ -317,7 +325,7 @@ label of the `Incident`, and last its finalizer. Thus a repaired node has no con
 | Drain stage | Moves the workloads. | Evictions, deletions and `DrainRequest`s. |
 | Log collection stage | Collects the logs. | A log collector pod. |
 | Remediation stage | Asks for the repair, and tests the node. | `RemediationRequest`s and `ValidationRequest`s. |
-| Incident controller | Shows the failures on the node. | The Node conditions and the state label. |
+| Incident controller | Ends the `Incident`s, and with its flags shows the failures on the node. | The deletes of the `Incident`s, and with its flags the Node conditions and the state label. |
 
 ## API Stability
 

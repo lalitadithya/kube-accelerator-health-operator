@@ -46,31 +46,22 @@ A change of the readiness fields of a node starts a pass only of its `NewNode` r
 
 ### Test Outcomes
 
-A Job or a Pod test reports its outcome with an exit code. The first container that does not exit `0` decides:
+A Job test passes or fails from the conditions of the Job: `Complete` gives `Passed`, and `Failed` gives `Failed`. A
+Pod test passes or fails from the phase of the Pod: `Succeeded` gives `Passed`, and `Failed` gives `Failed`. The
+controller reads no pod of a Job, and no exit code or termination message. Thus a Job or a Pod test applies its own
+threshold, and exits with a code other than `0` when the node fails it. The message of the result is the reason and the
+message of the end of the Job or the Pod.
 
-| Exit code | Outcome |
-| --- | --- |
-| `0` | `Passed` |
-| `2` | `Unknown`: the test cannot tell. |
-| Another code | `Failed` |
-
-The termination message of the container can hold a JSON result:
-
-```json
-{"errorCode": "LOW_BANDWIDTH", "metrics": {"busbw_gbps": 212.4}, "message": "The bus bandwidth is low"}
-```
-
-The controller copies the error code, up to 32 metrics, and the message into the result. The message has at most
-1,024 bytes. A message that is not JSON becomes the message of the result.
-
-A `passIf` expression of the `ValidationTest` can fail a passed test. It reads the result as the variable `status`:
+A runner test reports its outcome with the `successCondition` and the `failureCondition` of its custom resource. A
+`passIf` expression of the `ValidationTest` can fail a run that meets its success condition. It reads the `status` of
+the custom resource as the variable `status`:
 
 ```yaml
-passIf: double(status.metrics.busbw_gbps) >= 400.0
+passIf: double(status.busBandwidthGBps) >= 400.0
 ```
 
-A runner test reports its outcome with the `successCondition` and the `failureCondition` of its custom resource. See
-[Write a Test Runner](validation-runner.md).
+A false result gives `Failed`, and an error of the expression gives `Unknown`. A Job or a Pod test with a `passIf`
+stops the start of the apiserver and of the controller-manager. See [Write a Test Runner](validation-runner.md).
 
 ### Attempts and Failures
 

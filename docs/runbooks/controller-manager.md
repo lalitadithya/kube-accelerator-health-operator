@@ -98,11 +98,20 @@ Raise the number of the passes of the controller with the chart value `concurren
 ## Throttled Clients
 
 Each controller has a client with its own QPS and burst, such as `controllerManager.drainer.qps` and `burst`. The
-alert names the pod. Find the controller whose client waits:
+alert names the pod. The controllers of the pod share the metric of the client waits, which has no label of the
+controller. Thus this query gives the waits of each HTTP verb, not of each controller:
 
 ```promql
 histogram_quantile(0.99, sum by (le, verb) (rate(rest_client_rate_limiter_duration_seconds_bucket{pod="<pod>"}[5m])))
 ```
 
-Raise the QPS and the burst of that controller. Also check the API Priority and Fairness of the cluster: the chart
-value `controllerManager.flowControl` sets the share of the seats of the pipeline.
+To find the controller that falls behind, compare the queue and the passes of each controller:
+
+```promql
+max by (controller) (workqueue_depth{pod="<pod>"})
+sum by (controller) (rate(controller_runtime_reconcile_total{pod="<pod>"}[5m]))
+```
+
+A controller whose queue grows while the rate of its passes stays flat falls behind. Raise the QPS and the burst of
+that controller only. Also check the API Priority and Fairness of the cluster: the chart value
+`controllerManager.flowControl` sets the share of the seats of the pipeline.

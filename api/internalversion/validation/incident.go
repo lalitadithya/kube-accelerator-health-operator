@@ -103,10 +103,51 @@ func validateIngest(
 		allErrs = append(allErrs, field.Forbidden(path.Child("responsePaused"), "only a user changes it"))
 	}
 
-	return append(allErrs, validateEntriesChange(spec.Incidents, previous.Incidents, path.Child("incidents"))...)
+	allErrs = append(allErrs, validateEntriesChange(spec.Incidents, previous.Incidents, path.Child("incidents"))...)
+
+	return append(allErrs, validateReopenCounts(spec, previous, path.Child("incidents"))...)
 }
 
-// validateIncidentController checks a write of the incident controller: new copies, resolved of a copy, a resolve.
+// validateReopenCounts checks the reopen count of each impact: 0 when new, else kept, or one more when it opens again.
+func validateReopenCounts(spec, old *incidentv1alpha1.IncidentSpec, path *field.Path) field.ErrorList {
+	allErrs := field.ErrorList{}
+
+	for i := range spec.Incidents {
+		entry := &spec.Incidents[i]
+
+		for j := range entry.Impact {
+			impact := &entry.Impact[j]
+			countPath := path.Index(i).Child("impact").Index(j).Child("reopenCount")
+			stored := impactOf(old, entry.Type, impact)
+
+			if stored == nil {
+				if impact.ReopenCount != 0 {
+					allErrs = append(allErrs, field.Invalid(countPath, impact.ReopenCount, "a new impact has the count 0"))
+				}
+
+				continue
+			}
+
+			kept := impact.ReopenCount == stored.ReopenCount
+			opensAgain := stored.Resolved && !impact.Resolved
+			raisedByOne := impact.ReopenCount == stored.ReopenCount+1
+
+			if kept || opensAgain && raisedByOne {
+				continue
+			}
+
+			allErrs = append(allErrs, field.Invalid(
+				countPath,
+				impact.ReopenCount,
+				fmt.Sprintf("must stay %d, or be %d when the impact opens again", stored.ReopenCount, stored.ReopenCount+1),
+			))
+		}
+	}
+
+	return allErrs
+}
+
+// validateIncidentController checks a write of the incident controller: new copies, a copy change, a resolve.
 func validateIncidentController(
 	spec *incidentv1alpha1.IncidentSpec,
 	old *incidentv1alpha1.IncidentSpec,
@@ -123,14 +164,14 @@ func validateIncidentController(
 	if !apiequality.Semantic.DeepEqual(byKey(spec), byKey(expected)) {
 		return append(allErrs, field.Forbidden(
 			path,
-			"the incident controller only adds copies with its agent and changes resolved",
+			"the incident controller only adds copies with its agent, changes resolved, and refreshes copies",
 		))
 	}
 
 	return allErrs
 }
 
-// withResolves returns old with resolved of spec on each copy, and on each impact with tests that spec resolves.
+// withResolves returns old with the resolved and the refresh of spec on each copy, and the resolves of spec with tests.
 func withResolves(spec, old *incidentv1alpha1.IncidentSpec, incidentController string) *incidentv1alpha1.IncidentSpec {
 	expected := old.DeepCopy()
 
@@ -145,6 +186,7 @@ func withResolves(spec, old *incidentv1alpha1.IncidentSpec, incidentController s
 			case written == nil:
 			case isCopy(impact, incidentController):
 				impact.Resolved = written.Resolved
+				refreshCopy(spec, entry.Type, impact, written)
 			case len(impact.ValidationTests) > 0 && written.Resolved:
 				impact.Resolved = true
 			}
@@ -152,6 +194,22 @@ func withResolves(spec, old *incidentv1alpha1.IncidentSpec, incidentController s
 	}
 
 	return expected
+}
+
+// refreshCopy takes the count and the tests of written into copied when written has a new count: the sum of spec.
+func refreshCopy(
+	spec *incidentv1alpha1.IncidentSpec,
+	entryType incidentv1alpha1.IncidentType,
+	copied *incidentv1alpha1.Impact,
+	written *incidentv1alpha1.Impact,
+) {
+	sourcesCount := incidentv1alpha1.CopyReopenCount(spec, entryType, copied.Entity, copied.Reason)
+
+	refreshed := written.ReopenCount > copied.ReopenCount && written.ReopenCount == sourcesCount
+	if refreshed {
+		copied.ReopenCount = written.ReopenCount
+		copied.ValidationTests = written.ValidationTests
+	}
 }
 
 // addCopies adds each new copy of spec in the entry of a node or a node group to expected, and checks it.
@@ -184,6 +242,15 @@ func addCopies(
 
 			expected.Incidents[current].Impact = append(expected.Incidents[current].Impact, *impact)
 			allErrs = append(allErrs, validateIncidentImpact(impact, true, impactsPath.Index(j))...)
+
+			sourcesCount := incidentv1alpha1.CopyReopenCount(spec, entry.Type, impact.Entity, impact.Reason)
+			if impact.ReopenCount != sourcesCount {
+				allErrs = append(allErrs, field.Invalid(
+					impactsPath.Index(j).Child("reopenCount"),
+					impact.ReopenCount,
+					fmt.Sprintf("a new copy has the sum of the counts of its sources: %d", sourcesCount),
+				))
+			}
 		}
 	}
 

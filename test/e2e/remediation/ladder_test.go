@@ -254,6 +254,8 @@ var _ = Describe("A failed test of a GPU whose next recovery step reboots the no
 
 	It("fails the remediation when the test of the GPU fails, and holds the node with no reboot",
 		func(ctx SpecContext) {
+			endGPURun(ctx, resetRemediationRequestName, 251)
+
 			condition := f.WaitForCondition(
 				ctx,
 				nodeName,
@@ -262,7 +264,7 @@ var _ = Describe("A failed test of a GPU whose next recovery step reboots the no
 				incidentv1alpha1.ReasonFailed,
 			)
 			Expect(condition.Message).To(Equal("The ValidationRequest " + resetRemediationRequestName + " failed: " +
-				gpuTest + " Failed: the result does not match passIf"))
+				gpuTest + " Failed: the status does not match passIf"))
 
 			Eventually(ctx, func() *metav1.Condition {
 				return f.Condition(ctx, nodeName, incidentv1alpha1.ConditionQuarantined)

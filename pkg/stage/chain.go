@@ -33,6 +33,17 @@ func SelectedEntry(spec *incidentv1alpha1.IncidentSpec) *incidentv1alpha1.Incide
 	return nil
 }
 
+// EntryOccurrence returns how many times the impacts of entry opened: one for each impact and for each reopen.
+func EntryOccurrence(entry *incidentv1alpha1.IncidentEntry) int32 {
+	var opens int32
+
+	for _, impact := range entry.Impact {
+		opens += impact.ReopenCount + 1
+	}
+
+	return opens
+}
+
 // TypeRank returns the place of a type in the precedence order, highest for NodeGroupFailed, and 0 for no type.
 func TypeRank(entryType incidentv1alpha1.IncidentType) int {
 	index := slices.Index(incidentEntryOrder[:], entryType)

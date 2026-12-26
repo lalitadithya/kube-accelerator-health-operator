@@ -104,7 +104,7 @@ func (r *Reconciler) ladderSteps(
 			return append(ladderSteps, widerStep(incident, plan.Type, planned, recoveryStep))
 		}
 
-		requestName := remediationrequests.RequestName(nodeName, planned.Entity, recoveryStep.Action)
+		requestName := remediationrequests.RequestName(nodeName, planned.Entity, recoveryStep.Action, planned.Occurrence)
 		if errs := validation.IsDNS1123Subdomain(requestName); len(errs) > 0 {
 			message := fmt.Sprintf(
 				"The action %s of %s gives no valid request name: %s",

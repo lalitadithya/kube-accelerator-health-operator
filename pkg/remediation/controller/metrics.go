@@ -3,6 +3,8 @@ package controller
 import (
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
 // requestEnds counts each end of a RemediationRequest once when the watch of the leader sees it, else never.
@@ -18,4 +20,13 @@ var requestEnds = prometheus.NewCounterVec(
 // init registers the metrics of the package in the registry of controller-runtime.
 func init() {
 	metrics.Registry.MustRegister(requestEnds)
+}
+
+// registerRequestEnds adds 0 for each result of each action of actions to the counter of the ends of the requests.
+func registerRequestEnds(actions []string) {
+	for _, action := range actions {
+		requestEnds.WithLabelValues(action, string(remediationrequests.StateSucceeded))
+		requestEnds.WithLabelValues(action, string(remediationrequests.StateFailed))
+		requestEnds.WithLabelValues(action, string(remediationrequests.StateRefused))
+	}
 }

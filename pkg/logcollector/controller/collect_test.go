@@ -73,8 +73,8 @@ var _ = Describe("The log collection", func() {
 			Expect(mustPass(ctx, reconciler, name)).To(Equal(reconcile.Result{RequeueAfter: podTimeout}))
 
 			incident := getIncident(ctx, name)
-			pod := getPod(ctx, PodName(incident.UID, incidentv1alpha1.IncidentTypeNodeFailed))
-			Expect(pod.Name).To(Equal("log-collector-" + string(incident.UID) + "-nodefailed"))
+			pod := getPod(ctx, PodName(incident.UID, incidentv1alpha1.IncidentTypeNodeFailed, 1))
+			Expect(pod.Name).To(Equal("log-collector-" + string(incident.UID) + "-nodefailed-1"))
 			Expect(pod.Spec.NodeName).To(Equal(name))
 			Expect(pod.Spec.ActiveDeadlineSeconds).To(HaveValue(BeEquivalentTo(300)))
 			Expect(pod.Labels).To(Equal(map[string]string{"app": "log-collector", incidentv1alpha1.LogCollectorLabel: "true"}))
@@ -91,7 +91,10 @@ var _ = Describe("The log collection", func() {
 			)))
 
 			Expect(incident.Status.LogCollection).To(Equal(&incidentv1alpha1.LogCollectionStatus{
-				Plan:               &incidentv1alpha1.LogCollectionPlan{Type: incidentv1alpha1.IncidentTypeNodeFailed},
+				Plan: &incidentv1alpha1.LogCollectionPlan{
+					Type:       incidentv1alpha1.IncidentTypeNodeFailed,
+					Occurrence: 1,
+				},
 				ObservedGeneration: incident.Generation,
 				Policy:             policies.Items()[0].Name,
 			}))
@@ -107,7 +110,7 @@ var _ = Describe("The log collection", func() {
 		reconciler, fakeClock := newCollector(loadPolicies(ctx, collectRule(true)), podFile)
 		name := drainedNode(ctx, nodeEntries)
 		mustPass(ctx, reconciler, name)
-		pod := getPod(ctx, PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed))
+		pod := getPod(ctx, PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed, 1))
 		running := getIncident(ctx, name)
 
 		fakeClock.SetTime(pod.CreationTimestamp.Add(time.Minute))
@@ -131,7 +134,7 @@ var _ = Describe("The log collection", func() {
 
 			Expect(mustPass(ctx, reconciler, name)).To(Equal(reconcile.Result{}))
 
-			podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed)
+			podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
 			Expect(logCollectedOf(getIncident(ctx, name))).To(And(
 				beCondition(
 					metav1.ConditionTrue,
@@ -171,7 +174,7 @@ var _ = Describe("The log collection", func() {
 				},
 			})
 			reconciler := NewReconciler(intercepted, policies, loadPodFile(podFile), namespace, clock.RealClock{})
-			podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed)
+			podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
 
 			_, err = pass(ctx, reconciler, name)
 			Expect(err).To(MatchError(ContainSubstring("the API server is busy")), "the pass tries again")
@@ -199,7 +202,7 @@ var _ = Describe("The log collection", func() {
 			reconciler, fakeClock := newCollector(loadPolicies(ctx, collectRule(true)), podFile)
 			name := drainedNode(ctx, nodeEntries)
 			mustPass(ctx, reconciler, name)
-			pod := getPod(ctx, PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed))
+			pod := getPod(ctx, PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed, 1))
 
 			end(ctx, fakeClock, pod)
 			syncPod(ctx, pod.Name)
@@ -237,49 +240,53 @@ var _ = Describe("The log collection", func() {
 		),
 	)
 
-	It("collects the logs again for a new entry type, such as the copy of an escalation, and not for a new "+
-		"impact of the same type",
+	It("collects the logs again for a new occurrence of the entry, such as a repeated failure, and for a new entry "+
+		"type, such as the copy of an escalation",
 		func(ctx SpecContext) {
 			reconciler, _ := newCollector(loadPolicies(ctx, collectRule(true)), podFile)
 			name := drainedNode(ctx, func(string) []incidentv1alpha1.IncidentEntry {
 				return []incidentv1alpha1.IncidentEntry{gpuEntry("GPU-0")}
 			})
 			mustPass(ctx, reconciler, name)
-			gpuPodName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeDeviceFailed)
-			endPod(ctx, gpuPodName, corev1.PodSucceeded)
-			syncPod(ctx, gpuPodName)
+			uid := getIncident(ctx, name).UID
+			firstPodName := PodName(uid, incidentv1alpha1.IncidentTypeDeviceFailed, 1)
+			endPod(ctx, firstPodName, corev1.PodSucceeded)
+			syncPod(ctx, firstPodName)
 			mustPass(ctx, reconciler, name)
 
-			By("a new impact of the entry of the GPUs")
-			setEntries(ctx, name, gpuEntry("GPU-0", "GPU-1"))
+			By("the failure of the GPU ends, and the GPU fails again")
+			repeated := gpuEntry("GPU-0")
+			repeated.Impact[0].ReopenCount = 1
+			setEntries(ctx, name, repeated)
 			recordDrain(ctx, name, incidentv1alpha1.ReasonSucceeded)
 
 			mustPass(ctx, reconciler, name)
 
-			incident := getIncident(ctx, name)
-			Expect(logCollectedOf(incident)).To(And(
-				beCondition(
-					metav1.ConditionTrue,
-					incidentv1alpha1.ReasonSucceeded,
-					"The pod "+gpuPodName+" of the log collection ended",
-				),
-				HaveField("ObservedGeneration", incident.Generation),
+			repeatPodName := PodName(uid, incidentv1alpha1.IncidentTypeDeviceFailed, 2)
+			Expect(logCollectedOf(getIncident(ctx, name))).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				repeatPodName,
 			))
-			Expect(podsOf(ctx, name)).To(HaveLen(1))
+			Expect(podsOf(ctx, name)).To(ConsistOf(HaveField("Name", firstPodName), HaveField("Name", repeatPodName)))
 
 			By("the copy of the escalation in the entry of the node")
-			setEntries(ctx, name, gpuEntry("GPU-0", "GPU-1"), nodeEntry(name))
+			setEntries(ctx, name, repeated, nodeEntry(name))
 			recordDrain(ctx, name, incidentv1alpha1.ReasonSucceeded)
 
 			mustPass(ctx, reconciler, name)
 
-			nodePodName := PodName(incident.UID, incidentv1alpha1.IncidentTypeNodeFailed)
+			nodePodName := PodName(uid, incidentv1alpha1.IncidentTypeNodeFailed, 1)
 			Expect(logCollectedOf(getIncident(ctx, name))).To(beCondition(
 				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonInProgress,
 				nodePodName,
 			))
-			Expect(podsOf(ctx, name)).To(ConsistOf(HaveField("Name", gpuPodName), HaveField("Name", nodePodName)))
+			Expect(podsOf(ctx, name)).To(ConsistOf(
+				HaveField("Name", firstPodName),
+				HaveField("Name", repeatPodName),
+				HaveField("Name", nodePodName),
+			))
 		})
 })
 
@@ -294,7 +301,7 @@ var _ = Describe("The logcollector controller in a manager", func() {
 
 		Eventually(func(g Gomega) {
 			incident := getIncident(ctx, name)
-			podName = PodName(incident.UID, incidentv1alpha1.IncidentTypeNodeFailed)
+			podName = PodName(incident.UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
 			g.Expect(podsOf(ctx, name)).To(ConsistOf(HaveField("Name", podName)))
 			g.Expect(logCollectedOf(incident)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, podName))
 		}).Should(Succeed())

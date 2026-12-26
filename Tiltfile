@@ -91,6 +91,9 @@ if e2e:
     # The new nodes of the tests have a gate taint that no KWOK node of Tilt has, and a batch lasts 5 seconds. A test of a
     # new node starts only when the node has the label of the readiness criterion.
     chart_values += [
+        # The tests of the Node conditions and of the state label need both Node writes of the incident controller.
+        'controllerManager.incident.nodeConditions=true',
+        'controllerManager.incident.nodeStateLabel=true',
         'apiserver.grpc.primaryRateLimit.enabled=false',
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',

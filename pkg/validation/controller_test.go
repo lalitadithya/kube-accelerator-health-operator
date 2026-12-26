@@ -56,14 +56,10 @@ var _ = Describe("ValidationRequest controller", func() {
 				}))
 			},
 			Entry(
-				"a Job, whose test container writes a result",
+				"a Job, which passes from its condition Complete, and not from what its test container writes",
 				testBuilder(jobTest),
 				report{exitCode: 0, message: `{"metrics":{"busbw_gbps":420.5},"message":"passed"}`},
-				incidentv1alpha1.ValidationResult{
-					Outcome: incidentv1alpha1.ValidationOutcomePassed,
-					Metrics: map[string]string{"busbw_gbps": "420.5"},
-					Message: "passed",
-				},
+				incidentv1alpha1.ValidationResult{Outcome: incidentv1alpha1.ValidationOutcomePassed},
 			),
 			Entry(
 				"a Pod, whose test container writes no result",
@@ -624,47 +620,33 @@ var _ = Describe("ValidationRequest controller", func() {
 				}))
 			},
 			Entry(
-				"a Job whose test container fails, with a result",
+				"a Job whose test container fails, from the condition Failed of the Job, and not from its result",
 				func(name string) *incidentv1alpha1.ValidationTest { return jobTest(name) },
 				report{
 					exitCode: 1,
 					message:  `{"errorCode":"XID_79","metrics":{"temperature_c":"91"},"message":"The GPU fell off the bus"}`,
 				},
 				incidentv1alpha1.ValidationResult{
-					Outcome:   incidentv1alpha1.ValidationOutcomeFailed,
-					ErrorCode: "XID_79",
-					Metrics:   map[string]string{"temperature_c": "91"},
-					Message:   "The GPU fell off the bus",
+					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
+					Message: "BackoffLimitExceeded: Job has reached the specified backoff limit",
 				},
 			),
 			Entry(
-				"a Job whose test container cannot tell",
+				"a Job whose test container exits 2, as each failed Job",
 				func(name string) *incidentv1alpha1.ValidationTest { return jobTest(name) },
-				report{exitCode: exitCodeUnknown, message: "no DCGM hostengine Service resolved"},
-				incidentv1alpha1.ValidationResult{
-					Outcome: incidentv1alpha1.ValidationOutcomeUnknown,
-					Message: "no DCGM hostengine Service resolved",
-				},
-			),
-			Entry(
-				"a Job whose result does not match passIf",
-				func(name string) *incidentv1alpha1.ValidationTest {
-					return jobTest(name, withPassIf("double(status.metrics.busbw_gbps) >= 400.0"))
-				},
-				report{exitCode: 0, message: `{"metrics":{"busbw_gbps":251.7}}`},
+				report{exitCode: 2, message: "no DCGM hostengine Service resolved"},
 				incidentv1alpha1.ValidationResult{
 					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
-					Metrics: map[string]string{"busbw_gbps": "251.7"},
-					Message: "the result does not match passIf",
+					Message: "BackoffLimitExceeded: Job has reached the specified backoff limit",
 				},
 			),
 			Entry(
-				"a Pod whose test container fails with no result",
+				"a Pod whose test container fails, from the phase of the Pod",
 				func(name string) *incidentv1alpha1.ValidationTest { return podTest(name) },
 				failed,
 				incidentv1alpha1.ValidationResult{
 					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
-					Message: "the test container exited with code 1 (Error)",
+					Message: "the Pod failed",
 				},
 			),
 			Entry(
@@ -674,6 +656,21 @@ var _ = Describe("ValidationRequest controller", func() {
 				incidentv1alpha1.ValidationResult{
 					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
 					Message: "The bus bandwidth is below the threshold",
+				},
+			),
+			Entry(
+				"a test runner whose run meets its success condition, with a status that does not match passIf",
+				func(name string) *incidentv1alpha1.ValidationTest {
+					return runnerTest(name, withPassIf("double(status.busBandwidthGBps) >= 400.0"))
+				},
+				report{
+					exitCode: 0,
+					message:  "The run ended",
+					status:   map[string]any{"busBandwidthGBps": int64(251)},
+				},
+				incidentv1alpha1.ValidationResult{
+					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
+					Message: "the status does not match passIf",
 				},
 			),
 		)
@@ -718,7 +715,7 @@ var _ = Describe("ValidationRequest controller", func() {
 					Target:  nodeName,
 					Test:    "basic",
 					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
-					Message: "the test container exited with code 1 (Error)",
+					Message: "BackoffLimitExceeded: Job has reached the specified backoff limit",
 				}},
 			}))
 		})

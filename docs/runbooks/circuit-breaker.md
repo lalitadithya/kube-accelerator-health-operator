@@ -33,6 +33,8 @@ kubectl get nodes -L accelerator-health.node.x-k8s.io/state
 kubectl get incidents
 ```
 
+The column of the state label needs the flag `--incident-node-state-label` of the incident controller.
+
 The `Incident`s whose condition `Quarantined` has the message `Waiting for a circuit breaker` wait for the reset.
 
 `maxQuarantined` counts the `Incident`s whose quarantine holds, not the cordoned nodes. Thus a node can be cordoned

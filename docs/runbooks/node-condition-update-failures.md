@@ -2,9 +2,9 @@
 
 ## Overview
 
-The incident controller writes the Node conditions of each `Incident`, and the label
-`accelerator-health.node.x-k8s.io/state`. It writes them with a server-side apply to the `Node`. When a write fails,
-the pass fails, and the controller tries again with a backoff.
+With its flags `--incident-node-conditions` and `--incident-node-state-label`, the incident controller writes the Node
+conditions of each `Incident`, and the label `accelerator-health.node.x-k8s.io/state`. It writes them with a
+server-side apply to the `Node`. When a write fails, the pass fails, and the controller tries again with a backoff.
 
 ## Symptoms
 
@@ -39,6 +39,10 @@ The ServiceAccount of the controller is `incident-controller`, or `controller-ma
 kubectl auth can-i patch nodes/status \
   --as=system:serviceaccount:kube-accelerator-health-operator:incident-controller
 ```
+
+The chart gives the right to patch `nodes/status` only with `controllerManager.incident.nodeConditions`, and the right
+to patch `nodes` only with `controllerManager.incident.nodeStateLabel`. A flag that you set with no chart value has no
+right.
 
 ### 3. Check the Result
 

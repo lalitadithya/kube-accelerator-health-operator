@@ -2,15 +2,24 @@
 
 ## Overview
 
-Use this page when a node stays in the pipeline too long. These alerts name such a node:
+Use this page when a node stays in the pipeline too long. These alerts fire for such a node:
 
 | Alert | Fires when |
 | --- | --- |
 | `AcceleratorHealthDrainTooLong` | A drain waits for its pods for more than two hours. The time of a pause, and a drain of an older generation, do not count. |
 | `AcceleratorHealthRemediationFailed` | The remediation of a node failed, and the quarantine stage holds the node. The label `node` names the node. Go to step 6. |
 
-The label `accelerator-health.node.x-k8s.io/state` shows the stage of each node. The conditions of the `Incident`
-tell why the stage waits.
+Only `AcceleratorHealthRemediationFailed` names the node. `AcceleratorHealthDrainTooLong` keeps the longest drain of
+each namespace, so it has no label `node`. To find the nodes of the long drains, run this query in Prometheus. Then
+read the `Incident` of each node in the result:
+
+```promql
+time() - accelerator_health_incident_drain_start_time_seconds{namespace="<release namespace>"} > 7200
+```
+
+With the flag `--incident-node-state-label` of the incident controller, the label
+`accelerator-health.node.x-k8s.io/state` shows the stage of each node. The conditions of the `Incident` tell the stage
+in each case, and why it waits.
 
 ## Procedure
 
@@ -20,9 +29,17 @@ tell why the stage waits.
 kubectl get nodes -L accelerator-health.node.x-k8s.io/state
 ```
 
-A node with no label has no current state in the pipeline: no `Incident` of the node holds a quarantine. It can still
-have the marks of an old quarantine, because the delete of an `Incident` leaves them. Before you release such a node,
-find the cause of its cordon:
+With the label off, list the cordoned nodes and the `Incident`s. Then read the state of each node from the conditions
+of its `Incident` in step 2:
+
+```bash
+kubectl get nodes --field-selector spec.unschedulable=true
+kubectl get incidents
+```
+
+With the label on, a node with no label has no current state in the pipeline: no `Incident` of the node holds a
+quarantine. It can still have the marks of an old quarantine, because the delete of an `Incident` leaves them. Before
+you release such a node, find the cause of its cordon:
 
 - An operator deleted its `Incident`: the audit log of the kube-apiserver, or of the apiserver in a database mode, has
   the delete.
@@ -40,6 +57,9 @@ Read the conditions `Quarantined`, `Drained`, `LogCollected` and `Remediated`. T
 why it waits. The field `spec.responsePaused` tells whether an operator paused the response.
 
 ### 3. Act on the State
+
+With the label off, the state comes from the latest stage condition of the `Incident` at the generation of
+`Quarantined`. See [State Label](../incident-controller.md#state-label).
 
 | State | Cause | What to do |
 | --- | --- | --- |
@@ -67,8 +87,18 @@ These causes keep a drain open:
 - A pod of the mode `WaitForCompletion` does not exit by itself, such as a pod of a StatefulSet.
 - A drain plugin does not end a `DrainRequest` of the mode `External`.
 
-Move or end the pods by hand, or change the pod policy of the rule. Then restart the controller-manager, so that it
-reads the policy again.
+Move or end the pods by hand, or change the pod policy of the rule. A changed rule acts only on a new generation of the
+`Incident`: the drain keeps the plan of the current generation, also after a restart. To use the changed rule now,
+restart the controller-manager, so that it reads the policy again. Then pause and resume the `Incident`, and check the
+new plan:
+
+```bash
+kubectl -n kube-accelerator-health-operator rollout restart deployment/controller-manager
+kubectl -n kube-accelerator-health-operator rollout status deployment/controller-manager
+kubectl patch incident <node> --type=merge -p '{"spec":{"responsePaused":true}}'
+kubectl patch incident <node> --type=merge -p '{"spec":{"responsePaused":false}}'
+kubectl get incident <node> -o jsonpath='{.status.drain.plan}'
+```
 
 ### 5. Check a Repair That Runs
 

@@ -10,7 +10,9 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -34,12 +36,23 @@ var basicMatchTaint = corev1.Taint{
 const (
 	// gpuTestReason is the reason of the GPU impacts whose remediation rule names gpuTest.
 	gpuTestReason = "GpuRowRemapFailure"
-	// gpuTest is the stand-in GPU test: it passes only with a bus bandwidth of 400 GB/s in its result.
+	// gpuTest is the stand-in GPU test: it passes only with a bus bandwidth of 400 GB/s in the status of its run.
 	gpuTest = "e2e-gpu-bandwidth"
-	// gpuTestJob is the template of gpuTest: a Job whose pod KWOK ends with the exit code 0 and no result.
-	gpuTestJob = `{"apiVersion": "batch/v1", "kind": "Job", "spec": {"template": {"spec": {"containers": [` +
-		`{"name": "test", "image": "` + framework.PauseImage + `", "command": ["/pause", "-v"]}]}}}}`
+	// gpuTestRunner is the template of gpuTest: a resource of the stand-in test runner of gpuRunnerGVK.
+	gpuTestRunner = `{"apiVersion": "e2e.accelerator-health.node.x-k8s.io/v1alpha1", "kind": "BandwidthTest", ` +
+		`"spec": {}}`
+	// runSucceeded is the condition of a run of the stand-in test runner that ended.
+	runSucceeded = "Succeeded"
+	// runFailed is the condition of a run of the stand-in test runner that failed.
+	runFailed = "Failed"
 )
+
+// gpuRunnerGVK is the kind of the stand-in test runner of gpuTest, whose runs the specs end.
+var gpuRunnerGVK = schema.GroupVersionKind{
+	Group:   "e2e.accelerator-health.node.x-k8s.io",
+	Version: "v1alpha1",
+	Kind:    "BandwidthTest",
+}
 
 // pipelinePolicies returns gpuTest and the policy of the suite: a rule for each stage, and a rule that names gpuTest.
 func pipelinePolicies() []client.Object {
@@ -104,9 +117,12 @@ func pipelinePolicies() []client.Object {
 	validationTest := &incidentv1alpha1.ValidationTest{
 		ObjectMeta: metav1.ObjectMeta{Name: gpuTest},
 		Spec: incidentv1alpha1.ValidationTestSpec{
-			Template: &runtime.RawExtension{Raw: []byte(gpuTestJob)},
-			PassIf:   `"busbw_gbps" in status.metrics && double(status.metrics.busbw_gbps) >= 400.0`,
-			Timeout:  &metav1.Duration{Duration: 5 * time.Minute},
+			Template:         &runtime.RawExtension{Raw: []byte(gpuTestRunner)},
+			NodesPath:        "spec.nodes",
+			SuccessCondition: &incidentv1alpha1.ConditionMatch{Type: runSucceeded, Status: metav1.ConditionTrue},
+			FailureCondition: &incidentv1alpha1.ConditionMatch{Type: runFailed, Status: metav1.ConditionTrue},
+			PassIf:           `double(status.busBandwidthGBps) >= 400.0`,
+			Timeout:          &metav1.Duration{Duration: 5 * time.Minute},
 		},
 	}
 
@@ -179,7 +195,7 @@ func expectRemediation(ctx context.Context, nodeName string, want incidentv1alph
 	Expect(*got).To(Equal(want))
 }
 
-// planOf returns the remediation section of the suite policy: a plan with no test for an entry of the type, one target.
+// planOf returns the remediation section of the suite policy: a plan with no test for one impact of the entry type.
 func planOf(
 	entryType incidentv1alpha1.IncidentType,
 	entity incidentv1alpha1.EntitySelector,
@@ -187,9 +203,56 @@ func planOf(
 ) incidentv1alpha1.RemediationStatus {
 	return incidentv1alpha1.RemediationStatus{
 		Plan: &incidentv1alpha1.RemediationPlan{
-			Type:    entryType,
-			Targets: []incidentv1alpha1.RemediationTarget{{Entity: entity, RecoveryLadder: ladder}},
+			Type: entryType,
+			Targets: []incidentv1alpha1.RemediationTarget{{
+				Entity:         entity,
+				RecoveryLadder: ladder,
+				Occurrence:     1,
+			}},
 		},
 		Policy: policyName,
 	}
+}
+
+// endGPURun ends the run of gpuTest of the ValidationRequest with the condition runSucceeded and the bus bandwidth.
+func endGPURun(ctx context.Context, validationRequestName string, busBandwidthGBps int64) {
+	GinkgoHelper()
+
+	run := &unstructured.Unstructured{}
+
+	Eventually(ctx, func(g Gomega) {
+		runs := &unstructured.UnstructuredList{}
+		runs.SetGroupVersionKind(gpuRunnerGVK.GroupVersion().WithKind(gpuRunnerGVK.Kind + "List"))
+		g.Expect(f.Client.List(ctx, runs, client.InNamespace(framework.Namespace))).To(Succeed())
+
+		var controlled []unstructured.Unstructured
+
+		for _, item := range runs.Items {
+			owner := metav1.GetControllerOf(&item)
+
+			isControlled := owner != nil && owner.Kind == "ValidationRequest" && owner.Name == validationRequestName
+			if isControlled {
+				controlled = append(controlled, item)
+			}
+		}
+
+		g.Expect(controlled).To(HaveLen(1))
+		run = &controlled[0]
+	}).
+		WithTimeout(framework.Timeout).
+		WithPolling(framework.Interval).
+		Should(Succeed())
+
+	base := run.DeepCopy()
+	condition := map[string]any{
+		"type":               runSucceeded,
+		"status":             string(metav1.ConditionTrue),
+		"reason":             "RunEnded",
+		"message":            "The run ended",
+		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
+	}
+
+	Expect(unstructured.SetNestedSlice(run.Object, []any{condition}, "status", "conditions")).To(Succeed())
+	Expect(unstructured.SetNestedField(run.Object, busBandwidthGBps, "status", "busBandwidthGBps")).To(Succeed())
+	Expect(f.Client.Status().Patch(ctx, run, client.MergeFrom(base))).To(Succeed())
 }

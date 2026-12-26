@@ -17,7 +17,7 @@ exporter of its own. It keeps its data in Kubernetes objects, and an exporter re
 | --- | --- | --- |
 | `IncidentReport`s | Each incident of each call, as the agent sent it, after the override rules. Turn the history on. | List, then watch from the `resourceVersion` of the list. |
 | `Incident`s | The current failures of each node, and the progress of each stage. | Watch in each mode. |
-| Node conditions | The open failures of each node, such as `NodeFailed`. | Watch the `Node`s, or use kube-state-metrics. |
+| Node conditions | The open failures of each node, such as `NodeFailed`, with `--incident-node-conditions`. | Watch the `Node`s, or use kube-state-metrics. |
 | Events | A `Warning` Event of each failed pass of a stage, on the `Incident`. | Watch the Events of the namespace `default`. |
 
 The API group of the `Incident`s and the `IncidentReport`s depends on the storage mode:
@@ -35,15 +35,21 @@ With the history on, the apiserver creates one `IncidentReport` for each inciden
 changes, and its name is a new UUIDv7. A list gives the reports in the order of their names, not in the order of their
 creation. Thus a time filter can skip a report that the apiserver created late. To send each report once:
 
-1. List the `IncidentReport`s in pages with `limit`, with no time filter, and keep the `resourceVersion` of the list.
-   In a database mode, the largest page has 1,000 reports. A list with no `limit` of more than 1,000 reports gets
+1. List the first page of the `IncidentReport`s with `limit` and no time filter, and keep its `resourceVersion`. In a
+   database mode, the largest page has 1,000 reports. A list with no `limit` of more than 1,000 reports gets
    `400 BadRequest`.
-2. Send each report of the list whose name you did not send before. After each delivery, keep the name of the report.
-3. Watch the `IncidentReport`s from the `resourceVersion` of the list, and send each new report. The watch gets each
-   report that the apiserver creates after the list.
-4. Keep the `resourceVersion` of a report of the watch as your checkpoint only after its delivery.
-5. When the watch ends, or after a restart, watch again from the checkpoint.
-6. When the watch gets `410 Gone` with the reason `Expired`, go back to step 1.
+2. At once, watch the `IncidentReport`s from the `resourceVersion` of the first page. Keep each report of the watch in
+   durable storage. The watch gets each report that the apiserver creates after the first page.
+3. List the other pages. Send each report of the list whose name you did not send before. After each delivery, keep
+   the name of the report.
+4. Then send the stored reports of the watch, and each new report of the watch. Drop each copy by its name.
+5. Keep the `resourceVersion` of a report of the watch as your checkpoint only after its delivery.
+6. When the watch ends, or after a restart, watch again from the checkpoint.
+7. When the watch gets `410 Gone` with the reason `Expired`, go back to step 1.
+
+The list of a large history can take longer than the history of the watch: 5 minutes in the PostgreSQL mode. A watch
+that starts after the whole list then gets `410 Gone` each time, and the export never gets to the live reports. Thus
+start the watch after the first page.
 
 Keep the names of the sent reports for the time that the history keeps the reports. A receiver that drops a copy by
 the name also stops a second send.

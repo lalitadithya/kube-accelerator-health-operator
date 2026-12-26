@@ -160,11 +160,11 @@ func (r *Reconciler) checkTestGroupObjectStatus(
 
 	switch validationTest.kind {
 	case kindJob:
-		done, report, err = r.jobReport(ctx, testObject)
+		done, report, err = jobReport(testObject)
 	case kindPod:
 		done, report, err = podObjectReport(testObject)
 	case kindRunner:
-		done, report, err = runnerReport(validationTest, testObject)
+		done, report, err = runnerReport(ctx, validationTest, testObject)
 	}
 
 	if err != nil {
@@ -180,19 +180,29 @@ func (r *Reconciler) checkTestGroupObjectStatus(
 		return false, false, testReport{}, nil
 	}
 
-	if validationTest.kind != kindRunner {
-		report = applyPassIf(ctx, validationTest, report)
-	}
-
 	passed := report.outcome == incidentv1alpha1.ValidationOutcomePassed
 
 	return passed, !passed, report, nil
 }
 
-// runnerReport reads the outcome of a run from the success or the failure condition of a test runner resource.
+// runnerReport reads the outcome of a run from a condition of a test runner resource, and passIf on a passed run.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
-func runnerReport(validationTest *test, testObject *unstructured.Unstructured) (bool, testReport, error) {
-	conditions, _, err := unstructured.NestedSlice(testObject.Object, "status", "conditions")
+func runnerReport(
+	ctx context.Context,
+	validationTest *test,
+	testObject *unstructured.Unstructured,
+) (bool, testReport, error) {
+	status, _, err := unstructured.NestedMap(testObject.Object, "status")
+	if err != nil {
+		return false, testReport{}, fmt.Errorf(
+			"failed to read the status of %s %s: %w",
+			validationTest.gvk.Kind,
+			testObject.GetName(),
+			err,
+		)
+	}
+
+	conditions, _, err := unstructured.NestedSlice(status, "conditions")
 	if err != nil {
 		return false, testReport{}, fmt.Errorf(
 			"failed to read status.conditions of %s %s: %w",
@@ -217,7 +227,12 @@ func runnerReport(validationTest *test, testObject *unstructured.Unstructured) (
 		conditionMessage, _ := condition["message"].(string)
 
 		if conditionType == success.Type && conditionStatus == success.Status {
-			return true, testReport{outcome: incidentv1alpha1.ValidationOutcomePassed, message: conditionMessage}, nil
+			report := testReport{outcome: incidentv1alpha1.ValidationOutcomePassed, message: conditionMessage}
+			if validationTest.passIf != nil {
+				report = applyPassIf(ctx, validationTest, status, report)
+			}
+
+			return true, report, nil
 		}
 
 		if conditionType == failure.Type && conditionStatus == failure.Status {

@@ -24,7 +24,7 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 		createIncident(ctx, name, node.UID, openNodeEntry(name))
 		recordStage(ctx, name, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonSucceeded, 1)
 
-		startManager(ctx, configWithChartRules(ctx), &writes{})
+		startManager(ctx, configWithChartRules(ctx, true), &writes{}, true)
 
 		Eventually(func() *corev1.NodeCondition {
 			return conditionOf(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed)
@@ -76,7 +76,7 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 			createIncident(ctx, name, createNode(ctx, name).UID, openNodeEntry(name))
 		}
 
-		startManager(ctx, configWithChartRules(ctx), &writes{})
+		startManager(ctx, configWithChartRules(ctx, true), &writes{}, true)
 
 		for _, name := range []string{released, open} {
 			Eventually(func() *corev1.NodeCondition {
@@ -113,7 +113,7 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 
 		var counted writes
 
-		startManager(ctx, configWithChartRules(ctx), &counted)
+		startManager(ctx, configWithChartRules(ctx, true), &counted, true)
 
 		Eventually(func() incidentv1alpha1.IncidentSpec { return getIncident(ctx, name).Spec }).Should(
 			Equal(*want),
@@ -202,6 +202,31 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 	)
 })
 
+var _ = Describe("The incident controller in a manager, with the chart defaults", func() {
+	It("resolves the impacts with validation tests, and deletes the Incident of the released node, with no right on "+
+		"the Nodes",
+		func(ctx SpecContext) {
+			name := uniqueName("defaults")
+			node := createNode(ctx, name)
+			createIncident(
+				ctx,
+				name,
+				node.UID,
+				nodeEntry(incidentv1alpha1.IncidentTypeNodeFailed, name, withTests(nodeImpact(kernelPanic))),
+			)
+			recordStage(ctx, name, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonSucceeded, 1)
+			recordRemediated(ctx, name, incidentv1alpha1.ReasonSucceeded)
+
+			startManager(ctx, configWithChartRules(ctx, false), &writes{}, false)
+
+			Eventually(func() bool { return incidentv1alpha1.IncidentResolved(&getIncident(ctx, name).Spec) }).
+				Should(BeTrue())
+
+			recordQuarantine(ctx, name, metav1.ConditionFalse, incidentv1alpha1.ReasonUnquarantined)
+			Eventually(func() bool { return gone(ctx, name) }).Should(BeTrue())
+		})
+})
+
 // remediatingNode runs the controller on a node in remediation for a GPU failure, and returns the node and impact.
 func remediatingNode(ctx context.Context) (string, incidentv1alpha1.Impact) {
 	GinkgoHelper()
@@ -219,7 +244,7 @@ func remediatingNode(ctx context.Context) (string, incidentv1alpha1.Impact) {
 	recordStage(ctx, name, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonSucceeded, 1)
 	recordRemediated(ctx, name, incidentv1alpha1.ReasonInProgress)
 
-	startManager(ctx, configWithChartRules(ctx), &writes{})
+	startManager(ctx, configWithChartRules(ctx, true), &writes{}, true)
 
 	Eventually(func() incidentv1alpha1.NodeState { return stateOf(ctx, name) }).
 		Should(Equal(incidentv1alpha1.NodeStateRemediating))

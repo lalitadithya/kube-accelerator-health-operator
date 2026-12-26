@@ -474,6 +474,17 @@ func resolved(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEnt
 	return entry
 }
 
+// reopened returns entry with each impact open again with the next reopen count, as the service writes a repeated fault.
+func reopened(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEntry {
+	entry.Impact = slices.Clone(entry.Impact)
+	for i := range entry.Impact {
+		entry.Impact[i].Resolved = false
+		entry.Impact[i].ReopenCount++
+	}
+
+	return entry
+}
+
 // resolvedOnValidation returns entry with the tests on each impact, whose pass resolves it, as the service does.
 func resolvedOnValidation(entry incidentv1alpha1.IncidentEntry, tests ...string) incidentv1alpha1.IncidentEntry {
 	entry.Impact = slices.Clone(entry.Impact)
@@ -828,7 +839,7 @@ func failValidation(ctx context.Context, reconciler *Reconciler, name string) {
 	resolvedAfterSuccess(ctx, reconciler, name)
 	mustPass(ctx, reconciler, name)
 
-	requestName := remediationrequests.RequestName(name, gpu("GPU-0"), reset)
+	requestName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 	failed := incidentv1alpha1.ValidationResult{
 		Target:    name,
 		Test:      dcgmDiag,

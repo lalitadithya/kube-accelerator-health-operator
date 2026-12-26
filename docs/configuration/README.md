@@ -75,8 +75,8 @@ kubectl get incidents -o json | jq '[.items[] | select(.status.quarantine.plan) 
 
 ### 3. Delete the Incidents and Uninstall the Release
 
-The incident controller keeps a finalizer on each `Incident` while the `Node` has its conditions or its state label.
-Thus delete the `Incident`s while the controller-manager runs, and wait until they are gone:
+With a Node write on, the incident controller keeps a finalizer on each `Incident` while the `Node` has its conditions
+or its state label. Thus delete the `Incident`s while the controller-manager runs, and wait until they are gone:
 
 ```bash
 kubectl delete incidents --all

@@ -38,6 +38,18 @@ func (o *IncidentControllerOptions) AddFlags(fs *pflag.FlagSet) {
 		o.IncidentTTL,
 		"Set the time with no activity before the delete of an Incident whose response is not paused.",
 	)
+	fs.BoolVar(
+		&o.NodeConditions,
+		"incident-node-conditions",
+		o.NodeConditions,
+		"Write a condition for each entry type of an Incident to its Node.",
+	)
+	fs.BoolVar(
+		&o.NodeStateLabel,
+		"incident-node-state-label",
+		o.NodeStateLabel,
+		"Write the state of the pipeline of an Incident to a label of its Node.",
+	)
 }
 
 // Validate checks the options and returns each error that it finds.

@@ -39,7 +39,7 @@ var _ = Describe("A node failure with a rule that collects the logs of the node"
 			)
 
 			incident = getIncident(ctx, nodeName)
-			podName = logcollectorcontroller.PodName(incident.UID, incidentv1alpha1.IncidentTypeNodeFailed)
+			podName = logcollectorcontroller.PodName(incident.UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
 
 			var collector *corev1.Pod
 

@@ -57,7 +57,7 @@ graph TB
     L -->|log collector pod| K8S
     R -->|RemediationRequest| RP
     R -->|ValidationRequest| K8S
-    IC -->|Node conditions, state label| K8S
+    IC -->|with its flags: Node conditions, state label| K8S
 ```
 
 ---
@@ -228,11 +228,12 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 
 **What it reads:**
 
-- Each `Incident`, and its `Node`.
+- Each `Incident`, and its `Node` with a flag on.
 
 **What it writes:**
 
-- A Node condition for each entry type, such as `NodeFailed`, and the label `accelerator-health.node.x-k8s.io/state`.
+- With its flags, a Node condition for each entry type, such as `NodeFailed`, and the label
+  `accelerator-health.node.x-k8s.io/state`.
 - The resolve of the impacts that a passed validation ends.
 - The delete of an `Incident` after the release of its node.
 - The delete of an `Incident` with no activity for 14 days, but not of a paused `Incident`.
@@ -262,7 +263,7 @@ sequenceDiagram
     Q->>INC: status.quarantine, Quarantined=True
 
     INC-->>IC: watch event
-    IC->>K8S: Node condition NodeFailed=True, label state=quarantined
+    IC->>K8S: with its flags: Node condition NodeFailed=True, label state=quarantined
 ```
 
 ### Scenario 2: the Full Flow
@@ -364,7 +365,8 @@ spec:
 
 ### Incident to Node Condition
 
-The incident controller writes one Node condition for each entry with impacts:
+With the flag `--incident-node-conditions`, the incident controller writes one Node condition for each entry with
+impacts:
 
 ```yaml
 conditions:
@@ -382,7 +384,7 @@ The remediation stage creates one `RemediationRequest` for each recovery step th
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: RemediationRequest
 metadata:
-  name: d9e5f1dd18855e5a-component-reset
+  name: d9e5f1dd18855e5a-component-reset-1
   ownerReferences:
   - apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
     kind: Incident
@@ -396,7 +398,8 @@ spec:
 ```
 
 The name has the first 16 hexadecimal digits of the SHA-256 of `<node>/<kind>/<match>`. Then it has the action in lower
-case, with a hyphen in place of each underscore.
+case, with a hyphen in place of each underscore. Then it has the occurrence of the entity: the number of times its
+impacts opened, one for each impact and one for each reopen. Thus a repeated failure gets a new request.
 
 ### Incident to ValidationRequest
 
@@ -406,7 +409,7 @@ After the failure of the entity ends, the remediation stage tests it with a `Val
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: ValidationRequest
 metadata:
-  name: d9e5f1dd18855e5a-component-reset
+  name: d9e5f1dd18855e5a-component-reset-1
 spec:
   trigger: Revalidation
   targets:
@@ -433,7 +436,7 @@ spec:
 | Log collection stage | `Pod` | Kubernetes API | Pods | Collect the logs. |
 | Remediation stage | `RemediationRequest` | Kubernetes API | Remediation plugin | Repair the entity. |
 | Remediation stage | `ValidationRequest` | Kubernetes API | Validation controller | Test the entity. |
-| Incident controller | Node conditions, label | Kubernetes API | Nodes | Show the failure. |
+| Incident controller | Node conditions, label, with its flags | Kubernetes API | Nodes | Show the failure. |
 
 ---
 
@@ -451,7 +454,8 @@ spec:
 
 - **Authentication**: each controller uses the token of its own ServiceAccount, `<controller>-controller`.
 - **Authorization**: RBAC, with one `ClusterRole` for each controller.
-- **Writes**: server-side apply of the status sections and the Node conditions, and merge patches of a quarantine.
+- **Writes**: server-side apply of the status sections and of the Node conditions of a flag, and merge patches of a
+  quarantine.
 
 ### Database Connections
 

@@ -12,10 +12,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	gomegatypes "github.com/onsi/gomega/types"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -55,9 +52,6 @@ const (
 	// runnerFailed is the condition of a run that failed.
 	runnerFailed = "Failed"
 )
-
-// aggregateToValidation is the label of the ClusterRoles that the chart aggregates for the validation controller.
-const aggregateToValidation = "accelerator-health.node.x-k8s.io/aggregate-to-validation"
 
 // The labels of the new nodes of the specs, and the flags of the controller-manager for the new nodes.
 const (
@@ -147,60 +141,6 @@ func runnerTest() *incidentv1alpha1.ValidationTest {
 	}
 
 	return validationTest(runnerTestName, spec, template)
-}
-
-// allowValidation gives the validation controller the rights on the kind in its namespace, as a test runner does.
-func allowValidation(ctx context.Context, gvk schema.GroupVersionKind) {
-	GinkgoHelper()
-
-	resource, _ := meta.UnsafeGuessKindToResource(gvk)
-	plural := resource.Resource
-	verbs := []string{"get", "create", "patch", "delete"}
-	role := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   "e2e-validation-" + plural,
-			Labels: map[string]string{aggregateToValidation: "true"},
-		},
-		Rules: []rbacv1.PolicyRule{{
-			APIGroups: []string{gvk.Group},
-			Resources: []string{plural},
-			Verbs:     verbs,
-		}},
-	}
-
-	Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(Succeed())
-	Expect(f.Client.Create(ctx, role.DeepCopy(), client.FieldOwner(framework.FieldOwner))).To(Succeed())
-
-	DeferCleanup(func(ctx context.Context) {
-		Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(Succeed())
-	})
-
-	user := fmt.Sprintf(
-		"system:serviceaccount:%s:%s",
-		framework.Namespace,
-		framework.ServiceAccountOf(framework.Validation),
-	)
-
-	for _, verb := range verbs {
-		Eventually(ctx, func(g Gomega) {
-			review := &authorizationv1.SubjectAccessReview{
-				Spec: authorizationv1.SubjectAccessReviewSpec{
-					User: user,
-					ResourceAttributes: &authorizationv1.ResourceAttributes{
-						Namespace: framework.Namespace,
-						Verb:      verb,
-						Group:     gvk.Group,
-						Resource:  plural,
-					},
-				},
-			}
-			g.Expect(f.Client.Create(ctx, review)).To(Succeed())
-			g.Expect(review.Status.Allowed).To(BeTrue(), "%s cannot %s %s: %s", user, verb, plural, review.Status.Reason)
-		}).
-			WithTimeout(framework.Timeout).
-			WithPolling(framework.Interval).
-			Should(Succeed())
-	}
 }
 
 // createValidationRequest creates an on-demand ValidationRequest of the tests on the nodes, and returns its name.

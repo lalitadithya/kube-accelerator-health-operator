@@ -8,6 +8,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// copyTypes are the types of the entries of the copies of the entries of each type: the next scope, same severity.
+var copyTypes = map[IncidentType]IncidentType{
+	IncidentTypeDeviceFailed:   IncidentTypeNodeFailed,
+	IncidentTypeDeviceDegraded: IncidentTypeNodeDegraded,
+}
+
 // StageCondition returns the condition conditionType of a stage at the generation of incident that the stage read.
 func StageCondition(
 	incident *Incident,
@@ -101,6 +107,32 @@ func ImpactEntity(entry *IncidentEntry, impact *Impact) (EntitySelector, bool) {
 	}
 
 	return EntitySelector{}, false
+}
+
+// CopyType returns the type of the entry of the copies of an entry of entryType, or "" for a type with no copies.
+func CopyType(entryType IncidentType) IncidentType {
+	return copyTypes[entryType]
+}
+
+// CopyReopenCount returns the count of a copy of entity and reason in an entry of copyType: the sum of its sources.
+func CopyReopenCount(spec *IncidentSpec, copyType IncidentType, entity, reason string) int32 {
+	var count int32
+
+	for i := range spec.Incidents {
+		entry := &spec.Incidents[i]
+		if CopyType(entry.Type) != copyType {
+			continue
+		}
+
+		for j := range entry.Impact {
+			source := &entry.Impact[j]
+			if source.Entity == entity && source.Reason == reason {
+				count += source.ReopenCount
+			}
+		}
+	}
+
+	return count
 }
 
 // NodeName returns the name of the Node of spec, from its nodeMeta, or empty when spec has no nodeMeta.

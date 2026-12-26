@@ -2,17 +2,21 @@
 
 ## Overview
 
-The incident controller keeps the `Incident`s and their `Node`s in step. It does these jobs:
+The incident controller ends the `Incident`s. It does these jobs:
 
-- It writes a Node condition for each entry type of the `Incident`, such as `NodeFailed`.
-- It writes the state of the pipeline on the node in the label `accelerator-health.node.x-k8s.io/state`.
+- It deletes the `Incident`s that a TTL rule matches.
 - It resolves the impacts with validation tests after the remediation and its tests succeed.
 - It copies the impacts of an escalation into the node entry.
-- It deletes the `Incident`s that a TTL rule matches.
+
+Two flags, off by default, add writes to the `Node`s:
+
+- `--incident-node-conditions` writes a Node condition for each entry type of the `Incident`, such as `NodeFailed`.
+- `--incident-node-state-label` writes the state of the pipeline on the node in the label
+  `accelerator-health.node.x-k8s.io/state`.
 
 ### Why Do You Need This?
 
-- **Visible failures**: dashboards and schedulers read Node conditions and labels, not `Incident`s.
+- **Visible failures**: with the flags, dashboards and schedulers read Node conditions and labels, not `Incident`s.
 - **One record for each failure**: an `Incident` goes after its node returns to service, so the next failure starts
   clean.
 - **Tests that end a failure**: an agent that cannot judge the health of an entity names a test. The incident
@@ -26,15 +30,20 @@ order:
 1. The `Incident` has a deletion timestamp: remove its Node conditions, then its state label, then its finalizer.
 2. A TTL rule matches: delete the `Incident`.
 3. `Remediated` is `True`: resolve the open impacts with validation tests.
-4. An `Escalation` request has no current copy: apply the copies.
-5. The Node conditions of the entry types differ: apply the finalizer, then the conditions.
-6. The state label of the `Node` differs: apply or remove it.
+4. A copy differs from its `Escalation` requests: apply the copies.
+5. With `--incident-node-conditions`, the Node conditions of the entry types differ: apply the finalizer, then the
+   conditions.
+6. With `--incident-node-state-label`, the state label of the `Node` differs: apply or remove it.
 
 A pause with `spec.responsePaused: true` stops case 3 and the TTL rule of no activity.
 
+With both flags off, the controller adds no finalizer, and it reads and writes no `Node`. Case 1 then has nothing to
+remove.
+
 ### Node Conditions
 
-The controller writes one Node condition for each entry with impacts. The type of the condition is the entry type:
+With the flag `--incident-node-conditions`, the chart value `controllerManager.incident.nodeConditions`, the
+controller writes one Node condition for each entry with impacts. The type of the condition is the entry type:
 
 | Condition | Status | Reason | Message |
 | --- | --- | --- | --- |
@@ -46,13 +55,16 @@ The message lists each open impact as `<kind> <match>: <reason>`, and the first 
 most 1,024 bytes. It ends with `<n> more in the Incident` when it leaves out impacts. The types are `DeviceFailed`,
 `DeviceDegraded`, `NodeFailed`, `NodeDegraded`, `NodeGroupFailed` and `NodeGroupDegraded`.
 
-The controller keeps its finalizer `accelerator-health.node.x-k8s.io/node-conditions` on the `Incident` while the
-`Node` has its conditions or its label. At the delete of the `Incident`, it removes them first.
+With a flag on, the controller adds its finalizer `accelerator-health.node.x-k8s.io/node-conditions` to the `Incident`
+after the first impact. It keeps the finalizer while the `Node` has its conditions or its label. At the delete of the
+`Incident`, it removes them first. The incident service creates an `Incident` with no impact, and then applies the
+first report. Thus a finalizer before the first impact can make the first report fail.
 
 ### State Label
 
-The label `accelerator-health.node.x-k8s.io/state` shows the state of the pipeline on the node. It comes from the
-stage conditions at the generation of `Quarantined`, the latest stage first:
+With the flag `--incident-node-state-label`, the chart value `controllerManager.incident.nodeStateLabel`, the label
+`accelerator-health.node.x-k8s.io/state` shows the state of the pipeline on the node. It comes from the stage conditions
+at the generation of `Quarantined`, the latest stage first:
 
 | Value | Description |
 | --- | --- |
@@ -100,7 +112,11 @@ node entry of the same severity:
 
 - The copy has the entity and the reason of its source, and the agent of the incident controller.
 - The copy has the steps of the ladder that do not act on a device.
-- The copy is open while one of its sources is open.
+- The copy is open while one of its sources is open. Only a request with the current reopen count of its source counts.
+  A request of an earlier failure leaves the copy resolved. Thus a repeated failure first gets the steps of its device.
+- The reopen count of the copy is the sum of the counts of its sources. A new escalation of a repeated failure gives
+  the copy this count and the tests of the source. The apiserver lets the incident controller change these fields only
+  then.
 
 The incident controller finds its own agent at its start, with a `SelfSubjectReview`. To copy impacts, it must run as a
 service account.
@@ -130,7 +146,13 @@ controller as the writes of a user. After an escalation, it also refuses the rep
 | `--incident-ttl` | `controllerManager.incident.incidentTTL` | `336h` | The time with no activity before the delete of an `Incident` with no pause. The minimum is `1m`. |
 | `--incident-qps` | `controllerManager.incident.qps` | `200` | The QPS of the client of the controller. |
 | `--incident-burst` | `controllerManager.incident.burst` | `400` | The burst of the client of the controller. |
-| `--incident-concurrent-reconciles` | `controllerManager.incident.concurrentReconciles` | `4` | The passes that run at the same time. |
+| `--incident-concurrent-reconciles` | `controllerManager.incident.concurrentReconciles` | `16` | The passes that run at the same time. |
+| `--incident-node-conditions` | `controllerManager.incident.nodeConditions` | `false` | Write a condition for each entry type of an `Incident` to its `Node`. |
+| `--incident-node-state-label` | `controllerManager.incident.nodeStateLabel` | `false` | Write the state of the pipeline of an `Incident` to a label of its `Node`. |
+
+The chart gives the controller rights on the `Node`s only for the writes that its values turn on. The alert
+`AcceleratorHealthOpenFailureOld` reads the transition times of the Node conditions. Thus the chart adds it only with
+`nodeConditions`.
 
 ## Related Documentation
 

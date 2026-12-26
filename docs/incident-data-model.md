@@ -155,6 +155,7 @@ Each impact has these fields:
 | `agent` | The service account of the agent, as `namespace/name`. |
 | `recoveryLadder` | The recovery steps of the agent, with `scope` and `action`. They cannot change. |
 | `resolved` | True after the end of the impact. False again when the impact opens again. |
+| `reopenCount` | The number of times the impact opened again after its end. Only the apiserver changes it, by one at each reopen. |
 | `validationTests` | The tests of the agent. Their pass resolves the impact. |
 
 An `Incident` holds at most 8 impacts, apart from the copies of the incident controller.
@@ -200,8 +201,12 @@ A condition has the generation of the `Incident` that it reports. A stage starts
 before it has the generation of the `Incident`.
 
 The section of a stage holds its plan and the generation of the plan. The sections of the quarantine, the drain and the
-remediation also hold the requests of the stage. The plan of the remediation lists each entity with its merged recovery
-ladder and its tests.
+remediation also hold the requests of the stage. A request has the reopen count of its impact. The plan of the
+remediation lists each entity with its merged recovery ladder, its tests and its occurrence.
+
+The occurrence is the number of times the impacts of the entity opened: one for each impact, and one for each reopen.
+The plans of the drain and the log collection have the occurrence of their entry. The names of the requests and the
+pods of a plan hold the occurrence. Thus a repeated failure gets new work.
 
 ## The IncidentReport Resource
 

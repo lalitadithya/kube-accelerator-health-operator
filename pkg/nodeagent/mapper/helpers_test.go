@@ -36,6 +36,13 @@ var (
 		Verbs:     []string{"patch"},
 	}
 
+	// getPods is the rule of the chart that lets the node-agent read a pod that the kubelet does not find.
+	getPods = rbacv1.PolicyRule{
+		APIGroups: []string{""},
+		Resources: []string{"pods"},
+		Verbs:     []string{"get"},
+	}
+
 	// listResourceSlices is the rule of the chart that lets the node-agent read the values of the DRA devices.
 	listResourceSlices = rbacv1.PolicyRule{
 		APIGroups: []string{resourcev1.GroupName},

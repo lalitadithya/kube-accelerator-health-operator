@@ -95,7 +95,7 @@ controllerManager:
   verticalPodAutoscaler:
     # Create the VerticalPodAutoscaler when the cluster serves autoscaling.k8s.io/v1 VerticalPodAutoscaler.
     enabled: true
-    # The highest requests that the VerticalPodAutoscaler sets: the size for 100,000 nodes. The lowest requests are resources.requests. The limits keep their ratio to the requests (controlledValues RequestsAndLimits), so the highest limits are 4 CPU and 8Gi.
+    # The highest requests that the VerticalPodAutoscaler sets: the size for 100,000 nodes. The lowest requests are resources.requests. The limits keep their ratio to the requests (controlledValues RequestsAndLimits), so the highest limits are 16 CPU and 8Gi.
     maxAllowed:
       cpu: "2"
       memory: 4Gi
@@ -121,7 +121,7 @@ controllerManager:
       cpu: 500m
       memory: 1Gi
     limits:
-      cpu: "1"
+      cpu: "4"
       memory: 2Gi
   # The quarantine controller.
   quarantine:
@@ -130,7 +130,7 @@ controllerManager:
     # The burst of the client of the controller (--quarantine-burst).
     burst: 600
     # The number of passes that the controller runs at the same time (--quarantine-concurrent-reconciles).
-    concurrentReconciles: 4
+    concurrentReconciles: 16
   # The drainer.
   drainer:
     # The QPS of the client of the controller (--drainer-qps).
@@ -138,7 +138,7 @@ controllerManager:
     # The burst of the client of the controller (--drainer-burst).
     burst: 1000
     # The number of passes that the controller runs at the same time (--drainer-concurrent-reconciles).
-    concurrentReconciles: 4
+    concurrentReconciles: 16
     # The grace period of an eviction, and the time after it until the drainer force-deletes the pod (--drainer-eviction-timeout).
     evictionTimeout: 60s
     # The time after which a drain of the whole node ignores a pod that is not ready (--drainer-not-ready-timeout).
@@ -150,7 +150,7 @@ controllerManager:
     # The burst of the client of the controller (--logcollector-burst).
     burst: 600
     # The number of passes that the controller runs at the same time (--logcollector-concurrent-reconciles).
-    concurrentReconciles: 4
+    concurrentReconciles: 16
     # The spec of the pod that collects the logs of a node (--log-collector-pod-file). Over this spec, the controller sets spec.nodeName, and spec.activeDeadlineSeconds to 300 seconds. The default pod prints the system logs of the node, and its ServiceAccount has no API rights.
     podSpec:
       serviceAccountName: log-collector
@@ -211,7 +211,7 @@ controllerManager:
     # The burst of the client of the controller (--remediation-burst).
     burst: 1000
     # The number of passes that the controller runs at the same time (--remediation-concurrent-reconciles).
-    concurrentReconciles: 4
+    concurrentReconciles: 16
     # The longest wait for the impacts of an entity to resolve after its RemediationRequest (--remediation-cool-down).
     coolDown: 10m
     # The order of the recovery actions of a merged ladder (--remediation-action-priority).
@@ -223,7 +223,7 @@ controllerManager:
     # The burst of the client of the controller (--validation-burst).
     burst: 1400
     # The number of passes that the controller runs at the same time (--validation-concurrent-reconciles).
-    concurrentReconciles: 4
+    concurrentReconciles: 16
     # The time between two checks of a running validation test (--test-check-period).
     testCheckPeriod: 1m
   # The newnode controller. It creates the ValidationRequests of the new nodes of the NewNode rules.
@@ -245,7 +245,7 @@ controllerManager:
     # The burst of the client of the controller (--newnodegate-burst).
     burst: 600
     # The number of passes that the controller runs at the same time (--newnodegate-concurrent-reconciles).
-    concurrentReconciles: 4
+    concurrentReconciles: 16
   # The preflight controller. It writes the size and the peers of each gang of the preflight checks to the gang ConfigMap.
   preflight:
     # The QPS of the client of the controller (--preflight-qps).
@@ -253,17 +253,21 @@ controllerManager:
     # The burst of the client of the controller (--preflight-burst).
     burst: 400
     # The number of passes that the controller runs at the same time (--preflight-concurrent-reconciles).
-    concurrentReconciles: 4
-  # The incident controller. It deletes the Incidents that a TTL rule matches, and resolves the impacts with validation tests after a passed validation. It writes the entry types as conditions of the Nodes.
+    concurrentReconciles: 16
+  # The incident controller. It deletes the Incidents of the TTL rules, resolves the impacts with validation tests after a passed validation, and copies the impacts of the escalations.
   incident:
     # The QPS of the client of the controller (--incident-qps).
     qps: 200
     # The burst of the client of the controller (--incident-burst).
     burst: 400
     # The number of passes that the controller runs at the same time (--incident-concurrent-reconciles).
-    concurrentReconciles: 4
+    concurrentReconciles: 16
     # The time with no activity before the delete of an Incident whose spec.responsePaused is not true (--incident-ttl). The minimum is 1m.
     incidentTTL: 336h
+    # Write a condition for each entry type of an Incident to its Node, such as NodeFailed (--incident-node-conditions).
+    nodeConditions: false
+    # Write the state of the pipeline of an Incident to the label accelerator-health.node.x-k8s.io/state of its Node (--incident-node-state-label).
+    nodeStateLabel: false
 
 # The apiserver: the incident gRPC API, the preflight webhook, and the API of the Incidents in a database mode.
 apiserver:
@@ -295,6 +299,8 @@ apiserver:
   shutdownDelaySeconds: 10
   # The most seconds that the start of a pod can take before /livez passes (the startupProbe). A database mode adds its startTimeoutSeconds. The liveness probe counts only after the start.
   startupSeconds: 300
+  # The fraction of the HTTP/2 requests of the secure port that get a GOAWAY, from 0 to 0.02 (--goaway-chance).
+  goawayChance: 0.01
   # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 500 changes of Incidents a second, at 4 calls each.
   kubeAPIQPS: 2100
   # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
@@ -353,7 +359,7 @@ apiserver:
   overrideRules: []
   # The audit of the apiserver. Each apiserver pod writes its audit events to the file <pod name>.log of the folder logDir on its node.
   audit:
-    # The folder of the audit files on the node of each apiserver pod, a hostPath volume (--audit-log-path). A node log shipper must collect it.
+    # The folder of the audit files on the node of each apiserver pod, a hostPath volume (--audit-log-path). Use a folder that holds only the audit files of this release, never /var/log itself. A node log shipper must collect it.
     logDir: /var/log/kube-accelerator-health-operator/audit
     # The largest size in megabytes of an audit file before its rotation (--audit-log-maxsize).
     maxSize: 100

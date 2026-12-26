@@ -302,14 +302,18 @@ func newIncidentController(ctx context.Context, controllerContext ControllerCont
 		return nil, fmt.Errorf("failed to find the agent of the copies: %w", err)
 	}
 
+	incidentOptions := controllerContext.Options.Incident
+
 	return &Controller{
 		Setup: func(_ context.Context, mgr ctrl.Manager) error {
 			reconciler := incidentcontroller.NewReconciler(
 				mgr.GetClient(),
 				mgr.GetAPIReader(),
-				controllerContext.Options.Incident.IncidentTTL,
+				incidentOptions.IncidentTTL,
 				clock.RealClock{},
 				agent,
+				incidentOptions.NodeConditions,
+				incidentOptions.NodeStateLabel,
 			)
 			if err := reconciler.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("failed to register the reconciler: %w", err)

@@ -55,7 +55,7 @@ spec:
 
 | Field | Description |
 | --- | --- |
-| `metadata.name` | `drain-<node>-<hash>`: a hash of the `Incident` and of the devices of the plan. |
+| `metadata.name` | `drain-<node>-<hash>`: a hash of the `Incident`, and of the type, the devices and the occurrence of the plan. A repeated failure gets a new request. |
 | `spec.nodeName` | The node to drain. |
 | `spec.checkName` | The reason of the first open impact of the entry. |
 | `spec.recommendedAction` | The action of the first recovery step of that impact. |

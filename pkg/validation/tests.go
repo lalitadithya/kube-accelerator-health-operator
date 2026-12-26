@@ -53,8 +53,8 @@ type test struct {
 	kind templateKind
 	// nodesPath is spec.nodesPath, split at the dots.
 	nodesPath []string
-	// passIf is the compiled passIf expression, or nil for none.
-	passIf *celrule.ResultRule
+	// passIf is the compiled passIf expression of a runner test, or nil for none.
+	passIf *celrule.PassIfRule
 	// unsupported says why the controller cannot run the test, and is empty for a test that it can run.
 	unsupported string
 }
@@ -99,7 +99,7 @@ func newTest(validationTest *incidentv1alpha1.ValidationTest, mapper meta.RESTMa
 	loaded := &test{name: validationTest.Name, spec: validationTest.Spec}
 
 	if loaded.spec.PassIf != "" {
-		passIf, err := celrule.NewResultRule(loaded.spec.PassIf)
+		passIf, err := celrule.NewPassIfRule(loaded.spec.PassIf)
 		if err != nil {
 			return nil, fmt.Errorf("failed to compile passIf: %w", err)
 		}

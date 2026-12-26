@@ -40,8 +40,9 @@ The incident controller deletes the `Incident` of a released node. It also
 deletes each `Incident` with no activity for 14 days, but not a paused
 `Incident`. The node owns its `Incident`, so the garbage collector deletes the
 `Incident` of a deleted or replaced node. The deletion of an `Incident` leaves
-the quarantine of its node. The incident controller also writes each type of
-failure of an `Incident` as a Node condition, such as `NodeFailed`.
+the quarantine of its node. The incident controller can also write each type
+of failure of an `Incident` as a Node condition, such as `NodeFailed`. A flag
+turns this on.
 
 ## Demo
 
@@ -117,17 +118,17 @@ kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","remediationLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 
 # The pipeline cordons the node, evicts the training pod, and collects the logs of the node in a pod. Wait until it asks for the reboot.
-# The name of a request has a hash of the node and the entity that its step acts on, and the action.
-REBOOT=$(printf '%s' accelerator-health-worker/Node/accelerator-health-worker | openssl dgst -sha256 -r | cut -c1-16)-reboot
+# The name of a request has a hash of the node and the entity that its step acts on, the action, and the occurrence: 1 for a first failure.
+REBOOT=$(printf '%s' accelerator-health-worker/Node/accelerator-health-worker | openssl dgst -sha256 -r | cut -c1-16)-reboot-1
 kubectl wait --for=create remediationrequest/$REBOOT --timeout=5m
-kubectl get nodes -L accelerator-health.node.x-k8s.io/state
+kubectl get node accelerator-health-worker
 kubectl -n kube-accelerator-health-operator logs -l accelerator-health.node.x-k8s.io/log-collector
 kubectl get remediationrequest $REBOOT
 ```
 
 ```text
-NAME                      ENTITY                      ACTION   ACCEPTED   SUCCEEDED   COOLOFF   AGE
-7479d8cd29c5ce58-reboot   accelerator-health-worker   REBOOT                                    0s
+NAME                        ENTITY                      ACTION   ACCEPTED   SUCCEEDED   COOLOFF   AGE
+7479d8cd29c5ce58-reboot-1   accelerator-health-worker   REBOOT                                    0s
 ```
 
 The new training pod waits, because no other node has eight free GPUs.
@@ -181,7 +182,7 @@ kubectl annotate node accelerator-health-worker2 --overwrite \
 
 # The pipeline cordons the node, and evicts only the pod of the GPU. Wait until it asks for the reset.
 # The reset acts on the GPU, so the hash in the name of the request comes from the node and the GPU.
-RESET=$(printf '%s' "accelerator-health-worker2/gpu/$GPU" | openssl dgst -sha256 -r | cut -c1-16)-component-reset
+RESET=$(printf '%s' "accelerator-health-worker2/gpu/$GPU" | openssl dgst -sha256 -r | cut -c1-16)-component-reset-1
 kubectl wait --for=create remediationrequest/$RESET --timeout=5m
 kubectl -n inference-demo get pods
 kubectl get remediationrequest $RESET
@@ -193,8 +194,8 @@ inference-server-665569d64b-k9mj4   1/1     Running   0          2m40s
 inference-server-665569d64b-lhrrb   0/1     Pending   0          70s
 inference-server-665569d64b-q6jzq   1/1     Running   0          2m40s
 inference-server-665569d64b-z26qq   1/1     Running   0          2m40s
-NAME                               ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   COOLOFF   AGE
-393057c741d38af9-component-reset   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                                    0s
+NAME                                 ENTITY                                     ACTION            ACCEPTED   SUCCEEDED   COOLOFF   AGE
+393057c741d38af9-component-reset-1   gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71   COMPONENT_RESET                                    0s
 ```
 
 The other three inference pods continue to operate. The new inference pod

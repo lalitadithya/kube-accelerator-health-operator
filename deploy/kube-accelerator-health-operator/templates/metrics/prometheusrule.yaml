@@ -51,7 +51,9 @@ spec:
             description: >-
               The oldest drain in progress started {{`{{ $value | humanizeDuration }}`}}
               ago. A pod that does not end can block it.
-        # A failure is open for more than one day, for example after a health check stops.
+        {{- if .Values.controllerManager.incident.nodeConditions }}
+        # A failure is open for more than one day, for example after a health check stops. The metric comes from the
+        # Node conditions.
         - alert: AcceleratorHealthOpenFailureOld
           expr: |
             max by (namespace) (time() - accelerator_health_incident_open_failure_start_time_seconds{ {{- $ns }}}) > 86400
@@ -64,6 +66,7 @@ spec:
               The oldest open failure of a node opened
               {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
               "kubectl get incidents", and check that its health check runs.
+        {{- end }}
         # The gRPC API refuses callers: a bad token, or a report for another node.
         - alert: AcceleratorHealthCredentialAbuseSuspected
           expr: |

@@ -234,18 +234,25 @@ func (s *IncidentService) fieldManager(agent string, entryType incidentv1alpha1.
 	return managerPrefix + hex.EncodeToString(sum[:])[:16]
 }
 
-// put returns the impacts with the impact of its key (entity, reason, agent): in the old place, or at the end.
+// put returns the impacts with the open impact of its key: in the old place with its count, plus one after an end.
 func (s *IncidentService) put(
 	impacts []incidentv1alpha1.Impact,
 	impact incidentv1alpha1.Impact,
 ) []incidentv1alpha1.Impact {
 	for i, stored := range impacts {
 		sameKey := stored.Entity == impact.Entity && stored.Reason == impact.Reason && stored.Agent == impact.Agent
-		if sameKey {
-			impacts[i] = impact
-
-			return impacts
+		if !sameKey {
+			continue
 		}
+
+		impact.ReopenCount = stored.ReopenCount
+		if stored.Resolved {
+			impact.ReopenCount++
+		}
+
+		impacts[i] = impact
+
+		return impacts
 	}
 
 	return append(impacts, impact)

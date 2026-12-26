@@ -20,7 +20,7 @@ object.
 3. It creates the object in the namespace of the release, with the `ValidationRequest` as its controller.
 4. Your runner runs the test on the nodes, and sets a condition of the object.
 5. The validation controller checks the object each minute. The `successCondition` gives `Passed`, and the
-   `failureCondition` gives `Failed`.
+   `failureCondition` gives `Failed`. A `passIf` expression on the `status` of the object can fail a passed run.
 6. At the end of the attempt or at its timeout, the validation controller deletes the object.
 
 The name of an object is `<request>-<group>-<attempt>`. The message of the condition becomes the message of the result.
@@ -52,6 +52,7 @@ data:
       failureCondition:
         type: Failed
         status: "True"
+      passIf: double(status.busBandwidthGBps) >= 700.0
       supportsBatchingNodes: true
       minimumNodesPerBatch: 2
       batchFailurePolicy: Ignore
@@ -65,20 +66,23 @@ data:
 | `nodesPath` | The list field under `spec` that gets the node names, such as `spec.target.nodeNames`. |
 | `successCondition` | The type and the status of the condition of a passed test. |
 | `failureCondition` | The type and the status of the condition of a failed test. |
+| `passIf` | A CEL expression on the `status` of the object, which a passed run must also match. |
 | `supportsBatchingNodes` | True: one object tests all the nodes of the request. |
 | `minimumNodesPerBatch` | The smallest number of nodes in one run. |
 | `batchFailurePolicy` | `Fail` or `Ignore`: what the controller does when the request has too few nodes. |
 | `timeout` | The longest time of one attempt: 30 minutes by default. |
 | `retries` | The attempts after a failed attempt. |
 
-A runner template needs `nodesPath`, `successCondition` and `failureCondition`. A Job or a Pod takes none of them. See
-[ValidationTest Configuration](configuration/validation-tests.md).
+A runner template needs `nodesPath`, `successCondition` and `failureCondition`. A Job or a Pod takes none of them, and
+no `passIf`. See [ValidationTest Configuration](configuration/validation-tests.md).
 
 ## Rules of a Runner
 
 - **Use a CRD with a schema**: the validation controller creates each object with strict field validation. A field of
   the template that your CRD does not have fails the test.
 - **Report once**: set the success condition or the failure condition once, at the end of the test.
+- **Report the measurements in the status**: a `passIf` expression reads the `status` of the object, such as
+  `status.busBandwidthGBps`.
 - **Handle a delete**: the validation controller deletes the object at the timeout, or when it ends the attempt early.
   Stop the test, and free the nodes.
 - **Use the namespace of the release**: the objects are in the namespace of the release, the flag `--test-namespace` of

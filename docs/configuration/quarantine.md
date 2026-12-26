@@ -89,7 +89,7 @@ name of the policy, in the namespace of the release. See [Circuit Breakers](../c
 | --- | --- | --- | --- |
 | `--quarantine-qps` | `controllerManager.quarantine.qps` | `300` | The QPS of the client of the controller. |
 | `--quarantine-burst` | `controllerManager.quarantine.burst` | `600` | The burst of the client of the controller. |
-| `--quarantine-concurrent-reconciles` | `controllerManager.quarantine.concurrentReconciles` | `4` | The passes that run at the same time. |
+| `--quarantine-concurrent-reconciles` | `controllerManager.quarantine.concurrentReconciles` | `16` | The passes that run at the same time. |
 
 The circuit breakers admit the new quarantines one at a time, so the passes are safe at the same time. Near a limit of
 a breaker, the order of the passes decides which nodes it admits. The order of the reports does not.

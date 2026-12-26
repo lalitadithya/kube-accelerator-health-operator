@@ -25,8 +25,11 @@ A pause stops the actions of the stages. It does not stop the work of the reques
 pause. Thus find the open requests of the node first:
 
 ```bash
-kubectl get remediationrequests,validationrequests,drainrequests -o json | jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>")) | "\(.kind)/\(.metadata.name)"'
+kubectl get remediationrequests,validationrequests,drainrequests -A -o json | jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>")) | "\(.kind)/\(.metadata.name) \(.metadata.namespace // "")"'
 ```
+
+The `DrainRequest`s are in the namespace of the release. Thus the command reads each namespace with `-A`, and prints the
+namespace of each `DrainRequest`.
 
 Then set `spec.responsePaused` of the `Incident` of the node. Do not change the other fields of an `Incident`:
 
@@ -47,8 +50,8 @@ The work of the open requests continues:
   `ValidationRequest`. After the resume, the remediation stage creates it again.
 - A drain plugin can still move the pods of a `DrainRequest`.
 
-The incident controller still writes the Node conditions and the state label. The apiserver still merges the reports
-of the agents into the `Incident`.
+With its flags on, the incident controller still writes the Node conditions and the state label. The apiserver still
+merges the reports of the agents into the `Incident`.
 
 ### How to Resume
 
@@ -79,8 +82,8 @@ Then delete the `Incident`:
 kubectl delete incident <node>
 ```
 
-The garbage collector deletes the requests and the log collector pod of the `Incident`. The incident controller removes
-its Node conditions and its state label first.
+The garbage collector deletes the requests and the log collector pod of the `Incident`. With its flags on, the incident
+controller removes its Node conditions and its state label first.
 
 Then remove only the marks of the recorded plan from the node:
 
@@ -141,8 +144,9 @@ Then label the nodes:
 kubectl label node <node> example.com/health-response=off
 ```
 
-The apiserver still writes the failures of these nodes into their `Incident`s. The incident controller still writes
-their Node conditions. The opt-out does not lift a quarantine that the node already has.
+The apiserver still writes the failures of these nodes into their `Incident`s. With `--incident-node-conditions`, the
+incident controller still writes their Node conditions. The opt-out does not lift a quarantine that the node already
+has.
 
 ### How to Opt In Again
 

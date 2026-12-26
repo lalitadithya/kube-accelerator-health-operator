@@ -43,15 +43,17 @@ func (r *Reconciler) plan(
 	}
 
 	plan = &incidentv1alpha1.DrainPlan{
-		Type:     entry.Type,
-		Devices:  stage.DrainScope(entry),
-		Policies: section.DeepCopy().Policies,
+		Type:       entry.Type,
+		Devices:    stage.DrainScope(entry),
+		Policies:   section.DeepCopy().Policies,
+		Occurrence: stage.EntryOccurrence(entry),
 	}
 
 	logger.V(2).Info("Planned the drain",
 		"node", name,
 		"entryType", entry.Type,
 		"devices", plan.Devices,
+		"occurrence", plan.Occurrence,
 		"policy", policy)
 
 	return plan, policy, true, nil

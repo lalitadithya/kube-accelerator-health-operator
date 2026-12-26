@@ -11,7 +11,7 @@ import (
 )
 
 // defaultConcurrentReconciles is the default number of the passes that a controller runs at the same time.
-const defaultConcurrentReconciles = 4
+const defaultConcurrentReconciles = 16
 
 // addControllerFlags adds the flags of the client and of the concurrent passes of the controller name to fs.
 func addControllerFlags(fs *pflag.FlagSet, name string, client *config.ClientConfiguration, concurrentReconciles *int) {

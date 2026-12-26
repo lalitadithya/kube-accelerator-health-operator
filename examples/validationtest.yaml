@@ -36,7 +36,7 @@ data:
                   for h in nvidia-dcgm-dra.gpu-operator.svc nvidia-dcgm.gpu-operator.svc; do
                     getent hosts "$h" >/dev/null 2>&1 && exec dcgmi diag --host "$h:5555" --run 2 --json
                   done
-                  # Without a hostengine, the test cannot tell: the exit code 2 gives the outcome Unknown.
+                  # Without a hostengine, the test cannot run: the exit code 2 fails the Job, and the outcome is Failed.
                   echo "no DCGM hostengine Service resolved" >&2
                   exit 2
       # The values of the test and of its provider in NVSentinel.
@@ -74,7 +74,7 @@ data:
       # The values of the provider in NVSentinel.
       timeout: 90m
       retries: 2
-  # collective-test is the representative test of the design document. The plugin gpu.example.com prepares the interconnect domain of each node group, and the core runs the Job in that domain.
+  # collective-test is the representative test of the design document. The plugin gpu.example.com prepares the interconnect domain of each node group, and the core runs the Job in that domain. The test applies its own threshold: below it, the test exits with a code other than 0, so the Job fails. A Job passes or fails by itself, with no passIf.
   collective-test.yaml: |
     apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
     kind: ValidationTest
@@ -93,7 +93,9 @@ data:
               containers:
               - name: test
                 image: registry.example.com/collective-test:1.0
-      passIf: double(status.metrics.busbw_gbps) >= 400.0
+                env:
+                - name: BW_THRESHOLD_GBPS
+                  value: "400"
       supportsBatchingNodes: true
       minimumNodesPerBatch: 2
   # preflight-dcgm-diag, preflight-nccl-loopback and preflight-nccl-allreduce port the init containers of the preflight of NVSentinel. The preflight webhook adds each container of a Pod template to a pod, after the init containers of the pod. A check copies the workload variables and mounts of envPatterns and volumeMountPatterns, as ncclEnvPatterns and volumeMountPatterns of NVSentinel do. The checks apply their own thresholds. A check gets the unix address of the socket of the incident relay of the node-agent in INCIDENT_SERVICE_ADDRESS, as a check of NVSentinel gets the socket of its platform connector in PLATFORM_CONNECTOR_SOCKET.

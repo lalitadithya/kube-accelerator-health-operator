@@ -87,12 +87,12 @@ A message that gRPC cannot decode gets no event, because gRPC refuses it before 
 
 - **Folder**: `/var/log/kube-accelerator-health-operator/audit` on the node of each apiserver pod, a `hostPath` volume.
 - **File**: `<pod name>.log`. Each apiserver pod writes its own file.
-- **Rotation**: at 100 MB. The apiserver keeps 10 compressed rotated files for not more than 30 days.
+- **Rotation**: at 100 MB. The apiserver keeps at most 10 compressed rotated files, and none older than 30 days.
 - **Lock**: each apiserver pod holds a lock of the file `<pod name>.lock` while it runs. An apiserver does not start
   when another process holds the lock of its audit file.
-- **Clean-up**: at its start and then each hour, the apiserver removes the old files of deleted pods: files older than
-  30 days. It keeps each file of a pod that holds its lock, also an old file. It removes only the files named `*.log`,
-  their rotated files and their lock files.
+- **Clean-up**: at its start and then each hour, the apiserver removes the old files of the deleted pods. These are
+  each file named `*.log`, each of its rotated files and each lock file, older than 30 days, whose lock no process
+  holds. It keeps each file of a pod that holds its lock, also an old file.
 
 The kubelet makes a `hostPath` folder for root, and the apiserver runs with no root rights. Thus an init container of
 the apiserver gives the folder to the user of the apiserver first.
@@ -132,6 +132,11 @@ apiserver:
 | `maxAge` | `--audit-log-maxage` | The most days that an old audit file stays. |
 | `compress` | `--audit-log-compress` | Compress the rotated files with gzip. |
 | `policy` | `--audit-policy-file` | The `omitStages` and the `rules` of a `Policy` of `audit.k8s.io/v1`. |
+
+Give `logDir` a folder that holds only the audit files of one release. Never use `/var/log` itself, or a folder of
+another program. The init container gives the folder to the user of the apiserver. The clean-up cannot tell the
+`*.log` files of another program from the files of a deleted pod. Thus it removes each such file older than `maxAge`
+days that no apiserver lock holds, with its rotated files and its lock file.
 
 ### Remove the Events of the Calls
 
@@ -173,8 +178,11 @@ Then read the file `<pod name>.log` in the folder of the audit on the node of th
 
 ### Collect and Keep the Logs
 
-Configure your node log shipper to read `/var/log/kube-accelerator-health-operator/audit/*.log`. The apiserver removes
-the files after `maxAge` days, so ship them before that time.
+Configure your node log shipper to read `/var/log/kube-accelerator-health-operator/audit/*.log`, and to follow the
+live file through each rotation. `maxBackup` and `maxAge` are two separate limits. The rotation removes the oldest
+rotated file when a pod has more than `maxBackup` of them, whatever their age. It also removes each rotated file older
+than `maxAge` days. Thus a busy apiserver can remove a rotated file on the day of its rotation. Size `maxSize` and
+`maxBackup` for the peak output of one pod during the longest outage of the shipper.
 
 ### Remove the Folder After an Uninstall
 

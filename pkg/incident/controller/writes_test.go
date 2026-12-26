@@ -211,3 +211,38 @@ var _ = Describe("The writes of the conditions", func() {
 		))
 	})
 })
+
+var _ = Describe("The Node writes off, as in the chart defaults", func() {
+	It("add no finalizer, write no condition and no state label, and read no live Node, also at the delete",
+		func(ctx SpecContext) {
+			name := uniqueName("no-node-writes")
+			node := createNode(ctx, name)
+			createIncident(ctx, name, node.UID, openNodeEntry(name))
+			recordStage(ctx, name, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonSucceeded, 1)
+
+			var counted writes
+
+			nodeConditions, nodeStateLabel := false, false
+			reconciler := NewReconciler(
+				countWrites(cached, &counted),
+				noNodeReads(),
+				testTTL,
+				newClock(),
+				controllerAgent,
+				nodeConditions,
+				nodeStateLabel,
+			)
+
+			settle(ctx, reconciler, name)
+
+			Expect(getIncident(ctx, name).Finalizers).To(BeEmpty())
+			Expect(typesOf(ctx, name)).To(ConsistOf(corev1.NodeReady))
+			Expect(getNode(ctx, name).Labels).NotTo(HaveKey(incidentv1alpha1.NodeStateLabel))
+
+			markDeleted(ctx, name)
+			pass(ctx, reconciler, name)
+
+			Expect(getIncident(ctx, name).Finalizers).To(ConsistOf(holdFinalizer))
+			Expect(counted.nodes.Load() + counted.states.Load() + counted.finalizers.Load()).To(BeZero())
+		})
+})
