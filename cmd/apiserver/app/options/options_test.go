@@ -137,6 +137,30 @@ var _ = Describe("The options of the apiserver", func() {
 		},
 	)
 
+	It("take the lock of the groups in Valkey only in the MongoDB mode, with a password file and a positive TTL",
+		func() {
+			lock := []string{"--valkey-address=valkey:6379", "--valkey-password-file=/var/run/apiserver/valkey/password"}
+			mongoDBLock := append([]string{uriFile, database}, lock...)
+
+			Expect(parse(mongoDBLock...).Validate()).To(BeEmpty())
+			Expect(parse(append(mongoDBLock, "--valkey-ca-file=/ca.crt")...).Validate()).To(BeEmpty())
+			Expect(parse(uriFile, database, "--valkey-address=valkey:6379").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring("--valkey-address needs --valkey-password-file")),
+			))
+			Expect(parse(uriFile, database, "--valkey-ca-file=/ca.crt").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring("--valkey-password-file and --valkey-ca-file need --valkey-address")),
+			))
+			Expect(parse(append(mongoDBLock, "--valkey-lock-ttl=0s")...).Validate()).To(ConsistOf(
+				MatchError(ContainSubstring("--valkey-lock-ttl must be positive")),
+			))
+			Expect(parse(lock...).Validate()).To(ConsistOf(
+				MatchError(ContainSubstring(
+					"--valkey-address, --valkey-password-file and --valkey-ca-file need --mongodb-uri-file",
+				)),
+			))
+		},
+	)
+
 	It("reject the MongoDB mode and the PostgreSQL mode together, and a flag of PostgreSQL with no file of the "+
 		"connection string",
 		func() {

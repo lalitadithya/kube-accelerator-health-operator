@@ -3,6 +3,9 @@
 # apiserver pods.
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
 {{- $postgreSQL := include "kube-accelerator-health-operator.postgreSQL" . }}
+{{- if and .Values.apiserver.mongodb.lock.address (not $mongoDB) }}
+{{- fail "apiserver.mongodb.lock.address needs apiserver.mongodb.enabled: the lock is for the groups of MongoDB" }}
+{{- end }}
 {{- $postgreSQLKey := and $postgreSQL .Values.apiserver.postgresql.tlsSecret.name .Values.apiserver.postgresql.tlsSecret.clientCertificate }}
 {{- $auditDir := trimSuffix "/" (required "apiserver.audit.logDir is necessary: the folder of the audit files on the node" .Values.apiserver.audit.logDir) }}
 {{- $user := 65532 }}
@@ -212,6 +215,15 @@ spec:
             - --mongodb-start-timeout={{ int .startTimeoutSeconds }}s
             - --mongodb-group-max-writes={{ int .groupCommit.maxWrites }}
             - --mongodb-group-max-bytes={{ int .groupCommit.maxBytes }}
+            {{- if .lock.address }}
+            # The lock in Valkey of the groups of writes of each resource, with the password and the CA of its Secrets.
+            - --valkey-address={{ .lock.address }}
+            - --valkey-lock-ttl={{ required "apiserver.mongodb.lock.ttl is necessary with a lock" .lock.ttl }}
+            - --valkey-password-file=/var/run/apiserver/valkey/{{ required "apiserver.mongodb.lock.passwordSecret.key is necessary with a lock" .lock.passwordSecret.key }}
+            {{- if .lock.tlsSecret.name }}
+            - --valkey-ca-file=/var/run/apiserver/valkey/ca.crt
+            {{- end }}
+            {{- end }}
             {{- if .tlsSecret.name }}
             # The TLS files of MongoDB, from the Secret of apiserver.mongodb.tlsSecret.
             - --mongodb-ca-file=/var/run/apiserver/mongodb/ca.crt
@@ -337,6 +349,11 @@ spec:
             - name: mongodb
               mountPath: /var/run/apiserver/mongodb
               readOnly: true
+            {{- if .Values.apiserver.mongodb.lock.address }}
+            - name: valkey
+              mountPath: /var/run/apiserver/valkey
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- if $postgreSQL }}
             - name: postgresql
@@ -408,6 +425,26 @@ spec:
                     {{- end }}
               {{- end }}
               {{- end }}
+        {{- with .Values.apiserver.mongodb.lock }}
+        {{- if .address }}
+        # The password of Valkey: it comes only from a Secret. The CA certificate of Valkey is next to it.
+        - name: valkey
+          projected:
+            sources:
+              - secret:
+                  name: {{ required "apiserver.mongodb.lock.passwordSecret.name is necessary with a lock" .passwordSecret.name }}
+                  items:
+                    - key: {{ .passwordSecret.key }}
+                      path: {{ .passwordSecret.key }}
+              {{- if .tlsSecret.name }}
+              - secret:
+                  name: {{ .tlsSecret.name }}
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              {{- end }}
+        {{- end }}
+        {{- end }}
         {{- end }}
         {{- if $postgreSQL }}
         # The connection string of PostgreSQL, which can hold a password: it comes only from a Secret. The TLS files of

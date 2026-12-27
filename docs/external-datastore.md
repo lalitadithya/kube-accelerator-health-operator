@@ -71,6 +71,8 @@ In the MongoDB and PostgreSQL modes, the apiserver is an aggregated API server f
   `groupCommit.maxWrites` writes and `groupCommit.maxBytes` bytes of values. A write gets its answer only after the
   commit of its group. When a group fails, each of its writes gets the error, also when the result of the commit is
   not known. A group ends at the earliest deadline of its writes.
+- In the MongoDB mode, the groups of a resource can take turns across the replicas with a lock in Valkey. The lock is
+  off by default. See [The Lock of the Groups](configuration/mongodb-store.md#the-lock-of-the-groups).
 - The metric of the number of the `IncidentReport`s is an estimate of the database, with no scan. MongoDB gives it from
   the metadata of its collection, and PostgreSQL from its statistics.
 - The `IncidentReport`s serve create, get, list and watch, and no update or delete. A watch of the reports is a watch

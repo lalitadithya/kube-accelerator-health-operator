@@ -17,8 +17,8 @@ that does not share code with the witness:
 
 ## How to run the check
 
-Do these steps in the root of the repository. Docker must run: the robustness run starts three containers of MongoDB
-and one container of PostgreSQL.
+Do these steps in the root of the repository. Docker must run: the robustness run starts three containers of MongoDB,
+one container of PostgreSQL and one container of Valkey.
 
 1. Add porcupine to go.mod and go.sum:
 

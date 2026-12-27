@@ -23,6 +23,7 @@ import (
 	componentversion "k8s.io/component-base/version"
 	"k8s.io/component-base/version/verflag"
 	"k8s.io/klog/v2"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
@@ -268,8 +270,49 @@ func addPreflightWebhook(config CompletedConfig, apiServer *server.Server) error
 	return nil
 }
 
+// nodeCacheCheck is the name of the check of /readyz that fails until the first list of the Node cache.
+const nodeCacheCheck = "node-cache"
+
+// errNoNodeList is the error of nodeCacheCheck before the first list of the Node cache.
+var errNoNodeList = errors.New("the cache of the Nodes has no first list yet")
+
+// startNodeCache starts the Node cache until the destroy of apiServer, and makes /readyz wait for its first list.
+func startNodeCache(ctx context.Context, nodes ctrlcache.Cache, apiServer *server.Server) error {
+	informer, err := nodes.GetInformer(ctx, healthcache.NodeMetadata())
+	if err != nil {
+		return fmt.Errorf("failed to add the informer of the Nodes: %w", err)
+	}
+
+	cacheCtx, stopCache := context.WithCancel(context.WithoutCancel(ctx))
+	apiServer.GenericAPIServer.RegisterDestroyFunc(stopCache)
+
+	go func() {
+		if err := nodes.Start(cacheCtx); err != nil {
+			klog.ErrorS(err, "Failed to start the cache of the Nodes")
+		}
+	}()
+
+	listCheck := healthz.NamedCheck(nodeCacheCheck, func(*http.Request) error {
+		if !informer.HasSynced() {
+			return errNoNodeList
+		}
+
+		return nil
+	})
+
+	if err := apiServer.GenericAPIServer.AddReadyzChecks(listCheck); err != nil {
+		return fmt.Errorf("failed to add the check %s: %w", nodeCacheCheck, err)
+	}
+
+	return nil
+}
+
 // addIncidentService creates the gRPC server of apiServer, with the incident service and the chain of its interceptors.
 func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *server.Server) error {
+	if err := startNodeCache(ctx, config.Nodes, apiServer); err != nil {
+		return fmt.Errorf("failed to start the cache of the Nodes: %w", err)
+	}
+
 	resources := config.Client
 
 	if !config.Options.CRDMode() {
@@ -293,7 +336,7 @@ func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *
 	service, err := incidentservice.NewIncidentService(
 		ctx,
 		resources,
-		config.Client,
+		config.Nodes,
 		config.Options.HistoryEnabled,
 		config.Policies,
 		incidentservice.WithTracerProvider(config.Tracer),

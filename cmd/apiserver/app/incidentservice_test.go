@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -18,10 +19,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,6 +34,7 @@ import (
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 )
@@ -239,8 +243,11 @@ func (s *fullServer) report(ctx context.Context, nodeName string, incidents ...*
 	return s.reportAs(ctx, s.agentToken, nodeName, incidents...)
 }
 
-// reportAs sends the incidents in one call with the token and the node in the metadata; an empty value sends none.
-func (s *fullServer) reportAs(
+// nodeCacheWait is the longest time that reportAs sends a call again while the Node cache has no Node of the call.
+const nodeCacheWait = 10 * time.Second
+
+// reportOnce sends the incidents in one call with the token and the node in the metadata; an empty value sends none.
+func (s *fullServer) reportOnce(
 	ctx context.Context,
 	token bearer,
 	nodeName string,
@@ -258,6 +265,44 @@ func (s *fullServer) reportAs(
 	_, err := s.incidents.Report(ctx, &incidentv1.Incidents{Version: 1, Incidents: incidents}, opts...)
 
 	return err
+}
+
+// reportAs sends the call of reportOnce, again as an agent does while the Node cache has no Node of the call.
+func (s *fullServer) reportAs(
+	ctx context.Context,
+	token bearer,
+	nodeName string,
+	incidents ...*incidentv1.Incident,
+) error {
+	deadline := time.Now().Add(nodeCacheWait)
+
+	for {
+		err := s.reportOnce(ctx, token, nodeName, incidents...)
+
+		nodeNotCached := status.Code(err) == codes.Unavailable &&
+			strings.Contains(status.Convert(err).Message(), incidentservice.ErrNoNode.Error())
+		if !nodeNotCached || time.Now().After(deadline) {
+			return err
+		}
+
+		time.Sleep(pollingInterval)
+	}
+}
+
+// cachedUID returns the UID of the Node in the Node cache of the server, or an empty UID when the cache has none.
+func (s *fullServer) cachedUID(ctx context.Context, nodeName string) func() types.UID {
+	return func() types.UID {
+		nodeMetadata := healthcache.NodeMetadata()
+
+		err := s.server.Nodes.Get(ctx, client.ObjectKey{Name: nodeName}, nodeMetadata)
+		if apierrors.IsNotFound(err) {
+			return ""
+		}
+
+		Expect(err).NotTo(HaveOccurred())
+
+		return nodeMetadata.UID
+	}
 }
 
 // entryOf returns the entry of the type in the Incident, and fails the spec when the Incident has no such entry.
@@ -486,7 +531,40 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 		},
 	)
 
-	It("adds the readiness of the gRPC server to /readyz", func(ctx SpecContext) {
+	It("reads the UID of the Node of each call from its Node cache, with no read of the Node from the kube-apiserver: "+
+		"a replaced Node gets the refusal of a missing Node until the cache has the new UID",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).
+				To(Succeed(), "the ClusterRole of the apiserver has no get of the Nodes")
+
+			incident := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: node.Name}}
+			Expect(env.Client.Delete(ctx, node)).To(Succeed())
+			Expect(env.Client.Delete(ctx, incident)).To(Succeed(), "the garbage collector deletes the Incident of the Node")
+			Eventually(ctx, full.cachedUID(ctx, node.Name)).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(BeEmpty())
+
+			err := full.reportOnce(ctx, full.agentToken, node.Name, nodeFailure(node.Name))
+			Expect(err).To(haveCode(codes.Unavailable))
+			Expect(err).To(MatchError(ContainSubstring(incidentservice.ErrNoNode.Error())))
+			expectNoIncident(ctx, node.Name)
+
+			replaced := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node.Name}}
+			Expect(env.Client.Create(ctx, replaced)).To(Succeed())
+			Eventually(ctx, full.cachedUID(ctx, replaced.Name)).
+				WithTimeout(eventuallyTimeout).
+				WithPolling(pollingInterval).
+				Should(Equal(replaced.UID))
+
+			failure := nodeFailure(replaced.Name)
+			Expect(full.reportOnce(ctx, full.agentToken, replaced.Name, failure)).To(Succeed())
+			expectWritten(ctx, env.Client, replaced, failure)
+		},
+	)
+
+	It("adds the readiness of the gRPC server and the first list of the Node cache to /readyz", func(ctx SpecContext) {
 		readyz := func() string {
 			_, body := tryGet(ctx, admin, "/readyz?verbose", "")
 
@@ -496,7 +574,7 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 		Eventually(ctx, readyz).
 			WithTimeout(eventuallyTimeout).
 			WithPolling(pollingInterval).
-			Should(ContainSubstring("[+]grpc ok"))
+			Should(And(ContainSubstring("[+]grpc ok"), ContainSubstring("[+]node-cache ok")))
 	})
 
 	It("stops its gRPC server and its API at a clean shutdown", func(ctx SpecContext) {

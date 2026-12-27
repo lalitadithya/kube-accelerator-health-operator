@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	netutils "k8s.io/utils/net"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -39,8 +41,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
@@ -68,8 +72,11 @@ type Config struct {
 	// GRPC is the configuration of the gRPC server of the incident service.
 	GRPC *grpcserver.Config
 
-	// Client reads the Nodes from the kube-apiserver with no cache, and writes the custom resources in the CRD mode.
+	// Client reads the policies, and writes the webhook entry and the custom resources of the CRD mode, with no cache.
 	Client client.Client
+
+	// Nodes is the cache of the names and the UIDs of the Nodes, which the incident service reads.
+	Nodes ctrlcache.Cache
 
 	// Reviews creates the TokenReviews and the SubjectAccessReviews of the callers of the incident gRPC API.
 	Reviews kubernetes.Interface
@@ -101,8 +108,11 @@ type completedConfig struct {
 	// GRPC is the completed configuration of the gRPC server of the incident service.
 	GRPC grpcserver.CompletedConfig
 
-	// Client reads the Nodes from the kube-apiserver with no cache, and writes the custom resources in the CRD mode.
+	// Client reads the policies, and writes the webhook entry and the custom resources of the CRD mode, with no cache.
 	Client client.Client
+
+	// Nodes is the cache of the names and the UIDs of the Nodes, which the incident service reads.
+	Nodes ctrlcache.Cache
 
 	// Reviews creates the TokenReviews and the SubjectAccessReviews of the callers of the incident gRPC API.
 	Reviews kubernetes.Interface
@@ -136,6 +146,7 @@ func (c *Config) Complete() CompletedConfig {
 		APIServer:       c.APIServer.Complete(),
 		GRPC:            c.GRPC.Complete(),
 		Client:          c.Client,
+		Nodes:           c.Nodes,
 		Reviews:         c.Reviews,
 		Policies:        c.Policies,
 		Overrides:       c.Overrides,
@@ -304,7 +315,7 @@ func (c *Config) newIncidentWebhook(ctx context.Context) (*incidentwebhook.Webho
 // NVSentinel: platform-connectors/pkg/auth/validator.go: tokenReviewTimeout
 const tokenReviewTimeout = 10 * time.Second
 
-// newClient creates the clients of the kube-apiserver.
+// newClient creates the clients of the kube-apiserver, and the Node cache, which starts with the server.
 func (c *Config) newClient() error {
 	base, err := restConfig(c.Options.Kubeconfig)
 	if err != nil {
@@ -325,6 +336,11 @@ func (c *Config) newClient() error {
 	c.Client, err = client.New(limited, client.Options{Scheme: kubeclient.NewScheme(false)})
 	if err != nil {
 		return fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
+	}
+
+	c.Nodes, err = ctrlcache.New(limited, healthcache.NodeMetadataOptions())
+	if err != nil {
+		return fmt.Errorf("failed to create the cache of the Nodes: %w", err)
 	}
 
 	return nil
@@ -462,9 +478,20 @@ func mongoDBStorage(
 		return nil, nil, fmt.Errorf("failed to create the client of MongoDB: %w", err)
 	}
 
+	lockClient, err := newLockClient(opts)
+	if err != nil {
+		lockErr := fmt.Errorf("failed to create the client of the lock: %w", err)
+
+		return nil, nil, errors.Join(lockErr, mongodb.Disconnect(client))
+	}
+
 	disconnect := func() {
 		if err := mongodb.Disconnect(client); err != nil {
 			klog.ErrorS(err, "Failed to disconnect from MongoDB")
+		}
+
+		if lockClient != nil {
+			lockClient.Close()
 		}
 	}
 
@@ -482,7 +509,31 @@ func mongoDBStorage(
 		Clock:     clock.RealClock{},
 	}
 
-	return mongodb.NewDecorator(client, opts.MongoDBDatabase, groupOptions, history), disconnect, nil
+	return mongodb.NewDecorator(client, opts.MongoDBDatabase, groupOptions, lockClient, history), disconnect, nil
+}
+
+// newLockClient returns the client of the lock in the Valkey of --valkey-address, or nil with no address.
+func newLockClient(opts apiserveroptions.CompletedOptions) (*grouplock.Client, error) {
+	if opts.ValkeyAddress == "" {
+		return nil, nil
+	}
+
+	lockClient, err := grouplock.NewClient(grouplock.Options{
+		Address:      opts.ValkeyAddress,
+		PasswordFile: opts.ValkeyPasswordFile,
+		CAFile:       opts.ValkeyCAFile,
+		TTL:          opts.ValkeyLockTTL,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the client of Valkey: %w", err)
+	}
+
+	klog.InfoS("The groups of writes of MongoDB take the lock in Valkey",
+		"address", opts.ValkeyAddress,
+		"tls", opts.ValkeyCAFile != "",
+		"ttl", opts.ValkeyLockTTL)
+
+	return lockClient, nil
 }
 
 // connectMongoDB connects to the MongoDB of --mongodb-uri-file; its errors never show the connection string.

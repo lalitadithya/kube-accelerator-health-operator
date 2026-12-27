@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock/valkeytest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
@@ -51,7 +54,16 @@ var (
 
 	// client is the client of the drivers of the specs.
 	client *mongo.Client
+
+	// valkeyServer is the Valkey of the locks of the specs.
+	valkeyServer *valkeytest.Server
+
+	// lockClient takes the locks of the conformance specs with the lock, in valkeyServer.
+	lockClient *grouplock.Client
 )
+
+// lockTTL is the TTL of the locks of the specs.
+const lockTTL = time.Second
 
 // TestMongoDB runs the specs of the MongoDB driver, with no API server.
 func TestMongoDB(t *testing.T) {
@@ -76,7 +88,31 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}
 
 	client = connect(ctx)
+
+	valkeyServer, err = valkeytest.Start(ctx, valkeytest.Options{})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(valkeyServer.Stop)
+
+	lockClient = newLockClient(valkeyServer, lockTTL)
 })
+
+// newLockClient returns a client of the locks in the Valkey of valkeyServer with the TTL, until the suite or spec ends.
+func newLockClient(valkeyServer *valkeytest.Server, ttl time.Duration) *grouplock.Client {
+	GinkgoHelper()
+
+	passwordFile := filepath.Join(GinkgoT().TempDir(), "valkey-password")
+	Expect(os.WriteFile(passwordFile, []byte(valkeyServer.Password), 0o600)).To(Succeed())
+
+	newClient, err := grouplock.NewClient(grouplock.Options{
+		Address:      valkeyServer.Address,
+		PasswordFile: passwordFile,
+		TTL:          ttl,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(newClient.Close)
+
+	return newClient
+}
 
 // connect returns a new client of the server of the suite, and disconnects it at the end of the spec or the suite.
 func connect(ctx context.Context) *mongo.Client {
@@ -93,7 +129,7 @@ func connect(ctx context.Context) *mongo.Client {
 func openDriver(t conformance.T) mvcc.Driver {
 	t.Helper()
 
-	driver, err := Open(context.Background(), client, server.NewDatabase(), "pods", groupOptions)
+	driver, err := Open(context.Background(), client, server.NewDatabase(), "pods", groupOptions, nil)
 	if err != nil {
 		t.Fatalf("failed to open the driver: %v", err)
 	}
@@ -111,6 +147,32 @@ var _ = Describe("The MongoDB driver", func() {
 	conformance.Describe(conformance.Options{
 		Suite:     func() *testing.T { return suite },
 		NewDriver: openDriver,
+	})
+})
+
+// openLockedDriver opens the driver of pods in a new database with the lock of lockClient, until the test ends.
+func openLockedDriver(t conformance.T) mvcc.Driver {
+	t.Helper()
+
+	driver, err := Open(context.Background(), client, server.NewDatabase(), "pods", groupOptions, lockClient)
+	if err != nil {
+		t.Fatalf("failed to open the driver: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := driver.Close(); err != nil {
+			t.Fatalf("failed to close the driver: %v", err)
+		}
+	})
+
+	return driver
+}
+
+var _ = Describe("The MongoDB driver in the conformance specs with the lock of the groups", func() {
+	conformance.Describe(conformance.Options{
+		Suite:     func() *testing.T { return suite },
+		Name:      "group-lock",
+		NewDriver: openLockedDriver,
 	})
 })
 
@@ -143,7 +205,19 @@ func init() {
 func newStore(ctx context.Context, mongoClient *mongo.Client, database string) (*mvcc.Store, *Driver) {
 	GinkgoHelper()
 
-	driver, err := Open(ctx, mongoClient, database, "pods", groupOptions)
+	return newLockedStore(ctx, mongoClient, database, nil)
+}
+
+// newLockedStore returns a store as newStore does, whose driver takes the lock of groupLock, or none for nil.
+func newLockedStore(
+	ctx context.Context,
+	mongoClient *mongo.Client,
+	database string,
+	groupLock *grouplock.Client,
+) (*mvcc.Store, *Driver) {
+	GinkgoHelper()
+
+	driver, err := Open(ctx, mongoClient, database, "pods", groupOptions, groupLock)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 

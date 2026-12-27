@@ -39,4 +39,5 @@ func setFeatureFlags(opts apiserveroptions.CompletedOptions) {
 	featureflags.Set(Module, "grpc-primary-rate-limit-enabled", opts.PrimaryLimits.Enabled)
 	featureflags.Set(Module, "grpc-secondary-rate-limit-enabled", opts.SecondaryLimits.Enabled)
 	featureflags.Set(Module, "audit-log-compress", opts.Audit.LogOptions.Compress)
+	featureflags.Set(Module, "valkey-lock", opts.ValkeyAddress != "")
 }

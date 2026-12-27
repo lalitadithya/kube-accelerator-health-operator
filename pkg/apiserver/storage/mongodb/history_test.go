@@ -41,7 +41,7 @@ func openHistory(
 		Clock:     historyClock,
 	}
 
-	driver, err := OpenHistory(ctx, client, database, groupOptions, history)
+	driver, err := OpenHistory(ctx, client, database, groupOptions, nil, history)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 

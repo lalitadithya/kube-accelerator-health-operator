@@ -9,7 +9,8 @@ option go_package = "github.com/lalitadithya/kube-accelerator-health-operator/pk
 
 // IncidentServiceV1 is the incident gRPC API: the agents on the nodes report the health of their entities.
 service IncidentServiceV1 {
-  // Report sends the incidents of one call. The API takes all of them, or it refuses the call with an error.
+  // Report sends the incidents of one call. The API refuses a call that fails a check, and then writes nothing. A
+  // failed write can leave a part of the call in the Incident: send the whole call again.
   rpc Report(Incidents) returns (google.protobuf.Empty);
 }
 
@@ -24,7 +25,8 @@ service IncidentServiceV1 {
 // one-off: the agent sends it once, and does not send it again.
 //
 // In a call, an entity has at most one incident of a reason. A reason can have one incident for each status. The API
-// takes all the incidents of a call, or none: one incident that it refuses refuses the call.
+// refuses a call that fails a check, and then writes nothing. A failed write can leave a part of the call in the
+// Incident: send the whole call again.
 message Incidents {
   // The number of the format of the message.
   uint32 version = 1;

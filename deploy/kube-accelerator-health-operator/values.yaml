@@ -301,7 +301,7 @@ apiserver:
   startupSeconds: 300
   # The fraction of the HTTP/2 requests of the secure port that get a GOAWAY, from 0 to 0.02 (--goaway-chance).
   goawayChance: 0.01
-  # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 500 changes of Incidents a second, at 4 calls each.
+  # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 700 changes of Incidents a second in the CRD mode, at 3 calls each.
   kubeAPIQPS: 2100
   # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
   kubeAPIBurst: 4200
@@ -444,6 +444,19 @@ apiserver:
       maxWrites: 256
       # The most bytes of the values of one group (--mongodb-group-max-bytes).
       maxBytes: 1572864
+    # The lock in a Valkey that you bring: the groups of a resource take turns across the replicas. Off with no address. See docs/configuration/mongodb-store.md.
+    lock:
+      # The host and the port of Valkey (--valkey-address), or empty for no lock.
+      address: ""
+      # The longest hold of the lock (--valkey-lock-ttl).
+      ttl: 1s
+      # The Secret with the password of Valkey, and its key (--valkey-password-file). A lock needs it.
+      passwordSecret:
+        name: ""
+        key: password
+      # The Secret with the CA certificate of Valkey in ca.crt, for TLS (--valkey-ca-file), or empty for no TLS.
+      tlsSecret:
+        name: ""
   # The PostgreSQL mode: the apiserver keeps the Incidents and the IncidentReports in PostgreSQL, in place of custom resources. Use one database mode at most.
   postgresql:
     # Use the PostgreSQL mode, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to maxOpenConnections + 2 connections, and one more for each watch of the IncidentReports: up to 37 with the defaults. Set max_connections of the server for autoscaling.maxReplicas, as docs/configuration/postgresql-store.md tells.

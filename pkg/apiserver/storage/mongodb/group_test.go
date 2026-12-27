@@ -87,7 +87,7 @@ func podValue(name string) []byte {
 func openWith(ctx context.Context, mongoClient *mongo.Client, database string, options groupcommit.Options) *Driver {
 	GinkgoHelper()
 
-	driver, err := Open(ctx, mongoClient, database, "pods", options)
+	driver, err := Open(ctx, mongoClient, database, "pods", options, nil)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 
@@ -104,22 +104,15 @@ func holdInTransaction(ctx context.Context, database, collection string, filter 
 
 	held := bson.D{{Key: "$set", Value: bson.D{{Key: "held", Value: true}}}}
 
-	for attempt := 1; ; attempt++ {
-		Expect(session.StartTransaction(transactionOptions)).To(Succeed())
+	Expect(session.StartTransaction(transactionOptions)).To(Succeed())
 
-		_, err = server.Admin().
-			Database(database).
-			Collection(collection).
-			UpdateOne(mongo.NewSessionContext(ctx, session), filter, held)
-		if err == nil {
-			return func() { Expect(session.AbortTransaction(context.Background())).To(Succeed()) }
-		}
+	_, err = server.Admin().
+		Database(database).
+		Collection(collection).
+		UpdateOne(mongo.NewSessionContext(ctx, session), filter, held)
+	Expect(err).NotTo(HaveOccurred(), "the transaction of the hold")
 
-		Expect(session.AbortTransaction(ctx)).To(Succeed())
-
-		transient := hasErrorLabel(err, labelTransientTransaction)
-		Expect(transient && attempt < heldWriteAttempts).To(BeTrue(), "the transaction of the hold failed: %v", err)
-	}
+	return func() { Expect(session.AbortTransaction(context.Background())).To(Succeed()) }
 }
 
 // holdCounter holds the counter of the revisions of the Pods of database until the release.

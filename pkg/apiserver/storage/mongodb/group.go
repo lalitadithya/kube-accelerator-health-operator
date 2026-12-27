@@ -16,6 +16,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -68,7 +69,7 @@ func (d *Driver) Write(ctx context.Context, key string, value []byte, expected i
 	return d.committer.Write(ctx, key, value, expected)
 }
 
-// WriteGroup implements groupcommit.Writer in one transaction, and makes the times of the group the pending slots.
+// WriteGroup implements groupcommit.Writer: one transaction under the lock up to its majority commit, then the slots.
 func (d *Driver) WriteGroup(ctx context.Context, group *groupcommit.Group) (int64, error) {
 	session, err := d.client.StartSession()
 	if err != nil {
@@ -76,8 +77,21 @@ func (d *Driver) WriteGroup(ctx context.Context, group *groupcommit.Group) (int6
 	}
 	defer session.EndSession(context.WithoutCancel(ctx))
 
+	var hold *grouplock.Hold
+
+	if d.lock != nil {
+		hold, err = d.lock.Acquire(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("failed to wait for the lock of the group: %w", err)
+		}
+	}
+
 	committed, err := d.runTransaction(ctx, session, group)
 	sentCommits := commits.take(session.ID())
+
+	if hold != nil {
+		hold.Release(ctx)
+	}
 
 	if err != nil {
 		return 0, fmt.Errorf("failed to write the group in a transaction: %w", err)
@@ -101,9 +115,7 @@ func (d *Driver) WriteGroup(ctx context.Context, group *groupcommit.Group) (int6
 		slots = append(slots, slotTime{revision: last, at: *at})
 	}
 
-	d.pendingMu.Lock()
-	d.setPending(slots)
-	d.pendingMu.Unlock()
+	d.addPending(slots)
 
 	return committed.first, nil
 }
@@ -194,7 +206,7 @@ func (d *Driver) writeGroup(ctx context.Context, group *groupcommit.Group) (writ
 
 	var counter counterDocument
 
-	err = d.meta.FindOneAndUpdate(ctx, counterFilter, d.increment(count), incrementedValue).Decode(&counter)
+	err = d.meta.FindOneAndUpdate(ctx, counterFilter, increment(count), incrementedValue).Decode(&counter)
 	if err != nil {
 		return written{}, fmt.Errorf("failed to increment the counter of the revisions: %w", err)
 	}
@@ -236,18 +248,9 @@ func (d *Driver) storedEntries(ctx context.Context, keys []string) (map[string]*
 	return stored, nil
 }
 
-// increment returns the update of the counter by count, and the record of the pending slots with $max.
-func (d *Driver) increment(count int64) bson.D {
-	update := bson.D{{Key: "$inc", Value: bson.D{{Key: fieldValue, Value: count}}}}
-
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	if len(d.pending) == 0 {
-		return update
-	}
-
-	return append(update, bson.E{Key: "$max", Value: d.slotFields(d.pending)})
+// increment returns the update of the counter by count. The transaction of a group writes no slot.
+func increment(count int64) bson.D {
+	return bson.D{{Key: "$inc", Value: bson.D{{Key: fieldValue, Value: count}}}}
 }
 
 // writeDocuments writes the documents of the passed writes from the revision first, in one ordered bulk write.

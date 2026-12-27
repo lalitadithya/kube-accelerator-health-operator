@@ -51,7 +51,8 @@ func SeedReports(
 		Clock:     clock.RealClock{},
 	}
 
-	opts := server.RESTOptions(incidentreport.Resource, mongodb.NewDecorator(client, database, groupOptions, history))
+	decorator := mongodb.NewDecorator(client, database, groupOptions, nil, history)
+	opts := server.RESTOptions(incidentreport.Resource, decorator)
 
 	storage, destroy, err := opts.Decorator(
 		opts.StorageConfig,

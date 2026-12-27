@@ -265,6 +265,8 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `UNAVAILABLE` | `unavailable` | Send the call again. The kube-apiserver did not answer a review. |
 | `UNAVAILABLE` | `which has validation tests` | Send no `RESOLVED` for an impact with tests. A passed test resolves it. |
 | `UNAVAILABLE` | `at most 8 impacts` | Send the call again after the delete of the `Incident`. The `Incident` keeps its 8 impacts until its delete. |
+| `UNAVAILABLE` | `the Node does not exist` | Send the call again. The cache of the `Node`s of the apiserver does not have the node yet, or the node is gone. |
+| `UNAVAILABLE` | `belongs to an earlier Node` | Send the call again. The `Incident` belongs to an earlier `Node` with the same name, or the cache has the old UID of a replaced `Node`. |
 | `UNAVAILABLE` | `failed to write the Incident` | Send the whole call again. Another write changed the `Incident`, or the `Incident` waits for its delete. A part of the call can be in the `Incident`. |
 | `UNAVAILABLE` | `failed to apply the override rules` | Fix the override rule of the message. |
 | `CANCELLED` or `DEADLINE_EXCEEDED` | `context` | The agent cancelled the call, or its deadline passed before the write. Send the call again, with a longer deadline. |

@@ -1,4 +1,5 @@
-// Package cache gives the options of the one cache of the controller-manager, and its field indexes.
+// Package cache gives the options of the one cache of the controller-manager and its field indexes, and of the Node
+// cache of the apiserver: the name and the UID of each Node.
 //
 // Each kind has one transform, which keeps the fields that any controller reads, also when the controller does not
 // run. A comment on each kept field names its readers. The specs check the exact object of each transform, with no

@@ -83,7 +83,7 @@ func init() {
 func openDriver(ctx context.Context, database string) *mongodb.Driver {
 	GinkgoHelper()
 
-	driver, err := mongodb.Open(ctx, mongoClient, database, "pods", groupOptions)
+	driver, err := mongodb.Open(ctx, mongoClient, database, "pods", groupOptions, nil)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 

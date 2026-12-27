@@ -50,7 +50,7 @@ type IncidentService struct {
 	// client reads the Incidents live, applies them, and creates the empty Incidents and the IncidentReports.
 	client client.Client
 
-	// nodes reads the metadata of the Nodes.
+	// nodes reads the metadata of the Nodes, from the Node cache of the apiserver.
 	nodes client.Reader
 
 	// history tells whether the service creates the IncidentReports.

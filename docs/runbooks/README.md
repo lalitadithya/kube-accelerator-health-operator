@@ -17,6 +17,7 @@ fix. The annotation `runbook_url` of each alert of the chart names its page. The
 | [Incident Relay Socket](incident-relay-socket.md) | None | Fix a check that cannot report through the socket of the node-agent. |
 | [Datastore Connection](datastore-connection.md) | `AcceleratorHealthWatchBehind`, `AcceleratorHealthWatchLagUnknown`, `AcceleratorHealthAPIServiceUnavailable`, `AcceleratorHealthCacheInconsistent` | Check the database of a database mode, and the API of the `Incident`s. |
 | [MongoDB Connection](mongodb-connection.md) | None | Fix the connection of the apiserver to MongoDB, and the retention of the history. |
+| [The Lock of the Groups in Valkey](valkey-lock.md) | None | Fix the lock of the groups of the MongoDB mode when Valkey does not answer. |
 | [PostgreSQL Connection](postgresql-connection.md) | `AcceleratorHealthPostgreSQLRetentionFailures`, `AcceleratorHealthPostgreSQLPartitionFailures` | Fix the connection of the apiserver to PostgreSQL, the retention of its events, and the partitions of the history. |
 | [CRD Mode](crd-mode.md) | None | Operate the pipeline when the `Incident`s are custom resources. |
 | [Log Collection Failures](log-collection-failures.md) | None | Fix the pods of the log collection. |

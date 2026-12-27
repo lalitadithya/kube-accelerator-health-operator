@@ -90,6 +90,39 @@ var _ = Describe("The readiness criteria of the ValidationRequests", func() {
 				Should(BeTrue(), "the ResourceSlice wakes the request before the fallback pass")
 		})
 
+	It("keep a NewNode request of the example criteria pending while the quarantine cordons its node, and the "+
+		"uncordon starts the test",
+		func(ctx SpecContext) {
+			harness := newHarness(ctx, jobTest("basic"))
+			validationRequestName, nodeName := harness.name("vr"), harness.name("node")
+			harness.createNodes(ctx, nodeName)
+			createGPUResourceSlice(ctx, nodeName)
+			setNodeUnschedulable(ctx, nodeName, true)
+
+			exampleCriteria := loadCriteriaFile(filepath.Join("..", "..", "examples", "readinessconfiguration.yaml"))
+			harness.startController(ctx, exampleCriteria)
+			harness.createRequestFor(
+				ctx,
+				validationRequestName,
+				incidentv1alpha1.ValidationTriggerNewNode,
+				[]string{nodeName},
+				"basic",
+			)
+
+			Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, validationRequestName).Status.Phase }).
+				WithTimeout(wakeTimeout).
+				Should(Equal(incidentv1alpha1.ValidationPhasePending))
+			Consistently(func() []incidentv1alpha1.TestGroupStatus {
+				return get(ctx, validationRequestName).Status.TestGroups
+			}).Should(BeEmpty(), "the cordon keeps the request pending")
+
+			setNodeUnschedulable(ctx, nodeName, false)
+
+			Eventually(func() bool { return hasRunningAttempt(get(ctx, validationRequestName)) }).
+				WithTimeout(wakeTimeout).
+				Should(BeTrue(), "the uncordon wakes the request before the fallback pass")
+		})
+
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group failures failures fails the attempt and retries when a node readiness violation occurs while running and then succeeds after readiness recovers
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller running phase does not start a pending group with a node readiness failure
 	It("fail the attempt of a node that no longer meets them, and the retry starts when the node meets them again",

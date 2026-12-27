@@ -57,7 +57,7 @@ var _ = Describe("An immutable resource of the storage layer", func() {
 	It("gives a page with no count of the rest of the list, and takes the number of the objects from the estimate of "+
 		"the driver, with no range read",
 		func(ctx SpecContext) {
-			mongoDriver, err := mongodb.Open(ctx, mongoClient, replicaSet.NewDatabase(), "pods", groupOptions)
+			mongoDriver, err := mongodb.Open(ctx, mongoClient, replicaSet.NewDatabase(), "pods", groupOptions, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			driver := &rangeCountingDriver{Driver: mongoDriver}

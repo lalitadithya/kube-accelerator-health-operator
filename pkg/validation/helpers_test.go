@@ -375,6 +375,17 @@ func setNodeLabel(ctx context.Context, nodeName, key, value string) {
 	Expect(env.Client.Patch(ctx, node, client.RawPatch(types.MergePatchType, patch))).To(Succeed())
 }
 
+// setNodeUnschedulable cordons the Node nodeName, or uncordons it for false.
+func setNodeUnschedulable(ctx context.Context, nodeName string, unschedulable bool) {
+	GinkgoHelper()
+
+	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"unschedulable": unschedulable}})
+	Expect(err).NotTo(HaveOccurred())
+
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+	Expect(env.Client.Patch(ctx, node, client.RawPatch(types.MergePatchType, patch))).To(Succeed())
+}
+
 // createGPUResourceSlice creates a ResourceSlice of a GPU driver with one device on the Node nodeName.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: createGPUResourceSlice
 func createGPUResourceSlice(ctx context.Context, nodeName string) {

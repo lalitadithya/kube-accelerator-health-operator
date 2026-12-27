@@ -68,6 +68,9 @@ MONGODB_TEST_LABEL := kube-accelerator-health-operator.test=mongodb
 # The PostgreSQL tests start and stop containers of PostgreSQL with this label.
 POSTGRESQL_TEST_LABEL := kube-accelerator-health-operator.test=postgresql
 
+# The tests of the lock of the groups start and stop containers of Valkey with this label.
+VALKEY_TEST_LABEL := kube-accelerator-health-operator.test=valkey
+
 # The tests leave out the Ginkgo labels benchmark and robustness: the targets benchmark and robustness run them.
 NO_BENCHMARK := -args -ginkgo.label-filter='!benchmark && !robustness'
 
@@ -78,16 +81,16 @@ ROBUSTNESS_ROUNDS ?= 1
 ROBUSTNESS_TIMEOUT ?= 2h
 ROBUSTNESS_GO_TIMEOUT = $(if $(filter 0 0s 0m 0h,$(ROBUSTNESS_TIMEOUT)),0,$(ROBUSTNESS_TIMEOUT)10m)
 
-.PHONY: test benchmark robustness coverage mongodb-test-clean postgresql-test-clean
+.PHONY: test benchmark robustness coverage mongodb-test-clean postgresql-test-clean valkey-test-clean
 
-test: ## Run the tests against the API server of envtest, and the storage tests against containers of MongoDB and PostgreSQL
+test: ## Run the tests against the API server of envtest, and the storage tests against containers of MongoDB, PostgreSQL and Valkey
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./... $(NO_BENCHMARK)
 
 benchmark: ## Run the benchmarks of the MongoDB and PostgreSQL drivers against their containers, and print the writes per second
 	go test -count=1 -v ./pkg/apiserver/storage/mongodb/ ./pkg/apiserver/storage/postgresql/ \
 		-args -ginkgo.label-filter=benchmark -ginkgo.v
 
-robustness: ## Run the storage layer on containers of MongoDB and PostgreSQL with failures, and check the history of each run
+robustness: ## Run the storage layer on containers of MongoDB and PostgreSQL, with and without the lock in Valkey, with failures, and check the history of each run
 	ROBUSTNESS_ROUNDS=$(ROBUSTNESS_ROUNDS) go test -count=1 -v -timeout $(ROBUSTNESS_GO_TIMEOUT) \
 		./pkg/apiserver/storage/robustness/ -args -ginkgo.label-filter=robustness -ginkgo.v \
 		-ginkgo.timeout=$(ROBUSTNESS_TIMEOUT)
@@ -98,10 +101,13 @@ mongodb-test-clean: ## Remove the containers of MongoDB that a killed test run l
 postgresql-test-clean: ## Remove the containers of PostgreSQL that a killed test run left, with their volumes, and no other container
 	docker ps --all --quiet --filter "label=$(POSTGRESQL_TEST_LABEL)" | xargs --no-run-if-empty docker rm --force --volumes
 
+valkey-test-clean: ## Remove the containers of Valkey that a killed test run left, and no other container
+	docker ps --all --quiet --filter "label=$(VALKEY_TEST_LABEL)" | xargs --no-run-if-empty docker rm --force --volumes
+
 # The coverage of each statement that a test runs, with no generated code and no code that only the tests use.
 MODULE := $(shell go list -m)
 COVERAGE_PROFILE ?= coverage.out
-TEST_ONLY_PKGS := pkg/testenv|test|pkg/apiserver/storage/mongodb/mongodbtest|pkg/apiserver/storage/postgresql/postgresqltest|cmd/apiserver/app/testing
+TEST_ONLY_PKGS := pkg/testenv|test|pkg/apiserver/storage/mongodb/mongodbtest|pkg/apiserver/storage/postgresql/postgresqltest|pkg/apiserver/storage/grouplock/valkeytest|cmd/apiserver/app/testing
 
 coverage: ## Run the tests, print the coverage of each package and the total, and write coverage.html
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \

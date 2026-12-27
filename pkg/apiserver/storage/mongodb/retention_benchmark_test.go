@@ -164,9 +164,9 @@ var _ = Describe("The MongoDB driver under a load of the creates of the history"
 			)
 
 			if withTTL {
-				driver, err = OpenHistory(ctx, client, database, groupOptions, history)
+				driver, err = OpenHistory(ctx, client, database, groupOptions, nil, history)
 			} else {
-				driver, err = Open(ctx, client, database, historyReports.Resource, groupOptions)
+				driver, err = Open(ctx, client, database, historyReports.Resource, groupOptions, nil)
 			}
 
 			Expect(err).NotTo(HaveOccurred())
@@ -200,7 +200,7 @@ var _ = Describe("The MongoDB driver under a load of the creates of the history"
 				Clock:     clock.RealClock{},
 			}
 
-			driver, err := OpenHistory(ctx, client, server.NewDatabase(), groupOptions, history)
+			driver, err := OpenHistory(ctx, client, server.NewDatabase(), groupOptions, nil, history)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(driver.Close)
 

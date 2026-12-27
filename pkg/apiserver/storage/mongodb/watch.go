@@ -134,7 +134,7 @@ func (d *Driver) startTime(ctx context.Context, after int64) (bson.Timestamp, er
 			mvcc.CountWatchEnd(d.resource, endOpenFailed)
 		}
 
-		return bson.Timestamp{}, fmt.Errorf("failed to read the slots of the counter: %w", err)
+		return bson.Timestamp{}, fmt.Errorf("failed to read the slots: %w", err)
 	}
 
 	if !ok {

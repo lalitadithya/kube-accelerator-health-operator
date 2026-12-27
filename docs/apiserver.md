@@ -72,6 +72,20 @@ fails, such as after a lost race, the reply is `UNAVAILABLE`, and the `Incident`
 can act on them. The agent sends the whole call again, and the apiserver applies only the changes that the `Incident`
 still needs.
 
+### The Node of a Call
+
+Each replica keeps a cache of the `Node`s: their names and UIDs, from a watch of their metadata. The cache takes about
+45 MB for 100,000 nodes. Before a write, the apiserver reads the UID of the `Node` of the call from this cache. It
+sends no request for the `Node` to the kube-apiserver:
+
+- A new `Incident` gets the UID of its `Node`, and the `Node` owns it.
+- A call for the `Incident` of an earlier `Node` with the same name gets `UNAVAILABLE`. The garbage collector deletes
+  that `Incident`, because its `Node` is gone.
+- The cache can be late by a moment. A new `Node` that is not in the cache yet gets `UNAVAILABLE` with `the Node does
+  not exist`. A replaced `Node` that the cache has with its old UID can get `UNAVAILABLE` with `belongs to an earlier
+  Node`. The agent sends the call again. The apiserver never reads the `Node` from the kube-apiserver in place of the
+  cache.
+
 ### Override Rules
 
 The override rules change an incident before the write. A rule is a CEL expression on the variable `report`: an
@@ -231,6 +245,7 @@ the files again when they change. A bad certificate at the start stops the apise
 
 `/readyz` fails in these cases:
 
+- The cache of the `Node`s has no first list yet. The apiserver needs the rights to list and watch the `Node`s.
 - The apiserver did not write the entry of the preflight webhook yet. It writes the entry at its start.
 - In a database mode, the cache of the `Incident`s has no first list yet.
 - In a database mode, three reads of the revision of the database in a row failed. The apiserver reads it each 10

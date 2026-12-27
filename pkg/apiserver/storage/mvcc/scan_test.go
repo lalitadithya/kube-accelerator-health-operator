@@ -18,7 +18,7 @@ var _ = Describe("A list with a selector of the storage layer", func() {
 	It("of an immutable resource reads at most the scan budget for each page, ends each page there with a continue "+
 		"token, also an empty page, and refuses a list with no limit over the budget",
 		func(ctx SpecContext) {
-			driver, err := mongodb.Open(ctx, mongoClient, replicaSet.NewDatabase(), "pods", groupOptions)
+			driver, err := mongodb.Open(ctx, mongoClient, replicaSet.NewDatabase(), "pods", groupOptions, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			store := immutableStore(driver)

@@ -163,7 +163,7 @@ Each resource has two collections in the database of the apiserver:
 
 | Collection | Content |
 | --- | --- |
-| `<resource>_meta` | The revision counter of the resource. |
+| `<resource>_meta` | The revision counter of the resource, and the slots: the cluster times of the revisions at the edges of the groups. |
 | `<resource>_objects` | The current object of each key. |
 
 The writes of a resource that wait in a replica commit in groups. Each group is one transaction: it reads the objects
@@ -174,7 +174,9 @@ A majority of the replica set holds the data that a transaction read only after 
 answer after the commit of its group, also a conflict. A group with no write to commit also commits.
 
 The apiserver keeps no old revisions of the objects. It reads an older revision only at a cluster time of exactly its
-state. No snapshot holds a revision inside a group, so an exact read there gets `410 Gone`.
+state. No snapshot holds a revision inside a group, so an exact read there gets `410 Gone`. After each commit, one
+update of the document of the slots records the cluster times of the states before and after the group. No
+transaction writes that document, so a record never makes a group run again.
 
 ### The Retention of the History
 
@@ -189,6 +191,58 @@ At its start, the apiserver creates the index. When the index has another retent
 The change stream of the reports drops the deletes of the TTL monitor. Thus a delete sends no event to a watch, and a
 client sees it when it lists again. The gauge `accelerator_health_mongodb_oldest_entry_age_seconds` gives the age of the
 oldest report each minute. When it stays some minutes above the retention, the TTL monitor is behind.
+
+## The Lock of the Groups
+
+Each apiserver replica commits the writes of a resource in groups. Each group increments the revision counter of the
+resource in its transaction. With several replicas and many writes, the groups of the replicas conflict on the
+counter, and MongoDB aborts all but one. The metric `accelerator_health_mongodb_transaction_retries_total` counts the
+groups that run again.
+
+The lock in Valkey lets the groups of a resource take turns across the replicas. A group takes the lock before its
+transaction, and releases it after the majority commit. The lock is off by default. Turn it on for a high write rate
+on several replicas. In a measurement with 4 replicas, the lock held each step up to 1,200 reports a second. With no
+lock, the replicas held 800. The aborts fell from up to 48% to at most 8%.
+
+```yaml
+apiserver:
+  mongodb:
+    lock:
+      address: valkey.valkey.svc:6379
+      ttl: 1s
+      passwordSecret:
+        name: valkey-password
+        key: password
+      tlsSecret:
+        name: valkey-ca
+```
+
+| Value | Flag | Description |
+| --- | --- | --- |
+| `lock.address` | `--valkey-address` | The host and the port of Valkey. Empty for no lock. |
+| `lock.ttl` | `--valkey-lock-ttl` | The longest hold of the lock. Valkey then frees it. |
+| `lock.passwordSecret.name`, `lock.passwordSecret.key` | `--valkey-password-file` | The Secret with the password of Valkey, and its key. A lock needs it. |
+| `lock.tlsSecret.name` | `--valkey-ca-file` | The Secret with the CA certificate of Valkey in `ca.crt`. With it, the apiserver connects with TLS. Empty for no TLS. |
+
+The Valkey of the lock has these requirements:
+
+- One Valkey 7.2 or later that each apiserver pod can reach. The lock keeps no data that must persist, so Valkey needs
+  no persistence and no replica.
+- A password with `requirepass`. The apiserver sends it with `AUTH` as the user `default`.
+- With TLS, a server certificate for the host of `lock.address`. The apiserver sends no client certificate.
+- The keys start with `kube-accelerator-health/group-lock/<database>/`. Two releases with two databases can share one
+  Valkey.
+
+The lock is best effort. The counter stays in the transaction of each group. Thus two groups that hold the lock at one
+time get only a conflict and a run again, never a wrong revision.
+
+When Valkey does not answer a command in 50 ms, or a wait in the queue in 200 ms, the group commits with no lock. So
+does an error of Valkey. Then the replica sends no command to Valkey for 1 second, and its groups commit with no lock
+in that time. A wrong password or
+CA does not stop the start: each group commits with no lock, and the log of the apiserver names the error.
+
+The apiserver reads the password and the CA at its start: after a change, restart the apiserver pods. See
+[The Lock of the Groups in Valkey](../runbooks/valkey-lock.md) for an outage.
 
 ## Metrics
 

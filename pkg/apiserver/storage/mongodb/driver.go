@@ -24,6 +24,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -33,13 +34,13 @@ const storageName = "mongodb"
 // revisionID is the ID of the document of the counter in <resource>_meta.
 const revisionID = "revision"
 
-// sharedTimes is the number of the slots of cluster times in the document of the counter.
+// slotsID is the ID of the document of the slots in <resource>_meta, which no transaction writes.
+const slotsID = "slots"
+
+// sharedTimes is the number of the slots of cluster times in the document of the slots.
 const sharedTimes = 1024
 
-// slotDelay is the wait of the pending slots of a process for its next group, before the timer records them.
-const slotDelay = 100 * time.Millisecond
-
-// slotRetryDelay is the wait of the timer before it records a pending slot again, after a failed record.
+// slotRetryDelay is the wait of the recorder before it records the pending slots again, after a failed record.
 const slotRetryDelay = time.Second
 
 // The fields of the documents.
@@ -59,7 +60,7 @@ const (
 	// fieldDeleted marks a tombstone.
 	fieldDeleted = "deleted"
 
-	// fieldTimes holds the slots of the cluster times in the document of the counter.
+	// fieldTimes holds the slots of the cluster times in the document of the slots.
 	fieldTimes = "times"
 
 	// fieldAt is the cluster time of a slot.
@@ -110,35 +111,35 @@ type Driver struct {
 	// committer commits the writes of the resource in the process in groups.
 	committer *groupcommit.Committer
 
-	// pendingMu guards pending, flush and closed.
+	// lock is the lock that each group of the resource takes in all apiservers, or nil for no lock.
+	lock *grouplock.Lock
+
+	// pendingMu guards pending.
 	pendingMu sync.Mutex
 
 	// times are the cluster times of the last revisions that the driver saw. A watch starts its change stream there.
 	times clusterTimes
 
-	// shared is the number of the slots in the document of the counter: sharedTimes, or fewer in a spec.
+	// shared is the number of the slots in the document of the slots: sharedTimes, or fewer in a spec.
 	shared int64
 
-	// delay is the wait of the pending slots for the next write: slotDelay, or another delay in a spec.
-	delay time.Duration
-
-	// pending are the slots of the last group that the document of the counter does not have yet.
+	// pending are the slots of the groups that the document of the slots does not have yet.
 	pending []slotTime
 
-	// flush is the timer of pending.
-	flush *time.Timer
+	// recordMu makes the records of the slots run one at a time: in the recorder, and in Close.
+	recordMu sync.Mutex
 
-	// closed tells that Close ran: a group then sets no timer.
-	closed bool
+	// recordWake wakes the recorder of the slots after a group. Its buffer holds one wake-up.
+	recordWake chan struct{}
 
 	// history holds the retention and the clock of the history, or is nil for another resource.
 	history *History
 
-	// stopAgeReads stops the reads of the age of the oldest entry of the history.
-	stopAgeReads context.CancelFunc
+	// stopBackground stops the recorder of the slots and the reads of the age of the oldest entry of the history.
+	stopBackground context.CancelFunc
 
-	// ageReads waits for the goroutine of the reads of the age.
-	ageReads sync.WaitGroup
+	// background waits for the goroutines of the recorder and of the reads of the age.
+	background sync.WaitGroup
 }
 
 // slotTime is a revision and the cluster time of the state of exactly that revision.
@@ -202,19 +203,19 @@ func document(id string, value []byte, revision, created int64, deleted bool) bs
 	return doc
 }
 
-// counterDocument is the document of the counter in <resource>_meta. The reads of the value leave out the times.
+// counterDocument is the document of the counter in <resource>_meta.
 type counterDocument struct {
 	// Value is the value of the counter: the current revision.
 	Value int64 `bson:"value"`
 }
 
-// timesDocument is the document of the counter in <resource>_meta, with the slots that a read asks for.
+// timesDocument is the document of the slots in <resource>_meta, with the slots that a read asks for.
 type timesDocument struct {
 	// Times holds the slots, by their number in decimal.
 	Times map[string]sharedTime `bson:"times"`
 }
 
-// sharedTime is a slot of the document of the counter: the cluster time of the state of exactly a revision.
+// sharedTime is a slot of the document of the slots: the cluster time of the state of exactly a revision.
 type sharedTime struct {
 	// Rev is the revision of the slot.
 	Rev int64 `bson:"rev"`
@@ -235,10 +236,13 @@ type counterAndEntry struct {
 // counterFilter selects the document of the counter in <resource>_meta.
 var counterFilter = bson.D{{Key: fieldID, Value: revisionID}}
 
+// slotsFilter selects the document of the slots in <resource>_meta.
+var slotsFilter = bson.D{{Key: fieldID, Value: slotsID}}
+
 // counterValue is the projection of a read of the value of the counter.
 var counterValue = bson.D{{Key: fieldValue, Value: 1}}
 
-// timeSlot returns the field of the slot of revision in the document of the counter, such as times.17.
+// timeSlot returns the field of the slot of revision in the document of the slots, such as times.17.
 func (d *Driver) timeSlot(revision int64) string {
 	return fmt.Sprintf("%s.%d", fieldTimes, revision%d.shared)
 }
@@ -274,11 +278,12 @@ func nonNil(value []byte) []byte {
 	return value
 }
 
-// NewDecorator returns a generic.StorageDecorator of the collections of each resource and of the TTL of the history.
+// NewDecorator returns a generic.StorageDecorator of the collections of each resource, its lock and the history TTL.
 func NewDecorator(
 	client *mongo.Client,
 	database string,
 	groupOptions groupcommit.Options,
+	lockClient *grouplock.Client,
 	history History,
 ) generic.StorageDecorator {
 	return func(
@@ -293,10 +298,17 @@ func NewDecorator(
 	) (storage.Interface, factory.DestroyFunc, error) {
 		open := func() (mvcc.Driver, error) {
 			if config.GroupResource == history.Resource {
-				return OpenHistory(context.Background(), client, database, groupOptions, history)
+				return OpenHistory(context.Background(), client, database, groupOptions, lockClient, history)
 			}
 
-			return Open(context.Background(), client, database, config.GroupResource.Resource, groupOptions)
+			return Open(
+				context.Background(),
+				client,
+				database,
+				config.GroupResource.Resource,
+				groupOptions,
+				lockClient,
+			)
 		}
 
 		decorator := mvcc.NewDecorator(storageName, open)
@@ -314,15 +326,16 @@ func NewDecorator(
 	}
 }
 
-// Open returns the driver of resource in the database, with its committer, and creates its collections when needed.
+// Open returns the driver of resource with its committer and its lock or nil, and creates its collections when needed.
 func Open(
 	ctx context.Context,
 	client *mongo.Client,
 	database string,
 	resource string,
 	groupOptions groupcommit.Options,
+	lockClient *grouplock.Client,
 ) (*Driver, error) {
-	return newDriver(ctx, client, database, resource, groupOptions, nil)
+	return newDriver(ctx, client, database, resource, groupOptions, lockClient, nil)
 }
 
 // OpenHistory returns the driver of the history in the database, with the TTL index that deletes its old entries.
@@ -331,18 +344,20 @@ func OpenHistory(
 	client *mongo.Client,
 	database string,
 	groupOptions groupcommit.Options,
+	lockClient *grouplock.Client,
 	history History,
 ) (*Driver, error) {
-	return newDriver(ctx, client, database, history.Resource.Resource, groupOptions, &history)
+	return newDriver(ctx, client, database, history.Resource.Resource, groupOptions, lockClient, &history)
 }
 
-// newDriver returns the driver of resource in the database, with the history or nil, after the bootstrap.
+// newDriver returns the driver of resource in the database, with the lock and the history or nil, after the bootstrap.
 func newDriver(
 	ctx context.Context,
 	client *mongo.Client,
 	database string,
 	resource string,
 	groupOptions groupcommit.Options,
+	lockClient *grouplock.Client,
 	history *History,
 ) (*Driver, error) {
 	RegisterMetrics()
@@ -350,14 +365,18 @@ func newDriver(
 	mongoDatabase := client.Database(database)
 	linearizableReads := options.Collection().SetReadConcern(readconcern.Linearizable())
 	driver := &Driver{
-		client:   client,
-		resource: resource,
-		meta:     mongoDatabase.Collection(resource + metaSuffix),
-		objects:  mongoDatabase.Collection(resource + objectsSuffix),
-		counter:  mongoDatabase.Collection(resource+metaSuffix, linearizableReads),
-		shared:   sharedTimes,
-		delay:    slotDelay,
-		history:  history,
+		client:     client,
+		resource:   resource,
+		meta:       mongoDatabase.Collection(resource + metaSuffix),
+		objects:    mongoDatabase.Collection(resource + objectsSuffix),
+		counter:    mongoDatabase.Collection(resource+metaSuffix, linearizableReads),
+		shared:     sharedTimes,
+		recordWake: make(chan struct{}, 1),
+		history:    history,
+	}
+
+	if lockClient != nil {
+		driver.lock = lockClient.Lock(database, resource)
 	}
 
 	if err := driver.bootstrap(ctx); err != nil {
@@ -366,25 +385,26 @@ func newDriver(
 
 	registerSeries(resource)
 
-	ageCtx, stopAgeReads := context.WithCancel(context.Background())
-	driver.stopAgeReads = stopAgeReads
+	backgroundCtx, stopBackground := context.WithCancel(context.Background())
+	driver.stopBackground = stopBackground
 
 	if history != nil {
 		if err := driver.createTTLIndex(ctx); err != nil {
-			stopAgeReads()
+			stopBackground()
 
 			return nil, fmt.Errorf("failed to prepare the TTL index of the history: %w", err)
 		}
 
-		driver.ageReads.Go(func() { driver.readAges(ageCtx) })
+		driver.background.Go(func() { driver.readAges(backgroundCtx) })
 	}
 
+	driver.background.Go(func() { driver.recordSlotsLoop(backgroundCtx) })
 	driver.committer = groupcommit.New(resource, driver, groupOptions)
 
 	return driver, nil
 }
 
-// bootstrap creates the collections and the document of the counter that do not exist. The counter starts at 1.
+// bootstrap creates the collections, the counter at 1 and the document of the slots, when they do not exist.
 func (d *Driver) bootstrap(ctx context.Context) error {
 	for _, suffix := range []string{metaSuffix, objectsSuffix} {
 		err := d.meta.Database().CreateCollection(ctx, d.resource+suffix)
@@ -404,23 +424,21 @@ func (d *Driver) bootstrap(ctx context.Context) error {
 		return fmt.Errorf("failed to create the counter of the revisions: %w", err)
 	}
 
+	createSlots := bson.D{{Key: "$setOnInsert", Value: bson.D{{Key: fieldTimes, Value: bson.D{}}}}}
+
+	_, err = d.meta.UpdateOne(ctx, slotsFilter, createSlots, options.UpdateOne().SetUpsert(true))
+	if err != nil {
+		return fmt.Errorf("failed to create the document of the slots: %w", err)
+	}
+
 	return nil
 }
 
-// Close implements mvcc.Driver: it stops the committer, the timer and the reads of the age, and records the slots.
+// Close implements mvcc.Driver: it stops the committer and the background tasks, and records the pending slots.
 func (d *Driver) Close() error {
 	d.committer.Close()
-	d.stopAgeReads()
-	d.ageReads.Wait()
-
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-
-	d.closed = true
-	if d.flush != nil {
-		d.flush.Stop()
-	}
-
+	d.stopBackground()
+	d.background.Wait()
 	d.recordPending()
 
 	return nil
@@ -544,74 +562,76 @@ func (d *Driver) EstimatedCount(ctx context.Context) (int64, error) {
 	return estimate, nil
 }
 
-// setPending makes slots the pending slots, and starts the timer that records them. The caller holds pendingMu.
-func (d *Driver) setPending(slots []slotTime) {
-	d.pending = slots
-	if len(slots) > 0 {
-		d.startFlush(d.delay)
-	}
-}
-
-// startFlush starts the timer of the pending slots, unless Close ran. The caller holds pendingMu.
-func (d *Driver) startFlush(after time.Duration) {
-	if d.closed {
+// addPending adds the slots of a group to the pending slots, and wakes the recorder.
+func (d *Driver) addPending(slots []slotTime) {
+	if len(slots) == 0 {
 		return
 	}
 
-	if d.flush == nil {
-		d.flush = time.AfterFunc(after, d.flushPending)
+	d.pendingMu.Lock()
+	d.pending = append(d.pending, slots...)
+	d.pendingMu.Unlock()
 
-		return
+	select {
+	case d.recordWake <- struct{}{}:
+	default:
 	}
-
-	d.flush.Reset(after)
 }
 
-// flushPending records the pending slots in the client timeout, unless a group or Close did it, and retries a failure.
-func (d *Driver) flushPending() {
+// recordSlotsLoop records the pending slots after each wake-up, and again after slotRetryDelay when a record fails.
+func (d *Driver) recordSlotsLoop(ctx context.Context) {
+	var retry <-chan time.Time
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.recordWake:
+		case <-retry:
+		}
+
+		retry = nil
+
+		if !d.recordPending() {
+			retry = time.After(slotRetryDelay)
+		}
+	}
+}
+
+// recordPending records the pending slots in one update in the client timeout, and keeps them after a failure.
+func (d *Driver) recordPending() bool {
+	d.recordMu.Lock()
+	defer d.recordMu.Unlock()
+
 	d.pendingMu.Lock()
 	slots := d.pending
+	d.pending = nil
 	d.pendingMu.Unlock()
 
 	err := d.recordSlots(context.Background(), slots)
+	if err == nil {
+		return true
+	}
+
+	slotRecordFailures.WithLabelValues(d.resource).Inc()
+	klog.V(2).InfoS("Failed to record the cluster times of revisions", "slots", len(slots), "err", err)
 
 	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
+	d.pending = append(slots, d.pending...)
+	d.pendingMu.Unlock()
 
-	recordedElsewhere := !slices.Equal(d.pending, slots)
-
-	switch {
-	case recordedElsewhere:
-	case err != nil:
-		slotRecordFailures.WithLabelValues(d.resource).Inc()
-		klog.V(2).InfoS("Failed to record the cluster times of revisions", "slots", len(slots), "err", err)
-		d.startFlush(slotRetryDelay)
-	default:
-		d.pending = nil
-	}
+	return false
 }
 
-// recordPending records and clears the pending slots in the client timeout, under pendingMu.
-func (d *Driver) recordPending() {
-	if err := d.recordSlots(context.Background(), d.pending); err != nil {
-		slotRecordFailures.WithLabelValues(d.resource).Inc()
-		klog.V(2).InfoS("Failed to record the cluster times of revisions", "slots", len(d.pending), "err", err)
-
-		return
-	}
-
-	d.pending = nil
-}
-
-// recordSlots records slots in the document of the counter with one update of $max (see slotFields).
+// recordSlots records slots in the document of the slots with one update of $max (see slotFields).
 func (d *Driver) recordSlots(ctx context.Context, slots []slotTime) error {
 	if len(slots) == 0 {
 		return nil
 	}
 
-	_, err := d.meta.UpdateOne(ctx, counterFilter, bson.D{{Key: "$max", Value: d.slotFields(slots)}})
+	_, err := d.meta.UpdateOne(ctx, slotsFilter, bson.D{{Key: "$max", Value: d.slotFields(slots)}})
 	if err != nil {
-		return fmt.Errorf("failed to record the slots in the counter: %w", err)
+		return fmt.Errorf("failed to record the slots: %w", err)
 	}
 
 	return nil
@@ -636,7 +656,7 @@ func (d *Driver) slotFields(slots []slotTime) bson.D {
 	return fields
 }
 
-// sharedSlot returns the document of a slot of the counter.
+// sharedSlot returns the document of a slot of the document of the slots.
 func sharedSlot(slot slotTime) bson.D {
 	return bson.D{{Key: fieldRev, Value: slot.revision}, {Key: fieldAt, Value: slot.at}}
 }
@@ -647,7 +667,7 @@ func (d *Driver) sharedTimeOf(ctx context.Context, revision int64) (bson.Timesta
 
 	var document timesDocument
 
-	err := d.meta.FindOne(ctx, counterFilter, slotProjection).Decode(&document)
+	err := d.meta.FindOne(ctx, slotsFilter, slotProjection).Decode(&document)
 	if err != nil {
 		return bson.Timestamp{}, false, fmt.Errorf("failed to read the cluster time of the revision %d: %w", revision, err)
 	}
@@ -666,7 +686,7 @@ func (d *Driver) sharedTimeAt(ctx context.Context, revision int64) (bson.Timesta
 
 	var document timesDocument
 
-	err := d.meta.FindOne(ctx, counterFilter, allSlots).Decode(&document)
+	err := d.meta.FindOne(ctx, slotsFilter, allSlots).Decode(&document)
 	if err != nil {
 		return bson.Timestamp{}, false, fmt.Errorf("failed to read the slots of the cluster times: %w", err)
 	}

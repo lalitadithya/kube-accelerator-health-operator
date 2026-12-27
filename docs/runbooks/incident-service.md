@@ -112,6 +112,15 @@ The metric `accelerator_health_incident_service_incident_writes_total` counts th
 - In the CRD mode, check the kube-apiserver. See [CRD Mode](crd-mode.md).
 - In a database mode, check the database. See [Datastore Connection](datastore-connection.md).
 
+The results `no_node` and `earlier_node` are refusals that the agent sends again. The cache of the `Node`s of a
+replica does not have the `Node` yet, or has the old UID of a replaced `Node`. Many of them for one `Node` over minutes
+can show a replica whose watch of the `Node`s fails. The log of that replica then shows the failed list or watch.
+Check the rights of the apiserver:
+
+```bash
+kubectl auth can-i watch nodes --as=system:serviceaccount:kube-accelerator-health-operator:apiserver
+```
+
 The metric `accelerator_health_incident_service_lost_reports_total` counts the `IncidentReport`s that the history did
 not write. The reason `cancelled` is a call that ended before its report. The reason `late` is a report that the call
 stopped: the history did not end 1 second after the write of the `Incident`, for example while the database is slow.

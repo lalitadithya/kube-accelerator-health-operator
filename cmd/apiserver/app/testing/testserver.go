@@ -302,7 +302,7 @@ var incidentServiceRules = []rbacv1.PolicyRule{
 	{
 		APIGroups: []string{""},
 		Resources: []string{"nodes"},
-		Verbs:     []string{verbGet},
+		Verbs:     []string{verbList, verbWatch},
 	},
 	{
 		APIGroups: []string{authenticationv1.GroupName},
@@ -353,6 +353,9 @@ type TestServer struct {
 
 	// CA is the self-signed certificate of the apiserver for both ports, which its clients trust.
 	CA []byte
+
+	// Nodes reads the Node cache of the incident service, or is nil with no Full in the options.
+	Nodes client.Reader
 
 	// stop ends the run of the apiserver.
 	stop context.CancelFunc
@@ -443,7 +446,7 @@ func StartTestServer(
 		testServer.GRPCAddress = listeners[1].Addr().String()
 	}
 
-	apiServer, run, err := newServer(ctx, opts, testOptions)
+	apiServer, nodes, run, err := newServer(ctx, opts, testOptions)
 	if err != nil {
 		return nil, errors.Join(
 			fmt.Errorf("failed to create the test server: %w", err),
@@ -476,6 +479,7 @@ func StartTestServer(
 	}()
 
 	testServer.CA = ca
+	testServer.Nodes = nodes
 	testServer.stop = stop
 	testServer.done = done
 
@@ -611,37 +615,38 @@ func writeTemplate(
 	return nil
 }
 
-// newServer completes and checks the options, and returns the apiserver of the test server and its run function.
+// newServer completes and checks the options, and returns the apiserver, its Node cache or nil, and its run function.
 func newServer(
 	ctx context.Context,
 	opts *apiserveroptions.ServerRunOptions,
 	testOptions Options,
-) (*server.Server, func(context.Context) error, error) {
+) (*server.Server, client.Reader, func(context.Context) error, error) {
 	completed, err := opts.Complete()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to complete the options: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to complete the options: %w", err)
 	}
 
 	if errs := completed.Validate(); len(errs) > 0 {
-		return nil, nil, utilerrors.NewAggregate(errs)
+		return nil, nil, nil, utilerrors.NewAggregate(errs)
 	}
 
 	var (
 		apiServer *server.Server
+		nodes     client.Reader
 		run       func(context.Context) error
 	)
 
 	if testOptions.Full {
-		apiServer, run, err = newFullServer(ctx, completed, testOptions)
+		apiServer, nodes, run, err = newFullServer(ctx, completed, testOptions)
 	} else {
 		apiServer, run, err = newAPIServer(ctx, completed, testOptions)
 	}
 
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create the apiserver: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to create the apiserver: %w", err)
 	}
 
-	return apiServer, run, nil
+	return apiServer, nodes, run, nil
 }
 
 // newAPIServer creates only the aggregated API server of the apiserver.
@@ -676,10 +681,10 @@ func newFullServer(
 	ctx context.Context,
 	completed apiserveroptions.CompletedOptions,
 	testOptions Options,
-) (*server.Server, func(context.Context) error, error) {
+) (*server.Server, client.Reader, func(context.Context) error, error) {
 	config, err := app.NewConfig(ctx, completed)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create the configuration: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to create the configuration: %w", err)
 	}
 
 	if testOptions.Clock != nil {
@@ -692,17 +697,17 @@ func newFullServer(
 
 	apiServer, err := app.CreateServer(ctx, config.Complete())
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create the server: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to create the server: %w", err)
 	}
 
 	prepared, err := apiServer.PrepareRun()
 	if err != nil {
 		apiServer.GenericAPIServer.Destroy()
 
-		return nil, nil, fmt.Errorf("failed to prepare the server: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to prepare the server: %w", err)
 	}
 
-	return apiServer, prepared.Run, nil
+	return apiServer, config.Nodes, prepared.Run, nil
 }
 
 // Stop stops the apiserver, waits up to one minute, removes its files, and returns the result of the first Stop.

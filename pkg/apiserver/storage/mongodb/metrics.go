@@ -12,6 +12,7 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -80,13 +81,13 @@ var (
 		[]string{labelResource},
 	)
 
-	// slotRecordFailures counts the records of the slots of the cluster times that failed. The timer tries again.
+	// slotRecordFailures counts the records of the slots of the cluster times that failed. The recorder tries again.
 	slotRecordFailures = metrics.NewCounterVec(
 		&metrics.CounterOpts{
 			Namespace:      metricsNamespace,
 			Subsystem:      subsystemMongoDB,
 			Name:           "slot_record_failures_total",
-			Help:           "The records of the cluster times of revisions that failed. The timer tries again.",
+			Help:           "The records of the cluster times of revisions that failed. The recorder tries again in 1 s.",
 			StabilityLevel: metrics.ALPHA,
 		},
 		[]string{labelResource},
@@ -177,11 +178,12 @@ var (
 	registerMetricsOnce sync.Once
 )
 
-// RegisterMetrics adds the metrics of the driver, mvcc and groupcommit to /metrics, each check-out failure at 0, once.
+// RegisterMetrics adds the metrics of the driver and of its packages to /metrics, each check-out failure at 0, once.
 func RegisterMetrics() {
 	registerMetricsOnce.Do(func() {
 		mvcc.RegisterMetrics()
 		groupcommit.RegisterMetrics()
+		grouplock.RegisterMetrics()
 		legacyregistry.MustRegister(
 			transactionRetries,
 			slotRecordFailures,
@@ -203,6 +205,7 @@ func RegisterMetrics() {
 // registerSeries adds the series of the counters of the resource at 0, after RegisterMetrics.
 func registerSeries(resource string) {
 	mvcc.RegisterWatchEnds(resource, endTooOld, endOpenFailed, endClosedCursor, endNewCursor, endStreamError)
+	grouplock.RegisterSeries(resource)
 	transactionRetries.WithLabelValues(resource)
 	slotRecordFailures.WithLabelValues(resource)
 	tooOld.WithLabelValues(resource, tooOldNoSlot)

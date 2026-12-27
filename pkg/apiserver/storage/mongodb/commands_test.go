@@ -57,27 +57,85 @@ func pendingOf(driver *Driver) []slotTime {
 	return slices.Clone(driver.pending)
 }
 
-// resetTimer starts the timer of the pending slots of driver again with delay, as startFlush does under pendingMu.
-func resetTimer(driver *Driver, delay time.Duration) {
+// recordNow waits for the record of the slots in flight, and records the pending slots of driver, as Close does.
+func recordNow(driver *Driver) {
 	GinkgoHelper()
 
-	driver.pendingMu.Lock()
-
-	timer := driver.flush
-	if timer != nil {
-		timer.Reset(delay)
-	}
-	driver.pendingMu.Unlock()
-
-	Expect(timer).NotTo(BeNil(), "the driver has a timer")
+	Expect(driver.recordPending()).To(BeTrue(), "the record of the pending slots")
 }
 
-// recordNow records the pending slots of driver, as Close does under pendingMu.
-func recordNow(driver *Driver) {
-	driver.pendingMu.Lock()
-	defer driver.pendingMu.Unlock()
+// counterOf returns each field of the document of the counter of the Pods of database.
+func counterOf(ctx context.Context, database string) bson.M {
+	GinkgoHelper()
 
-	driver.recordPending()
+	var counter bson.M
+
+	err := server.Admin().
+		Database(database).
+		Collection("pods"+metaSuffix).
+		FindOne(ctx, counterFilter).
+		Decode(&counter)
+	Expect(err).NotTo(HaveOccurred())
+
+	return counter
+}
+
+// abortedTransactions returns the number of the transactions that the MongoDB of the suite aborted since its start.
+func abortedTransactions(ctx context.Context) int64 {
+	GinkgoHelper()
+
+	var status struct {
+		Transactions struct {
+			TotalAborted int64 `bson:"totalAborted"`
+		} `bson:"transactions"`
+	}
+
+	err := server.Admin().
+		Database("admin").
+		RunCommand(ctx, bson.D{{Key: "serverStatus", Value: 1}}).
+		Decode(&status)
+	Expect(err).NotTo(HaveOccurred())
+
+	return status.Transactions.TotalAborted
+}
+
+// currentTime returns a cluster time of the state of exactly the current revision of driver, from a new snapshot.
+func currentTime(ctx context.Context, driver *Driver) bson.Timestamp {
+	GinkgoHelper()
+
+	at, err := driver.snapshot(ctx, nil, func(ctx context.Context) error {
+		_, err := readCounter(ctx, driver.meta)
+
+		return err
+	})
+	Expect(err).NotTo(HaveOccurred())
+
+	return at
+}
+
+// runningIncrements returns the number of the increments of the counter that the client targetApp runs now.
+func runningIncrements(ctx context.Context) func() int {
+	return func() int {
+		GinkgoHelper()
+
+		var operations struct {
+			InProgress []bson.Raw `bson:"inprog"`
+		}
+
+		increments := bson.D{
+			{Key: "currentOp", Value: true},
+			{Key: "appName", Value: targetApp},
+			{Key: "command.findAndModify", Value: bson.D{{Key: "$exists", Value: true}}},
+		}
+
+		err := server.Admin().
+			Database("admin").
+			RunCommand(ctx, increments).
+			Decode(&operations)
+		Expect(err).NotTo(HaveOccurred())
+
+		return len(operations.InProgress)
+	}
 }
 
 // take returns the commands since the last take, and clears the log.
@@ -121,7 +179,7 @@ func clientWithMonitor(ctx context.Context, monitor *event.CommandMonitor) *mong
 	return monitored
 }
 
-// slotOf returns the slot of revision in the document of the counter, and reports whether the slot holds revision.
+// slotOf returns the slot of revision in the document of the slots, and reports whether the slot holds revision.
 func slotOf(ctx context.Context, driver *Driver, revision int64) (bson.Timestamp, bool) {
 	GinkgoHelper()
 
@@ -169,24 +227,28 @@ var _ = Describe("The commands of a get of the MongoDB driver", func() {
 })
 
 var _ = Describe("The commands of a write of the MongoDB driver", func() {
-	It("records the slot of a write in the increment of the next write of the process, with no command of its own, "+
-		"and with a timer when no write follows",
+	It("records the slots of each write after its commit with one update of the document of the slots, keeps them "+
+		"out of the document of the counter, and serves an older revision on another process from them",
 		func(ctx SpecContext) {
 			database := server.NewDatabase()
 			monitored, log := monitoredClient(ctx)
 			driver := open(ctx, monitored, database)
-			driver.delay = time.Hour
 
+			log.take()
 			first := write(ctx, driver, "/pods/ns/a", []byte("a"), 0)
-			_, ok := slotOf(ctx, driver, first)
-			Expect(ok).To(BeFalse(), "the slot of the last write waits for the next write")
+			recordNow(driver)
+			Expect(updates(log.take())).To(Equal(1), "the record of the slots of the write")
+			Expect(pendingOf(driver)).To(BeEmpty())
 
-			second := write(ctx, driver, "/pods/ns/b", []byte("b"), 0)
 			at, ok := slotOf(ctx, driver, first)
 			Expect(ok).To(BeTrue())
 			Expect(at.IsZero()).To(BeFalse())
+			Expect(counterOf(ctx, database)).NotTo(HaveKey(fieldTimes), "only the transactions write the counter")
 
 			other := open(ctx, client, database)
+			second := write(ctx, other, "/pods/ns/b", []byte("b"), 0)
+			Expect(second).To(Equal(first + 1))
+
 			older, err := other.Range(ctx, podsAt(first))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(older.Entries).To(Equal([]mvcc.Entry{
@@ -197,25 +259,40 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 					CreateRevision: first,
 				},
 			}))
+		})
 
-			Expect(pendingOf(driver)).To(HaveLen(2))
-			log.take()
-			resetTimer(driver, 50*time.Millisecond)
+	It("commits the group of another process with no abort while it records the slots of a write",
+		func(ctx SpecContext) {
+			database := server.NewDatabase()
+			recorder := open(ctx, client, database)
+			written := write(ctx, recorder, "/pods/ns/a", []byte("a"), 0)
+			recordNow(recorder)
+			writtenAt, ok := slotOf(ctx, recorder, written)
+			Expect(ok).To(BeTrue())
 
-			Eventually(func() bool {
-				_, ok := slotOf(ctx, driver, second)
+			holdIncrement := bson.D{
+				{Key: "appName", Value: targetApp},
+				{Key: "blockConnection", Value: true},
+				{Key: "blockTimeMS", Value: heldIncrement.Milliseconds()},
+			}
+			Expect(server.FailCommand(ctx, 1, []string{"findAndModify"}, holdIncrement)).To(Succeed())
+			DeferCleanup(server.FailCommandOff)
 
-				return ok
-			}).
-				WithTimeout(5 * time.Second).
-				Should(BeTrue())
-			Expect(updates(log.take())).To(Equal(1))
+			held := open(ctx, targetClient(ctx), database)
+			aborted := abortedTransactions(ctx)
+			result := startWrite(ctx, held, "/pods/ns/b", []byte("b"), 0)
+			Eventually(ctx, runningIncrements(ctx)).Should(Equal(1), "the group of the other process waits in its increment")
 
-			third := write(ctx, other, "/pods/ns/c", []byte("c"), 0)
-			atSecond, err := driver.Range(ctx, podsAt(second))
-			Expect(err).NotTo(HaveOccurred())
-			Expect(atSecond.Entries).To(HaveLen(2))
-			Expect(third).To(Equal(second + 1))
+			later := currentTime(ctx, recorder)
+			Expect(later.After(writtenAt)).To(BeTrue(), "a later cluster time of the same revision changes its slot")
+			Expect(recorder.recordSlots(ctx, []slotTime{{revision: written, at: later}})).To(Succeed())
+
+			recordedAt, ok := slotOf(ctx, recorder, written)
+			Expect(ok).To(BeTrue())
+			Expect(recordedAt).To(Equal(later), "the record of the slot runs while the other group waits")
+
+			Expect(receive(result).err).NotTo(HaveOccurred())
+			Expect(abortedTransactions(ctx) - aborted).To(BeZero(), "the aborted transactions")
 		})
 
 	DescribeTable("records exact slots when the client commits a transaction again after a commit that ran",
@@ -223,9 +300,7 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 			database := server.NewDatabase()
 			target := targetClient(ctx)
 			driver := open(ctx, target, database)
-			driver.delay = time.Hour
 			other := open(ctx, client, database)
-			other.delay = time.Hour
 
 			write(ctx, other, "/pods/ns/base", []byte("base"), 0)
 			failCommit(ctx)
@@ -284,6 +359,9 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 
 // targetApp is the name of the client of the specs that turn on a fail point for one client.
 const targetApp = "kube-accelerator-health-commands-target"
+
+// heldIncrement is the wait of the increment of a group that a fail point holds, while a record of slots runs.
+const heldIncrement = 2 * time.Second
 
 // otherWriteDelay is the wait of the write of another process: after the first commit, and before the commit again.
 const otherWriteDelay = 700 * time.Millisecond

@@ -130,12 +130,13 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 		})
 
 	It("starts the watch of another apiserver from the revision of a list: a driver with no cluster time of that "+
-		"revision in its memory takes the time from the slots of the counter",
+		"revision in its memory takes the time from the slots",
 		func(ctx SpecContext) {
 			database := server.NewDatabase()
-			store, _ := newStore(ctx, client, database)
+			store, driver := newStore(ctx, client, database)
 			start := listAll(ctx, store)
 			created := []int64{createPod(ctx, store, "a"), createPod(ctx, store, "b")}
+			recordNow(driver)
 
 			other, _ := newStore(ctx, connect(ctx), database)
 			watcher := watchFrom(ctx, other, start)

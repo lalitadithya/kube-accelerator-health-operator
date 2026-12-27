@@ -170,7 +170,9 @@ apiserver:
 ```
 
 The QPS and the burst of the client of the incident service to the kube-apiserver, the flags `--kube-api-qps` and
-`--kube-api-burst`. The default gives about 500 changes of `Incident`s a second, at 4 calls each.
+`--kube-api-burst`. In the CRD mode, the default gives about 700 changes of `Incident`s a second, at 3 calls each: the
+read of the `Incident`, its apply and the `IncidentReport`. In a database mode, these calls go to the apiserver itself.
+The `Node`s come from the cache of each replica, with no call for each change.
 
 ### History
 

@@ -89,6 +89,18 @@ type ServerRunOptions struct {
 	// MongoDBGroupMaxBytes is the most bytes of the values of a group that commits in one transaction of MongoDB.
 	MongoDBGroupMaxBytes int
 
+	// ValkeyAddress is the host and the port of the Valkey of the lock of the groups of MongoDB, or empty for no lock.
+	ValkeyAddress string
+
+	// ValkeyPasswordFile is the file with the password of Valkey.
+	ValkeyPasswordFile string
+
+	// ValkeyCAFile is the file of the CA certificates of the certificate of Valkey, for TLS.
+	ValkeyCAFile string
+
+	// ValkeyLockTTL is the longest hold of the lock of a group of writes.
+	ValkeyLockTTL time.Duration
+
 	// PostgreSQLURIFile is the file with the connection string of PostgreSQL, which selects the PostgreSQL mode.
 	PostgreSQLURIFile string
 
@@ -216,6 +228,9 @@ const (
 	// defaultMongoDBStartTimeout is the default of MongoDBStartTimeout: longer than an election of a primary.
 	defaultMongoDBStartTimeout = 2 * time.Minute
 
+	// defaultValkeyLockTTL is the default of ValkeyLockTTL.
+	defaultValkeyLockTTL = time.Second
+
 	// defaultPostgreSQLTimeout is the default of PostgreSQLTimeout.
 	defaultPostgreSQLTimeout = 10 * time.Second
 
@@ -280,6 +295,7 @@ func NewServerRunOptions() *ServerRunOptions {
 		MongoDBStartTimeout:   defaultMongoDBStartTimeout,
 		MongoDBGroupMaxWrites: groupcommit.DefaultMaxWrites,
 		MongoDBGroupMaxBytes:  groupcommit.DefaultMaxBytes,
+		ValkeyLockTTL:         defaultValkeyLockTTL,
 
 		PostgreSQLConnectTimeout:     defaultPostgreSQLConnectTimeout,
 		PostgreSQLStartTimeout:       defaultPostgreSQLStartTimeout,
@@ -300,6 +316,7 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.RecommendedOptions.Authorization.AddFlags(fss.FlagSet("authorization"))
 	logsapi.AddFlags(s.Logs, fss.FlagSet("logs"))
 	s.addMongoDBFlags(fss.FlagSet("mongodb"))
+	s.addValkeyLockFlags(fss.FlagSet("valkey lock"))
 	s.addPostgreSQLFlags(fss.FlagSet("postgresql"))
 
 	s.GRPC.AddFlags(fss.FlagSet("grpc serving"))
@@ -371,6 +388,34 @@ func (s *ServerRunOptions) addMongoDBFlags(fs *pflag.FlagSet) {
 		"mongodb-group-max-bytes",
 		s.MongoDBGroupMaxBytes,
 		"Set the most bytes of the values of a group that commits in one transaction of MongoDB.",
+	)
+}
+
+// addValkeyLockFlags adds the flags of the lock in Valkey of the groups of writes of the MongoDB mode to fs.
+func (s *ServerRunOptions) addValkeyLockFlags(fs *pflag.FlagSet) {
+	fs.StringVar(
+		&s.ValkeyAddress,
+		"valkey-address",
+		s.ValkeyAddress,
+		"Set the host and the port of the Valkey of the lock of the groups of writes of MongoDB, or empty for no lock.",
+	)
+	fs.StringVar(
+		&s.ValkeyPasswordFile,
+		"valkey-password-file",
+		s.ValkeyPasswordFile,
+		"Set the file with the password of Valkey.",
+	)
+	fs.StringVar(
+		&s.ValkeyCAFile,
+		"valkey-ca-file",
+		s.ValkeyCAFile,
+		"Set the file of the CA certificates of Valkey, and turn on TLS to Valkey.",
+	)
+	fs.DurationVar(
+		&s.ValkeyLockTTL,
+		"valkey-lock-ttl",
+		s.ValkeyLockTTL,
+		"Set the longest hold of the lock of a group of writes.",
 	)
 }
 

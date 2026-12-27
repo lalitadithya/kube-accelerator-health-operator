@@ -97,6 +97,12 @@ func (s CompletedOptions) unusedMongoDBFlags() []error {
 		))
 	}
 
+	if s.ValkeyAddress != "" || s.ValkeyPasswordFile != "" || s.ValkeyCAFile != "" {
+		errs = append(errs, errors.New(
+			"--valkey-address, --valkey-password-file and --valkey-ca-file need --mongodb-uri-file",
+		))
+	}
+
 	return errs
 }
 
@@ -123,12 +129,31 @@ func (s CompletedOptions) validateMongoDB() []error {
 	}
 
 	errs = append(errs, validateGroupCaps("mongodb", s.MongoDBGroupMaxWrites, s.MongoDBGroupMaxBytes)...)
+	errs = append(errs, s.validateValkeyLock()...)
 
 	switch {
 	case s.MongoDBCertFile != "" && s.MongoDBKeyFile == "":
 		errs = append(errs, errors.New("--mongodb-cert-file needs --mongodb-key-file"))
 	case s.MongoDBCertFile == "" && s.MongoDBKeyFile != "":
 		errs = append(errs, errors.New("--mongodb-key-file needs --mongodb-cert-file"))
+	}
+
+	return errs
+}
+
+// validateValkeyLock checks the options of the lock in Valkey: a password file with an address, and a positive TTL.
+func (s CompletedOptions) validateValkeyLock() []error {
+	var errs []error
+
+	switch {
+	case s.ValkeyAddress != "" && s.ValkeyPasswordFile == "":
+		errs = append(errs, errors.New("--valkey-address needs --valkey-password-file"))
+	case s.ValkeyAddress == "" && (s.ValkeyPasswordFile != "" || s.ValkeyCAFile != ""):
+		errs = append(errs, errors.New("--valkey-password-file and --valkey-ca-file need --valkey-address"))
+	}
+
+	if s.ValkeyLockTTL <= 0 {
+		errs = append(errs, fmt.Errorf("--valkey-lock-ttl must be positive, got %s", s.ValkeyLockTTL))
 	}
 
 	return errs

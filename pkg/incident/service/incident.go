@@ -658,7 +658,7 @@ func (s *IncidentService) checkNode(ctx context.Context, incident *incidentv1alp
 	return nil
 }
 
-// nodeUID returns the UID of the Node from a read of its metadata only, or ErrNoNode when the Node does not exist.
+// nodeUID returns the UID of the Node from the metadata that nodes reads, or ErrNoNode when nodes has no such Node.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.nodeUID
 func (s *IncidentService) nodeUID(ctx context.Context, nodeName string) (types.UID, error) {
 	metadata := &metav1.PartialObjectMetadata{}

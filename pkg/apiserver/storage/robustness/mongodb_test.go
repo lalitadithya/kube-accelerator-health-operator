@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,6 +14,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/conformance"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock/valkeytest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
@@ -26,6 +30,15 @@ const (
 	stepDownSeconds = 10
 )
 
+// The lock of the groups of a MongoDB run in Valkey.
+const (
+	// lockTTL is the TTL of the lock.
+	lockTTL = time.Second
+
+	// valkeyDownTime is the time of a stopped or a paused Valkey.
+	valkeyDownTime = 3 * time.Second
+)
+
 // The document of the counter of the revisions of the Pods, as the MongoDB driver keeps it.
 const (
 	// counterCollection is the collection of the counter.
@@ -36,7 +49,10 @@ const (
 )
 
 var _ = Describe("The storage layer on a MongoDB replica set with failures", Label("robustness"), Ordered, func() {
-	var replicaSet *mongodbtest.ReplicaSet
+	var (
+		replicaSet   *mongodbtest.ReplicaSet
+		valkeyServer *valkeytest.Server
+	)
 
 	BeforeAll(func(ctx SpecContext) {
 		var err error
@@ -44,33 +60,46 @@ var _ = Describe("The storage layer on a MongoDB replica set with failures", Lab
 		replicaSet, err = mongodbtest.StartReplicaSet(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(replicaSet.Stop)
+
+		valkeyServer, err = valkeytest.Start(ctx, valkeytest.Options{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(valkeyServer.Stop)
+
 		DeferCleanup(conformance.CheckCaches(cacheCheckPeriod))
 	})
 
 	DescribeTable("keeps dense revisions, exact watches, lists that are the fold of the events, and linearizable "+
 		"reads and writes",
-		func(ctx SpecContext, servers int) {
+		func(ctx SpecContext, servers int, withLock bool) {
 			runBackend := &mongoBackend{
 				replicaSet: replicaSet,
 				database:   replicaSet.NewDatabase(),
 			}
 
+			if withLock {
+				runBackend.valkeyServer = valkeyServer
+			}
+
 			checkRun(ctx, newRun(ctx, runBackend, servers))
 		},
-		Entry("with two apiservers on separate clients", 2),
+		Entry("with two apiservers on separate clients", 2, false),
+		Entry("with two apiservers on separate clients and the lock of the groups in Valkey", 2, true),
 	)
 })
 
-// mongoBackend is the MongoDB replica set of a run, with the new database of the run.
+// mongoBackend is the MongoDB replica set of a run, with the new database of the run and the Valkey of its lock.
 type mongoBackend struct {
 	// replicaSet is the replica set of the run.
 	replicaSet *mongodbtest.ReplicaSet
+
+	// valkeyServer is the Valkey of the lock of the groups, or nil for a run with no lock.
+	valkeyServer *valkeytest.Server
 
 	// database is the new database of the run.
 	database string
 }
 
-// open implements backend: a driver on a new client of the replica set, in the database of the run.
+// open implements backend: a driver on a new client of the replica set, in the database of the run, with the lock.
 func (m *mongoBackend) open(ctx context.Context) mvcc.Driver {
 	GinkgoHelper()
 
@@ -78,11 +107,33 @@ func (m *mongoBackend) open(ctx context.Context) mvcc.Driver {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() { Expect(mongodb.Disconnect(client)).To(Succeed()) })
 
-	driver, err := mongodb.Open(ctx, client, m.database, "pods", groupOptions())
+	driver, err := mongodb.Open(ctx, client, m.database, "pods", groupOptions(), m.lockClient())
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 
 	return driver
+}
+
+// lockClient returns a new client of the lock in the Valkey of the run, or nil for a run with no lock.
+func (m *mongoBackend) lockClient() *grouplock.Client {
+	GinkgoHelper()
+
+	if m.valkeyServer == nil {
+		return nil
+	}
+
+	passwordFile := filepath.Join(GinkgoT().TempDir(), "valkey-password")
+	Expect(os.WriteFile(passwordFile, []byte(m.valkeyServer.Password), 0o600)).To(Succeed())
+
+	lockClient, err := grouplock.NewClient(grouplock.Options{
+		Address:      m.valkeyServer.Address,
+		PasswordFile: passwordFile,
+		TTL:          lockTTL,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(lockClient.Close)
+
+	return lockClient
 }
 
 // waitHealthy implements backend: it waits for a primary and two secondaries.
@@ -95,8 +146,47 @@ func (m *mongoBackend) unsent(error) bool {
 	return false
 }
 
-// faults implements backend: the failures of the replica set, in their order.
+// faults implements backend: the failures of the replica set in their order, and those of Valkey with the lock.
 func (m *mongoBackend) faults() []fault {
+	if m.valkeyServer == nil {
+		return m.replicaSetFaults()
+	}
+
+	return append(m.replicaSetFaults(), m.valkeyFaults()...)
+}
+
+// valkeyFaults returns the failures of the Valkey of the lock: a stop and a pause.
+func (m *mongoBackend) valkeyFaults() []fault {
+	return []fault{
+		{
+			name: "stop Valkey",
+			inject: func(ctx context.Context, testRun *run) (string, error) {
+				if err := m.valkeyServer.Down(ctx); err != nil {
+					return "", err
+				}
+
+				sleep(ctx, valkeyDownTime)
+
+				return fmt.Sprintf("for %v", valkeyDownTime), m.valkeyServer.Up(context.WithoutCancel(ctx))
+			},
+		},
+		{
+			name: "pause Valkey",
+			inject: func(ctx context.Context, testRun *run) (string, error) {
+				if err := m.valkeyServer.Pause(ctx); err != nil {
+					return "", err
+				}
+
+				sleep(ctx, valkeyDownTime)
+
+				return fmt.Sprintf("for %v", valkeyDownTime), m.valkeyServer.Unpause(context.WithoutCancel(ctx))
+			},
+		},
+	}
+}
+
+// replicaSetFaults returns the failures of the replica set, in their order.
+func (m *mongoBackend) replicaSetFaults() []fault {
 	return []fault{
 		{
 			name: "step down the primary",

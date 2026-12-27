@@ -75,7 +75,7 @@ rules:
     verbs:
       - create
 ---
-# The rights of the incident service: the Nodes, the PipelinePolicies, and in the CRD mode the Incidents and reports.
+# The rights of the incident service: the watch of the Nodes, the PipelinePolicies, and in the CRD mode the Incidents and reports.
 # With the webhook of the Incidents, a SelfSubjectReview at the start gives the user of the incident service.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -121,7 +121,8 @@ rules:
     resources:
       - nodes
     verbs:
-      - get
+      - list
+      - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -26,7 +26,7 @@ import (
 func open(ctx context.Context, mongoClient *mongo.Client, database string) *Driver {
 	GinkgoHelper()
 
-	driver, err := Open(ctx, mongoClient, database, "pods", groupOptions)
+	driver, err := Open(ctx, mongoClient, database, "pods", groupOptions, nil)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 
@@ -43,9 +43,6 @@ func write(ctx context.Context, driver *Driver, key string, value []byte, expect
 	return revision
 }
 
-// heldWriteAttempts is the number of the attempts of heldWrite: the timer of the slots can conflict with one.
-const heldWriteAttempts = 5
-
 // heldWrite creates key in a transaction of another process with no commit, and returns its session and revision.
 func heldWrite(ctx context.Context, mongoClient *mongo.Client, database, key string) (*mongo.Session, int64) {
 	GinkgoHelper()
@@ -59,19 +56,12 @@ func heldWrite(ctx context.Context, mongoClient *mongo.Client, database, key str
 	data, err := runtime.Encode(codec, &example.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "held"}})
 	Expect(err).NotTo(HaveOccurred())
 
-	for attempt := 1; ; attempt++ {
-		Expect(session.StartTransaction(transactionOptions)).To(Succeed())
+	Expect(session.StartTransaction(transactionOptions)).To(Succeed())
 
-		revision, err := holdCreate(mongo.NewSessionContext(ctx, session), other, encodeKey(key), data)
-		if err == nil {
-			return session, revision
-		}
+	revision, err := holdCreate(mongo.NewSessionContext(ctx, session), other, encodeKey(key), data)
+	Expect(err).NotTo(HaveOccurred(), "the transaction of the held write")
 
-		Expect(session.AbortTransaction(ctx)).To(Succeed())
-
-		transient := hasErrorLabel(err, labelTransientTransaction)
-		Expect(transient && attempt < heldWriteAttempts).To(BeTrue(), "the transaction of the held write failed: %v", err)
-	}
+	return session, revision
 }
 
 // holdCreate increments the counter of driver and inserts the document of id in the transaction of ctx, as a create.
@@ -82,7 +72,7 @@ func holdCreate(ctx context.Context, driver *Driver, id string, data []byte) (in
 
 	var counter counterDocument
 
-	err := driver.meta.FindOneAndUpdate(ctx, counterFilter, driver.increment(1), incrementedValue).Decode(&counter)
+	err := driver.meta.FindOneAndUpdate(ctx, counterFilter, increment(1), incrementedValue).Decode(&counter)
 	if err != nil {
 		return 0, fmt.Errorf("failed to increment the counter: %w", err)
 	}
@@ -359,7 +349,7 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 		for i := range drivers {
 			processClient := connect(ctx)
 
-			wg.Go(func() { drivers[i], errs[i] = Open(ctx, processClient, database, "pods", groupOptions) })
+			wg.Go(func() { drivers[i], errs[i] = Open(ctx, processClient, database, "pods", groupOptions, nil) })
 		}
 
 		wg.Wait()

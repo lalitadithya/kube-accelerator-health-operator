@@ -51,9 +51,17 @@ The storage metrics have values only in a database mode.
 | `accelerator_health_storage_revision` | Gauge | `resource` | The last revision that the storage wrote or read. |
 | `accelerator_health_storage_watch_ends_total` | Counter | `resource`, `reason` | The watches of the database that ended with an error. The watch cache, or the client of a watch of the reports, then lists again. |
 | `accelerator_health_storage_watch_proof_time_seconds` | Gauge | `resource` | The Unix time of the last proof that a watch was caught up, or 0 before the first proof. For `incidentreports`, the last proof of any watch of a client. |
+| `accelerator_health_storage_lock_wait_seconds` | Histogram | `resource` | The wait of a group of writes for the lock of its resource in Valkey. MongoDB with the lock only. |
+| `accelerator_health_storage_lock_hold_seconds` | Histogram | `resource` | The time from the take to the release of the lock: the transaction of the group and its majority commit. |
+| `accelerator_health_storage_lock_fallbacks_total` | Counter | `resource` | The groups that committed with no lock: Valkey did not answer, or the replica sent no command to Valkey for 1 second after an error. |
+| `accelerator_health_storage_lock_release_failures_total` | Counter | `resource` | The releases that Valkey did not answer. Valkey frees the lock at its TTL. |
+| `accelerator_health_storage_lock_expired_total` | Counter | `resource` | The holds that the TTL ended before their release: another group could start in the hold. |
 
 A replica commits the writes of a resource that wait in its queue in groups. When the queue wait grows and the
 groups have `groupCommit.maxWrites` writes, the database limits the writes. When the groups fail, check the database.
+
+With the lock of the groups in the MongoDB mode, a rise of `accelerator_health_storage_lock_fallbacks_total` shows a
+Valkey that does not answer. See [The Lock of the Groups in Valkey](runbooks/valkey-lock.md).
 
 The reasons of `accelerator_health_storage_watch_ends_total`:
 
@@ -72,7 +80,7 @@ limit `apiserver.history.maxWatches`.
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_mongodb_transaction_retries_total` | Counter | `resource` | The runs of the transaction of a group of writes after the first one, such as after a write conflict. |
-| `accelerator_health_mongodb_slot_record_failures_total` | Counter | `resource` | The failed records of the cluster times of revisions. A timer tries again. |
+| `accelerator_health_mongodb_slot_record_failures_total` | Counter | `resource` | The failed records of the cluster times of revisions. The recorder tries again after 1 second. |
 | `accelerator_health_mongodb_too_old_total` | Counter | `resource`, `reason` | The reads and watches that are too old: `no_slot`, `snapshot_window`, `no_cluster_time` or `inside_group`. |
 | `accelerator_health_mongodb_command_duration_seconds` | Histogram | `command` | The duration of the commands of the MongoDB client. |
 | `accelerator_health_mongodb_command_failures_total` | Counter | `command`, `code` | The failed commands, by command and error code. |
@@ -185,7 +193,7 @@ The node-agent serves its metrics over HTTP on the port `2112`, named `metrics`.
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_build_info` | Gauge | `version`, `commit` | The build of the binary, with the value 1. Each binary serves it. |
-| `accelerator_health_feature_flag_enabled` | Gauge | `service`, `flag` | The boolean options of each binary, by flag: 1 when the option is on, and 0 when it is off. Each binary serves it. |
+| `accelerator_health_feature_flag_enabled` | Gauge | `service`, `flag` | The boolean options of each binary, by flag: 1 when the option is on, and 0 when it is off. Each binary serves it. The flag `valkey-lock` of the apiserver is 1 when `--valkey-address` names a Valkey. |
 | `controller_runtime_reconcile_total` | Counter | `controller`, `result` | The passes of each controller. |
 | `controller_runtime_reconcile_errors_total` | Counter | `controller` | The failed passes of each controller. |
 | `workqueue_depth` | Gauge | `name`, `controller`, `priority` | The items in the queue of each controller. |

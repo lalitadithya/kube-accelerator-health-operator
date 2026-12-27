@@ -29,7 +29,8 @@ const (
 //
 // IncidentServiceV1 is the incident gRPC API: the agents on the nodes report the health of their entities.
 type IncidentServiceV1Client interface {
-	// Report sends the incidents of one call. The API takes all of them, or it refuses the call with an error.
+	// Report sends the incidents of one call. The API refuses a call that fails a check, and then writes nothing. A
+	// failed write can leave a part of the call in the Incident: send the whole call again.
 	Report(ctx context.Context, in *Incidents, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
 
@@ -57,7 +58,8 @@ func (c *incidentServiceV1Client) Report(ctx context.Context, in *Incidents, opt
 //
 // IncidentServiceV1 is the incident gRPC API: the agents on the nodes report the health of their entities.
 type IncidentServiceV1Server interface {
-	// Report sends the incidents of one call. The API takes all of them, or it refuses the call with an error.
+	// Report sends the incidents of one call. The API refuses a call that fails a check, and then writes nothing. A
+	// failed write can leave a part of the call in the Incident: send the whole call again.
 	Report(context.Context, *Incidents) (*emptypb.Empty, error)
 	mustEmbedUnimplementedIncidentServiceV1Server()
 }

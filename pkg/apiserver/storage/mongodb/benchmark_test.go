@@ -14,6 +14,7 @@ import (
 	"k8s.io/apiserver/pkg/apis/example"
 	"k8s.io/apiserver/pkg/storage"
 
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
@@ -33,12 +34,17 @@ var statusFields = []byte(`{"f:status":{"f:conditions":{"k:{\"type\":\"Quarantin
 // Each writer applies the status of its own object again and again: the counter of the resource limits the throughput.
 var _ = Describe("The MongoDB driver under a load of status writes", Label("benchmark"), func() {
 	DescribeTable("measures the writes per second and their latency",
-		func(ctx SpecContext, storeCount int) {
+		func(ctx SpecContext, storeCount int, withLock bool) {
 			database := server.NewDatabase()
 			stores := make([]*mvcc.Store, storeCount)
 
 			for i := range stores {
-				stores[i], _ = newStore(ctx, connect(ctx), database)
+				var groupLock *grouplock.Client
+				if withLock {
+					groupLock = newLockClient(valkeyServer, lockTTL)
+				}
+
+				stores[i], _ = newLockedStore(ctx, connect(ctx), database, groupLock)
 			}
 
 			for i := range benchmarkWriters {
@@ -79,7 +85,12 @@ var _ = Describe("The MongoDB driver under a load of status writes", Label("benc
 			wg.Wait()
 			slices.Sort(latencies)
 
-			name := fmt.Sprintf("status writes through %d store(s), %d writers", storeCount, benchmarkWriters)
+			name := fmt.Sprintf(
+				"status writes through %d store(s), %d writers, lock %t",
+				storeCount,
+				benchmarkWriters,
+				withLock,
+			)
 			writesPerSecond := float64(len(latencies)) / benchmarkDuration.Seconds()
 			summary := fmt.Sprintf(
 				"%.0f writes/s, p50 %s, p99 %s, %d writes",
@@ -92,8 +103,9 @@ var _ = Describe("The MongoDB driver under a load of status writes", Label("benc
 			AddReportEntry(name, summary)
 			Expect(latencies).NotTo(BeEmpty())
 		},
-		Entry("through one store", 1),
-		Entry("through three stores on separate clients, as three apiservers", 3),
+		Entry("through one store", 1, false),
+		Entry("through three stores on separate clients, as three apiservers", 3, false),
+		Entry("through three stores with the lock of the groups in Valkey", 3, true),
 	)
 })
 

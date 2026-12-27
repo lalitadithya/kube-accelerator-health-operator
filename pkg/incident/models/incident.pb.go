@@ -143,7 +143,8 @@ func (ScopeType) EnumDescriptor() ([]byte, []int) {
 // one-off: the agent sends it once, and does not send it again.
 //
 // In a call, an entity has at most one incident of a reason. A reason can have one incident for each status. The API
-// takes all the incidents of a call, or none: one incident that it refuses refuses the call.
+// refuses a call that fails a check, and then writes nothing. A failed write can leave a part of the call in the
+// Incident: send the whole call again.
 type Incidents struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The number of the format of the message.
