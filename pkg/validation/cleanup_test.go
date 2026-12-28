@@ -118,7 +118,7 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 		harness.finishRunning(ctx, validationRequest, passed)
 		harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseSucceeded, maxPasses)
 
-		restarted := NewReconciler(cached, env.Client, loadTests(ctx), harness.namespace, passCheckPeriod, nil)
+		restarted := NewReconciler(cached, informers, env.Client, loadTests(ctx), harness.namespace, nil)
 		_, unsupported := restarted.Tests.get("basic")
 		Expect(unsupported).NotTo(BeEmpty())
 
@@ -221,6 +221,7 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:            objectName,
 				Namespace:       harness.namespace,
+				Labels:          map[string]string{incidentv1alpha1.ValidationTestLabel: testLabelValue},
 				OwnerReferences: []metav1.OwnerReference{*other},
 			},
 			Spec: batchv1.JobSpec{
@@ -233,6 +234,7 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 			},
 		}
 		Expect(env.Client.Create(ctx, replacement)).To(Succeed())
+		harness.sync(ctx)
 
 		Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
 
@@ -256,10 +258,10 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 
 			restarted := NewReconciler(
 				cached,
+				informers,
 				env.Client,
 				loadTests(ctx, restartedTests...),
 				harness.namespace,
-				passCheckPeriod,
 				nil,
 			)
 			harness.sync(ctx)

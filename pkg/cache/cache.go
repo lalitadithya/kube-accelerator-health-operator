@@ -48,6 +48,14 @@ func noLabel(key string) labels.Requirement {
 	return *requirement
 }
 
+// hasLabel returns the requirement that an object has the label key, with any value. The key must be valid.
+func hasLabel(key string) labels.Requirement {
+	requirement, err := labels.NewRequirement(key, selection.Exists, nil)
+	utilruntime.Must(err)
+
+	return *requirement
+}
+
 // Options returns the options of the cache of the controller-manager, for the rules, the criteria and the device kinds.
 func Options(
 	policies *pipelinepolicy.Policies,

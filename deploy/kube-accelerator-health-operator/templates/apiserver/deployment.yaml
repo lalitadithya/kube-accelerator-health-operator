@@ -151,6 +151,7 @@ spec:
             - --tls-private-key-file=/var/run/apiserver/tls/tls.key
             - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
             - --goaway-chance={{ .Values.apiserver.goawayChance }}
+            - --max-mutating-requests-inflight={{ .Values.apiserver.maxMutatingRequestsInFlight | int }}
             - --grpc-port={{ .Values.apiserver.grpcPort }}
             # The namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.
             - --grpc-authorization-namespace={{ .Release.Namespace }}

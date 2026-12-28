@@ -17,10 +17,12 @@ object.
 
 1. A `ValidationTest` has the template of your custom resource, and the fields of a runner.
 2. For each attempt, the validation controller copies the template, and sets the nodes of the attempt at `nodesPath`.
-3. It creates the object in the namespace of the release, with the `ValidationRequest` as its controller.
+3. It creates the object in the namespace of the release, with the `ValidationRequest` as its controller and the label
+   `accelerator-health.node.x-k8s.io/validation-test`.
 4. Your runner runs the test on the nodes, and sets a condition of the object.
-5. The validation controller checks the object each minute. The `successCondition` gives `Passed`, and the
-   `failureCondition` gives `Failed`. A `passIf` expression on the `status` of the object can fail a passed run.
+5. The validation controller watches the object, and checks it at each change. The `successCondition` gives `Passed`,
+   and the `failureCondition` gives `Failed`. A `passIf` expression on the `status` of the object can fail a passed
+   run.
 6. At the end of the attempt or at its timeout, the validation controller deletes the object.
 
 The name of an object is `<request>-<group>-<attempt>`. The message of the condition becomes the message of the result.
@@ -93,9 +95,10 @@ keeps the object with a finalizer holds the request.
 
 ## RBAC
 
-The validation controller needs the rights to create, read and delete your objects. Give them with a `ClusterRole`
-with the label `accelerator-health.node.x-k8s.io/aggregate-to-validation: "true"`. The chart binds the aggregated rules
-to the validation controller in the namespace of the release:
+The validation controller needs the rights to create and delete your objects. The cache of the controller-manager
+needs the rights to list and watch them. Give these rights with a `ClusterRole` with the label
+`accelerator-health.node.x-k8s.io/aggregate-to-validation: "true"`. The chart binds the aggregated rules to the
+validation controller and to the controller-manager in the namespace of the release:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -107,8 +110,11 @@ metadata:
 rules:
 - apiGroups: ["certification.example.com"]
   resources: ["certifications"]
-  verbs: ["get", "create", "delete", "patch"]
+  verbs: ["list", "watch", "create", "delete", "patch"]
 ```
+
+Without the rights to list and watch, the cache of the controller-manager cannot sync the kind. Then the
+controller-manager stops 2 minutes after the start of its controllers, with an error that names the kind.
 
 Your runner itself needs the rights to read the objects, and to write their status.
 

@@ -203,6 +203,19 @@ func (t *Tests) gvks() []schema.GroupVersionKind {
 	return gvks
 }
 
+// RunnerKinds returns the kinds of the runner resources of the tests that the controller can run, once each.
+func (t *Tests) RunnerKinds() []schema.GroupVersionKind {
+	var runnerKinds []schema.GroupVersionKind
+
+	for _, gvk := range t.gvks() {
+		if cachedType(gvk) == nil {
+			runnerKinds = append(runnerKinds, gvk)
+		}
+	}
+
+	return runnerKinds
+}
+
 // names returns the names of the tests, in order.
 func (t *Tests) names() []string {
 	names := make([]string, 0, len(t.tests))

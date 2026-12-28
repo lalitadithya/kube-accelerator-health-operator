@@ -31,6 +31,7 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
@@ -374,6 +375,7 @@ func runController(config *rest.Config, workers int) (stop func()) {
 	mgr, err := ctrl.NewManager(env.Config, options)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
+	Expect(incidentlock.WakeOnCache(ctx, mgr.GetCache())).To(Succeed())
 
 	kubeClient, err := client.New(config, client.Options{
 		Scheme: env.Scheme,

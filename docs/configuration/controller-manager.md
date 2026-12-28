@@ -88,11 +88,18 @@ controller keeps up with 100 nodes a second:
 The values are under `controllerManager`. The shared client serves the informers, the leader election and the token
 requests.
 
-Each controller with a flag of concurrent passes runs 16 passes at the same time by default. In a measurement, 16
-passes of the quarantine stage quarantined 96 nodes a second, against 41 with 4 passes. The newnode controller keeps its
-batches of new nodes in memory. Thus it runs one pass at a time, with no flag of concurrent passes. Near a bound of a
-circuit breaker, the order of the quarantine passes decides which nodes the breaker admits. The order of the reports
-does not.
+The chart runs 64 passes at the same time for each of the five controllers of the `Incident`s: `quarantine`,
+`drainer`, `logcollector`, `remediation` and `incident`. Each other controller with a flag of concurrent passes runs 16
+passes, the default of the flags.
+
+A pass of these five controllers waits for its writes of the `Incident`. Thus more passes keep more writes in flight.
+In a measurement at 50 new `Incident`s a second, 64 passes in place of 16 raised the completed `Incident`s from 36 to 47
+a second. In a database mode, the apiserver then needs a higher limit of the write requests in flight. See
+[Requests in Flight](apiserver.md#requests-in-flight).
+
+The newnode controller keeps its batches of new nodes in memory. Thus it runs one pass at a time, with no flag of
+concurrent passes. Near a bound of a circuit breaker, the order of the quarantine passes decides which nodes the breaker
+admits. The order of the reports does not.
 
 ### API Priority and Fairness
 
@@ -171,7 +178,7 @@ controllerManager:
 | | `--metrics-secure` | Serve the metrics over HTTPS, with authentication and authorization. The default is `true`. |
 | `healthPort` | `--health-probe-bind-address` | The port of `/healthz` and `/readyz`. |
 | `startupSeconds` | | The most seconds that the start of a pod can take before `/healthz` passes. |
-| `logLevel` | `--v` | The log verbosity. At 2, each controller logs each object that it reconciles. |
+| `logLevel` | `--v` | The log verbosity. At 2, each controller logs each object that it reconciles. At 4, it also logs each pass that the lock of an `Incident` requeues. |
 
 The health server starts after the policies, the files and the setup of the controllers. The startup probe checks
 `/healthz` each 10 seconds, and the liveness probe starts only after the start. Thus a slow start does not restart

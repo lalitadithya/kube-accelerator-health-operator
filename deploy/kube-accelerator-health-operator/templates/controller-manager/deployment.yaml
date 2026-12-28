@@ -107,7 +107,6 @@ spec:
             - --validation-burst={{ .validation.burst | int }}
             - --validation-concurrent-reconciles={{ .validation.concurrentReconciles | int }}
             - --test-namespace={{ $.Release.Namespace }}
-            - --test-check-period={{ .validation.testCheckPeriod }}
             - --newnode-qps={{ .newNode.qps }}
             - --newnode-burst={{ .newNode.burst | int }}
             {{- with .newNode.gateTaint }}

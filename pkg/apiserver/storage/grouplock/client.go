@@ -17,8 +17,8 @@ import (
 // clientName is the name of the connections of the apiserver in Valkey.
 const clientName = "kube-accelerator-health-apiserver"
 
-// commandTimeout is the longest wait for the answer of Valkey to one command, with a new connection when needed.
-const commandTimeout = 50 * time.Millisecond
+// commandTimeout is the longest wait for the answer to one command, also with a reconnect: two periods of a CPU quota.
+const commandTimeout = 200 * time.Millisecond
 
 // skipTime is the time after an error of Valkey in which a client sends no command: its groups commit with no lock.
 const skipTime = time.Second

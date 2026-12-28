@@ -85,7 +85,7 @@ Put the smallest repair first, so that a reset of a device comes before a reboot
 | `--remediation-action-priority` | `controllerManager.remediation.actionPriority` | None | The order of the recovery actions of a merged ladder. The chart sets the list above. With no list, the actions come by name. |
 | `--remediation-qps` | `controllerManager.remediation.qps` | `500` | The QPS of the client of the controller. |
 | `--remediation-burst` | `controllerManager.remediation.burst` | `1000` | The burst of the client of the controller. |
-| `--remediation-concurrent-reconciles` | `controllerManager.remediation.concurrentReconciles` | `16` | The passes that run at the same time. |
+| `--remediation-concurrent-reconciles` | `controllerManager.remediation.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
 
 ## Metrics
 

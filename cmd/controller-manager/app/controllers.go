@@ -50,6 +50,9 @@ type ControllerContext struct {
 	// Tests are the ValidationTests by name, which the manager read from their files when the process started.
 	Tests map[string]*incidentv1alpha1.ValidationTest
 
+	// ValidationTests are the Tests as the validation controller runs them, with the kinds that the API server serves.
+	ValidationTests *validation.Tests
+
 	// ReadinessCriteria are the readiness criteria of the new nodes, which the manager read from their file at the start.
 	ReadinessCriteria *readiness.Criteria
 }
@@ -208,17 +211,12 @@ func newValidationController(_ context.Context, controllerContext ControllerCont
 
 	return &Controller{
 		Setup: func(ctx context.Context, mgr ctrl.Manager) error {
-			tests, err := validation.NewTests(ctx, controllerContext.Tests, mgr.GetRESTMapper())
-			if err != nil {
-				return fmt.Errorf("failed to prepare the ValidationTests: %w", err)
-			}
-
 			reconciler := validation.NewReconciler(
 				mgr.GetClient(),
+				mgr.GetCache(),
 				mgr.GetAPIReader(),
-				tests,
+				controllerContext.ValidationTests,
 				validationOptions.TestNamespace,
-				validationOptions.TestCheckPeriod,
 				controllerContext.ReadinessCriteria,
 			)
 			if err := reconciler.SetupWithManager(ctx, mgr); err != nil {

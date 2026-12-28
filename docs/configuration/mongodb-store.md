@@ -201,8 +201,16 @@ groups that run again.
 
 The lock in Valkey lets the groups of a resource take turns across the replicas. A group takes the lock before its
 transaction, and releases it after the majority commit. The lock is off by default. Turn it on for a high write rate
-on several replicas. In a measurement with 4 replicas, the lock held each step up to 1,200 reports a second. With no
-lock, the replicas held 800. The aborts fell from up to 48% to at most 8%.
+on several replicas.
+
+A measurement ran with 4 replicas, a CPU limit of 4 cores, the history on, and a cache of 8 GB in each member. It held
+1,600 `Report` calls a second with the lock, and 1,400 with no lock. With no lock, 34% to 44% of the transactions
+aborted from 1,200 calls a second on. With the lock, no transaction aborted up to 1,400 calls a second. But from 100 to
+1,400 calls a second, the lock added 31 to 58 ms to the median time of a call.
+
+At a CPU limit of 2 cores, the measurement held 1,000 calls a second with the lock and with no lock. The test ran on
+one host, and one disk kept the data of the three members. This shared disk bounds these rates. The disk was slower in
+the top steps with no lock, so the order of the two rates is not certain.
 
 ```yaml
 apiserver:
@@ -236,10 +244,13 @@ The Valkey of the lock has these requirements:
 The lock is best effort. The counter stays in the transaction of each group. Thus two groups that hold the lock at one
 time get only a conflict and a run again, never a wrong revision.
 
-When Valkey does not answer a command in 50 ms, or a wait in the queue in 200 ms, the group commits with no lock. So
+When Valkey does not answer a command in 200 ms, or a wait in the queue in 350 ms, the group commits with no lock. So
 does an error of Valkey. Then the replica sends no command to Valkey for 1 second, and its groups commit with no lock
-in that time. A wrong password or
-CA does not stop the start: each group commits with no lock, and the log of the apiserver names the error.
+in that time. Thus a Valkey that hangs makes the groups of each replica wait up to 200 ms or 350 ms once a second.
+
+The timeout of a command is two periods of the CPU quota of a pod, of 100 ms each. Thus an answer that waits for the
+CPU in a throttled apiserver pod does not stop the lock for 1 second. A wrong password or CA does not stop the start:
+each group commits with no lock, and the log of the apiserver names the error.
 
 The apiserver reads the password and the CA at its start: after a change, restart the apiserver pods. See
 [The Lock of the Groups in Valkey](../runbooks/valkey-lock.md) for an outage.

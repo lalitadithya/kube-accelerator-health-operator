@@ -98,13 +98,16 @@ func toUnstructured(obj runtime.Object) *unstructured.Unstructured {
 	return object
 }
 
-// AllowValidation gives the validation controller the rights on the kind in its namespace, as a test runner does.
+// AllowValidation gives the validation controller and the cache the rights on the kind in its namespace, as runners do.
 func (f *Framework) AllowValidation(ctx context.Context, gvk schema.GroupVersionKind) {
 	ginkgo.GinkgoHelper()
 
 	resource, _ := meta.UnsafeGuessKindToResource(gvk)
 	plural := resource.Resource
-	verbs := []string{"get", "create", "patch", "delete"}
+	rights := map[string][]string{
+		ServiceAccountOf(Validation): {"create", "patch", "delete"},
+		ControllerManager:            {"list", "watch"},
+	}
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   "e2e-validation-" + plural,
@@ -113,7 +116,7 @@ func (f *Framework) AllowValidation(ctx context.Context, gvk schema.GroupVersion
 		Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{gvk.Group},
 			Resources: []string{plural},
-			Verbs:     verbs,
+			Verbs:     []string{"list", "watch", "create", "patch", "delete"},
 		}},
 	}
 
@@ -124,26 +127,28 @@ func (f *Framework) AllowValidation(ctx context.Context, gvk schema.GroupVersion
 		gomega.Expect(f.DeleteAndWait(ctx, role.DeepCopy())).To(gomega.Succeed())
 	})
 
-	user := fmt.Sprintf("system:serviceaccount:%s:%s", Namespace, ServiceAccountOf(Validation))
+	for serviceAccount, verbs := range rights {
+		user := fmt.Sprintf("system:serviceaccount:%s:%s", Namespace, serviceAccount)
 
-	for _, verb := range verbs {
-		gomega.Eventually(ctx, func(g gomega.Gomega) {
-			review := &authorizationv1.SubjectAccessReview{
-				Spec: authorizationv1.SubjectAccessReviewSpec{
-					User: user,
-					ResourceAttributes: &authorizationv1.ResourceAttributes{
-						Namespace: Namespace,
-						Verb:      verb,
-						Group:     gvk.Group,
-						Resource:  plural,
+		for _, verb := range verbs {
+			gomega.Eventually(ctx, func(g gomega.Gomega) {
+				review := &authorizationv1.SubjectAccessReview{
+					Spec: authorizationv1.SubjectAccessReviewSpec{
+						User: user,
+						ResourceAttributes: &authorizationv1.ResourceAttributes{
+							Namespace: Namespace,
+							Verb:      verb,
+							Group:     gvk.Group,
+							Resource:  plural,
+						},
 					},
-				},
-			}
-			g.Expect(f.Client.Create(ctx, review)).To(gomega.Succeed())
-			g.Expect(review.Status.Allowed).To(gomega.BeTrue(), "%s cannot %s %s: %s", user, verb, plural, review.Status.Reason)
-		}).
-			WithTimeout(Timeout).
-			WithPolling(Interval).
-			Should(gomega.Succeed())
+				}
+				g.Expect(f.Client.Create(ctx, review)).To(gomega.Succeed())
+				g.Expect(review.Status.Allowed).To(gomega.BeTrue(), "%s cannot %s %s: %s", user, verb, plural, review.Status.Reason)
+			}).
+				WithTimeout(Timeout).
+				WithPolling(Interval).
+				Should(gomega.Succeed())
+		}
 	}
 }

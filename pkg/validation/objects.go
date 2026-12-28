@@ -25,7 +25,7 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// testLabelValue is the value of the label incidentv1alpha1.ValidationTestLabel of each test Pod, Job and Job pod.
+// testLabelValue is the value of the label incidentv1alpha1.ValidationTestLabel of each test object and Job pod.
 const testLabelValue = "true"
 
 // deleteTestObject deletes a test object in the foreground, with its UID and resourceVersion as preconditions.
@@ -47,7 +47,7 @@ func (r *Reconciler) deleteTestObject(ctx context.Context, object *unstructured.
 	return nil
 }
 
-// ownedTestObject reads the test object of attempt that the request controls, of the kind of a loaded test.
+// ownedTestObject reads the test object of attempt that the request controls, of the kind of a loaded test, or nil.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.ownedProviderObject
 func (r *Reconciler) ownedTestObject(
 	ctx context.Context,
@@ -69,7 +69,7 @@ func (r *Reconciler) ownedTestObject(
 
 	key := types.NamespacedName{Name: attempt.ObjectName, Namespace: r.Namespace}
 
-	err := r.APIReader.Get(ctx, key, testObject)
+	err := r.testObjectReader().Get(ctx, key, testObject)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
@@ -89,7 +89,7 @@ func (r *Reconciler) ownedTestObject(
 	return testObject, nil
 }
 
-// testObjectRemains reports whether the test object of attempt that the request controls still exists.
+// testObjectRemains reports whether the test object of attempt still exists, also a new one that the cache lacks.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.awaitingProviderDeletion
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_identity.go: ValidationRequestReconciler.trustedProviderKinds
 func (r *Reconciler) testObjectRemains(
@@ -110,7 +110,7 @@ func (r *Reconciler) testObjectRemains(
 		return false, fmt.Errorf("failed to read the test object of an attempt: %w", err)
 	}
 
-	return object != nil, nil
+	return object != nil || r.newObjects.notCachedYet(attempt.ObjectName), nil
 }
 
 // lastAttempt returns the last attempt of group, when the attempt has a test object.
@@ -130,7 +130,7 @@ func attemptGVK(attempt *incidentv1alpha1.AttemptStatus) schema.GroupVersionKind
 	return schema.FromAPIVersionAndKind(attempt.ObjectAPIVersion, attempt.ObjectKind)
 }
 
-// checkTestGroupObjectStatus reads the test object of an attempt from the API server, and its report when it ended.
+// checkTestGroupObjectStatus reads the test object of an attempt, and its report when it ended.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
 func (r *Reconciler) checkTestGroupObjectStatus(
 	ctx context.Context,
@@ -144,7 +144,13 @@ func (r *Reconciler) checkTestGroupObjectStatus(
 
 	key := types.NamespacedName{Name: objectName, Namespace: r.Namespace}
 
-	err = r.APIReader.Get(ctx, key, testObject)
+	err = r.testObjectReader().Get(ctx, key, testObject)
+
+	notCachedYet := apierrors.IsNotFound(err) && r.newObjects.notCachedYet(objectName)
+	if notCachedYet {
+		return false, false, testReport{}, nil
+	}
+
 	if apierrors.IsNotFound(err) {
 		return false, true, testReport{
 			outcome: incidentv1alpha1.ValidationOutcomeUnknown,
@@ -263,6 +269,7 @@ func (r *Reconciler) renderTestGroupObject(
 		testObject, err = renderPod(validationTest, group.Nodes[0], validationRequest.Spec.PriorityClassName)
 	case kindRunner:
 		testObject = validationTest.template.DeepCopy()
+		testObject.SetLabels(withTestLabel(testObject.GetLabels()))
 		err = unstructured.SetNestedStringSlice(testObject.Object, group.Nodes, validationTest.nodesPath...)
 	}
 
@@ -327,7 +334,7 @@ func deadlineSeconds(timeout time.Duration) *int64 {
 	return ptr.To(int64((timeout + time.Second - 1) / time.Second))
 }
 
-// withTestLabel returns labels with the label of a test object, which keeps the drain away from the test pods.
+// withTestLabel returns labels with the label of a test object: the cache selects it, and the drain skips a test pod.
 func withTestLabel(labels map[string]string) map[string]string {
 	if labels == nil {
 		labels = map[string]string{}

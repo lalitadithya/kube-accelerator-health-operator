@@ -100,6 +100,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		).
 		Watches(&incidentv1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest)).
 		WatchesRawSource(breaker.WaitForLoad()).
+		WatchesRawSource(incidentlock.Wakes(Name)).
 		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
@@ -116,7 +117,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
-	if !incidentlock.TryLock(ctx, incident) {
+	if !incidentlock.TryLock(ctx, Name, incident) {
 		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
 	}
 

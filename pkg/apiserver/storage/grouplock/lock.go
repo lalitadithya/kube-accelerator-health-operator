@@ -75,7 +75,7 @@ type Hold struct {
 	acquired time.Time
 }
 
-// Acquire waits in the queue of the lock until it has the lock, or until ctx ends. After an error, it returns no hold.
+// Acquire waits in the queue until it has the lock, or until ctx ends or its deadline passes. An error gives no hold.
 func (l *Lock) Acquire(ctx context.Context) (*Hold, error) {
 	skipping := time.Now().UnixNano() < l.client.skipUntil.Load()
 	if skipping {
@@ -88,7 +88,10 @@ func (l *Lock) Acquire(ctx context.Context) (*Hold, error) {
 	token := rand.Text()
 
 	err := l.waitInQueue(ctx, token)
-	ctxEnded := ctx.Err() != nil
+
+	deadline, hasDeadline := ctx.Deadline()
+	deadlinePassed := hasDeadline && !time.Now().Before(deadline)
+	ctxEnded := ctx.Err() != nil || deadlinePassed
 
 	switch {
 	case err == nil:
@@ -103,6 +106,11 @@ func (l *Lock) Acquire(ctx context.Context) (*Hold, error) {
 		return hold, nil
 	case ctxEnded:
 		l.leave(ctx, token)
+
+		timerBehind := ctx.Err() == nil
+		if timerBehind {
+			err = fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+		}
 
 		return nil, fmt.Errorf("failed to take the lock of %s before the deadline of the group: %w", l.resource, err)
 	default:

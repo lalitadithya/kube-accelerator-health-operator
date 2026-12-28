@@ -168,7 +168,7 @@ resources of your pod.
 | `--log-collector-namespace` | The namespace of the release | The namespace of the pod | The namespace of the log collector pods. |
 | `--logcollector-qps` | `controllerManager.logCollector.qps` | `300` | The QPS of the client of the controller. |
 | `--logcollector-burst` | `controllerManager.logCollector.burst` | `600` | The burst of the client of the controller. |
-| `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `16` | The passes that run at the same time. |
+| `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
 
 ## Key Features
 

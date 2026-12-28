@@ -28,6 +28,16 @@ const (
 	orderWait = 100 * time.Millisecond
 )
 
+// pastDeadline is a context whose deadline passed before its timer ended it, as on a busy host.
+type pastDeadline struct {
+	context.Context
+}
+
+// Deadline returns a deadline that passed.
+func (pastDeadline) Deadline() (time.Time, bool) {
+	return time.Now().Add(-time.Millisecond), true
+}
+
 // writeResult is the result of a write of a spec.
 type writeResult struct {
 	// revision is the revision of the write.
@@ -417,6 +427,31 @@ var _ = Describe("The groups of writes of the MongoDB driver", func() {
 			Expect(write(ctx, driver, "/pods/ns/next", []byte("next"), 0)).To(Equal(blocked.revision + 1))
 		})
 
+	It("leaves out of its group a write whose deadline passed before the timer of its context ended it, and commits "+
+		"the other writes",
+		func(ctx SpecContext) {
+			database := server.NewDatabase()
+			driver := open(ctx, client, database)
+
+			release := holdCounter(ctx, database)
+			blocker := startWrite(ctx, driver, "/pods/ns/blocker", []byte("blocker"), 0)
+			Consistently(blocker).WithTimeout(queuedWait).ShouldNot(Receive())
+
+			timerCtx, cancel := context.WithTimeout(ctx, lateTimer)
+			DeferCleanup(cancel)
+
+			late := startWrite(pastDeadline{Context: timerCtx}, driver, "/pods/ns/late", []byte("late"), 0)
+			onTime := startWrite(ctx, driver, "/pods/ns/on-time", []byte("on-time"), 0)
+			release()
+
+			blocked := receive(blocker)
+			Expect(blocked.err).NotTo(HaveOccurred())
+			committed := receive(onTime)
+			Expect(committed.err).NotTo(HaveOccurred(), "the write with time left commits")
+			Expect(committed.revision).To(Equal(blocked.revision + 1))
+			Expect(receive(late).err).To(MatchError(context.DeadlineExceeded))
+		})
+
 	It("answers 410 to an exact read at a revision inside a group, which no snapshot holds, and reads the last "+
 		"revision of the group",
 		func(ctx SpecContext) {
@@ -466,4 +501,7 @@ const (
 
 	// shortDeadline is the deadline of the write that ends its group in the spec of the deadline.
 	shortDeadline = 1500 * time.Millisecond
+
+	// lateTimer is the time after which the timer ends the context of the write of the spec of a passed deadline.
+	lateTimer = 2 * time.Second
 )

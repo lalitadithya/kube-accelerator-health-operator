@@ -56,6 +56,7 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 			},
 			OwnerReferences:   []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "owner"}},
 			Finalizers:        []string{"example.com/finalizer"},
+			CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour)),
 			DeletionTimestamp: &deletionTimestamp,
 		},
 		Spec: corev1.PodSpec{
@@ -94,7 +95,9 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: new("gpu-template")}},
 		},
 		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
+			Phase:   corev1.PodRunning,
+			Reason:  "Evicted",
+			Message: "The node was low on memory.",
 			ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{
 				Name:              "gpu",
 				ResourceClaimName: new("eligible-gpu"),
@@ -120,7 +123,7 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 	}
 }
 
-// keptRichPod returns what the pod transform keeps of the richPod pod: the fields that the drains read.
+// keptRichPod returns what the pod transform keeps of the richPod pod: the fields of the drains and of the validation.
 func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -128,12 +131,13 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 			Namespace:         pod.Namespace,
 			UID:               pod.UID,
 			ResourceVersion:   "11",
+			CreationTimestamp: pod.CreationTimestamp,
 			DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
 			Labels:            map[string]string{incidentv1alpha1.ValidationTestLabel: "true"},
 			Annotations: map[string]string{
 				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
 			},
-			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet"}},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "owner"}},
 		},
 		Spec: corev1.PodSpec{
 			NodeName: pod.Spec.NodeName,
@@ -151,7 +155,9 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 			}},
 		},
 		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
+			Phase:   corev1.PodRunning,
+			Reason:  pod.Status.Reason,
+			Message: pod.Status.Message,
 			ResourceClaimStatuses: []corev1.PodResourceClaimStatus{
 				{Name: "gpu", ResourceClaimName: new("eligible-gpu")},
 			},
@@ -186,13 +192,25 @@ func transformPod(pod *corev1.Pod) *corev1.Pod {
 var _ = Describe("The transform of the pods, which the drains read", func() {
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformRetainsDrainFieldsOnly
 	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCache_InactiveNamespace_ReturnsStub
-	It("keeps only the fields that the drains read, and of the containers only the limits of the device resources",
+	It("keeps only the fields that the drains and the validation of a test pod read, and of the containers only the "+
+		"limits of the device resources",
 		func() {
 			pod := richPod("workload", "eligible", "node-a")
 
 			cached := transformPod(pod)
 			Expect(cached).NotTo(BeIdenticalTo(pod))
 			Expect(cached).To(Equal(keptRichPod(pod)))
+
+			workloadPod := pod.DeepCopy()
+			delete(workloadPod.Labels, incidentv1alpha1.ValidationTestLabel)
+
+			keptWorkload := keptRichPod(pod)
+			keptWorkload.Labels = nil
+			keptWorkload.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet"}}
+			keptWorkload.CreationTimestamp = metav1.Time{}
+			keptWorkload.Status.Reason = ""
+			keptWorkload.Status.Message = ""
+			Expect(transformPod(workloadPod)).To(Equal(keptWorkload), "a pod that is not of a test")
 
 			noResource, err := podTransform(nil, nil)(pod.DeepCopy())
 			Expect(err).NotTo(HaveOccurred())

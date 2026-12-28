@@ -35,6 +35,7 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/authorization"
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
@@ -393,6 +394,8 @@ func NewAPIServerConfig(
 	if err = recommended.ApplyTo(config); err != nil {
 		return nil, fmt.Errorf("failed to apply the recommended options: %w", err)
 	}
+
+	config.Authorization.Authorizer = authorization.NewAllObjectsFirst(config.Authorization.Authorizer)
 
 	config.TracerProvider, err = tracing.NewProvider(ctx, tracing.Shared(exporter), serviceName, tracing.ChildSampler())
 	if err != nil {

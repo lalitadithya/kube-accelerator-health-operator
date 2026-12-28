@@ -55,6 +55,26 @@ func (h *harness) countReads() *readerCounts {
 	return counts
 }
 
+// countTestObjectReads makes the passes of the harness count their reads of the test objects in the cache.
+func (h *harness) countTestObjectReads() *readerCounts {
+	counts := &readerCounts{Reader: h.reconciler.Cache, gets: map[string]int{}}
+	h.reconciler.Cache = counts
+
+	return counts
+}
+
+// countControllerReads makes the controller of startController count its live reads.
+func (h *harness) countControllerReads() *readerCounts {
+	counts := &readerCounts{gets: map[string]int{}}
+	h.liveReader = func(reader client.Reader) client.Reader {
+		counts.Reader = reader
+
+		return counts
+	}
+
+	return counts
+}
+
 // The cost of the passes: the reads that a pass makes, and the events that queue a pass.
 var _ = Describe("The passes of the ValidationRequests", func() {
 	It("reads the request from the API server once in a pass where the test objects of two groups fail",
@@ -85,7 +105,7 @@ var _ = Describe("The passes of the ValidationRequests", func() {
 		Expect(harness.run(ctx, name, harness.finishing(passed)).Status.Phase).
 			To(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
 
-		counts := harness.countReads()
+		counts := harness.countTestObjectReads()
 		harness.passes(ctx, name, 3)
 		counts.count(testRunGVK.Kind)
 
@@ -148,7 +168,7 @@ var _ = Describe("The passes of the ValidationRequests", func() {
 					Name:       "ready-label",
 					Expression: "'example.com/ready' in node.metadata.labels",
 				})
-				harness.startControllerEvery(ctx, criteria, time.Hour)
+				harness.startController(ctx, criteria)
 				harness.createRequest(ctx, name, []string{nodeName}, "basic")
 
 				Eventually(func() bool { return hasRunningAttempt(get(ctx, name)) }).Should(BeTrue())

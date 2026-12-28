@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/klog/v2"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -89,10 +90,11 @@ var _ = AfterSuite(func() {
 	}
 })
 
-// cacheOptions returns the options of the cache of the controller-manager, with the scheme of the suite.
+// cacheOptions returns the options of the cache of the controller-manager, with the scheme and the runner of the suite.
 func cacheOptions() ctrlcache.Options {
 	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil, nil)
 	options.Scheme = env.Scheme
+	healthcache.AddTestObjects(&options, "", []schema.GroupVersionKind{testRunGVK})
 
 	return options
 }

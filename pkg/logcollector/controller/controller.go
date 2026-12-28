@@ -79,7 +79,7 @@ func NewReconciler(
 	}
 }
 
-// SetupWithManager registers the controller with mgr: it watches the Incidents and the collector pods after the load.
+// SetupWithManager registers the controller with mgr, and watches Incidents, its pods and lock wakes after the load.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
 	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
@@ -89,6 +89,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(logCollectionInputsDiffer))).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(incidentOfPod)).
 		WatchesRawSource(breaker.WaitForLoad()).
+		WatchesRawSource(incidentlock.Wakes(Name)).
 		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
@@ -105,7 +106,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
-	if !incidentlock.TryLock(ctx, incident) {
+	if !incidentlock.TryLock(ctx, Name, incident) {
 		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
 	}
 

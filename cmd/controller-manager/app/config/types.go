@@ -70,8 +70,6 @@ type ValidationControllerConfiguration struct {
 	ConcurrentReconciles int
 	// TestNamespace is the namespace of the test objects of the validation tests.
 	TestNamespace string
-	// TestCheckPeriod is the time between two checks of a running validation test.
-	TestCheckPeriod time.Duration
 }
 
 // NewNodeControllerConfiguration is the configuration of the newnode controller.

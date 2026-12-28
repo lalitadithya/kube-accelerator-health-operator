@@ -131,7 +131,7 @@ func (d *Driver) runTransaction(
 	for {
 		committed, err := d.tryTransaction(ctx, session, group)
 
-		runAgain := hasErrorLabel(err, labelTransientTransaction) && ctx.Err() == nil
+		runAgain := hasErrorLabel(err, labelTransientTransaction) && !groupcommit.Ended(ctx)
 		if !runAgain {
 			return committed, err
 		}
@@ -167,7 +167,7 @@ func (d *Driver) tryTransaction(
 
 	for {
 		err := session.CommitTransaction(ctx)
-		commitAgain := hasErrorLabel(err, labelUnknownCommitResult) && !isMaxTimeMSExpired(err) && ctx.Err() == nil
+		commitAgain := hasErrorLabel(err, labelUnknownCommitResult) && !isMaxTimeMSExpired(err) && !groupcommit.Ended(ctx)
 
 		switch {
 		case err == nil:

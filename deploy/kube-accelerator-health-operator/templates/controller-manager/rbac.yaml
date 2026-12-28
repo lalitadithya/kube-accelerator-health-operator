@@ -72,6 +72,14 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 rules:
+  # The Jobs of the validation tests, which the shared cache selects by their label.
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+    verbs:
+      - list
+      - watch
   # The lease of the leader election, and its events.
   - apiGroups:
       - coordination.k8s.io
@@ -366,8 +374,7 @@ subjects:
     name: {{ ternary "remediation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the validation controller: the ValidationRequests and their status, the Nodes of the tests, and the
-# reads of the Pods of the Pod tests.
+# The rights of the validation controller: the ValidationRequests and their status, and the Nodes of the tests.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -397,12 +404,6 @@ rules:
       - get
       - list
       - watch
-  - apiGroups:
-      - ""
-    resources:
-      - pods
-    verbs:
-      - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -727,7 +728,8 @@ subjects:
     name: {{ ternary "logcollector-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The Jobs and the Pods of the validation tests of the validation controller, in the namespace of the release.
+# The Jobs and the Pods of the validation tests of the validation controller, in the namespace of the release. The
+# controller reads them from the shared cache.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -741,7 +743,6 @@ rules:
     resources:
       - jobs
     verbs:
-      - get
       - create
       - patch
       - delete
@@ -770,7 +771,8 @@ subjects:
     name: {{ ternary "validation-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The custom resources of the test runners: a ClusterRole with the label of the aggregation rule adds its rules.
+# The custom resources of the test runners: a ClusterRole with the label of the aggregation rule adds its rules. The
+# shared cache of the controller-manager lists and watches them, and the validation controller creates and deletes them.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -795,8 +797,13 @@ roleRef:
   name: {{ .Release.Namespace }}-validation-test-runners
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "validation-controller" "controller-manager" $credentials }}
+    name: controller-manager
     namespace: {{ .Release.Namespace }}
+  {{- if $credentials }}
+  - kind: ServiceAccount
+    name: validation-controller
+    namespace: {{ .Release.Namespace }}
+  {{- end }}
 ---
 # The `Warning` Event of each failed pass of the five controllers that reconcile Incidents. An Incident has no
 # namespace, so its Events go to the namespace default: a ClusterRole, and no Role outside the namespace of the release.

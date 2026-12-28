@@ -44,7 +44,7 @@ data:
       batchFailurePolicy: Fail
       timeout: 30m
       retries: 5
-  # nccl-all-reduce runs on NVCRE, a Kubernetes-native test runner: the core creates a Certification for each run, and NVCRE runs the test. It ports the test nccl-all-reduce of the provider nvcre-provider of values-nvcre.yaml.
+  # nccl-all-reduce runs on NVCRE, a Kubernetes-native test runner: the core creates a Certification for each run, and NVCRE runs the test. It ports the test nccl-all-reduce of the provider nvcre-provider of values-nvcre.yaml. A ClusterRole with the label accelerator-health.node.x-k8s.io/aggregate-to-validation must allow list, watch, create, delete and patch on the Certifications, as docs/validation-runner.md shows.
   nccl-all-reduce.yaml: |
     apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
     kind: ValidationTest

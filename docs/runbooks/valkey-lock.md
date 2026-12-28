@@ -36,7 +36,7 @@ rate. No alert of the chart fires for the lock.
 
    | Error | Cause |
    | --- | --- |
-   | `context deadline exceeded`, `i/o timeout` | Valkey did not answer a command in 50 ms, or a wait in the queue in 200 ms: it is down, paused or busy, or the network is slow. |
+   | `context deadline exceeded`, `i/o timeout` | Valkey did not answer a command in 200 ms, or a wait in the queue in 350 ms: it is down, paused or busy, the network is slow, or the CPU quota throttles the apiserver pod. |
    | `connection refused`, `no such host` | The address of `lock.address` is wrong, or Valkey does not run. |
    | `WRONGPASS`, `NOAUTH` | The password of `lock.passwordSecret` is not the password of Valkey. |
    | `x509`, `tls` | The CA of `lock.tlsSecret` does not sign the certificate of Valkey, or Valkey does not use TLS. |
@@ -47,7 +47,7 @@ rate. No alert of the chart fires for the lock.
    kubectl -n valkey exec deploy/valkey -- valkey-cli -a '<password>' --no-auth-warning ping
    ```
 
-3. Check the latency of Valkey. A command that waits more than 50 ms falls back:
+3. Check the latency of Valkey. A command that waits more than 200 ms falls back:
 
    ```bash
    kubectl -n valkey exec deploy/valkey -- valkey-cli -a '<password>' --no-auth-warning --latency-history -i 5

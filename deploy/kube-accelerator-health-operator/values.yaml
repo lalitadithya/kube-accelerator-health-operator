@@ -69,7 +69,7 @@ controllerManager:
   controllers: ["*"]
   # The number of replicas. The replicas elect a leader, which runs the controllers.
   replicas: 1
-  # The log verbosity (--v). At 2, each controller logs each object that it reconciles.
+  # The log verbosity (--v). At 2, each controller logs each object that it reconciles. At 4, it also logs each pass that the lock of an Incident requeues.
   logLevel: 2
   # The port of the metrics endpoint, with HTTPS.
   metricsPort: 8443
@@ -130,7 +130,7 @@ controllerManager:
     # The burst of the client of the controller (--quarantine-burst).
     burst: 600
     # The number of passes that the controller runs at the same time (--quarantine-concurrent-reconciles).
-    concurrentReconciles: 16
+    concurrentReconciles: 64
   # The drainer.
   drainer:
     # The QPS of the client of the controller (--drainer-qps).
@@ -138,7 +138,7 @@ controllerManager:
     # The burst of the client of the controller (--drainer-burst).
     burst: 1000
     # The number of passes that the controller runs at the same time (--drainer-concurrent-reconciles).
-    concurrentReconciles: 16
+    concurrentReconciles: 64
     # The grace period of an eviction, and the time after it until the drainer force-deletes the pod (--drainer-eviction-timeout).
     evictionTimeout: 60s
     # The time after which a drain of the whole node ignores a pod that is not ready (--drainer-not-ready-timeout).
@@ -150,7 +150,7 @@ controllerManager:
     # The burst of the client of the controller (--logcollector-burst).
     burst: 600
     # The number of passes that the controller runs at the same time (--logcollector-concurrent-reconciles).
-    concurrentReconciles: 16
+    concurrentReconciles: 64
     # The spec of the pod that collects the logs of a node (--log-collector-pod-file). Over this spec, the controller sets spec.nodeName, and spec.activeDeadlineSeconds to 300 seconds. The default pod prints the system logs of the node, and its ServiceAccount has no API rights.
     podSpec:
       serviceAccountName: log-collector
@@ -211,7 +211,7 @@ controllerManager:
     # The burst of the client of the controller (--remediation-burst).
     burst: 1000
     # The number of passes that the controller runs at the same time (--remediation-concurrent-reconciles).
-    concurrentReconciles: 16
+    concurrentReconciles: 64
     # The longest wait for the impacts of an entity to resolve after its RemediationRequest (--remediation-cool-down).
     coolDown: 10m
     # The order of the recovery actions of a merged ladder (--remediation-action-priority).
@@ -224,8 +224,6 @@ controllerManager:
     burst: 1400
     # The number of passes that the controller runs at the same time (--validation-concurrent-reconciles).
     concurrentReconciles: 16
-    # The time between two checks of a running validation test (--test-check-period).
-    testCheckPeriod: 1m
   # The newnode controller. It creates the ValidationRequests of the new nodes of the NewNode rules.
   newNode:
     # The QPS of the client of the controller (--newnode-qps).
@@ -261,7 +259,7 @@ controllerManager:
     # The burst of the client of the controller (--incident-burst).
     burst: 400
     # The number of passes that the controller runs at the same time (--incident-concurrent-reconciles).
-    concurrentReconciles: 16
+    concurrentReconciles: 64
     # The time with no activity before the delete of an Incident whose spec.responsePaused is not true (--incident-ttl). The minimum is 1m.
     incidentTTL: 336h
     # Write a condition for each entry type of an Incident to its Node, such as NodeFailed (--incident-node-conditions).
@@ -279,7 +277,7 @@ apiserver:
     enabled: true
     # The minimum number of replicas.
     minReplicas: 2
-    # The maximum number of replicas. In a database mode, each replica writes the same counter: in a measurement, 4 replicas wrote 600 changes a second to MongoDB and 400 to PostgreSQL, and 10 replicas only 400 and 300.
+    # The maximum number of replicas. In a database mode, each replica writes the same counter, so 10 replicas wrote fewer changes than 4 in a measurement. With 4 replicas, a later measurement held 1,000 Report calls a second at 2 cores, and up to 1,600 in MongoDB at 4 cores. One shared disk of the test host bounds these rates (docs/configuration/apiserver.md).
     maxReplicas: 4
     # The CPU use of each replica, in percent of its CPU request, that the HorizontalPodAutoscaler keeps.
     targetCPUUtilizationPercentage: 70
@@ -301,11 +299,13 @@ apiserver:
   startupSeconds: 300
   # The fraction of the HTTP/2 requests of the secure port that get a GOAWAY, from 0 to 0.02 (--goaway-chance).
   goawayChance: 0.01
+  # The most write requests that each replica serves at one time on the secure port (--max-mutating-requests-inflight).
+  maxMutatingRequestsInFlight: 400
   # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 700 changes of Incidents a second in the CRD mode, at 3 calls each.
   kubeAPIQPS: 2100
   # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
   kubeAPIBurst: 4200
-  # The log verbosity of the apiserver (--v): 2 logs each Incident write and each gRPC call that fails, and 4 logs each gRPC call, the authentication of each call, each SubjectAccessReview and each IncidentReport.
+  # The log verbosity of the apiserver (--v). At 2, it logs each Incident write and each gRPC call that fails. At 4, it also logs each gRPC call, the authentication of each call, each SubjectAccessReview and each IncidentReport.
   logLevel: 2
   # The port of the incident gRPC API, with TLS, on the container and on the Service.
   grpcPort: 50051
@@ -508,13 +508,13 @@ apiserver:
   podLabels: {}
   # More environment variables of the apiserver container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
   extraEnv: []
-  # The CPU and the memory of each replica for 50,000 nodes, with an active Incident on 9% of them. The HorizontalPodAutoscaler adds replicas for 100,000 nodes. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
+  # The CPU and the memory of each replica for 50,000 nodes, with an active Incident on 9% of them. The HorizontalPodAutoscaler adds replicas for 100,000 nodes, from the CPU request. The CPU limit of 4 cores lets a replica serve a burst of writes. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
   resources:
     requests:
       cpu: "1"
       memory: 2G
     limits:
-      cpu: "2"
+      cpu: "4"
       memory: 16G
 
 # The node-agent: a DaemonSet that writes the devices of each pod of its node to the annotation accelerator-health.node.x-k8s.io/devices of the pod.

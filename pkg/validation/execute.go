@@ -20,10 +20,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
-// cleanupRequeue is the longest time to the next pass of a running request whose test objects the cleanup deletes.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: providerCleanupRequeue
-const cleanupRequeue = 30 * time.Second
-
 // execute is step 4: it deletes the test objects of the cleanup, and starts the planned attempts until a start fails.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunning
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.persistAndCleanup
@@ -67,7 +63,7 @@ func (r *Reconciler) execute(
 		}
 	}
 
-	return &validationRequest.Status, r.nextRequeueAfter(validationRequest, len(decision.cleanup) > 0), nil
+	return &validationRequest.Status, r.nextRequeueAfter(validationRequest), nil
 }
 
 // startAttempt applies the test object of the next attempt of group, and records the attempt from the object creation.
@@ -99,10 +95,10 @@ func (r *Reconciler) startAttempt(
 		StartTime:        &now,
 	}
 
-	_, err = kubeclient.ApplyControlled(
+	isNew, err := kubeclient.ApplyControlled(
 		ctx,
 		r.Client,
-		r.APIReader,
+		r.testObjectReader(),
 		validationRequest,
 		testObject,
 		Name,
@@ -139,6 +135,10 @@ func (r *Reconciler) startAttempt(
 		return fmt.Errorf("failed to apply the test object %s: %w", testObject.GetName(), err)
 	}
 
+	if isNew {
+		r.newObjects.add(testObject.GetName())
+	}
+
 	created := testObject.GetCreationTimestamp()
 	attempt.StartTime = &created
 
@@ -156,27 +156,21 @@ func (r *Reconciler) startAttempt(
 	return nil
 }
 
-// nextRequeueAfter returns the time to the next check of a running attempt, or to an earlier timeout or fallback.
+// nextRequeueAfter returns the time to the next timeout of a running attempt, or to an earlier readiness recheck.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.nextRequeueAfter
-func (r *Reconciler) nextRequeueAfter(
-	validationRequest *incidentv1alpha1.ValidationRequest,
-	pendingCleanup bool,
-) time.Duration {
+func (r *Reconciler) nextRequeueAfter(validationRequest *incidentv1alpha1.ValidationRequest) time.Duration {
 	isPending := validationRequest.Status.Phase == incidentv1alpha1.ValidationPhasePending
 	isRunning := validationRequest.Status.Phase == incidentv1alpha1.ValidationPhaseRunning
 	readinessRechecks := r.readinessApplies(validationRequest) && (isPending || isRunning)
 
 	var nextTestGroupTimeout time.Duration
 
-	switch {
-	case pendingCleanup && isRunning:
-		nextTestGroupTimeout = min(cleanupRequeue, r.CheckPeriod)
-	case readinessRechecks:
+	if readinessRechecks {
 		nextTestGroupTimeout = readiness.RecheckPeriod
 	}
 
 	for _, currentTestGroup := range validationRequest.Status.TestGroups {
-		remaining := min(r.testGroupTimeoutRemaining(currentTestGroup), r.CheckPeriod)
+		remaining := r.testGroupTimeoutRemaining(currentTestGroup)
 
 		isSooner := nextTestGroupTimeout == 0 || remaining < nextTestGroupTimeout
 		if remaining > 0 && isSooner {

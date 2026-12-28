@@ -86,8 +86,7 @@ e2e = os.getenv('E2E', '') == '1'
 e2e_reporter = 'e2e-incident-reporter'
 if e2e:
     # The tests turn off the rate limits, and stop the apiserver when its watch cache does not agree with the
-    # database. A short cool-down of the remediation keeps a test short when an impact stays open after its repair. A
-    # short check period of the validation tests keeps a test short when its validation test ends.
+    # database. A short cool-down of the remediation keeps a test short when an impact stays open after its repair.
     # The new nodes of the tests have a gate taint that no KWOK node of Tilt has, and a batch lasts 5 seconds. A test of a
     # new node starts only when the node has the label of the readiness criterion.
     chart_values += [
@@ -98,7 +97,6 @@ if e2e:
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',
         'controllerManager.remediation.coolDown=1m',
-        'controllerManager.validation.testCheckPeriod=5s',
         'controllerManager.newNode.gateTaint=e2e.accelerator-health.node.x-k8s.io/new-node:NoSchedule',
         'controllerManager.newNode.batchPeriod=5s',
         'controllerManager.newNode.readinessCriteria[0].name=e2e-ready',

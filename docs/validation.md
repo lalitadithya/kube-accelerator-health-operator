@@ -28,18 +28,27 @@ The controller does these steps for each `ValidationRequest`:
 3. It creates the test object of the group: a Job, a Pod, or the custom resource of a runner. The timeout of the
    attempt starts at the creation of the object. When the API server refuses the object of a group, the controller
    starts no other group in that pass.
-4. It checks a test that runs each minute, or at the timeout of the test when that comes first.
+4. It checks a test at each change of its test object, and at the timeout of the test.
 5. It records the outcome of the test on each node of the group. After a failure, it tries again, up to `retries`.
 6. At the end, it sets the phase of the request to `Succeeded` or `Failed`.
 
-A request does not wait for the other requests of its nodes. The controller has 4 workers by default, so the passes of
-4 requests run at the same time. The remediation runs one request of a node at a time. The test groups of one request
+A request does not wait for the other requests of its nodes. The controller has 16 workers by default, so the passes of
+16 requests run at the same time. The remediation runs one request of a node at a time. The test groups of one request
 that share a node run one after the other.
 
 The controller deletes the test object of each finished attempt. The request controls its test objects, so the garbage
-collector also deletes them with the request. The controller watches no test object. Thus a test object that ends
-before the next check waits for that check. After the controller finds no test object of an ended request, it reads
+collector also deletes them with the request. After the controller finds no test object of an ended request, it reads
 none again until its restart.
+
+Each test object has the label `accelerator-health.node.x-k8s.io/validation-test`. The controller watches the test
+objects of each kind, and reads them from the cache of the controller-manager, not from the API server: the Jobs and the
+runner objects with this label, and the Pods. Thus the end of a test starts a pass at once. A new test object that the
+cache does not have yet counts as running for up to one minute.
+
+The controller-manager watches the runner kinds of the `ValidationTest`s that it reads at its start. A runner kind that
+the API server does not serve at the start gets no watch. A request with its test fails it, with the result
+`the API server does not serve <kind>`. Install the custom resource first, or restart the controller-manager after
+the install.
 
 A change of the readiness fields of a node starts a pass only of its `NewNode` requests. So does a change of its
 `ResourceSlice`s. The delete of a node starts a pass of each request of the node that has not ended.

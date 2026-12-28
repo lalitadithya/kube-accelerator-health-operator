@@ -2,19 +2,27 @@ package controller
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
+
+// wakeWaitLimit is the longest time from the unlock, or from the write that the cache lacked, to the cordon.
+const wakeWaitLimit = 200 * time.Millisecond
 
 // eventuallyQuarantined waits until the controller quarantines the node: the condition Quarantined and the cordon.
 func eventuallyQuarantined(ctx context.Context, name string) {
@@ -61,6 +69,69 @@ var _ = Describe("The controller", func() {
 			Consistently(func() string { return objectVersions(ctx, name) }).
 				WithTimeout(2 * time.Second).
 				Should(Equal(before))
+		})
+
+	It("quarantines the node at once when another controller unlocks the Incident, and not after RequeueDelay",
+		func(ctx context.Context) {
+			name := uniqueName("unlock")
+			rule := xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))
+			createPolicies(ctx, pipelinePolicy(uniqueName("policy"), rule))
+			createNode(ctx, name)
+			runController(env.Config, 1)
+
+			holder := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+			Expect(incidentlock.TryLock(ctx, remediationStage, holder)).To(BeTrue())
+
+			before, err := testenv.SettledPasses(ctx, Name)
+			Expect(err).NotTo(HaveOccurred())
+
+			createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
+			passesAfter(before, "the pass that the lock refuses")
+
+			incidentlock.Unlock(holder)
+			unlocked := time.Now()
+
+			Eventually(func() bool { return getNode(ctx, name).Spec.Unschedulable }).
+				WithPolling(5 * time.Millisecond).
+				Should(BeTrue())
+			Expect(time.Since(unlocked)).To(BeNumerically("<", wakeWaitLimit), "the wait for the cordon after the unlock")
+			eventuallyQuarantined(ctx, name)
+		})
+
+	It("quarantines the node at once when the cache gets the last write that refused the pass, and not before",
+		func(ctx context.Context) {
+			name := uniqueName("behind")
+			rule := xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch"))
+			createPolicies(ctx, pipelinePolicy(uniqueName("policy"), rule))
+			createNode(ctx, name)
+			runController(env.Config, 1)
+
+			holder := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+			Expect(incidentlock.TryLock(ctx, remediationStage, holder)).To(BeTrue())
+
+			before, err := testenv.SettledPasses(ctx, Name)
+			Expect(err).NotTo(HaveOccurred())
+
+			incident := createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
+			refused := passesAfter(before, "the pass that the lock refuses")
+
+			incidentlock.Record(nextWrite(incident))
+			incidentlock.Unlock(holder)
+			behind := passesAfter(refused, "the pass that the cache refuses")
+
+			Consistently(func() (float64, error) { return testenv.Passes(Name) }).
+				WithTimeout(150*time.Millisecond).
+				Should(Equal(behind), "no pass before the cache gets the write")
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
+
+			annotate(ctx, name)
+			written := time.Now()
+
+			Eventually(func() bool { return getNode(ctx, name).Spec.Unschedulable }).
+				WithPolling(5 * time.Millisecond).
+				Should(BeTrue())
+			Expect(time.Since(written)).To(BeNumerically("<", wakeWaitLimit), "the wait for the cordon after the write")
+			eventuallyQuarantined(ctx, name)
 		})
 
 	It("runs no pass for an update of the Node that changes only a field that the cache drops", func(ctx context.Context) {
@@ -161,6 +232,43 @@ func quarantinedNode(ctx context.Context) string {
 	eventuallyQuarantined(ctx, name)
 
 	return name
+}
+
+// passesAfter waits until the controller runs a pass after its count passes, and returns the new count.
+func passesAfter(passes float64, description string) float64 {
+	GinkgoHelper()
+
+	Eventually(func() (float64, error) { return testenv.Passes(Name) }).
+		WithPolling(time.Millisecond).
+		Should(BeNumerically(">", passes), description)
+
+	count, err := testenv.Passes(Name)
+	Expect(err).NotTo(HaveOccurred())
+
+	return count
+}
+
+// nextWrite returns the reply of the next write of incident, which no cache has: its resourceVersion is the next one.
+func nextWrite(incident *incidentv1alpha1.Incident) *unstructured.Unstructured {
+	GinkgoHelper()
+
+	version, err := strconv.ParseUint(incident.ResourceVersion, 10, 64)
+	Expect(err).NotTo(HaveOccurred())
+
+	reply := &unstructured.Unstructured{}
+	reply.SetName(incident.Name)
+	reply.SetResourceVersion(strconv.FormatUint(version+1, 10))
+
+	return reply
+}
+
+// annotate writes an annotation on the Incident name, a write that changes no input of the quarantine.
+func annotate(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	incident := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/spec":"written"}}}`))
+	Expect(env.Client.Patch(ctx, incident, patch)).To(Succeed())
 }
 
 // markDeleted deletes the Incident name while a finalizer of another owner keeps it.

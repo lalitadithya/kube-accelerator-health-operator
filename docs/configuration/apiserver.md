@@ -30,7 +30,7 @@ apiserver:
       cpu: "1"
       memory: 2G
     limits:
-      cpu: "2"
+      cpu: "4"
       memory: 16G
   audit:
     initContainerResources:
@@ -48,9 +48,26 @@ input of the size only: a rule has no circuit breaker by default, so nothing kee
 [Circuit Breakers](../circuit-breaker.md). The `HorizontalPodAutoscaler` adds replicas at 70% of the CPU request, up to
 4 replicas for 100,000 nodes. With `autoscaling.enabled`, the Deployment has no `replicas` field.
 
+The CPU limit of 4 cores is four times the request. The `HorizontalPodAutoscaler` uses the request, and the limit lets
+each replica take more CPU in a burst of writes. A measurement compared the limits of 2 and 4 cores in the MongoDB mode
+with no lock. With 4 cores, the highest steady rate rose from 1,000 to 1,400 `Report` calls a second. At 1,000 calls a
+second, the p99 of a call fell from 1.6 s to 0.34 s. At 1,600 calls a second, each replica used 2.5 to 2.9 cores on
+average.
+
 The limit of 4 replicas comes from the database modes. Each replica writes the same revision counter of the database,
-so more replicas wait for each other. In a measurement, 4 replicas wrote 600 changes a second to MongoDB and 400 to
-PostgreSQL, but 10 replicas wrote only 400 and 300.
+so more replicas wait for each other. In a measurement, 10 replicas wrote fewer changes a second than 4 replicas.
+
+A later measurement with 4 replicas found these highest steady rates, in `Report` calls a second. Each call changed one
+`Incident`. The history was on, so each call also created one `IncidentReport`:
+
+- At a CPU limit of 2 cores: 1,000 in the MongoDB mode, with the lock of the groups and with no lock, and 1,000 in the
+  PostgreSQL mode.
+- At a CPU limit of 4 cores, with a cache of 8 GB in each MongoDB member: 1,600 in the MongoDB mode with the lock, and
+  1,400 with no lock.
+- At a CPU limit of 4 cores: 800 in the CRD mode, with one etcd member. The compactions of etcd set this limit.
+
+The test ran on one host. One disk kept the data of all the members of the database, and this shared disk bounds the
+rates of the database modes. With a disk for each member, the rates can be higher.
 
 The `HorizontalPodAutoscaler` reads the CPU use from the resource metrics API `metrics.k8s.io`, such as from the
 metrics-server. With no such API, the apiserver keeps `autoscaling.minReplicas` replicas, and the chart notes tell
@@ -102,6 +119,28 @@ connects again, and the new connection can go to another replica.
 In a measurement with 4 replicas, the value `0.01` spread the requests over all the replicas. At 20 new `Incident`s a
 second, the pipeline then completed 29% more `Incident`s a second. Kubernetes recommends `0.001` as a start, and
 `0.02` at most. With one replica, set `0`.
+
+### Requests in Flight
+
+```yaml
+apiserver:
+  maxMutatingRequestsInFlight: 400
+```
+
+| Value | Flag | Default | Description |
+| --- | --- | --- | --- |
+| `maxMutatingRequestsInFlight` | `--max-mutating-requests-inflight` | `200` | The most write requests that a replica serves at one time on the secure port. 0 sets no limit. The chart sets `400`. |
+
+A write request is each request other than a get, a list or a watch. Examples are a write of an `Incident` in a
+database mode, and a call of a webhook. Over the limit, a replica answers `429 TooManyRequests`, and the client sends
+the request again after a wait. The counter `apiserver_request_total` counts these answers with the code `429`. The
+gauge `apiserver_current_inflight_requests{request_kind="mutating"}` gives the highest number of write requests of the
+last second.
+
+The chart runs 64 passes at the same time for each of the five controllers of the `Incident`s. A measurement in the
+MongoDB mode used these passes. Each replica reached the limit of 200, and answered `429` 2,466 to 4,108 times in a
+series. With 400, no replica answered `429`. In a database mode, when you raise the passes of the controllers, raise
+this value too. See [Kubernetes Clients](controller-manager.md#kubernetes-clients).
 
 ### Incident gRPC API
 

@@ -31,7 +31,7 @@ already has the parts of the quarantine, such as the cordon of an operator. The 
 The breakers count a node before its patch. A patch that fails keeps the count, and the retry of the node does not count
 it again.
 
-The quarantine stage runs 16 passes at the same time by default. The breakers admit one new quarantine at a time. Near
+The chart runs 64 passes of the quarantine stage at the same time. The breakers admit one new quarantine at a time. Near
 a bound, the order of the passes decides which nodes the breaker admits. The order of the reports does not.
 
 A breaker has two states, `CLOSED` and `TRIPPED`. A policy is `TRIPPED` when the breaker of one of its rules is

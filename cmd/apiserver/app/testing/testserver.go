@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -390,6 +393,42 @@ type Options struct {
 
 	// DatabaseProbePeriod is the time between two reads of the database for /readyz, or zero for the default.
 	DatabaseProbePeriod time.Duration
+
+	// Reviews counts the SubjectAccessReviews of the authorization of the requests of the API, or is nil.
+	Reviews *atomic.Int32
+}
+
+// reviewCounter counts the SubjectAccessReviews that its client sends.
+type reviewCounter struct {
+	// next sends each request.
+	next http.RoundTripper
+
+	// reviews counts the creates of a SubjectAccessReview.
+	reviews *atomic.Int32
+}
+
+// countReviews makes the client of the authorization of opts count its SubjectAccessReviews in reviews, unless nil.
+func countReviews(opts *apiserveroptions.ServerRunOptions, reviews *atomic.Int32) {
+	if reviews == nil {
+		return
+	}
+
+	opts.RecommendedOptions.Authorization.CustomRoundTripperFn = func(next http.RoundTripper) http.RoundTripper {
+		return &reviewCounter{
+			next:    next,
+			reviews: reviews,
+		}
+	}
+}
+
+// RoundTrip counts a create of a SubjectAccessReview, and sends the request.
+func (c *reviewCounter) RoundTrip(request *http.Request) (*http.Response, error) {
+	createsReview := request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/subjectaccessreviews")
+	if createsReview {
+		c.reviews.Add(1)
+	}
+
+	return c.next.RoundTrip(request)
 }
 
 // StartTestServer starts an apiserver on free ports of 127.0.0.1, with the options of the command and customFlags.
@@ -440,6 +479,8 @@ func StartTestServer(
 	opts.RecommendedOptions.Authentication.RemoteKubeConfigFile = kubeconfig
 	opts.RecommendedOptions.Authorization.RemoteKubeConfigFile = kubeconfig
 	opts.Kubeconfig = kubeconfig
+
+	countReviews(opts, testOptions.Reviews)
 
 	if testOptions.Full {
 		opts.GRPC.Listener = listeners[1]

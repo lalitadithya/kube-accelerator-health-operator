@@ -1,18 +1,18 @@
 // Package lock gives each Incident a mutex in memory. The quarantine, drainer, logcollector, remediation and
-// incident controllers take it, so that one pass at a time acts on an Incident.
+// incident controllers take it, so that one pass at a time acts on an Incident. Else two passes can act on two cached
+// versions.
 //
-// Without the mutex, two passes can act on two cached versions of one Incident, such as a release during a reboot.
+// Four sync.Map values keep the mutex, the last written resourceVersion and two lists of waiters of each Incident.
+// TryLock refuses a pass while another pass holds the mutex, or while its cached Incident is older than the last
+// write or does not compare. Else the pass calls Unlock with defer.
 //
-// Two sync.Map values keep the mutex of each Incident and the resourceVersion of its last recorded write. A pass
-// calls TryLock with the cached Incident. TryLock refuses the pass while another pass holds the mutex, or while the
-// cached Incident is older than the last write or does not compare. A refused pass requeues after RequeueDelay; else
-// it calls Unlock with defer.
+// A refused pass is a waiter: TryLock records its controller, and then tries the mutex or reads the cache again, so no
+// wake is lost. Unlock wakes the waiters for the unlock. The handler of WakeOnCache wakes the waiters for the write
+// when the cache gets it. The wakes go through the sources of Wakes; a dropped wake leaves RequeueDelay.
 //
-// Record keeps the resourceVersion of each write. The incident controller calls Remove when the Incident is gone.
-// Remove refuses while a pass holds the mutex, and leaves the removed mutex locked: a pass that loaded it gets a new
-// mutex on its next try. Thus Unlock always finds the mutex of its pass. With `--controllers` set without the
-// incident controller, nothing removes the entries.
+// Remove, which the incident controller calls for a gone Incident, refuses while a pass holds the mutex. It deletes
+// the entries, but leaves the removed mutex locked for Unlock. With `--controllers` set without the incident
+// controller, nothing removes the entries.
 //
-// The chart runs all the controllers in one controller-manager process, its leader. The lock does not hold across
-// processes.
+// The lock holds in one process, which runs all the controllers.
 package lock

@@ -1,8 +1,8 @@
 // Package validation implements the validation controller. It runs the tests of each ValidationRequest in Jobs, Pods
-// or runners, and records the outcome on each node. A Job passes or fails from its condition, a Pod from its phase,
-// and a runner from its conditions and passIf on its status. A test that cannot run fails, and its result says why.
+// or runners, and records the outcome on each node. A Job passes or fails by its condition, a Pod by its phase, and a
+// runner by its conditions and passIf. A test that cannot run fails, and its result says why.
 //
-// It watches no test object, and checks a running test each check period. A Node delete queues the unfinished
+// It watches the test objects of each kind, and reads them from the cache. A Node delete queues the unfinished
 // requests of the node, and a readiness change its NewNode requests.
 //
 // Requests of a node do not wait for each other: several workers run them at once. The remediation runs one request

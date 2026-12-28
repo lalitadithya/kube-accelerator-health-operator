@@ -144,7 +144,8 @@ Add the same kind of policy for Prometheus: the port `https-metrics` of the cont
 
 The secure port of the apiserver uses the delegated authentication and authorization of a Kubernetes aggregated API
 server. The kube-apiserver checks each request of the API of the `Incident`s, and the apiserver checks the delegated
-identity with `SubjectAccessReview`s.
+identity with `SubjectAccessReview`s. A request on one object first gets a check with no name, for all the objects of
+its resource. See [The API of the Incidents](../apiserver.md#the-api-of-the-incidents).
 
 These paths need no authorization: `/healthz`, `/readyz`, `/livez`, `/preflight/mutate`, and `/incidents/validate` with
 `--incident-webhook-enabled`. The kube-apiserver calls the webhooks with no credentials. A scrape of `/metrics` needs a token with the right of the

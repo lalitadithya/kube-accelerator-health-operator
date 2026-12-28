@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -49,14 +50,14 @@ type decision struct {
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler
 type Reconciler struct {
 	client.Client
-	// APIReader reads the API server directly: the test objects, and the reads where the cache can lag.
+	// Cache reads the test objects: the Jobs, the Pods and the objects of the runner kinds of the tests.
+	Cache client.Reader
+	// APIReader reads the API server directly, where the cache can lag.
 	APIReader client.Reader
 	// Tests are the ValidationTests that the controller read when it started.
 	Tests *Tests
 	// Namespace is the namespace of the test objects.
 	Namespace string
-	// CheckPeriod is the time between two passes of a request with a running test group.
-	CheckPeriod time.Duration
 	// Readiness are the readiness criteria of the nodes of the NewNode requests.
 	Readiness *readiness.Criteria
 
@@ -67,16 +68,19 @@ type Reconciler struct {
 	cleanedMu sync.Mutex
 	// cleaned holds, by name, the UIDs of the ended requests with no test object left, until their delete.
 	cleaned map[string]types.UID
+
+	// newObjects are the test objects that the passes created, until a read finds them in the cache.
+	newObjects *newObjects
 }
 
-// NewReconciler returns a Reconciler that runs tests in namespace, and checks a running test each checkPeriod.
+// NewReconciler returns a Reconciler that runs tests in namespace, and reads their test objects from cache.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: NewValidationRequestReconciler
 func NewReconciler(
 	kubeClient client.Client,
+	cache client.Reader,
 	apiReader client.Reader,
 	tests *Tests,
 	namespace string,
-	checkPeriod time.Duration,
 	criteria *readiness.Criteria,
 ) *Reconciler {
 	if criteria == nil {
@@ -90,13 +94,22 @@ func NewReconciler(
 
 	return &Reconciler{
 		Client:          kubeClient,
+		Cache:           cache,
 		APIReader:       apiReader,
 		Tests:           tests,
 		Namespace:       namespace,
-		CheckPeriod:     checkPeriod,
 		Readiness:       criteria,
 		readinessFields: celrule.ReadNodeFields(expressions, celrule.CriteriaOptions()...),
 		cleaned:         map[string]types.UID{},
+		newObjects:      &newObjects{created: map[string]time.Time{}},
+	}
+}
+
+// testObjectReader returns the reader of the test objects, with the cache of the Reconciler.
+func (r *Reconciler) testObjectReader() testObjects {
+	return testObjects{
+		cache:      r.Cache,
+		newObjects: r.newObjects,
 	}
 }
 
@@ -121,9 +134,17 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 
+	testPods := predicate.NewPredicateFuncs(func(pod client.Object) bool {
+		_, isTestPod := pod.GetLabels()[incidentv1alpha1.ValidationTestLabel]
+
+		return isTestPod
+	})
+
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&incidentv1alpha1.ValidationRequest{}).
+		Owns(&batchv1.Job{}).
+		Owns(&corev1.Pod{}, builder.WithPredicates(testPods)).
 		Watches(
 			&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.nodeToValidationRequest),
@@ -134,6 +155,12 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 			handler.EnqueueRequestsFromMapFunc(r.nodeToNewNodeRequest),
 			builder.WithPredicates(readinessFieldsChanged),
 		)
+
+	for _, runnerKind := range r.Tests.RunnerKinds() {
+		runnerObject := &unstructured.Unstructured{}
+		runnerObject.SetGroupVersionKind(runnerKind)
+		controllerBuilder = controllerBuilder.Owns(runnerObject)
+	}
 
 	if r.Readiness.ResourceSlices.Enabled {
 		controllerBuilder = controllerBuilder.Watches(
@@ -225,7 +252,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	ctx = tracing.Step(ctx, tracing.StepPreconditions)
 
 	if !r.checkPreconditions(validationRequest) {
-		return reconcile.Result{RequeueAfter: r.nextRequeueAfter(validationRequest, false)}, nil
+		return reconcile.Result{RequeueAfter: r.nextRequeueAfter(validationRequest)}, nil
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepDecide)

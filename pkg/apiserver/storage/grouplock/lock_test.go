@@ -33,6 +33,19 @@ const shortTTL = 500 * time.Millisecond
 // queueWaiters is the number of the waiters of the spec of the order of the queue.
 const queueWaiters = 4
 
+// slowAnswer is the wait of a command of the spec of a slow answer: one CPU period of a pod that its quota throttles.
+const slowAnswer = 100 * time.Millisecond
+
+// pastDeadline is a context whose deadline passed before its timer ended it, as on a busy host.
+type pastDeadline struct {
+	context.Context
+}
+
+// Deadline returns a deadline that passed.
+func (pastDeadline) Deadline() (time.Time, bool) {
+	return time.Now().Add(-time.Millisecond), true
+}
+
 // startServer starts a Valkey of its own for a spec with the options, and removes it at the end of the spec.
 func startServer(ctx context.Context, opts valkeytest.Options) *valkeytest.Server {
 	GinkgoHelper()
@@ -79,6 +92,28 @@ func addStoppedWaiter(ctx context.Context, lock *Lock, waiter string, tried time
 		FieldValue(waiter, strconv.FormatInt(tried.UnixMilli(), 10)).
 		Build()
 	Expect(valkeyClient.Do(ctx, seen).Error()).To(Succeed())
+}
+
+// pauseWrites makes the Valkey of the suite hold each write and each script, until unpauseWrites or the spec ends.
+func pauseWrites(ctx context.Context) {
+	GinkgoHelper()
+
+	valkeyClient := server.Client()
+	pause := valkeyClient.B().
+		ClientPause().
+		Timeout(time.Minute.Milliseconds()).
+		Write().
+		Build()
+
+	Expect(valkeyClient.Do(ctx, pause).Error()).To(Succeed())
+	DeferCleanup(unpauseWrites)
+}
+
+// unpauseWrites lets the Valkey of the suite run the writes and the scripts that it holds.
+func unpauseWrites(ctx context.Context) error {
+	valkeyClient := server.Client()
+
+	return valkeyClient.Do(ctx, valkeyClient.B().ClientUnpause().Build()).Error()
 }
 
 // tryAcquire returns the hold of a take of the lock, or nil with no hold.
@@ -229,6 +264,18 @@ var _ = Describe("The lock of the groups of a resource", func() {
 			hold.Release(ctx)
 		})
 
+	It("returns the error of the deadline of a group whose deadline passed before the timer of its context ended it, "+
+		"and starts no skip",
+		func(ctx SpecContext) {
+			lock := newClient(time.Minute).Lock(newDatabase(), "pods")
+
+			hold, err := lock.Acquire(pastDeadline{Context: ctx})
+			Expect(err).To(MatchError(context.DeadlineExceeded))
+			Expect(hold).To(BeNil())
+
+			acquire(ctx, lock).Release(ctx)
+		})
+
 	It("commits with no lock within one command timeout when Valkey does not answer, with no second command to leave "+
 		"the queue, and sends no command for the skip time",
 		func(ctx SpecContext) {
@@ -261,6 +308,33 @@ var _ = Describe("The lock of the groups of a resource", func() {
 				return hold
 			}).ShouldNot(BeNil())
 			Expect(time.Since(fellBack)).To(BeNumerically(">=", skipTime/2), "the skip time ends the skip")
+
+			hold.Release(ctx)
+		})
+
+	It("takes the lock when the answer of Valkey comes after about 100 ms, as in a pod that its CPU quota throttles",
+		func(ctx SpecContext) {
+			lock := newClient(time.Second).Lock(newDatabase(), "pods")
+			acquire(ctx, lock).Release(ctx)
+
+			pauseWrites(ctx)
+
+			holds := make(chan *Hold, 1)
+
+			go func() {
+				defer GinkgoRecover()
+
+				holds <- tryAcquire(ctx, lock)()
+			}()
+
+			time.Sleep(slowAnswer)
+			Expect(holds).NotTo(Receive(), "the group still waits for the answer of Valkey")
+			Expect(unpauseWrites(ctx)).To(Succeed())
+
+			var hold *Hold
+
+			Eventually(holds).Should(Receive(&hold))
+			Expect(hold).NotTo(BeNil(), "the group takes the lock, and does not commit with no lock")
 
 			hold.Release(ctx)
 		})

@@ -36,10 +36,10 @@ const (
 	valkeyPause = 4 * time.Second
 
 	// releaseWait is the longest wait of a group for a release that Valkey does not answer, with a margin.
-	releaseWait = 500 * time.Millisecond
+	releaseWait = 650 * time.Millisecond
 
 	// fallbackWait is the longest time of a write while Valkey does not answer: one timeout, and the transaction.
-	fallbackWait = 500 * time.Millisecond
+	fallbackWait = 650 * time.Millisecond
 )
 
 // startValkey starts a Valkey for one spec, and removes it at the end of the spec.
@@ -130,7 +130,7 @@ var _ = Describe("The MongoDB driver with the lock of the groups", func() {
 
 			wg.Wait()
 
-			Expect(abortedTransactions(ctx) - aborted).To(BeZero(), "the aborted transactions")
+			Expect(abortedTransactions(ctx)-aborted).To(BeZero(), "the aborted transactions")
 		})
 
 	It("waits for a lock that a stopped holder keeps, and commits when the TTL frees the lock", func(ctx SpecContext) {

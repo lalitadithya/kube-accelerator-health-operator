@@ -146,7 +146,7 @@ controller as the writes of a user. After an escalation, it also refuses the rep
 | `--incident-ttl` | `controllerManager.incident.incidentTTL` | `336h` | The time with no activity before the delete of an `Incident` with no pause. The minimum is `1m`. |
 | `--incident-qps` | `controllerManager.incident.qps` | `200` | The QPS of the client of the controller. |
 | `--incident-burst` | `controllerManager.incident.burst` | `400` | The burst of the client of the controller. |
-| `--incident-concurrent-reconciles` | `controllerManager.incident.concurrentReconciles` | `16` | The passes that run at the same time. |
+| `--incident-concurrent-reconciles` | `controllerManager.incident.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
 | `--incident-node-conditions` | `controllerManager.incident.nodeConditions` | `false` | Write a condition for each entry type of an `Incident` to its `Node`. |
 | `--incident-node-state-label` | `controllerManager.incident.nodeStateLabel` | `false` | Write the state of the pipeline of an `Incident` to a label of its `Node`. |
 

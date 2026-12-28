@@ -36,6 +36,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/gang"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
+	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
@@ -178,8 +179,14 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to load the configuration files: %w", err)
 	}
 
+	validationTests, err := validation.NewTests(ctx, tests, managerClients.mapper)
+	if err != nil {
+		return nil, fmt.Errorf("failed to prepare the ValidationTests: %w", err)
+	}
+
 	newNodeRules := lifecyclepolicy.Rules(lifecyclePolicies, incidentv1alpha1.LifecycleTriggerNewNode)
 	cacheOptions := healthcache.Options(policies, newNodeRules, criteria, kinds)
+	healthcache.AddTestObjects(&cacheOptions, opts.Validation.TestNamespace, validationTests.RunnerKinds())
 
 	mgr, err := newManager(managerClients.config, scheme, managerClients.mapper, opts, cacheOptions, logger)
 	if err != nil {
@@ -203,6 +210,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		LifecyclePolicies: lifecyclePolicies,
 		DeviceKinds:       kinds,
 		Tests:             tests,
+		ValidationTests:   validationTests,
 		ReadinessCriteria: criteria,
 	}
 
@@ -252,7 +260,7 @@ func newTracerProviders(
 	return tracerProvider, clientTracerProvider, nil
 }
 
-// setupCache adds the field indexes to cache, with the informers that kinds, the NewNode rules and the criteria need.
+// setupCache adds the field indexes, the informers that kinds, the NewNode rules and the criteria need, and the wakes.
 func setupCache(
 	ctx context.Context,
 	cache ctrlcache.Cache,
@@ -266,6 +274,10 @@ func setupCache(
 
 	if err := healthcache.SetupResourceSliceIndex(ctx, cache, newNodeRules, criteria); err != nil {
 		return fmt.Errorf("failed to add the index of the ResourceSlices: %w", err)
+	}
+
+	if err := incidentlock.WakeOnCache(ctx, cache); err != nil {
+		return fmt.Errorf("failed to add the wakes of the Incident lock: %w", err)
 	}
 
 	return nil

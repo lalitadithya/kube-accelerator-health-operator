@@ -87,14 +87,15 @@ func NewReconciler(
 	}
 }
 
-// SetupWithManager registers the controller with mgr, with a watch of the Incidents, and of the Nodes for Node writes.
+// SetupWithManager registers the controller with mgr: it watches the Incidents, the lock wakes and the Nodes to write.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
 	traced := stage.Traced[incidentv1alpha1.Incident](Name, mgr.GetCache(), withEvents)
 
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
-		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(incidentInputsDiffer)))
+		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(incidentInputsDiffer))).
+		WatchesRawSource(incidentlock.Wakes(Name))
 
 	if r.nodeConditions || r.nodeStateLabel {
 		controllerBuilder.Watches(&corev1.Node{}, handler.Funcs{
@@ -120,7 +121,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		deleteGauges(req.Name)
 
 		if !incidentlock.Remove(req.Name) {
-			logger.V(2).Info("Requeued the pass: another pass holds the lock of the deleted Incident",
+			logger.V(4).Info("Requeued the pass: another pass holds the lock of the deleted Incident",
 				"node", req.Name)
 
 			return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
@@ -133,7 +134,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fmt.Errorf("failed to read the Incident: %w", err)
 	}
 
-	if !incidentlock.TryLock(ctx, incident) {
+	if !incidentlock.TryLock(ctx, Name, incident) {
 		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
 	}
 

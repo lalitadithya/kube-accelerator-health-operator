@@ -47,14 +47,6 @@ import (
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: maxReconcileIterations
 const maxPasses = 30
 
-// The check periods of the specs.
-const (
-	// passCheckPeriod is the check period of the passes that a spec runs: the default of --test-check-period.
-	passCheckPeriod = time.Minute
-	// managerCheckPeriod is the check period of startController: longer than the timeout of 1s of a spec test.
-	managerCheckPeriod = 1500 * time.Millisecond
-)
-
 // testRunGVK is the kind of the custom resource of the test runner of the suite.
 var testRunGVK = schema.GroupVersionKind{
 	Group:   "tests.example.com",
@@ -279,6 +271,8 @@ type harness struct {
 	workers int
 	// liveReader wraps the live reader of the controller of startController, or is nil for the reader of the manager.
 	liveReader func(client.Reader) client.Reader
+	// cacheReader wraps the cache of the controller of startController, or is nil for the cache of the manager.
+	cacheReader func(client.Reader) client.Reader
 }
 
 // newHarness creates a test namespace, and loads the ValidationTests tests as the controller-manager does.
@@ -296,7 +290,7 @@ func newHarness(ctx context.Context, tests ...*incidentv1alpha1.ValidationTest) 
 	})
 
 	harness.tests = loadTests(ctx, tests...)
-	harness.reconciler = NewReconciler(cached, env.Client, harness.tests, harness.namespace, passCheckPeriod, nil)
+	harness.reconciler = NewReconciler(cached, informers, env.Client, harness.tests, harness.namespace, nil)
 
 	return harness
 }
@@ -792,7 +786,7 @@ func countPhases(validationRequest *incidentv1alpha1.ValidationRequest) map[inci
 	return counts
 }
 
-// sync waits until the cache of the passes has the requests and the Nodes of the API server.
+// sync waits until the cache of the passes has the requests, the Nodes and the test objects of the harness namespace.
 func (h *harness) sync(ctx context.Context) {
 	GinkgoHelper()
 
@@ -800,6 +794,12 @@ func (h *harness) sync(ctx context.Context) {
 		g.Expect(versions(ctx, g, informers, &incidentv1alpha1.ValidationRequestList{})).
 			To(Equal(versions(ctx, g, env.Client, &incidentv1alpha1.ValidationRequestList{})))
 		g.Expect(versions(ctx, g, informers, &corev1.NodeList{})).To(Equal(versions(ctx, g, env.Client, &corev1.NodeList{})))
+
+		for _, gvk := range testObjectKinds {
+			g.Expect(versions(ctx, g, informers, cachedListOf(gvk), client.InNamespace(h.namespace))).
+				To(Equal(versions(ctx, g, env.Client, cachedListOf(gvk), client.InNamespace(h.namespace))),
+					"the %s objects", gvk.Kind)
+		}
 	}).Should(Succeed())
 }
 
@@ -835,6 +835,18 @@ func listOf(gvk schema.GroupVersionKind) *unstructured.UnstructuredList {
 	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
 
 	return list
+}
+
+// cachedListOf returns an empty list of the objects of kind gvk, of the type that the cache keeps.
+func cachedListOf(gvk schema.GroupVersionKind) client.ObjectList {
+	switch gvk {
+	case jobGVK:
+		return &batchv1.JobList{}
+	case podGVK:
+		return &corev1.PodList{}
+	}
+
+	return listOf(gvk)
 }
 
 // collectGarbage ends the test objects that the controller deleted, unless the spec holds the deletions.
@@ -1284,15 +1296,8 @@ func (h *harness) setJobsUsed(ctx context.Context, used int64) {
 	})).To(Succeed())
 }
 
-// startController runs the validation controller with the readiness criteria and managerCheckPeriod in a manager.
+// startController runs the validation controller with the readiness criteria in a manager.
 func (h *harness) startController(ctx context.Context, criteria *readiness.Criteria) {
-	GinkgoHelper()
-
-	h.startControllerEvery(ctx, criteria, managerCheckPeriod)
-}
-
-// startControllerEvery runs the validation controller with the readiness criteria and checkPeriod in a manager.
-func (h *harness) startControllerEvery(ctx context.Context, criteria *readiness.Criteria, checkPeriod time.Duration) {
 	GinkgoHelper()
 
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
@@ -1300,6 +1305,7 @@ func (h *harness) startControllerEvery(ctx context.Context, criteria *readiness.
 
 	options := env.ManagerOptions()
 	options.Cache = healthcache.Options(policies, nil, criteria, nil)
+	healthcache.AddTestObjects(&options.Cache, h.namespace, h.tests.RunnerKinds())
 	options.Controller.MaxConcurrentReconciles = h.workers
 
 	mgr, err := ctrl.NewManager(env.Config, options)
@@ -1313,7 +1319,12 @@ func (h *harness) startControllerEvery(ctx context.Context, criteria *readiness.
 		apiReader = h.liveReader(apiReader)
 	}
 
-	reconciler := NewReconciler(mgr.GetClient(), apiReader, h.tests, h.namespace, checkPeriod, criteria)
+	var testObjectCache client.Reader = mgr.GetCache()
+	if h.cacheReader != nil {
+		testObjectCache = h.cacheReader(testObjectCache)
+	}
+
+	reconciler := NewReconciler(mgr.GetClient(), testObjectCache, apiReader, h.tests, h.namespace, criteria)
 	Expect(reconciler.SetupWithManager(ctx, mgr)).To(Succeed())
 
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -1351,7 +1362,7 @@ func (h *harness) startControllerEvery(ctx context.Context, criteria *readiness.
 // heldReadLimit is the longest wait of a read that heldReads holds.
 const heldReadLimit = 5 * time.Second
 
-// heldReads is a live reader that holds each read of a test object of the named requests, until each request waits.
+// heldReads is a reader that holds each read of a test object of the named requests, until each request waits.
 type heldReads struct {
 	client.Reader
 
@@ -1383,7 +1394,7 @@ func holdReads(validationRequestNames ...string) *heldReads {
 	return reads
 }
 
-// wrap returns the held reads on reader, as the live reader of a controller.
+// wrap returns the held reads on reader, as the reader of a controller.
 func (h *heldReads) wrap(reader client.Reader) client.Reader {
 	h.Reader = reader
 

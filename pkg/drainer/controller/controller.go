@@ -96,7 +96,7 @@ func NewReconciler(
 	}
 }
 
-// SetupWithManager registers the controller with mgr: it watches the Incidents, pods, DrainRequests and Node labels.
+// SetupWithManager registers the controller: it watches Incidents, pods, DrainRequests, Node labels and lock wakes.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.RunNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
@@ -117,6 +117,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(drainLabelsChanged(r.nodeKeys)),
 		).
 		WatchesRawSource(breaker.WaitForLoad()).
+		WatchesRawSource(incidentlock.Wakes(Name)).
 		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
@@ -133,7 +134,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
-	if !incidentlock.TryLock(ctx, incident) {
+	if !incidentlock.TryLock(ctx, Name, incident) {
 		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
 	}
 

@@ -153,6 +153,14 @@ func (c *Committer) Write(ctx context.Context, key string, value []byte, expecte
 	}
 }
 
+// Ended reports whether ctx ended, also when its deadline passed before its timer ended it, as on a busy host.
+func Ended(ctx context.Context) bool {
+	deadline, hasDeadline := ctx.Deadline()
+	deadlinePassed := hasDeadline && !time.Now().Before(deadline)
+
+	return ctx.Err() != nil || deadlinePassed
+}
+
 // Close stops the committer: each queued write gets ErrStopping. It returns after the end of the group in flight.
 func (c *Committer) Close() {
 	c.stop()
@@ -211,7 +219,7 @@ func (c *Committer) take() *Group {
 		c.queue[0] = nil
 		c.queue = c.queue[1:]
 
-		if write.ctx.Err() != nil {
+		if Ended(write.ctx) {
 			continue
 		}
 

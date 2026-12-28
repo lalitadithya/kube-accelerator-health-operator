@@ -121,6 +121,14 @@ func podTransform(podLabelKeys []string, kinds incidentv1alpha1.DeviceKinds) too
 		// needed by drainer: the label of a test pod of a ValidationRequest
 		kept.Labels = withLabel(kept.Labels, pod.Labels, incidentv1alpha1.ValidationTestLabel)
 
+		// needed by validation: the controller, the create and the end of a test pod
+		if _, isTestPod := pod.Labels[incidentv1alpha1.ValidationTestLabel]; isTestPod {
+			kept.OwnerReferences = pod.OwnerReferences
+			kept.CreationTimestamp = pod.CreationTimestamp
+			kept.Status.Reason = pod.Status.Reason
+			kept.Status.Message = pod.Status.Message
+		}
+
 		// needed by preflight: the gang volume, the IP, the label and the records of the webhook of a pod of a gang
 		if volumes := gangVolume(pod.Spec.Volumes); len(volumes) > 0 {
 			kept.Spec.Volumes = volumes

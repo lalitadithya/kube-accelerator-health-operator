@@ -107,7 +107,7 @@ var _ = Describe("The release of a node", func() {
 			createIncident(ctx, name, entry)
 			testStage.settle(ctx, name)
 			before := getIncident(ctx, name)
-			Expect(incidentlock.TryLock(ctx, before)).To(BeTrue())
+			Expect(incidentlock.TryLock(ctx, remediationStage, before)).To(BeTrue())
 
 			setEntries(ctx, name, resolvedEntry(entry))
 			resolved := getIncident(ctx, name)

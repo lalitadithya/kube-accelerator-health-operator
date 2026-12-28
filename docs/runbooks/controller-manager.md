@@ -12,6 +12,9 @@ runs the controllers. This page covers these alerts:
 | `AcceleratorHealthWorkqueueBacklog` | The queue of a controller holds more than 500 items for 15 minutes. |
 | `AcceleratorHealthClientThrottled` | The client rate limiter of a pod delays 1% of its requests by more than 1 second. |
 
+It also covers a controller-manager that stops 2 minutes after each start: see
+[Restarts After 2 Minutes](#restarts-after-2-minutes).
+
 ## No Leader
 
 The alert fires in two cases:
@@ -93,7 +96,9 @@ A long queue tells that the controller is slower than the changes of the `Incide
 3. Does the pod have enough CPU? Check its usage against its limit.
 
 Raise the number of the passes of the controller with the chart value `concurrentReconciles` of its section, such as
-`controllerManager.drainer.concurrentReconciles`.
+`controllerManager.drainer.concurrentReconciles`. In a database mode, also raise
+`apiserver.maxMutatingRequestsInFlight`, so that the apiserver does not answer the writes with `429`. See
+[Requests in Flight](../configuration/apiserver.md#requests-in-flight).
 
 ## Throttled Clients
 
@@ -115,3 +120,24 @@ sum by (controller) (rate(controller_runtime_reconcile_total{pod="<pod>"}[5m]))
 A controller whose queue grows while the rate of its passes stays flat falls behind. Raise the QPS and the burst of
 that controller only. Also check the API Priority and Fairness of the cluster: the chart value
 `controllerManager.flowControl` sets the share of the seats of the pipeline.
+
+## Restarts After 2 Minutes
+
+The pods of the controller-manager restart again and again. Each stop comes about 2 minutes after the start of the
+controllers. Before the stop, the leader logs the message `Could not wait for Cache to sync` of controller-runtime, with
+an error such as this one:
+
+```text
+failed to wait for validation caches to sync kind source: *unstructured.Unstructured[certification.example.com/v1alpha1 Certification]: timed out waiting for cache to be synced for kind source: *unstructured.Unstructured[certification.example.com/v1alpha1 Certification]
+```
+
+Then the process ends with the message `command failed`, and the same error after
+`failed to run the controller-manager: failed to run the manager:`.
+
+The kind in the brackets is the kind of the template of a `ValidationTest` for a test runner. The cache of the
+controller-manager watches each runner kind, but no `ClusterRole` gives it the verbs `list` and `watch` on this kind.
+Before the error, the log also shows the message `Failed to watch` with a `forbidden` error for this kind.
+
+To fix it, give the verbs `list`, `watch`, `create`, `delete` and `patch` on the kind in a `ClusterRole` with the label
+`accelerator-health.node.x-k8s.io/aggregate-to-validation: "true"`, as [RBAC](../validation-runner.md#rbac) shows. The
+next start of the pod then fills the cache.

@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
 // testBuilder builds a ValidationTest with one kind of template.
@@ -321,34 +322,31 @@ var _ = Describe("ValidationRequest controller", func() {
 	})
 
 	Context("running phase", func() {
-		It("passes again on a request with a running test after the check period, or at the timeout of the test "+
-			"when that comes first, because it watches no test object",
-			func(ctx SpecContext) {
-				harness := newHarness(ctx, jobTest("slow"), jobTest("quick", withTimeout(20*time.Second)))
-				slow, quick := harness.name("vr-slow"), harness.name("vr-quick")
-				slowNode, quickNode := harness.name("node-slow"), harness.name("node-quick")
-				harness.createNodes(ctx, slowNode, quickNode)
-				harness.createRequest(ctx, slow, []string{slowNode}, "slow")
-				harness.createRequest(ctx, quick, []string{quickNode}, "quick")
+		DescribeTable("passes again on a request with a running test only at the timeout of the test, because each change "+
+			"of the test object starts a pass",
+			func(ctx SpecContext, newTest testBuilder) {
+				harness := newHarness(ctx, newTest("basic", withTimeout(30*time.Minute)))
+				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
+				harness.createNodes(ctx, nodeName)
+				harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
-				harness.passUntil(ctx, slow, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
-				harness.passUntil(ctx, quick, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
+				harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseRunning, maxPasses)
 				harness.sync(ctx)
 
-				slowRequest := reconcile.Request{NamespacedName: types.NamespacedName{Name: slow}}
-				quickRequest := reconcile.Request{NamespacedName: types.NamespacedName{Name: quick}}
-
-				result, err := harness.reconciler.Reconcile(ctx, slowRequest)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(result.RequeueAfter).To(Equal(passCheckPeriod), "the test with the timeout of 30 minutes runs")
-
-				result, err = harness.reconciler.Reconcile(ctx, quickRequest)
+				result, err := harness.reconciler.Reconcile(
+					ctx,
+					reconcile.Request{NamespacedName: types.NamespacedName{Name: validationRequestName}},
+				)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(result.RequeueAfter).To(
-					And(BeNumerically(">", 0), BeNumerically("<=", 20*time.Second)),
-					"the test with the timeout of 20 seconds runs",
+					BeNumerically("~", 30*time.Minute, time.Minute),
+					"the test with the timeout of 30 minutes runs",
 				)
-			})
+			},
+			Entry("a Job", jobTest),
+			Entry("a Pod", podTest),
+			Entry("the resource of a test runner", runnerTest),
+		)
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller running phase runs groups sequentially when they share a node
 		It("runs groups sequentially when they share a node", func(ctx SpecContext) {
@@ -767,6 +765,7 @@ var _ = Describe("ValidationRequest controller", func() {
 			harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 			objectName := attemptObjectName(validationRequestName, groupName("basic", 1), 1)
 
+			readFirst := func(context.Context, *incidentv1alpha1.ValidationRequest) {}
 			deleteJob := func(ctx context.Context, _ *incidentv1alpha1.ValidationRequest) {
 				job := &unstructured.Unstructured{}
 				job.SetGroupVersionKind(jobGVK)
@@ -777,7 +776,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				Expect(client.IgnoreNotFound(err)).To(Succeed())
 			}
 
-			validationRequest := harness.run(ctx, validationRequestName, deleteJob)
+			validationRequest := harness.run(ctx, validationRequestName, readFirst, deleteJob)
 
 			Expect(validationRequest.Status.Phase).To(Equal(incidentv1alpha1.ValidationPhaseFailed))
 			Expect(validationRequest.Status.TestGroups[0].Attempts[0].FailureReason).
@@ -1031,7 +1030,10 @@ var _ = Describe("ValidationRequest controller", func() {
 				testObject, exists := harness.object(ctx, "basic", objectName)
 				Expect(exists).To(BeTrue())
 				Expect(testObject.GetNamespace()).To(Equal(harness.namespace))
-				Expect(testObject.GetLabels()).To(Equal(map[string]string{"app.kubernetes.io/name": "nccl-all-reduce"}))
+				Expect(testObject.GetLabels()).To(Equal(map[string]string{
+					"app.kubernetes.io/name":             "nccl-all-reduce",
+					incidentv1alpha1.ValidationTestLabel: testLabelValue,
+				}))
 				Expect(testObject.GetOwnerReferences()).To(Equal([]metav1.OwnerReference{{
 					APIVersion:         incidentv1alpha1.GroupVersion.String(),
 					Kind:               "ValidationRequest",
@@ -1226,49 +1228,56 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("with the manager", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group construction request for one node and one test
-		It("runs a request to its end, and checks its running test each check period", func(ctx SpecContext) {
-			harness := newHarness(ctx, jobTest("basic"))
-			validationRequestName, nodeName := harness.name("vr"), harness.name("node")
-			harness.createNodes(ctx, nodeName)
-			harness.startController(ctx, nil)
-			harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
+		DescribeTable("runs a request to its end at the end of its test object, and reads the object only from the cache",
+			func(ctx SpecContext, newTest testBuilder) {
+				harness := newHarness(ctx, newTest("basic"))
+				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
+				harness.createNodes(ctx, nodeName)
+				liveReads := harness.countControllerReads()
+				harness.startController(ctx, nil)
+				harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
-			testGroupName := groupName("basic", 1)
-			objectName := attemptObjectName(validationRequestName, testGroupName, 1)
+				testGroupName := groupName("basic", 1)
+				objectName := attemptObjectName(validationRequestName, testGroupName, 1)
 
-			Eventually(func(g Gomega) {
-				validationRequest := get(ctx, validationRequestName)
-				g.Expect(validationRequest.Status.Phase).To(Equal(incidentv1alpha1.ValidationPhaseRunning))
-				g.Expect(hasRunningAttempt(validationRequest)).To(BeTrue())
-				harness.finishRunning(ctx, validationRequest, passed)
-			}).Should(Succeed())
+				Eventually(func() bool { return hasRunningAttempt(get(ctx, validationRequestName)) }).Should(BeTrue())
+				_, err := testenv.SettledPasses(ctx, Name)
+				Expect(err).NotTo(HaveOccurred())
 
-			Eventually(func(g Gomega) {
-				g.Expect(normalized(get(ctx, validationRequestName).Status)).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-					Phase: incidentv1alpha1.ValidationPhaseSucceeded,
-					TestGroups: []incidentv1alpha1.TestGroupStatus{{
-						Name:   testGroupName,
-						Target: nodeName,
-						Tests:  []string{"basic"},
-						Nodes:  []string{nodeName},
-						Phase:  incidentv1alpha1.ValidationPhaseSucceeded,
-						Attempts: []incidentv1alpha1.AttemptStatus{
-							harness.attempt("basic", objectName, incidentv1alpha1.ValidationPhaseSucceeded, ""),
-						},
-					}},
-					Results: []incidentv1alpha1.ValidationResult{{
-						Target:  nodeName,
-						Test:    "basic",
-						Outcome: incidentv1alpha1.ValidationOutcomePassed,
-					}},
-				}))
-			}).Should(Succeed())
+				harness.finishRunning(ctx, get(ctx, validationRequestName), passed)
 
-			Eventually(func() bool {
-				_, exists := harness.object(ctx, "basic", objectName)
-				return exists
-			}).Should(BeFalse(), "the controller deletes the Job of the finished attempt")
-		})
+				Eventually(func(g Gomega) {
+					g.Expect(normalized(get(ctx, validationRequestName).Status)).To(Equal(incidentv1alpha1.ValidationRequestStatus{
+						Phase: incidentv1alpha1.ValidationPhaseSucceeded,
+						TestGroups: []incidentv1alpha1.TestGroupStatus{{
+							Name:   testGroupName,
+							Target: nodeName,
+							Tests:  []string{"basic"},
+							Nodes:  []string{nodeName},
+							Phase:  incidentv1alpha1.ValidationPhaseSucceeded,
+							Attempts: []incidentv1alpha1.AttemptStatus{
+								harness.attempt("basic", objectName, incidentv1alpha1.ValidationPhaseSucceeded, ""),
+							},
+						}},
+						Results: []incidentv1alpha1.ValidationResult{{
+							Target:  nodeName,
+							Test:    "basic",
+							Outcome: incidentv1alpha1.ValidationOutcomePassed,
+						}},
+					}))
+				}).Should(Succeed(), "the end of the test object starts a pass")
+
+				Eventually(func() bool {
+					_, exists := harness.object(ctx, "basic", objectName)
+					return exists
+				}).Should(BeFalse(), "the controller deletes the test object of the passed attempt")
+
+				Expect(liveReads.count(harness.testOf("basic").gvk.Kind)).To(BeZero(), "the live reads of the test object")
+			},
+			Entry("a Job", jobTest),
+			Entry("a Pod", podTest),
+			Entry("the resource of a test runner", runnerTest),
+		)
 
 		It("starts the requests of a node at the same time on several workers, while another request runs on the node",
 			func(ctx SpecContext) {
@@ -1279,7 +1288,7 @@ var _ = Describe("ValidationRequest controller", func() {
 
 				starts := holdReads(startingNames...)
 				harness.workers = 4
-				harness.liveReader = starts.wrap
+				harness.cacheReader = starts.wrap
 				harness.startController(ctx, nil)
 
 				harness.createRequest(ctx, runningName, []string{nodeName}, "basic")
@@ -1302,7 +1311,7 @@ var _ = Describe("ValidationRequest controller", func() {
 			})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller group failures failures fails the attempt with TestTimeout
-		It("fails the attempt with TestTimeout at the timeout of the test, before the next check period",
+		It("fails the attempt with TestTimeout at the timeout of the test",
 			func(ctx SpecContext) {
 				harness := newHarness(ctx, jobTest("basic", withTimeout(time.Second)))
 				validationRequestName, nodeName := harness.name("vr"), harness.name("node")

@@ -79,7 +79,7 @@ func NewReconciler(
 	}
 }
 
-// SetupWithManager registers the controller with mgr: it watches the Incidents and their Nodes after the breaker load.
+// SetupWithManager registers the controller with mgr, and watches Incidents, Nodes and lock wakes after the load.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.setupNodeTriggers
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
@@ -94,6 +94,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(healthcache.KeptFieldsChanged()),
 		).
 		WatchesRawSource(breaker.WaitForLoad()).
+		WatchesRawSource(incidentlock.Wakes(Name)).
 		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
@@ -120,7 +121,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fmt.Errorf("failed to read the Incident: %w", err)
 	}
 
-	if !incidentlock.TryLock(ctx, incident) {
+	if !incidentlock.TryLock(ctx, Name, incident) {
 		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
 	}
 

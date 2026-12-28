@@ -190,6 +190,17 @@ In the MongoDB and the PostgreSQL modes, the apiserver serves the Incidents and 
 In these modes, the apiserver checks each write of the spec of an `Incident`. A user changes only
 `spec.responsePaused`. The incident controller only resolves impacts with tests, and adds the copies of escalations.
 
+The apiserver checks the rights of each request with a `SubjectAccessReview` to the kube-apiserver, and keeps each
+answer for 10 seconds. A request on one object, such as a status apply of an `Incident`, first gets the same check with
+no name. In a `SubjectAccessReview`, no name means all the objects of the resource. RBAC allows that only by a rule with
+no `resourceNames`, and such a rule allows each name. Thus an allowed answer also allows the object of the request, and
+one review serves all the `Incident`s of a controller for 10 seconds.
+
+When the check with no name does not allow the request, the apiserver checks it with the name, as a rule with
+`resourceNames` needs. Such a user costs one more review, and the cache keeps that answer too. An authorization webhook
+of the kube-apiserver must read no name in the same way. A webhook that allows all the objects of a resource but denies
+one of them loses that denial in the API of the apiserver.
+
 ### The Webhook of the CRD Mode
 
 In the CRD mode, the kube-apiserver stores the `Incident`s. The webhook of the apiserver runs the checks of the

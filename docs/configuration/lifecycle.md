@@ -111,15 +111,8 @@ resourceSlices.exists(s, s.spec.driver == 'gpu.example.com' && has(s.spec.device
 
 ## Tests
 
-```yaml
-controllerManager:
-  validation:
-    testCheckPeriod: 1m
-```
-
 | Value | Flag | Default | Description |
 | --- | --- | --- | --- |
-| `testCheckPeriod` | `--test-check-period` | `1m0s` | The time between two checks of a test that runs. |
 | The namespace of the release | `--test-namespace` | The namespace of the pod | The namespace of the test objects. |
 | `validationTests.configMaps` | `--validation-test-dirs` | | The folders of the `ValidationTest`s. |
 
