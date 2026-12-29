@@ -48,15 +48,14 @@ The stage runs the ladder of one target at a time, in the order of the plan. A f
 ladder. When all the ladders end, `Remediated` becomes `True` if each ladder succeeded. Else it becomes `False` with the
 reason `Failed`.
 
+The stage writes `Remediated` and its section when it stores a new plan, and at the end of the ladders. The steps
+between them do not write: `Remediated` stays `InProgress` with the message of the start. A new escalation request, a
+wait for a circuit breaker, and the first step after that wait also write.
+
 ### The Cool-down
 
 After the plugin reports the success of an action, the stage waits. The agent must resolve the impacts of the entity.
-The wait lasts not more than the cool-down: 10 minutes by default. The condition `Remediated` then has a message such
-as:
-
-```text
-CoolOff: waiting up to 10m0s for the impacts of Node gpu-node-17 to resolve after the RemediationRequest 7c89ede6f1e1fb17-reboot-1
-```
+The wait lasts not more than the cool-down: 10 minutes by default. `Remediated` stays `InProgress` in this time.
 
 The stage records the result in the condition `CoolOff` of the `RemediationRequest`. `CoolOffSuccess` tells that the
 impacts resolved in the cool-down. `CoolOffFailure` tells that an impact stayed open, and the next recovery step runs.

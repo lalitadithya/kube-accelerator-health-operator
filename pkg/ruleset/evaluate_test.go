@@ -27,7 +27,6 @@ var _ = ginkgo.Describe("First", func() {
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/All_FalseThenError_DoesNotMatch
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/All_ErrorThenFalse_DoesNotMatch
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/One evaluator returns false
-		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestNewAllRuleSetEvaluator
 		ginkgo.Entry(
 			"all: a false rule, then a rule that fails, does not match",
 			ruleSetAll("rs", 0, nodeMisses, nodeFails),
@@ -48,8 +47,6 @@ var _ = ginkgo.Describe("First", func() {
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorInsideMatchList/Any_ErrorThenTrue_Matches
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAnyRuleSetEvaluator_Evaluate/One evaluator returns true
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAnyRuleSetEvaluator_Evaluate/Evaluator returns true despite error in others
-		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestNewAnyRuleSetEvaluator
-		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestValidateRuleSets/AnyNodeRules_Accepted
 		ginkgo.Entry(
 			"any: a true rule, then a rule that fails, matches",
 			ruleSetAny("rs", 0, nodeMatches, nodeFails),

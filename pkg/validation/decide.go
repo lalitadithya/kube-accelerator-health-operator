@@ -6,11 +6,9 @@ import (
 	"strings"
 	"time"
 
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -52,28 +50,26 @@ func (r *Reconciler) decide(
 		return decision{}, fmt.Errorf("failed to build the test groups: %w", err)
 	}
 
-	if !apiequality.Semantic.DeepEqual(decided.request.Status, validationRequest.Status) {
-		return decided, nil
-	}
-
-	if err := r.planActions(ctx, &decided); err != nil {
+	if err := r.planActions(ctx, validationRequest, &decided); err != nil {
 		return decision{}, fmt.Errorf("failed to plan the actions: %w", err)
 	}
 
 	return decided, nil
 }
 
-// planActions plans the actions of step 4 on the recorded status: the deletions first, and then the starts.
+// planActions plans step 4: the deletes of the attempts that stored ended, and then the starts of the decided status.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunning
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.cleanupAfterReconcileFailure
-func (r *Reconciler) planActions(ctx context.Context, decision *decision) error {
-	validationRequest := decision.request
-
-	if r.cleanedUp(validationRequest) {
+func (r *Reconciler) planActions(
+	ctx context.Context,
+	stored *incidentv1alpha1.ValidationRequest,
+	decision *decision,
+) error {
+	if r.cleanedUp(stored) {
 		return nil
 	}
 
-	cleanup, err := r.finishedObjects(ctx, validationRequest)
+	cleanup, err := r.finishedObjects(ctx, stored)
 	decision.cleanup = cleanup
 
 	if decision.err != nil {
@@ -88,7 +84,9 @@ func (r *Reconciler) planActions(ctx context.Context, decision *decision) error 
 		return fmt.Errorf("failed to find the finished test objects: %w", err)
 	}
 
-	r.recordCleaned(validationRequest, cleanup)
+	r.recordCleaned(stored, cleanup)
+
+	validationRequest := decision.request
 
 	isRunning := validationRequest.Status.Phase == incidentv1alpha1.ValidationPhaseRunning
 	if !isRunning || anyTestGroupFailed(validationRequest) {
@@ -104,8 +102,8 @@ func (r *Reconciler) planActions(ctx context.Context, decision *decision) error 
 
 // cleanedUp reports whether the ended request has no test object left, as an earlier pass found.
 func (r *Reconciler) cleanedUp(validationRequest *incidentv1alpha1.ValidationRequest) bool {
-	r.cleanedMu.Lock()
-	defer r.cleanedMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
 	return r.cleaned[validationRequest.Name] == validationRequest.UID
 }
@@ -121,8 +119,8 @@ func (r *Reconciler) recordCleaned(
 		return
 	}
 
-	r.cleanedMu.Lock()
-	defer r.cleanedMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
 	r.cleaned[validationRequest.Name] = validationRequest.UID
 }
@@ -309,14 +307,12 @@ func transitionValidationRequestToRunning(
 	validationRequest.Status.Skipped = buildSkippedStatus(validationRequest.Status.Skipped, deletedNodes, skippedTests)
 }
 
-// reconcileTestGroups updates the running test groups, checks once that the request is current, and reports the phases.
+// reconcileTestGroups updates the running test groups, and reports the phases of the test groups.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileTestGroups
 func (r *Reconciler) reconcileTestGroups(
 	ctx context.Context,
 	validationRequest *incidentv1alpha1.ValidationRequest,
 ) (hasFailed, hasRunning, hasPending bool, err error) {
-	var objectFailed bool
-
 	states := map[string]nodeState{}
 
 	for i := range validationRequest.Status.TestGroups {
@@ -325,17 +321,8 @@ func (r *Reconciler) reconcileTestGroups(
 			continue
 		}
 
-		groupObjectFailed, err := r.reconcileRunningTestGroup(ctx, validationRequest, currentTestGroup, states)
-		if err != nil {
+		if err := r.reconcileRunningTestGroup(ctx, validationRequest, currentTestGroup, states); err != nil {
 			return false, false, false, fmt.Errorf("failed to update test group %s: %w", currentTestGroup.Name, err)
-		}
-
-		objectFailed = objectFailed || groupObjectFailed
-	}
-
-	if objectFailed {
-		if err := r.checkValidationRequestIsCurrent(ctx, validationRequest); err != nil {
-			return false, false, false, fmt.Errorf("failed to check that the request is current: %w", err)
 		}
 	}
 
@@ -369,12 +356,12 @@ func (r *Reconciler) reconcileRunningTestGroup(
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	currentTestGroup *incidentv1alpha1.TestGroupStatus,
 	states map[string]nodeState,
-) (bool, error) {
+) error {
 	testGroupAttempt := &currentTestGroup.Attempts[len(currentTestGroup.Attempts)-1]
 
 	validationTestOfGroup, err := r.testOfAttempt(currentTestGroup, testGroupAttempt)
 	if err != nil {
-		return false, fmt.Errorf("failed to find the test of the running attempt: %w", err)
+		return fmt.Errorf("failed to find the test of the running attempt: %w", err)
 	}
 
 	timeout := validationTestOfGroup.spec.Timeout.Duration
@@ -392,7 +379,7 @@ func (r *Reconciler) reconcileRunningTestGroup(
 		states,
 	)
 	if err != nil {
-		return false, fmt.Errorf("failed to check the nodes of the test group: %w", err)
+		return fmt.Errorf("failed to check the nodes of the test group: %w", err)
 	}
 
 	testGroupObjectSucceeded, testGroupObjectFailed, report, err := r.checkTestGroupObjectStatus(
@@ -401,7 +388,7 @@ func (r *Reconciler) reconcileRunningTestGroup(
 		testGroupAttempt,
 	)
 	if err != nil {
-		return false, fmt.Errorf("failed to read the test object %s: %w", testGroupAttempt.ObjectName, err)
+		return fmt.Errorf("failed to read the test object %s: %w", testGroupAttempt.ObjectName, err)
 	}
 
 	var (
@@ -446,7 +433,7 @@ func (r *Reconciler) reconcileRunningTestGroup(
 		attemptPhase = incidentv1alpha1.ValidationPhaseFailed
 		attemptFailureReason = incidentv1alpha1.ValidationFailureTestFailed
 	default:
-		return false, nil
+		return nil
 	}
 
 	finalizeTestGroupAttempt(
@@ -460,7 +447,7 @@ func (r *Reconciler) reconcileRunningTestGroup(
 		report,
 	)
 
-	return testGroupObjectFailed, nil
+	return nil
 }
 
 // testOfAttempt returns the test of the running attempt of group, or an error that holds the nodes for a changed test.
@@ -531,31 +518,6 @@ func finalizeTestGroupAttempt(
 		"failedNodes", failedNodes,
 		"outcome", report.outcome,
 		"groupPhase", newGroupPhase)
-}
-
-// checkValidationRequestIsCurrent returns an error when the API server has a newer metadata of the cached request.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.checkValidationRequestIsCurrent
-func (r *Reconciler) checkValidationRequestIsCurrent(
-	ctx context.Context,
-	validationRequest *incidentv1alpha1.ValidationRequest,
-) error {
-	live := &metav1.PartialObjectMetadata{}
-	live.SetGroupVersionKind(incidentv1alpha1.GroupVersion.WithKind("ValidationRequest"))
-
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(validationRequest), live); err != nil {
-		return fmt.Errorf("failed to read the ValidationRequest from the API server: %w", err)
-	}
-
-	if live.ResourceVersion != validationRequest.ResourceVersion {
-		return fmt.Errorf(
-			"ValidationRequest %q is stale: read resourceVersion %s, current is %s",
-			validationRequest.Name,
-			validationRequest.ResourceVersion,
-			live.ResourceVersion,
-		)
-	}
-
-	return nil
 }
 
 // terminalPhase returns Failed when a test group failed, unless the request skipped all of its nodes.

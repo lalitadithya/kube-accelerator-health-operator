@@ -31,6 +31,7 @@ func (o CompletedOptions) Validate() []error {
 			"--use-service-account-credentials"))
 	}
 
+	errs = append(errs, o.validateAPIServer()...)
 	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
 	errs = append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 
@@ -61,6 +62,33 @@ func (o CompletedOptions) Validate() []error {
 	}
 
 	return append(errs, o.validateLeaderElection()...)
+}
+
+// validateAPIServer checks that --apiserver-url and --apiserver-ca-file come with --incidents-from-apiserver only.
+func (o CompletedOptions) validateAPIServer() []error {
+	var errs []error
+
+	flags := []struct {
+		name  string
+		value string
+	}{
+		{name: "--apiserver-url", value: o.APIServerURL},
+		{name: "--apiserver-ca-file", value: o.APIServerCAFile},
+	}
+
+	for _, flag := range flags {
+		missing := o.IncidentsFromAPIServer && flag.value == ""
+		if missing {
+			errs = append(errs, fmt.Errorf("%s is required with --incidents-from-apiserver", flag.name))
+		}
+
+		unused := !o.IncidentsFromAPIServer && flag.value != ""
+		if unused {
+			errs = append(errs, fmt.Errorf("%s needs --incidents-from-apiserver", flag.name))
+		}
+	}
+
+	return errs
 }
 
 // validateControllers checks that --controllers names controllers, runs one, and runs the quarantine with its stages.

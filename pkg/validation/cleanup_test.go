@@ -99,7 +99,7 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 		harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseSucceeded, maxPasses)
 
 		_, err := harness.passOn(ctx, snapshot)
-		Expect(err).To(MatchError(ContainSubstring("is stale")))
+		Expect(err).NotTo(HaveOccurred(), "the pass on a copy that is older than the last write ends")
 
 		retryObjectName := attemptObjectName(validationRequestName, snapshot.Status.TestGroups[0].Name, 2)
 		_, exists := harness.object(ctx, "basic", retryObjectName)
@@ -142,15 +142,17 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 		firstObject := lastObject(group(validationRequest, "test-a", nodeName))
 		harness.finish(ctx, "test-a", firstObject, passed)
 
-		Expect(harness.pass(ctx, validationRequestName)).To(Succeed())
 		Expect(harness.pass(ctx, validationRequestName)).To(MatchError(ContainSubstring("exceeded quota")))
 
 		_, exists := harness.object(ctx, "test-a", firstObject)
-		Expect(exists).To(BeFalse())
+		Expect(exists).To(BeTrue(), "the pass records the end of the attempt before the delete of its test object")
+		Expect(group(get(ctx, validationRequestName), "test-a", nodeName).Attempts[0].Phase).
+			To(Equal(incidentv1alpha1.ValidationPhaseSucceeded), "the failed start of the next group writes the end")
 
-		validationRequest = get(ctx, validationRequestName)
-		Expect(group(validationRequest, "test-a", nodeName).Attempts[0].Phase).
-			To(Equal(incidentv1alpha1.ValidationPhaseSucceeded))
+		Expect(harness.pass(ctx, validationRequestName)).To(MatchError(ContainSubstring("exceeded quota")))
+
+		_, exists = harness.object(ctx, "test-a", firstObject)
+		Expect(exists).To(BeFalse())
 
 		harness.setJobsUsed(ctx, 0)
 		Eventually(func() error { return harness.pass(ctx, validationRequestName) }).Should(Succeed())
@@ -274,7 +276,7 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 			harness.finishRunning(ctx, running, passed)
 			harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseSucceeded, maxPasses)
 		},
-		Entry("a test with another kind", []*incidentv1alpha1.ValidationTest{podTest("basic")}),
+		Entry("a test with another kind", []*incidentv1alpha1.ValidationTest{runnerTest("basic")}),
 		Entry("no test", []*incidentv1alpha1.ValidationTest{}),
 	)
 })

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -25,7 +24,7 @@ type newObjects struct {
 	created map[string]time.Time
 }
 
-// testObjects reads the test objects from the cache: a Job and a Pod as the cache keeps them, and a runner object.
+// testObjects reads the test objects from the cache: a Job as the cache keeps it, and a runner object.
 type testObjects struct {
 	// cache is the cache of the test objects.
 	cache client.Reader
@@ -113,13 +112,10 @@ func (t testObjects) List(ctx context.Context, list client.ObjectList, opts ...c
 	return t.cache.List(ctx, list, opts...)
 }
 
-// cachedType returns an empty object of the type that the cache keeps for a Job or a Pod, and nil for a runner kind.
+// cachedType returns an empty object of the type that the cache keeps for a Job, and nil for a runner kind.
 func cachedType(gvk schema.GroupVersionKind) client.Object {
-	switch gvk {
-	case jobGVK:
+	if gvk == jobGVK {
 		return &batchv1.Job{}
-	case podGVK:
-		return &corev1.Pod{}
 	}
 
 	return nil

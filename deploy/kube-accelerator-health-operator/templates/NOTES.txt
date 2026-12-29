@@ -15,7 +15,7 @@ the ServiceAccount node-agent, to reporter-incidents-info.
                            in the metadata key accelerator-health-node
 
 The apiserver writes an audit event of audit.k8s.io/v1 for each call of the
-incident gRPC API{{ if include "kube-accelerator-health-operator.databaseMode" . }}, and for each request of its API{{ end }}. Two types of calls get no
+incident gRPC API{{ if include "kube-accelerator-health-operator.databaseAPI" . }}, and for each request of its API{{ end }}. Two types of calls get no
 event: a call over the limit of calls in flight, and a call that gRPC cannot
 decode. The metric accelerator_health_grpc_rate_limit_refusals_total{limit="inflight"}
 counts the calls over the limit. Each apiserver pod writes its events to the file
@@ -77,7 +77,8 @@ policy or of a test, restart both:
 
   kubectl --namespace {{ .Release.Namespace }} rollout restart deployment/apiserver deployment/controller-manager
 
-{{- if .Values.apiserver.history.enabled }}
+{{- $historyStorage := include "kube-accelerator-health-operator.historyStorage" . }}
+{{- if $historyStorage }}
 
 The history is on: the incident service creates an IncidentReport for each
 incident that it receives, also for a dropped incident. The metric
@@ -86,21 +87,28 @@ To list the reports:
 
   kubectl get incidentreports
 {{- end }}
+{{- $database := "" }}
 {{- if include "kube-accelerator-health-operator.mongoDB" . }}
-
-The MongoDB mode is on: the apiserver serves the Incidents and the
-IncidentReports in the aggregated API group api.accelerator-health.node.x-k8s.io,
-from the MongoDB database {{ .Values.apiserver.mongodb.database }}, and the incident
-service and the controllers use them there. The chart has no CRD of them.
+{{- $database = printf "the MongoDB database %s" .Values.apiserver.mongodb.database }}
 {{- else if include "kube-accelerator-health-operator.postgreSQL" . }}
+{{- $database = printf "the PostgreSQL schema %s" .Values.apiserver.postgresql.schema }}
+{{- end }}
+{{- if include "kube-accelerator-health-operator.incidentsInDatabase" . }}
 
-The PostgreSQL mode is on: the apiserver serves the Incidents and the
-IncidentReports in the aggregated API group api.accelerator-health.node.x-k8s.io,
-from the PostgreSQL schema {{ .Values.apiserver.postgresql.schema }}, and the incident
-service and the controllers use them there. The chart has no CRD of them.
+The apiserver serves the Incidents{{ if $historyStorage }} and the IncidentReports{{ end }} in the aggregated API group
+api.accelerator-health.node.x-k8s.io, from {{ $database }}, and the
+incident service and the controllers use them there. The chart has no CRD of them.
 {{- else }}
 
-The Incidents{{ if .Values.apiserver.history.enabled }} and the IncidentReports{{ end }} are custom resources.
+The Incidents are custom resources, which the incident service and the controllers
+use through the kube-apiserver.
+{{- if eq $historyStorage "crd" }}
+The IncidentReports are custom resources too.
+{{- else if eq $historyStorage "database" }}
+The apiserver serves the IncidentReports in the aggregated API group
+api.accelerator-health.node.x-k8s.io, from {{ $database }}. The chart has
+no CRD of them.
+{{- end }}
 {{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
 The webhook {{ .Release.Namespace }}-incidents checks the writes of the Incidents. It
 has the failure policy Fail: while no apiserver is ready, each write of the spec
@@ -190,15 +198,13 @@ of new nodes. The attribute accelerator_health.node.name names the node of a spa
 
 To uninstall, follow "Uninstall the Chart" in docs/configuration/README.md of
 the repository.
-{{- if include "kube-accelerator-health-operator.mongoDB" . }}
-helm uninstall leaves the MongoDB database {{ .Values.apiserver.mongodb.database }},
-with the Incidents{{ if .Values.apiserver.history.enabled }} and the IncidentReports{{ end }}. A new install on it reads them again.
-{{- else if include "kube-accelerator-health-operator.postgreSQL" . }}
-helm uninstall leaves the PostgreSQL schema {{ .Values.apiserver.postgresql.schema }},
-with the Incidents{{ if .Values.apiserver.history.enabled }} and the IncidentReports{{ end }}. A new install on it reads them again.
-{{- else }}
+{{- if include "kube-accelerator-health-operator.databaseAPI" . }}
+helm uninstall leaves {{ $database }}, with the
+{{ if include "kube-accelerator-health-operator.incidentsInDatabase" . }}Incidents{{ if $historyStorage }} and the {{ end }}{{ end }}{{ if $historyStorage }}IncidentReports{{ end }}. A new install on it reads them again.
+{{- end }}
+{{- if not (include "kube-accelerator-health-operator.incidentsInDatabase" .) }}
 
-WARNING: helm uninstall deletes the CRD of the Incidents{{ if .Values.apiserver.history.enabled }}
+WARNING: helm uninstall deletes the CRD of the Incidents{{ if eq $historyStorage "crd" }}
 and the CRD of the IncidentReports, with each Incident and each report of the
 history{{ else }}, with each Incident{{ end }}.
 {{- end }}

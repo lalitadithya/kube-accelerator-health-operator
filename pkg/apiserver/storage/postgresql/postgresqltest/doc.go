@@ -1,5 +1,5 @@
-// Package postgresqltest gives the tests a PostgreSQL server: the tests of the storage layer, and of the apiserver in
-// the PostgreSQL mode.
+// Package postgresqltest gives the tests a PostgreSQL server: the tests of the storage layer, and of the apiserver with
+// PostgreSQL.
 //
 // Server is a new container that the package starts with the docker CLI. PostgreSQL never runs on the host. The
 // container keeps its data on tmpfs, and it ends with the suite. Each spec uses a new schema of the database postgres.

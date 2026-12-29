@@ -90,12 +90,8 @@ var _ = Describe("The quarantine of a node", func() {
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_RemovingLastEntry_DeletesEntryNotMap/one of two labels removed
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_RemovingLastEntry_DeletesEntryNotMap/every label removed
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_RemovingLastEntry_DeletesEntryNotMap/sole label removed
-	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_RemovingLastEntry_DeletesEntryNotMap/label added to a node that had none
-	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/adds a label
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/changes a label without mentioning the others
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/removes a label with an explicit null
-	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/sets a label onto a node that had none
-	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/projected fields remain absent
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/sets spec fields
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/clears spec fields
 	It("cordons, taints and labels the node of an entry that a rule matches in one Node update, and lifts all of it "+
@@ -186,7 +182,6 @@ var _ = Describe("The quarantine of a node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_EntityLevelTracking
-	// NVSentinel: fault-quarantine/pkg/reconciler/cancel_retry_test.go: TestE2E_NewFault_EndsTheEarlierSessionFirst
 	It("holds the quarantine until every entry of the Incident is resolved", func(ctx context.Context) {
 		name := uniqueName("entities")
 		rule := withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10)
@@ -221,7 +216,6 @@ var _ = Describe("The quarantine of a node", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MultipleChecksOnSameNode
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_MatchingFaults_QuarantineInOneNodeUpdate/two faults in one write
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenNoRuleSetMatches
 	It("moves the node to the rule of the open entry, which has no cordon, and lifts the parts of both rules at the "+
 		"release",
 		func(ctx context.Context) {
@@ -295,7 +289,6 @@ var _ = Describe("The quarantine of a node", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_DuplicateEntityEvents
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestBuildSessionActionUpdate/a session that already records a cordon is not cordoned again
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_UnhealthyEventOnQuarantinedNodeNoRuleMatch
 	It("changes nothing on the Node when the incident service reports an impact of the quarantine again",
 		func(ctx context.Context) {
 			name := uniqueName("duplicate")
@@ -355,8 +348,6 @@ var _ = Describe("The quarantine of a node", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MixedHealthyUnhealthyFlapping
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_FaultOpensAgainWhileTheCacheLags_KeepsTheNodeCordoned
-	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestHandleEvent_OwnWriteNotInCache_DecidesFromLiveNode/a fault after recovery quarantines the node again
 	It("quarantines the node again each time its entry opens again after the release", func(ctx context.Context) {
 		name := uniqueName("flapping")
 		testStage := newStage(ctx, pipelinePolicy(
@@ -386,9 +377,8 @@ var _ = Describe("The quarantine of a node", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_NonFatalEventDoesNotQuarantine
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_PassWithNoWork_NeverWritesOrReadsTheNode/open fault that no rule matches
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_NodeRuleDoesNotMatch
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_NoMatch/NoneMatch
-	// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAnyRuleSetEvaluator_Evaluate/All evaluators return false
+	// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/One evaluator returns false
 	It("does not quarantine the node of an entry that no rule matches, and writes nothing", func(ctx context.Context) {
 		name := uniqueName("not-fatal")
 		testStage := newStage(ctx, pipelinePolicy(
@@ -426,9 +416,7 @@ var _ = Describe("The quarantine of a node", func() {
 		})
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_NodeAlreadyQuarantinedBecomesHealthy
-		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_NodeAlreadyQuarantinedStillUnhealthy
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_NoMatch/NoRuleSets
-		// NVSentinel: commons/pkg/ruleset/metrics_test.go: TestNames_NoRuleSets_Empty
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestInitializeRuleSetEvaluators/No rule sets
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_EmptyList_ReturnsNil
 		It("holds the recorded quarantine, and writes nothing, when its entry is resolved",
@@ -469,9 +457,7 @@ var _ = Describe("The quarantine of a node", func() {
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/HealthEventAndNodeRules_BothRead
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/All evaluators return true
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/Node should not be skipped - label present with value true
-		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/ADR-040 managed label absent — quarantine proceeds
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/ADR-040 managed=true — quarantine proceeds (only 'false' opts out)
-		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/combined expression: no opt-out labels — quarantine proceeds
 		It("quarantines a node that the Node rule matches", func(ctx context.Context) {
 			name := uniqueName("node-rule")
 			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), managedRule()))
@@ -486,13 +472,9 @@ var _ = Describe("The quarantine of a node", func() {
 
 		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/literal annotation keeps that annotation and the quarantine annotation
 		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/label prefix keeps every label
-		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/size of the label map keeps every label
-		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/computed label key keeps every label
 		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_AbsentKeyEvaluatesFalse/absent annotation
 		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/literal annotation
 		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/label prefix
-		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/size of the label map
-		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/computed label key
 		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_OneWideRule_KeepsEveryLabel
 		It("quarantines a node with the annotation and a label of the prefix that the Node rule reads, and not a node "+
 			"without them",
@@ -528,7 +510,6 @@ var _ = Describe("The quarantine of a node", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_TaintWithoutCordon
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestBuildSessionActionUpdate/an event that does not require a cordon does not cordon the node
-	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestE2E_LaterEventOnQuarantinedNode_WithoutCordonRule_DoesNotCordon
 	It("taints the node without a cordon for a rule with no cordon", func(ctx context.Context) {
 		name := uniqueName("taint-only")
 		testStage := newStage(ctx, pipelinePolicy(
@@ -571,7 +552,6 @@ var _ = Describe("The quarantine of a node", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_TaintOnlyThenCordonRule
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MultipleRulesetsWithPriorities
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/HigherPriority_WinsOverEarlierInConfig
-	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/NegativePriority_ComesAfterDefault
 	It("applies only the cordon of the rule with the higher priority when a taint rule matches the same entry",
 		func(ctx context.Context) {
 			name, policy := uniqueName("taint-and-cordon"), uniqueName("gpu")
@@ -598,8 +578,6 @@ var _ = Describe("The quarantine of a node", func() {
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_PreExistingTaintDifferentValueIsPreserved
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_PartialTaintRemoval
-	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestReconcileTaintsWithNode/a taint already on the node with the same value is marked pre-existing
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestReconcileTaintsWithNode/a taint already on the node with another value is dropped, not overwritten
 	It("keeps a taint with the key and the effect of the rule taint and another value, and lifts a cordon from before "+
 		"at the release",
@@ -667,7 +645,6 @@ var _ = Describe("The quarantine of a node", func() {
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_AlreadyTaintedCordoned
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_UntouchedNilMaps_ProduceNoPatch
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/no change produces no patch
-	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/a nil map and an empty map are the same thing
 	It("holds the node with no change when the rule applies nothing to the node", func(ctx context.Context) {
 		name, policy := uniqueName("nothing-applied"), uniqueName("gpu")
 		operatorTaint := corev1.Taint{
@@ -782,7 +759,6 @@ var _ = Describe("The quarantine of a node", func() {
 var _ = Describe("The rule that decides the quarantine", func() {
 	const optOutLabel = "example.com/quarantine"
 
-	// NVSentinel: fault-quarantine/pkg/nodecache/nodecache_test.go: TestTransform_NilMaps_StayNil
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_AbsentKeyEvaluatesFalse/absent label
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_AbsentKeyEvaluatesFalse/absent label negated
 	// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/Node should not be skipped - label not present
@@ -866,7 +842,6 @@ var _ = Describe("A paused response", func() {
 			Expect(incident.Status.Quarantine.ObservedGeneration).To(Equal(incident.Generation))
 		})
 
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_NonExistentTaintRemoval
 	It("neither lifts nor repairs a quarantine, and writes nothing, until the response goes on",
 		func(ctx context.Context) {
 			name := uniqueName("paused-quarantine")

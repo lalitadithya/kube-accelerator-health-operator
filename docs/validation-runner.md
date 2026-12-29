@@ -2,10 +2,9 @@
 
 ## Overview
 
-A test runner runs a validation test that a Job or a Pod cannot run, such as a rack test. The
-runner is a controller of your own with a custom resource. The validation controller creates one object of the
-custom resource for each attempt of a test. Your runner runs the test, and reports the outcome in the conditions of the
-object.
+A test runner runs a validation test that a Job cannot run, such as a rack test. The runner is a controller of your own
+with a custom resource. The validation controller creates one object of the custom resource for each attempt of a test.
+Your runner runs the test, and reports the outcome in the conditions of the object.
 
 ### Why Do You Need This?
 
@@ -20,9 +19,9 @@ object.
 3. It creates the object in the namespace of the release, with the `ValidationRequest` as its controller and the label
    `accelerator-health.node.x-k8s.io/validation-test`.
 4. Your runner runs the test on the nodes, and sets a condition of the object.
-5. The validation controller watches the object, and checks it at each change. The `successCondition` gives `Passed`,
-   and the `failureCondition` gives `Failed`. A `passIf` expression on the `status` of the object can fail a passed
-   run.
+5. The validation controller watches the object, and checks it at each change of its conditions and at its delete.
+   The `successCondition` gives `Passed`, and the `failureCondition` gives `Failed`. A `passIf` expression on the
+   `status` of the object can fail a passed run.
 6. At the end of the attempt or at its timeout, the validation controller deletes the object.
 
 The name of an object is `<request>-<group>-<attempt>`. The message of the condition becomes the message of the result.
@@ -75,8 +74,8 @@ data:
 | `timeout` | The longest time of one attempt: 30 minutes by default. |
 | `retries` | The attempts after a failed attempt. |
 
-A runner template needs `nodesPath`, `successCondition` and `failureCondition`. A Job or a Pod takes none of them, and
-no `passIf`. See [ValidationTest Configuration](configuration/validation-tests.md).
+A runner template needs `nodesPath`, `successCondition` and `failureCondition`. A Job needs the two conditions too, with
+no `nodesPath`. See [ValidationTest Configuration](configuration/validation-tests.md).
 
 ## Rules of a Runner
 
@@ -84,7 +83,9 @@ no `passIf`. See [ValidationTest Configuration](configuration/validation-tests.m
   the template that your CRD does not have fails the test.
 - **Report once**: set the success condition or the failure condition once, at the end of the test.
 - **Report the measurements in the status**: a `passIf` expression reads the `status` of the object, such as
-  `status.busBandwidthGBps`.
+  `status.busBandwidthGBps`. Write the measurements before the success condition, or in the same update. An update
+  that does not change the conditions starts no pass, so the controller reads the status at the change of the
+  conditions.
 - **Handle a delete**: the validation controller deletes the object at the timeout, or when it ends the attempt early.
   Stop the test, and free the nodes.
 - **Use the namespace of the release**: the objects are in the namespace of the release, the flag `--test-namespace` of

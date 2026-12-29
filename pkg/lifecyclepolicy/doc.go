@@ -10,4 +10,6 @@
 // the criteria of package celrule: the ResourceSlices of the node, quantity() and now().
 //
 // A rule that fails to evaluate does not match, but the error names it, so the caller can refuse to decide.
+// CheckTests refuses a rule, other than a Preflight rule, that names a test with a Pod template: only the preflight
+// webhook runs such a test.
 package lifecyclepolicy

@@ -2,9 +2,9 @@
 
 ## Overview
 
-In the PostgreSQL mode, the apiserver keeps the `Incident`s and the `IncidentReport`s in a PostgreSQL server of your
-own. This document describes the values and the flags of the mode. See [Storage Modes](../external-datastore.md) for
-how the database modes work.
+With PostgreSQL, the apiserver keeps the `Incident`s, the `IncidentReport`s, or both, in a PostgreSQL server of your
+own. `apiserver.incidents.storage` and `apiserver.history.storage` place each resource. This document describes the
+values and the flags of PostgreSQL. See [Storage Modes](../external-datastore.md) for how the modes work.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ apiserver:
 
 | Value | Flag | Description |
 | --- | --- | --- |
-| `enabled` | `--postgresql-uri-file` | Turn on the PostgreSQL mode. The flag names the file of the connection string. |
+| `enabled` | `--postgresql-uri-file` | Use PostgreSQL as the database of the apiserver. The flag names the file of the connection string. |
 | `uriSecret.name`, `uriSecret.key` | `--postgresql-uri-file` | The Secret with the connection string of PostgreSQL, and its key. |
 | `tlsSecret.name` | `--postgresql-ca-file` | The Secret with the TLS files of PostgreSQL: `ca.crt`, and `tls.crt` and `tls.key`. Empty for no TLS files. |
 | `tlsSecret.clientCertificate` | `--postgresql-cert-file`, `--postgresql-key-file` | True: the Secret has `tls.crt` and `tls.key`, the client certificate of the user. |
@@ -63,9 +63,11 @@ apiserver:
 | `connectionLifetime` | `--postgresql-connection-lifetime` | The longest life of a connection of the pool. |
 | `groupCommit.maxWrites` | `--postgresql-group-max-writes` | The most writes of one group. |
 | `groupCommit.maxBytes` | `--postgresql-group-max-bytes` | The most bytes of the values of one group. The first write of a group always goes in. |
-| None | `--postgresql-statements-file` | The SQL of the mode. The chart mounts it from a ConfigMap. See [The SQL Statements](#the-sql-statements). |
+| None | `--postgresql-statements-file` | The SQL of PostgreSQL. The chart mounts it from a ConfigMap. See [The SQL Statements](#the-sql-statements). |
 
-Use one database mode at a time. The chart refuses both modes.
+Use one database at a time. The chart refuses both databases. A database needs `apiserver.incidents.storage: database`,
+or `apiserver.history.storage: database`, or both. In the history mode, the schema has only the tables of the
+`IncidentReport`s.
 
 ### The Connection String
 

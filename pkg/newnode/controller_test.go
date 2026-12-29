@@ -118,7 +118,6 @@ var _ = Describe("The newnode reconciler", func() {
 	Context("with groupBy", func() {
 		// NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller_test.go: NodeValidationReconciler grouping by label creates one ValidationRequest per label value
 		// NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller_test.go: NodeValidationReconciler grouping by label never batches a node without the label with a labeled node
-		// NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller_test.go: NodeValidationReconciler grouping by label flushes each group at the end of its own batch period
 		It("creates one ValidationRequest for each rule and each label value, and one for the nodes without the label",
 			func(ctx SpecContext) {
 				spec := specName()
@@ -274,7 +273,6 @@ var _ = Describe("The newnode reconciler", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller_test.go: NodeValidationReconciler grouping by label does not mark a Node recreated after its request was committed
-		// NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller_test.go: NodeValidationReconciler grouping by label finishes a committed request when its retry has no eligible node
 		It("does not mark the new Node for the ValidationRequest of the old Node", func(ctx SpecContext) {
 			spec := specName()
 			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))

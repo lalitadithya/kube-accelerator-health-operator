@@ -1,8 +1,11 @@
-# The apiserver: the incident gRPC API, the preflight webhook, and in a database mode the API of the Incidents.
+# The apiserver: the incident gRPC API, the preflight webhook, and with a database the API of the resources in it.
 # A change of the entry template of the preflight webhook, of the audit policy or of the override rules restarts the
 # apiserver pods.
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
 {{- $postgreSQL := include "kube-accelerator-health-operator.postgreSQL" . }}
+{{- /* The include refuses a database that keeps no resource; each release renders this Deployment. */}}
+{{- $databaseAPI := include "kube-accelerator-health-operator.databaseAPI" . }}
+{{- $historyStorage := include "kube-accelerator-health-operator.historyStorage" . }}
 {{- if and .Values.apiserver.mongodb.lock.address (not $mongoDB) }}
 {{- fail "apiserver.mongodb.lock.address needs apiserver.mongodb.enabled: the lock is for the groups of MongoDB" }}
 {{- end }}
@@ -170,7 +173,12 @@ spec:
             - --grpc-secondary-rate-limit-changes={{ .secondaryRateLimit.changes | int }}
             - --grpc-secondary-rate-limit-window={{ .secondaryRateLimit.window }}
             {{- end }}
+            # Where the Incidents and the IncidentReports live: custom resources, or the database of the apiserver.
+            - --incidents-storage={{ .Values.apiserver.incidents.storage }}
             - --history-enabled={{ .Values.apiserver.history.enabled }}
+            {{- with $historyStorage }}
+            - --history-storage={{ . }}
+            {{- end }}
             - --history-max-watches={{ .Values.apiserver.history.maxWatches | int }}
             - --history-retention={{ .Values.apiserver.history.retention }}
             {{- if .Values.apiserver.overrideRules }}
@@ -182,7 +190,7 @@ spec:
             # The ServiceAccount of the incident controller.
             - --incident-controller-service-account={{ .Release.Namespace }}:{{ ternary "incident-controller" "controller-manager" .Values.controllerManager.useServiceAccountCredentials }}
             {{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
-            # The webhook of the Incidents in the CRD mode.
+            # The webhook of the Incidents that are custom resources.
             - --incident-webhook-enabled
             {{- end }}
             - --v={{ .Values.apiserver.logLevel }}
@@ -208,7 +216,7 @@ spec:
             - --validation-test-dirs=/etc/accelerator-health/validation-tests/{{ . }}
             {{- end }}
             {{- if $mongoDB }}
-            # The MongoDB mode: the apiserver serves the Incidents and the IncidentReports from MongoDB.
+            # MongoDB, the database of the apiserver.
             {{- with .Values.apiserver.mongodb }}
             - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.mongodb.uriSecret.key is necessary with MongoDB" .uriSecret.key }}
             - --mongodb-database={{ required "apiserver.mongodb.database is necessary with MongoDB" .database }}
@@ -236,7 +244,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- if $postgreSQL }}
-            # The PostgreSQL mode: the apiserver serves the Incidents and the IncidentReports from PostgreSQL.
+            # PostgreSQL, the database of the apiserver.
             {{- with .Values.apiserver.postgresql }}
             - --postgresql-uri-file=/var/run/apiserver/postgresql/{{ required "apiserver.postgresql.uriSecret.key is necessary with PostgreSQL" .uriSecret.key }}
             - --postgresql-schema={{ required "apiserver.postgresql.schema is necessary with PostgreSQL" .schema }}
@@ -249,7 +257,7 @@ spec:
             - --postgresql-connection-lifetime={{ required "apiserver.postgresql.connectionLifetime is necessary with PostgreSQL" .connectionLifetime }}
             - --postgresql-group-max-writes={{ int .groupCommit.maxWrites }}
             - --postgresql-group-max-bytes={{ int .groupCommit.maxBytes }}
-            # The SQL of the PostgreSQL mode, from the ConfigMap apiserver-postgresql-statements.
+            # The SQL of PostgreSQL, from the ConfigMap apiserver-postgresql-statements.
             - --postgresql-statements-file=/etc/accelerator-health/postgresql/statements.yaml
             {{- if .tlsSecret.name }}
             # The TLS files of PostgreSQL, from the Secret of apiserver.postgresql.tlsSecret.
@@ -286,7 +294,7 @@ spec:
               containerPort: {{ .Values.apiserver.grpcPort }}
               protocol: TCP
           # The liveness probe counts only after the start: up to apiserver.startupSeconds, plus the
-          # startTimeoutSeconds of the database mode.
+          # startTimeoutSeconds of the database.
           {{- $startupSeconds := int .Values.apiserver.startupSeconds }}
           {{- if $postgreSQL }}
           {{- $startupSeconds = add $startupSeconds (int .Values.apiserver.postgresql.startTimeoutSeconds) }}
@@ -477,7 +485,7 @@ spec:
               {{- end }}
         {{- end }}
         {{- if $postgreSQL }}
-        # The SQL of the PostgreSQL mode.
+        # The SQL of PostgreSQL.
         - name: postgresql-statements
           configMap:
             name: apiserver-postgresql-statements

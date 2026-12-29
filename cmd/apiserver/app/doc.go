@@ -12,8 +12,9 @@
 // has with an old UID, gets the refusal of a gone or an earlier Node. /readyz waits for the first list of the cache
 // and the webhook entry.
 //
-// In the CRD mode, the service writes the Incidents and the IncidentReports as custom resources. In a database mode,
-// the apiserver serves them as an aggregated API server, and the service uses the loopback client.
+// The service writes the Incidents and the IncidentReports of custom resources through the kube-apiserver. The
+// apiserver serves those of its database as an aggregated API server, and the service writes them with the loopback
+// client. In the history mode, only the IncidentReports are in the database.
 //
 // The specs run the apiservers in process: envtest has no aggregator.
 package app

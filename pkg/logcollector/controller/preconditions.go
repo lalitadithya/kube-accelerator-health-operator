@@ -10,7 +10,7 @@ import (
 )
 
 // checkPreconditions reports whether the pass goes on: no delete, no pause, Drained Succeeded at the generation.
-// NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: FaultRemediationReconciler.runLogCollectorAndRemediate
+// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.hasWork
 func checkPreconditions(ctx context.Context, incident *incidentv1alpha1.Incident) bool {
 	logger := klog.FromContext(ctx)
 	nodeName := incidentv1alpha1.NodeName(&incident.Spec)

@@ -41,7 +41,7 @@ func jobTransform(obj any) (any, error) {
 		return nil, fmt.Errorf("expected a Job, got %T", obj)
 	}
 
-	// needed by validation: the identity, the controller, the create, the deletion and the end of a test Job
+	// needed by validation: the identity, the controller, the create, the deletion, and the status that the outcome reads
 	kept := &batchv1.Job{
 		TypeMeta: job.TypeMeta,
 		ObjectMeta: metav1.ObjectMeta{
@@ -53,7 +53,7 @@ func jobTransform(obj any) (any, error) {
 			DeletionTimestamp: job.DeletionTimestamp.DeepCopy(),
 			OwnerReferences:   job.OwnerReferences,
 		},
-		Status: batchv1.JobStatus{Conditions: job.Status.Conditions},
+		Status: job.Status,
 	}
 
 	return kept, nil

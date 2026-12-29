@@ -2,15 +2,16 @@
 
 ## Overview
 
-In a database mode, the apiserver keeps the `Incident`s and the `IncidentReport`s in MongoDB or PostgreSQL. It serves
-them as an aggregated API, with a watch cache that a watch of the database fills. This page covers these alerts:
+The apiserver keeps the resources of its database in MongoDB or PostgreSQL. These are the `IncidentReport`s in the
+history mode, and also the `Incident`s in the database mode. It serves them as an aggregated API. In the database
+mode, a watch of the database fills the watch cache of the `Incident`s. This page covers these alerts:
 
 | Alert | Fires when |
 | --- | --- |
-| `AcceleratorHealthWatchBehind` | The watch of the `Incident`s has no proof that it is caught up for 25 minutes. |
-| `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. |
-| `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the `Incident`s unavailable for 5 minutes. |
-| `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache failed. |
+| `AcceleratorHealthWatchBehind` | The watch of the `Incident`s has no proof that it is caught up for 25 minutes. Database mode only. |
+| `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. Database mode only. |
+| `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the apiserver unavailable for 5 minutes. |
+| `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache failed. Database mode only. |
 
 ## Procedure
 
@@ -30,7 +31,7 @@ curl -k 'https://localhost:10250/readyz?verbose'
 ```
 
 When no replica is ready, the kube-apiserver marks the `APIService` unavailable. Then each read and write of the
-`Incident`s fails, and the controllers wait.
+resources of the database fails. In the database mode, the controllers wait.
 
 ### 2. Check the Database
 
@@ -40,7 +41,7 @@ Read the log of the apiserver for the errors of the database:
 kubectl -n kube-accelerator-health-operator logs deployment/apiserver | grep -i -e mongodb -e postgresql
 ```
 
-Then follow the page of the mode: [MongoDB Connection](mongodb-connection.md) or
+Then follow the page of the database: [MongoDB Connection](mongodb-connection.md) or
 [PostgreSQL Connection](postgresql-connection.md).
 
 ### 3. A Watch That Is Behind

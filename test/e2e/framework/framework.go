@@ -2,6 +2,7 @@ package framework
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -57,6 +58,9 @@ const (
 	// IncidentsEnv is the variable of the Tiltfile with the storage of the Incidents: crd, mongodb or postgresql.
 	IncidentsEnv = "INCIDENTS_STORAGE"
 
+	// HistoryEnv is the variable of the Tiltfile with the storage of the IncidentReports, by default that of IncidentsEnv.
+	HistoryEnv = "HISTORY_STORAGE"
+
 	// APIServer is the Deployment of the apiserver.
 	APIServer = "apiserver"
 
@@ -66,17 +70,17 @@ const (
 	// incidentsFlag is the flag of the controllers that read and write the Incidents in the apiserver.
 	incidentsFlag = "--incidents-from-apiserver"
 
-	// mongoDBFlag is the flag of the apiserver that selects the MongoDB mode, with the file of its connection string.
-	mongoDBFlag = "--mongodb-uri-file="
+	// incidentsDatabaseFlag is the flag of the apiserver that keeps the Incidents in its database.
+	incidentsDatabaseFlag = "--incidents-storage=database"
 
-	// postgreSQLFlag is the apiserver flag that selects the PostgreSQL mode, with the file of its connection string.
-	postgreSQLFlag = "--postgresql-uri-file="
+	// historyDatabaseFlag is the flag of the apiserver that keeps the IncidentReports in its database.
+	historyDatabaseFlag = "--history-storage=database"
 )
 
 // EnvironmentHint tells how to start the environment of the tests, for the message of a failed setup.
 const EnvironmentHint = "start the environment with \"make e2e-env\" (Tilt with E2E=1), or set " + ContextEnv +
-	" and " + IncidentsEnv + "; for a database mode, deploy the chart with the value apiserver.mongodb.enabled or " +
-	"apiserver.postgresql.enabled"
+	", " + IncidentsEnv + " and " + HistoryEnv + "; for a database, deploy the chart with the value " +
+	"apiserver.mongodb.enabled or apiserver.postgresql.enabled"
 
 // ControllerManager is the Deployment of the controller-manager in the chart, and the name of its lease.
 const ControllerManager = "controller-manager"
@@ -103,6 +107,9 @@ type Framework struct {
 	// Client reads and writes the objects of the API types of Kubernetes and of this repository.
 	Client client.Client
 
+	// ReportsClient reads and writes the IncidentReports, in the API group that serves them.
+	ReportsClient client.Client
+
 	// Clientset is the typed client of the API types of Kubernetes.
 	Clientset kubernetes.Interface
 
@@ -111,6 +118,14 @@ type Framework struct {
 
 	// IncidentsFromAPIServer tells that the controllers use the Incidents that the apiserver serves from its database.
 	IncidentsFromAPIServer bool
+
+	// ReportsFromAPIServer tells that the apiserver serves the IncidentReports from its database.
+	ReportsFromAPIServer bool
+}
+
+// DatabaseAPI reports whether the apiserver serves a resource of its database through its APIService.
+func (f *Framework) DatabaseAPI() bool {
+	return f.IncidentsFromAPIServer || f.ReportsFromAPIServer
 }
 
 // New connects to the cluster of the context of [ContextEnv], or of [DefaultContext], with the kubeconfig of kubectl.
@@ -143,52 +158,74 @@ func New(ctx context.Context) (*Framework, error) {
 		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
-	fromAPIServer, err := incidentsFromAPIServer(ctx, clientset)
+	incidentsFromAPIServer, reportsFromAPIServer, err := storages(ctx, clientset)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find the storage of the Incidents: %w", err)
+		return nil, fmt.Errorf("failed to find the storages of the Incidents and the IncidentReports: %w", err)
 	}
 
-	kubeClient, err := client.New(config, client.Options{Scheme: kubeclient.NewScheme(fromAPIServer)})
+	kubeClient, err := client.New(config, client.Options{Scheme: kubeclient.NewScheme(incidentsFromAPIServer)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the client: %w", err)
+	}
+
+	reportsClient, err := client.New(config, client.Options{Scheme: kubeclient.NewScheme(reportsFromAPIServer)})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the client of the IncidentReports: %w", err)
 	}
 
 	return &Framework{
 		Config:                 config,
 		Client:                 kubeClient,
+		ReportsClient:          reportsClient,
 		Clientset:              clientset,
 		Incidents:              &IncidentClient{config: config, clientset: clientset},
-		IncidentsFromAPIServer: fromAPIServer,
+		IncidentsFromAPIServer: incidentsFromAPIServer,
+		ReportsFromAPIServer:   reportsFromAPIServer,
 	}, nil
 }
 
-// incidentsFromAPIServer reports whether the controllers use the Incidents of the apiserver: its database modes.
-func incidentsFromAPIServer(ctx context.Context, clientset kubernetes.Interface) (bool, error) {
-	switch mode := os.Getenv(IncidentsEnv); mode {
-	case "crd":
-		return false, nil
-	case "mongodb", "postgresql":
-		return true, nil
-	case "":
-	default:
-		return false, fmt.Errorf("%s must be crd, mongodb or postgresql, not %q", IncidentsEnv, mode)
+// storages reports whether the apiserver serves the Incidents and the IncidentReports from its database.
+func storages(ctx context.Context, clientset kubernetes.Interface) (bool, bool, error) {
+	incidentsMode, historyMode := os.Getenv(IncidentsEnv), os.Getenv(HistoryEnv)
+
+	modeSet := incidentsMode != "" || historyMode != ""
+	if modeSet {
+		if incidentsMode == "" {
+			incidentsMode = "crd"
+		}
+
+		if historyMode == "" {
+			historyMode = incidentsMode
+		}
+
+		incidents, incidentsErr := inDatabase(IncidentsEnv, incidentsMode)
+		reports, reportsErr := inDatabase(HistoryEnv, historyMode)
+
+		return incidents, reports, errors.Join(incidentsErr, reportsErr)
 	}
 
 	apiserver, err := clientset.AppsV1().
 		Deployments(Namespace).
 		Get(ctx, APIServer, getOptions)
 	if err != nil {
-		return false, fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, APIServer, err)
+		return false, false, fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, APIServer, err)
 	}
 
-	for _, arg := range apiserver.Spec.Template.Spec.Containers[0].Args {
-		databaseFlag := strings.HasPrefix(arg, mongoDBFlag) || strings.HasPrefix(arg, postgreSQLFlag)
-		if databaseFlag {
-			return true, nil
-		}
+	args := apiserver.Spec.Template.Spec.Containers[0].Args
+
+	return slices.Contains(args, incidentsDatabaseFlag), slices.Contains(args, historyDatabaseFlag), nil
+}
+
+// inDatabase reports whether the mode of the variable name is a database: mongodb or postgresql.
+func inDatabase(name, mode string) (bool, error) {
+	switch mode {
+	case "crd":
+		return false, nil
+	case "mongodb", "postgresql":
+		return true, nil
 	}
 
-	return false, nil
+	return false, fmt.Errorf("%s must be crd, mongodb or postgresql, not %q", name, mode)
 }
 
 // Setup connects to the cluster in BeforeSuite and prepares it for the specs of a suite, or fails the suite.
@@ -299,7 +336,7 @@ func (f *Framework) Check(ctx context.Context) error {
 		return fmt.Errorf("failed to read the pod %s/%s of the reports: %w", Namespace, AgentPod, err)
 	}
 
-	if !f.IncidentsFromAPIServer {
+	if !f.DatabaseAPI() {
 		return nil
 	}
 

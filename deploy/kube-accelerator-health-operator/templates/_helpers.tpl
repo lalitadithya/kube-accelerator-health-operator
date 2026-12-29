@@ -101,7 +101,7 @@ The unix socket of the incident relay of the node-agent on each node, which each
 {{- end }}
 
 {{/*
-"true" in the MongoDB mode. Else "".
+"true" when the database of the apiserver is MongoDB. Else "".
 */}}
 {{- define "kube-accelerator-health-operator.mongoDB" -}}
 {{- if .Values.apiserver.mongodb.enabled }}
@@ -110,7 +110,7 @@ The unix socket of the incident relay of the node-agent on each node, which each
 {{- end }}
 
 {{/*
-"true" in the PostgreSQL mode. Else "".
+"true" when the database of the apiserver is PostgreSQL. Else "".
 */}}
 {{- define "kube-accelerator-health-operator.postgreSQL" -}}
 {{- if .Values.apiserver.postgresql.enabled }}
@@ -119,10 +119,9 @@ The unix socket of the incident relay of the node-agent on each node, which each
 {{- end }}
 
 {{/*
-"true" in a database mode, MongoDB or PostgreSQL, where the apiserver serves the Incidents and the IncidentReports.
-Else "", the CRD mode. The chart refuses the two database modes together.
+"true" when the apiserver has a database: MongoDB or PostgreSQL. Else "". The chart refuses both databases together.
 */}}
-{{- define "kube-accelerator-health-operator.databaseMode" -}}
+{{- define "kube-accelerator-health-operator.database" -}}
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
 {{- $postgreSQL := include "kube-accelerator-health-operator.postgreSQL" . }}
 {{- if and $mongoDB $postgreSQL }}
@@ -134,23 +133,76 @@ Else "", the CRD mode. The chart refuses the two database modes together.
 {{- end }}
 
 {{/*
-"true" when apiserver.incidentWebhook.enabled turns on the webhook of the Incidents in the CRD mode. Else "". A database
-mode refuses the value: the apiserver checks the Incidents itself.
+"true" when the Incidents live in the database of the apiserver: apiserver.incidents.storage database. Else "", for
+custom resources.
 */}}
-{{- define "kube-accelerator-health-operator.incidentWebhook" -}}
-{{- if .Values.apiserver.incidentWebhook.enabled }}
-{{- if include "kube-accelerator-health-operator.databaseMode" . }}
-{{- fail "apiserver.incidentWebhook.enabled needs the CRD mode: a database mode checks the Incidents in the apiserver" }}
+{{- define "kube-accelerator-health-operator.incidentsInDatabase" -}}
+{{- $storage := .Values.apiserver.incidents.storage }}
+{{- if not (has $storage (list "crd" "database")) }}
+{{- fail (printf "apiserver.incidents.storage must be crd or database, not %q" $storage) }}
+{{- end }}
+{{- if eq $storage "database" }}
+{{- if not (include "kube-accelerator-health-operator.database" .) }}
+{{- fail "apiserver.incidents.storage database needs apiserver.mongodb.enabled or apiserver.postgresql.enabled" }}
 {{- end }}
 {{- true }}
 {{- end }}
 {{- end }}
 
 {{/*
-The API group of the IncidentReports: the group of the apiserver in a database mode, else the group of the CRDs.
+The place of the IncidentReports with apiserver.history.enabled: "crd" or "database". Else "". The chart refuses the
+history of the Incidents of a database as custom resources.
+*/}}
+{{- define "kube-accelerator-health-operator.historyStorage" -}}
+{{- if .Values.apiserver.history.enabled }}
+{{- $storage := .Values.apiserver.history.storage }}
+{{- if not (has $storage (list "crd" "database")) }}
+{{- fail (printf "apiserver.history.storage must be crd or database with apiserver.history.enabled, not %q" $storage) }}
+{{- end }}
+{{- if and (eq $storage "database") (not (include "kube-accelerator-health-operator.database" .)) }}
+{{- fail "apiserver.history.storage database needs apiserver.mongodb.enabled or apiserver.postgresql.enabled" }}
+{{- end }}
+{{- if and (eq $storage "crd") (include "kube-accelerator-health-operator.incidentsInDatabase" .) }}
+{{- fail "apiserver.history.storage crd needs apiserver.incidents.storage crd: the history of the Incidents of a database is in the database" }}
+{{- end }}
+{{- $storage }}
+{{- end }}
+{{- end }}
+
+{{/*
+"true" when the apiserver serves a resource of its database in its API group, behind the APIService. Else "". The
+chart refuses a database that keeps no resource.
+*/}}
+{{- define "kube-accelerator-health-operator.databaseAPI" -}}
+{{- $incidents := include "kube-accelerator-health-operator.incidentsInDatabase" . }}
+{{- $reports := eq (include "kube-accelerator-health-operator.historyStorage" .) "database" }}
+{{- if include "kube-accelerator-health-operator.database" . }}
+{{- if not (or $incidents $reports) }}
+{{- fail "apiserver.mongodb.enabled and apiserver.postgresql.enabled need apiserver.incidents.storage database or apiserver.history.storage database" }}
+{{- end }}
+{{- true }}
+{{- end }}
+{{- end }}
+
+{{/*
+"true" when apiserver.incidentWebhook.enabled turns on the webhook of the custom resources. Else "". Incidents in a
+database refuse the value: the apiserver checks them itself.
+*/}}
+{{- define "kube-accelerator-health-operator.incidentWebhook" -}}
+{{- if .Values.apiserver.incidentWebhook.enabled }}
+{{- if include "kube-accelerator-health-operator.incidentsInDatabase" . }}
+{{- fail "apiserver.incidentWebhook.enabled needs apiserver.incidents.storage crd: the apiserver checks the Incidents of its database" }}
+{{- end }}
+{{- true }}
+{{- end }}
+{{- end }}
+
+{{/*
+The API group of the IncidentReports: the group of the apiserver for the history of the database, else the group of
+the CRDs.
 */}}
 {{- define "kube-accelerator-health-operator.reportsGroup" -}}
-{{- if include "kube-accelerator-health-operator.databaseMode" . -}}
+{{- if eq (include "kube-accelerator-health-operator.historyStorage" .) "database" -}}
 api.accelerator-health.node.x-k8s.io
 {{- else -}}
 accelerator-health.node.x-k8s.io
@@ -158,11 +210,12 @@ accelerator-health.node.x-k8s.io
 {{- end }}
 
 {{/*
-The API groups of the Incidents in the RBAC rules: the group of the CRD, and in a database mode the group of the apiserver.
+The API groups of the Incidents in the RBAC rules: the group of the CRD, and for the Incidents of the database the
+group of the apiserver.
 */}}
 {{- define "kube-accelerator-health-operator.incidentGroups" -}}
 - accelerator-health.node.x-k8s.io
-{{- if include "kube-accelerator-health-operator.databaseMode" . }}
+{{- if include "kube-accelerator-health-operator.incidentsInDatabase" . }}
 - api.accelerator-health.node.x-k8s.io
 {{- end }}
 {{- end }}

@@ -27,6 +27,7 @@ func NodeMetadataOptions() ctrlcache.Options {
 }
 
 // nodeMetadataTransform keeps the name, the UID and the resourceVersion of the metadata of a Node, and copies none.
+// NVSentinel: health-monitors/nic-health-monitor/pkg/nodeuid/nodeuid.go: nodeUIDTransform
 func nodeMetadataTransform(obj any) (any, error) {
 	metadata, ok := obj.(*metav1.PartialObjectMetadata)
 	if !ok {

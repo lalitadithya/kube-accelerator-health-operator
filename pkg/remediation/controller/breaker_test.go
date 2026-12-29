@@ -39,6 +39,11 @@ var _ = Describe("A TRIPPED circuit breaker of the policy of the remediation rul
 			mustPass(ctx, reconciler, name)
 
 			Expect(remediationRequestsOf(ctx, name)).To(HaveLen(1))
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Remediate: waiting for the RemediationRequest",
+			), "the start of the ladder replaces the wait for the breaker")
 		})
 
 	It("keeps the condition of a remediation that ended, and writes nothing", func(ctx SpecContext) {

@@ -1,4 +1,4 @@
-# The SQL of the PostgreSQL mode of the apiserver. The ConfigMap apiserver-postgresql-statements holds a copy of this
+# The SQL of the apiserver for PostgreSQL. The ConfigMap apiserver-postgresql-statements holds a copy of this
 # file, and the apiserver reads it at its start. An unknown name, or a name with no statement, stops the start.
 # Before the first write, PostgreSQL must PREPARE each statement that is not DDL. A refusal stops the start.
 # For each resource, the apiserver replaces the names in braces. {schema} is the quoted name of the schema. {meta},

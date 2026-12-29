@@ -96,7 +96,7 @@ A long queue tells that the controller is slower than the changes of the `Incide
 3. Does the pod have enough CPU? Check its usage against its limit.
 
 Raise the number of the passes of the controller with the chart value `concurrentReconciles` of its section, such as
-`controllerManager.drainer.concurrentReconciles`. In a database mode, also raise
+`controllerManager.drainer.concurrentReconciles`. In the database mode, also raise
 `apiserver.maxMutatingRequestsInFlight`, so that the apiserver does not answer the writes with `429`. See
 [Requests in Flight](../configuration/apiserver.md#requests-in-flight).
 

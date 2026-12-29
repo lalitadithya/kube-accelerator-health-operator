@@ -39,7 +39,6 @@ func expectFullQuarantine(ctx context.Context, name string) {
 var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2ECordonAndTaint_ManualUncordon
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenManuallyUncordoned
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_EndedBySomeoneElse_CancelsAndNeverQuarantinesUntilARepeat/uncordon
 	It("cordons the node again when someone uncordons it", func(ctx context.Context) {
 		name := uniqueName("uncordon")
@@ -59,11 +58,6 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_StaleAnnotationOnRestart_TaintsAndCordon
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2ECordonAndTaint_ManualUntaint
-	// NVSentinel: fault-quarantine/pkg/reconciler/cancel_retry_test.go: TestE2E_UncordonAndUntaintInOneUpdate_EndsTheSession
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_StaleAnnotationOnRestart_CordonOnly
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_StaleAnnotationOnRestart_TaintsOnly
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_EndedBySomeoneElse_CancelsAndNeverQuarantinesUntilARepeat/untaint
 	It("is applied again in one Node update by the first pass after a restart when someone removed its cordon, its "+
 		"taint and its label while the stage was down",
 		func(ctx context.Context) {

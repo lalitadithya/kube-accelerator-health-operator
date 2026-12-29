@@ -254,7 +254,6 @@ var _ = Describe("A drain with the mode External", func() {
 			Expect(drainRequestsOf(ctx, node.Name)).To(HaveLen(1))
 		})
 
-	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_CustomRecordOfAClearedFault_CreatesNothing
 	It("creates no DrainRequest while the node has no pod of the mode External, and creates one for such a pod that "+
 		"comes after the end of the drain",
 		func(ctx SpecContext) {

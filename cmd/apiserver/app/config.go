@@ -73,7 +73,7 @@ type Config struct {
 	// GRPC is the configuration of the gRPC server of the incident service.
 	GRPC *grpcserver.Config
 
-	// Client reads the policies, and writes the webhook entry and the custom resources of the CRD mode, with no cache.
+	// Client reads the policies, and writes the webhook entry and the custom resources, with no cache.
 	Client client.Client
 
 	// Nodes is the cache of the names and the UIDs of the Nodes, which the incident service reads.
@@ -91,7 +91,7 @@ type Config struct {
 	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
 	Preflight *preflight.Webhook
 
-	// IncidentWebhook checks the writes of the Incidents and the IncidentReports in the CRD mode, or is nil.
+	// IncidentWebhook checks the writes of the Incidents and the IncidentReports of custom resources, or is nil.
 	IncidentWebhook *incidentwebhook.Webhook
 
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
@@ -109,7 +109,7 @@ type completedConfig struct {
 	// GRPC is the completed configuration of the gRPC server of the incident service.
 	GRPC grpcserver.CompletedConfig
 
-	// Client reads the policies, and writes the webhook entry and the custom resources of the CRD mode, with no cache.
+	// Client reads the policies, and writes the webhook entry and the custom resources, with no cache.
 	Client client.Client
 
 	// Nodes is the cache of the names and the UIDs of the Nodes, which the incident service reads.
@@ -127,7 +127,7 @@ type completedConfig struct {
 	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
 	Preflight *preflight.Webhook
 
-	// IncidentWebhook checks the writes of the Incidents and the IncidentReports in the CRD mode, or is nil.
+	// IncidentWebhook checks the writes of the Incidents and the IncidentReports of custom resources, or is nil.
 	IncidentWebhook *incidentwebhook.Webhook
 
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
@@ -407,6 +407,8 @@ func NewAPIServerConfig(
 	storageShutdown := make(chan struct{})
 
 	extra := server.ExtraConfig{
+		ServeIncidents:      opts.IncidentsInDatabase(),
+		ServeReports:        opts.ReportsInDatabase(),
 		Clock:               clock.RealClock{},
 		Disconnect:          func() {},
 		ShutdownStorage:     sync.OnceFunc(func() { close(storageShutdown) }),
@@ -454,14 +456,14 @@ func applyAudit(
 	}
 
 	policy := config.AuditPolicyRuleEvaluator
-	if opts.CRDMode() && policy != nil {
+	if !opts.Database() && policy != nil {
 		config.AuditPolicyRuleEvaluator = noRESTAudit{}
 	}
 
 	return policy, nil
 }
 
-// noRESTAudit is the audit policy of the API in the CRD mode, which writes no event: the kube-apiserver audits the API.
+// noRESTAudit is the audit policy of an apiserver with no database, which writes no event for its API: it serves none.
 type noRESTAudit struct{}
 
 // EvaluatePolicyRule returns the level None for each request.

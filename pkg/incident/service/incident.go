@@ -41,7 +41,7 @@ var entryTypes = []incidentv1alpha1.IncidentType{
 }
 
 // processIncidents writes a call that changes impacts: the merge into the live Incident, the write checks, the applies.
-// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.applyNode
 func (s *IncidentService) processIncidents(
 	ctx context.Context,
 	nodeName string,
@@ -91,7 +91,7 @@ func (s *IncidentService) processIncidents(
 }
 
 // impactsOf returns the impacts that a call opens, by entry type and field manager, and resolves, by reason.
-// NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: PlatformConnectorServer.handle
+// NVSentinel: store-client/pkg/datastore/providers/kubernetes/batch.go: batch.apply
 func (s *IncidentService) impactsOf(
 	ctx context.Context,
 	nodeName string,

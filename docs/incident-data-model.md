@@ -11,8 +11,9 @@ This document describes the data that an agent sends, and the objects that the p
 | The `IncidentReport` resource | [`api/v1alpha1/incidentreport_types.go`](../api/v1alpha1/incidentreport_types.go) |
 | The examples | [`examples/incident.yaml`](../examples/incident.yaml), [`examples/incidentreport.yaml`](../examples/incidentreport.yaml) |
 
-The API group of the custom resources is `accelerator-health.node.x-k8s.io`, version `v1alpha1`. In a database mode,
-the apiserver serves the Incidents and the IncidentReports in the group `api.accelerator-health.node.x-k8s.io`.
+The API group of the custom resources is `accelerator-health.node.x-k8s.io`, version `v1alpha1`. The apiserver serves
+the resources of its database in the group `api.accelerator-health.node.x-k8s.io`. These are the IncidentReports in
+the history mode, and also the Incidents in the database mode.
 
 ## Core Message: Incident
 
@@ -227,8 +228,8 @@ With the history on, the apiserver creates one `IncidentReport` for each inciden
 | `spec.dryRun` | True for a dry run. |
 
 A report does not change after its create. It has no owner, so it stays after the delete of its `Incident`. In a
-database mode, the storage deletes the reports after the retention. In the CRD mode, no component deletes them. See
-[The apiserver](apiserver.md#retention).
+database, the storage deletes the reports after the retention. No component deletes the reports of custom resources.
+See [The apiserver](apiserver.md#retention).
 
 ## Limits
 

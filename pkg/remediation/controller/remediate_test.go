@@ -23,7 +23,7 @@ import (
 
 var _ = Describe("The preconditions of the remediation", func() {
 	// NVSentinel: fault-remediation/pkg/reconciler/nodestore_never_test.go: TestNodeStoreRemediation_UndrainedOrHealthy_NeverCreatesARequest/a drain that runs
-	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestRunLogCollectorJobErrorScenarios/Log collector job return requeue
+	// NVSentinel: fault-remediation/pkg/reconciler/max_attempts_e2e_test.go: TestLogCollectorRequeuesDoNotConsumeAttemptBudget
 	It("start no work, and write nothing, while the log collection of the generation is not done, also after the drain",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
@@ -94,7 +94,6 @@ var _ = Describe("The preconditions of the remediation", func() {
 })
 
 var _ = Describe("The plan of the remediation", func() {
-	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleEvent/Successful RESTART_VM action
 	It("holds the type of the selected entry, a target with its ladder for each entity, resolved or not, the "+
 		"parameters of its rule and the tests of the same rule, and the occurrence of each entity: one for each "+
 		"impact of the entity in both device entries, and one for each reopen",
@@ -289,8 +288,8 @@ var _ = Describe("The plan of the remediation", func() {
 })
 
 var _ = Describe("The Remediate step: the RemediationRequest", func() {
-	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_NewCRCarriesEquivalenceGroupMarker
-	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRWithSameName_ReusedOnlyForSameTarget/exact match
+	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRs/no CR
+	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRs/CR with the request name, with another spec
 	// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestCheckCondition/no status returns skip - in progress
 	// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestCheckCondition/condition unknown returns skip - in progress
 	// NVSentinel: fault-remediation/pkg/crstatus/crstatus_test.go: TestCheckCondition/condition not found returns skip - in progress
@@ -365,11 +364,7 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 		Expect(env.Client.Delete(ctx, old)).To(Succeed())
 		mustPass(ctx, reconciler, name)
 
-		Expect(remediatedOf(ctx, name)).To(beCondition(
-			metav1.ConditionFalse,
-			incidentv1alpha1.ReasonInProgress,
-			"Remediate: waiting for the old RemediationRequest "+rebootName+" of Node "+name+" to go",
-		))
+		Expect(getRemediationRequest(ctx, rebootName)).To(HaveField("UID", old.UID), "no new request while the old one goes")
 
 		removeFinalizers(ctx, rebootName)
 		mustPass(ctx, reconciler, name)
@@ -504,11 +499,7 @@ var _ = Describe("The CoolOff step", func() {
 			result := mustPass(ctx, reconciler, name)
 
 			Expect(result.RequeueAfter).To(BeNumerically("~", coolDown, 10*time.Second))
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"CoolOff: waiting up to 1m0s for the impacts of Node "+name+" to resolve",
-			))
+			Expect(remediatedOf(ctx, name)).To(HaveField("Reason", incidentv1alpha1.ReasonInProgress))
 		})
 
 	It("fails the remediation when the cool-down ends with an impact open, and runs no validation",
@@ -548,11 +539,7 @@ var _ = Describe("The CoolOff step", func() {
 
 			Expect(result.RequeueAfter).To(BeZero(), "no cool-down")
 			Expect(getValidationRequest(ctx, requestName)).NotTo(BeNil())
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Validate: waiting for the ValidationRequest "+requestName,
-			))
+			Expect(remediatedOf(ctx, name)).To(HaveField("Reason", incidentv1alpha1.ReasonInProgress))
 
 			endValidation(ctx, requestName, incidentv1alpha1.ValidationPhaseSucceeded)
 			mustPass(ctx, reconciler, name)
@@ -590,11 +577,7 @@ var _ = Describe("The CoolOff step", func() {
 			result := mustPass(ctx, reconciler, name)
 
 			Expect(result.RequeueAfter).To(BeNumerically("~", coolDown, 10*time.Second))
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"CoolOff: waiting up to 1m0s for the impacts of gpu GPU-0 to resolve",
-			))
+			Expect(remediatedOf(ctx, name)).To(HaveField("Reason", incidentv1alpha1.ReasonInProgress))
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 
 			entry := getIncident(ctx, name).Spec.Incidents[0]
@@ -603,11 +586,7 @@ var _ = Describe("The CoolOff step", func() {
 			mustPass(ctx, reconciler, name)
 
 			Expect(getValidationRequest(ctx, requestName)).NotTo(BeNil())
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Validate: waiting for the ValidationRequest "+requestName,
-			))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 		})
 })
 
@@ -635,11 +614,7 @@ var _ = Describe("The Validate step", func() {
 			Expect(metav1.IsControlledBy(validationRequest, getIncident(ctx, name))).To(BeTrue())
 			Expect(sectionOf(ctx, name)).To(Equal(planned))
 			Expect(remediatedOf(ctx, name)).To(And(
-				beCondition(
-					metav1.ConditionFalse,
-					incidentv1alpha1.ReasonInProgress,
-					"Validate: waiting for the ValidationRequest "+validationRequest.Name,
-				),
+				beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress),
 				HaveField("ObservedGeneration", planned.ObservedGeneration),
 			))
 
@@ -721,7 +696,6 @@ var _ = Describe("The Validate step", func() {
 			))
 		})
 
-	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller scheduling gate leaves the cordon and taints after failure
 	It("fails the remediation when the validation fails, with the results that did not pass", func(ctx SpecContext) {
 		reconciler := newRemediation(
 			loadPolicies(ctx, withTests(remediateRule("all", matchAll()), dcgmDiag)),
@@ -831,11 +805,12 @@ var _ = Describe("The condition Remediated", func() {
 
 			reportRemediationRequest(ctx, first, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
 			mustPass(ctx, reconciler, name)
+			Expect(getRemediationRequest(ctx, second)).NotTo(BeNil(), "GPU-1 starts after the ladder of GPU-0")
 			Expect(remediatedOf(ctx, name)).To(beCondition(
 				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonInProgress,
-				"Remediate: waiting for the RemediationRequest "+second,
-			))
+				"Remediate: waiting for the RemediationRequest "+first,
+			), "the start write stays until the end write")
 
 			reportRemediationRequest(ctx, second, metav1.ConditionFalse, "", "no plugin")
 			mustPass(ctx, reconciler, name)
@@ -844,6 +819,35 @@ var _ = Describe("The condition Remediated", func() {
 				incidentv1alpha1.ReasonFailed,
 				"The RemediationRequest "+first+" failed: reset failed; The RemediationRequest "+second+
 					" was refused: no plugin",
+			))
+		})
+})
+
+var _ = Describe("The writes of the remediation", func() {
+	It("write the Incident at the start of the ladder and at its end, and not at a step in between",
+		func(ctx SpecContext) {
+			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+			name := drainedNode(ctx, rebootEntries)
+			drained := getIncident(ctx, name)
+
+			mustPass(ctx, reconciler, name)
+			started := getIncident(ctx, name)
+			Expect(started.ResourceVersion).NotTo(Equal(drained.ResourceVersion), "the start writes")
+
+			remediationSucceeded(ctx, remediationrequests.RequestName(name, nodeSelector(name), reboot, 1))
+			mustPass(ctx, reconciler, name)
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(started.ResourceVersion), "the CoolOff step writes nothing")
+
+			resolveAll(ctx, name)
+			resolved := getIncident(ctx, name)
+			mustPass(ctx, reconciler, name)
+
+			ended := getIncident(ctx, name)
+			Expect(ended.ResourceVersion).NotTo(Equal(resolved.ResourceVersion), "the end writes")
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionTrue,
+				incidentv1alpha1.ReasonSucceeded,
+				"Remediated with no test",
 			))
 		})
 })
@@ -905,7 +909,6 @@ var _ = Describe("The stored plan", func() {
 		})
 
 	// NVSentinel: tests/fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed
-	// NVSentinel: tests/fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed: recovering GPU1 recomputes label off remediation-failed
 	It("stays on a stored plan that failed, at a lower type: Failed holds, and the plan of the lower type does not start",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
@@ -952,11 +955,7 @@ var _ = Describe("The stored plan", func() {
 
 			Expect(getRemediationRequest(ctx, rebootName)).To(BeNil(), "the new steps wait")
 			Expect(sectionOf(ctx, name)).To(Equal(stored))
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Waiting for the RemediationRequest "+resetName+" of the old steps to end",
-			))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 
 			remediationSucceeded(ctx, resetName)
 			mustPass(ctx, reconciler, name)
@@ -1022,11 +1021,7 @@ var _ = Describe("The stored plan", func() {
 			mustPass(ctx, reconciler, name)
 
 			Expect(getRemediationRequest(ctx, fieldDiagName)).To(BeNil(), "no second repair of GPU-0 while its reset runs")
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Waiting for the RemediationRequest "+resetName+" of the old steps to end",
-			))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 
 			remediationSucceeded(ctx, resetName)
 			mustPass(ctx, reconciler, name)
@@ -1052,11 +1047,7 @@ var _ = Describe("The stored plan", func() {
 			collectLogs(ctx, name)
 			mustPass(ctx, reconciler, name)
 
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Waiting for the RemediationRequest "+resetName+" of the old steps to end",
-			))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 
 			remediationSucceeded(ctx, resetName)
 			mustPass(ctx, reconciler, name)
@@ -1080,22 +1071,14 @@ var _ = Describe("The stored plan", func() {
 
 			setEntries(ctx, name, twoDeviceActions("GPU-0"), nodeEntry(name, reboot))
 			mustPass(ctx, reconciler, name)
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Waiting for the RemediationRequest "+resetName+" of the old steps to end",
-			))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 
 			reportRemediationRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
 			mustPass(ctx, reconciler, name)
 
 			Expect(getRemediationRequest(ctx, fieldDiagName)).To(BeNil(), "the old ladder starts no step during the drain")
 			Expect(getRemediationRequest(ctx, rebootName)).To(BeNil(), "the reboot waits for the log collection")
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Waiting for the stages before the remediation of the entry of a higher type",
-			))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 
 			collectLogs(ctx, name)
 			mustPass(ctx, reconciler, name)
@@ -1174,11 +1157,8 @@ var _ = Describe("The ladder of an entity", func() {
 
 			reportRemediationRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
 			mustPass(ctx, reconciler, name)
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Remediate: waiting for the RemediationRequest "+diagName,
-			))
+			Expect(getRemediationRequest(ctx, diagName)).NotTo(BeNil())
+			Expect(remediatedOf(ctx, name)).To(HaveField("Reason", incidentv1alpha1.ReasonInProgress))
 
 			reportRemediationRequest(ctx, diagName, metav1.ConditionTrue, metav1.ConditionFalse, "diagnostics failed")
 			mustPass(ctx, reconciler, name)
@@ -1273,11 +1253,7 @@ var _ = Describe("The ladder of an entity", func() {
 				ConsistOf(HaveField("Name", firstReboot), HaveField("Name", secondReboot)),
 				"a new test",
 			)
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Validate: waiting for the ValidationRequest "+secondReboot,
-			))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 		})
 
 	It("repairs a new impact of an entity after the end of its ladder, with new requests", func(ctx SpecContext) {
@@ -1389,11 +1365,7 @@ var _ = Describe("The ladder of an entity", func() {
 			mustPass(ctx, reconciler, name)
 
 			Expect(remediationRequestsOf(ctx, name)).To(ConsistOf(HaveField("Name", rebootName)), "the new action waits")
-			Expect(remediatedOf(ctx, name)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Waiting for the RemediationRequest "+rebootName+" of the old steps to end",
-			))
+			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 
 			remediationSucceeded(ctx, rebootName)
 			mustPass(ctx, reconciler, name)

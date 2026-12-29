@@ -4,7 +4,8 @@
 
 In the CRD mode, the `Incident`s and the `IncidentReport`s are custom resources in the etcd of the cluster. The
 apiserver writes them through the kube-apiserver, and the controllers read them from the kube-apiserver. Use this page
-to operate the pipeline in this mode.
+to operate the pipeline in this mode. The `Incident`s of the history mode are custom resources too, so this page also
+applies to them.
 
 ## The Writes of the Incidents Fail
 
@@ -56,7 +57,8 @@ failures again: restart their pods.
 ## Change the Mode
 
 A change of the mode moves no data. Install the pipeline again in the new mode. The `Incident`s of the old mode are
-lost, so the agents must report the open failures again.
+lost, so the agents must report the open failures again. When the history fills etcd, the history mode moves only the
+`IncidentReport`s to a database. See [Storage Modes](../external-datastore.md).
 
 > [!WARNING]
 > `helm uninstall` deletes the CRDs of this mode, with all their objects.

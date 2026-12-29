@@ -178,7 +178,7 @@ func (f *Framework) Reports(ctx context.Context, builder *IncidentBuilder) ([]in
 		return nil, fmt.Errorf("failed to read the report of the incident: %w", err)
 	}
 
-	all, err := ListReports(ctx, f.Client)
+	all, err := ListReports(ctx, f.ReportsClient)
 	if err != nil {
 		return nil, err
 	}

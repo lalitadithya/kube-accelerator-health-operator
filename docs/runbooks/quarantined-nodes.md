@@ -41,7 +41,7 @@ With the label on, a node with no label has no current state in the pipeline: no
 quarantine. It can still have the marks of an old quarantine, because the delete of an `Incident` leaves them. Before
 you release such a node, find the cause of its cordon:
 
-- An operator deleted its `Incident`: the audit log of the kube-apiserver, or of the apiserver in a database mode, has
+- An operator deleted its `Incident`: the audit log of the kube-apiserver, or of the apiserver in the database mode, has
   the delete.
 - The TTL rule deleted its `Incident`: the log of the incident controller has the line `Deleted the Incident` with the
   node, and `accelerator_health_ttl_incident_deletions_total` grows.
@@ -66,7 +66,8 @@ With the label off, the state comes from the latest stage condition of the `Inci
 | `quarantined` | No later stage started. No drain rule matches, or the drain is off. | Check the drain section of the `PipelinePolicy`. |
 | `draining` | Pods stay on the node. | Go to step 4. |
 | `drain-failed` | The drain cannot plan or run. | Read the message of `Drained`. Correct the rule or the pods. The drainer tries again. |
-| `log-collecting` | The pod of the log collection runs. It stops after 5 minutes. | See [Log Collection Failures](log-collection-failures.md). |
+| `drain-succeeded` | The pod of the log collection runs. It stops after 5 minutes. | See [Log Collection Failures](log-collection-failures.md). |
+| `log-collecting` | The log collection tries again after an error, or waits for a circuit breaker. | Read the message of `LogCollected`. See [Log Collection Failures](log-collection-failures.md). |
 | `remediating` | A repair or its validation runs. | Go to step 5. |
 | `remediation-failed` | The repair failed. | Repair the node by hand, then go to step 6. |
 | `remediation-succeeded` | The repair ended. The quarantine holds until the agents resolve the failures. | Check that the health checks of the node run. See [Node Conditions](node-conditions.md). |

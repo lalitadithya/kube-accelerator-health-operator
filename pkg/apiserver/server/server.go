@@ -18,6 +18,7 @@ import (
 	"k8s.io/apiserver/pkg/registry/rest"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/healthz"
+	kubestorage "k8s.io/apiserver/pkg/storage"
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	"k8s.io/utils/clock"
 
@@ -61,6 +62,12 @@ func NewDefinitionNamer() *openapi.DefinitionNamer {
 type ExtraConfig struct {
 	// Storage gives the storage of each resource, such as tables of PostgreSQL, or nil for no API group.
 	Storage generic.StorageDecorator
+
+	// ServeIncidents serves the Incidents and their status from Storage.
+	ServeIncidents bool
+
+	// ServeReports serves the IncidentReports from Storage.
+	ServeReports bool
 
 	// Clock gives the creation time of a report, and its age in the table of kubectl.
 	Clock clock.PassiveClock
@@ -206,37 +213,44 @@ func (c completedConfig) install(storage map[string]rest.Storage) (*genericapise
 // useStoreFeatures makes the feature checker of k8s.io/apiserver report RequestWatchProgress, once in the process.
 var useStoreFeatures = sync.OnceFunc(func() { mvcc.UseStoreFeatures() })
 
-// restStorage returns the storage of each resource of the API group, or none with no storage in the configuration.
+// restStorage returns the storage of each resource of the API group that the configuration serves from its Storage.
 func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
+	storage := map[string]rest.Storage{}
+
 	if c.ExtraConfig.Storage == nil {
-		return nil, nil
+		return storage, nil
 	}
 
 	useStoreFeatures()
 
-	reportOptions := RESTOptions(incidentreport.Resource, mvcc.Immutable(c.ExtraConfig.Storage))
-	reportOptions.CountMetricPollPeriod = countMetricPollPeriod
+	if c.ExtraConfig.ServeReports {
+		reportOptions := RESTOptions(incidentreport.Resource, mvcc.Immutable(c.ExtraConfig.Storage))
+		reportOptions.CountMetricPollPeriod = countMetricPollPeriod
 
-	reports, err := incidentreport.NewREST(Scheme, reportOptions, c.ExtraConfig.Clock, c.ExtraConfig.HistoryMaxWatches)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the storage of the IncidentReports: %w", err)
+		reports, err := incidentreport.NewREST(Scheme, reportOptions, c.ExtraConfig.Clock, c.ExtraConfig.HistoryMaxWatches)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create the storage of the IncidentReports: %w", err)
+		}
+
+		storage["incidentreports"] = reports
 	}
 
-	options := RESTOptions(incident.Resource, mvcc.WithWatchCache(c.ExtraConfig.Storage))
-	options.EnableGarbageCollection = true
-	options.CountMetricPollPeriod = countMetricPollPeriod
+	if c.ExtraConfig.ServeIncidents {
+		options := RESTOptions(incident.Resource, mvcc.WithWatchCache(c.ExtraConfig.Storage))
+		options.EnableGarbageCollection = true
+		options.CountMetricPollPeriod = countMetricPollPeriod
 
-	incidents, status, err := incident.NewREST(Scheme, options, c.ExtraConfig.IncidentController)
-	if err != nil {
-		reports.Destroy()
+		incidents, status, err := incident.NewREST(Scheme, options, c.ExtraConfig.IncidentController)
+		if err != nil {
+			for _, s := range storage {
+				s.Destroy()
+			}
 
-		return nil, fmt.Errorf("failed to create the storage of the Incidents: %w", err)
-	}
+			return nil, fmt.Errorf("failed to create the storage of the Incidents: %w", err)
+		}
 
-	storage := map[string]rest.Storage{
-		"incidentreports":  reports,
-		"incidents":        incidents,
-		"incidents/status": status,
+		storage["incidents"] = incidents
+		storage["incidents/status"] = status
 	}
 
 	return storage, nil
@@ -246,23 +260,55 @@ func (c completedConfig) restStorage() (map[string]rest.Storage, error) {
 const databaseProbeHook = "start-storage-database-probe"
 
 // addReadinessChecks adds the checks of /readyz of the storage: the first list of the cache, and the database reads.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/storage_readiness_hook.go: StorageReadinessHook.Hook
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go: shouldDelegateListOnNotReadyCache
 func (c completedConfig) addReadinessChecks(
 	server *genericapiserver.GenericAPIServer,
 	storage map[string]rest.Storage,
 ) error {
-	incidents, ok := storage["incidents"].(*genericregistry.Store)
-	if !ok {
+	incidents, servesIncidents := storage["incidents"].(*genericregistry.Store)
+	reports, servesReports := storage["incidentreports"].(*incidentreport.REST)
+
+	var probed kubestorage.Interface
+
+	switch {
+	case servesIncidents:
+		probed = incidents.Storage.Storage
+	case servesReports:
+		probed = reports.Store()
+	default:
 		return nil
 	}
 
-	period := c.ExtraConfig.DatabaseProbePeriod
-	if period <= 0 {
-		return fmt.Errorf("the period of the reads of the database must be positive, got %s", period)
+	databaseCheck, err := c.startDatabaseProbe(server, probed)
+	if err != nil {
+		return err
 	}
 
-	probe := newDatabaseProbe(incidents.Storage.Storage, period)
+	var checks []healthz.HealthChecker
+
+	if servesIncidents {
+		checks = append(checks, incidentsCheck(incidents))
+	}
+
+	checks = append(checks, databaseCheck)
+
+	if err := server.AddReadyzChecks(checks...); err != nil {
+		return fmt.Errorf("failed to add the checks: %w", err)
+	}
+
+	return nil
+}
+
+// startDatabaseProbe adds the hook that starts the reads of probed, and returns the check of their result.
+func (c completedConfig) startDatabaseProbe(
+	server *genericapiserver.GenericAPIServer,
+	probed kubestorage.Interface,
+) (healthz.HealthChecker, error) {
+	period := c.ExtraConfig.DatabaseProbePeriod
+	if period <= 0 {
+		return nil, fmt.Errorf("the period of the reads of the database must be positive, got %s", period)
+	}
+
+	probe := newDatabaseProbe(probed, period)
 
 	startProbe := func(hook genericapiserver.PostStartHookContext) error {
 		go probe.run(hook)
@@ -271,12 +317,19 @@ func (c completedConfig) addReadinessChecks(
 	}
 
 	if err := server.AddPostStartHook(databaseProbeHook, startProbe); err != nil {
-		return fmt.Errorf("failed to add the hook %s: %w", databaseProbeHook, err)
+		return nil, fmt.Errorf("failed to add the hook %s: %w", databaseProbeHook, err)
 	}
 
+	return healthz.NamedCheck("storage-database", probe.check), nil
+}
+
+// incidentsCheck returns the check of the first list of the watch cache of the Incidents.
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/storage_readiness_hook.go: StorageReadinessHook.Hook
+// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go: shouldDelegateListOnNotReadyCache
+func incidentsCheck(incidents *genericregistry.Store) healthz.HealthChecker {
 	var listed atomic.Bool
 
-	incidentsCheck := healthz.NamedCheck("storage-incidents", func(*http.Request) error {
+	return healthz.NamedCheck("storage-incidents", func(*http.Request) error {
 		if listed.Load() {
 			return nil
 		}
@@ -289,12 +342,4 @@ func (c completedConfig) addReadinessChecks(
 
 		return nil
 	})
-
-	databaseCheck := healthz.NamedCheck("storage-database", probe.check)
-
-	if err := server.AddReadyzChecks(incidentsCheck, databaseCheck); err != nil {
-		return fmt.Errorf("failed to add the checks: %w", err)
-	}
-
-	return nil
 }

@@ -416,7 +416,7 @@ func setInfoOnly(ctx context.Context, infoOnly bool) {
 
 // relayedReports returns the IncidentReports of faultReason that the node-agent relayed for the node since the time.
 func relayedReports(ctx context.Context, nodeName string, since time.Time) ([]incidentv1alpha1.IncidentReport, error) {
-	all, err := framework.ListReports(ctx, f.Client)
+	all, err := framework.ListReports(ctx, f.ReportsClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the reports of the node %s: %w", nodeName, err)
 	}

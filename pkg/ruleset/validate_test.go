@@ -36,7 +36,6 @@ var _ = ginkgo.Describe("The API server, for the rules of the PipelinePolicies",
 		),
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/BothAllAndAny_ReturnsErrMatch
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/NeitherAllNorAny_ReturnsErrMatch
-		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_BothListsSet_AlsoChecksEachList
 		ginkgo.Entry(
 			"both all and any",
 			[]map[string]any{
@@ -55,7 +54,6 @@ var _ = ginkgo.Describe("The API server, for the rules of the PipelinePolicies",
 			[]string{"spec.rules[0].match.all in body should have at least 1 items"},
 		),
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/BadKind_ReturnsErrRuleKind
-		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_RuleKindAndExpression/BadKindAndEmptyExpression_ReturnsEach
 		ginkgo.Entry(
 			"a kind that the stages do not read",
 			[]map[string]any{policyRule("bad-kind", allOf(podRule("true")))},
@@ -69,7 +67,7 @@ var _ = ginkgo.Describe("The API server, for the rules of the PipelinePolicies",
 				"spec.rules[0]: Invalid value: set at least one of quarantine, drain, logCollection, remediation and revalidation",
 			},
 		),
-		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/MissingOutcome_ReturnsErrMissingOutcome
+		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/NeitherStopNorAction_ReturnsOutcomeError
 		ginkgo.Entry(
 			"an enabled quarantine with no cordon, taint or label",
 			[]map[string]any{policyRule("no-outcome", allOf(nodeRule("true")), section("quarantine", true)...)},

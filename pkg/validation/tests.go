@@ -26,14 +26,12 @@ const (
 	kindRunner templateKind = iota
 	// kindJob is a batch/v1 Job, which the controller runs.
 	kindJob
-	// kindPod is a v1 Pod, which the controller runs.
-	kindPod
 )
 
 var (
 	// jobGVK is the kind of a Job template.
 	jobGVK = batchv1.SchemeGroupVersion.WithKind("Job")
-	// podGVK is the kind of a Pod template.
+	// podGVK is the kind of a Pod template, which only a Preflight rule runs.
 	podGVK = corev1.SchemeGroupVersion.WithKind("Pod")
 )
 
@@ -120,8 +118,9 @@ func newTest(validationTest *incidentv1alpha1.ValidationTest, mapper meta.RESTMa
 		return nil, fmt.Errorf("failed to read the template: %w", err)
 	}
 
-	if loaded.kind != kindRunner && loaded.spec.SupportsBatchingNodes {
-		loaded.unsupported = fmt.Sprintf("a %s runs on one node, so the test cannot run on a batch of nodes", loaded.gvk.Kind)
+	batchOfJob := loaded.kind == kindJob && loaded.spec.SupportsBatchingNodes
+	if batchOfJob {
+		loaded.unsupported = "a Job runs on one node, so the test cannot run on a batch of nodes"
 	}
 
 	return loaded, nil
@@ -140,7 +139,7 @@ func (t *test) readTemplate(mapper meta.RESTMapper) error {
 	case jobGVK:
 		t.kind = kindJob
 	case podGVK:
-		t.kind = kindPod
+		t.unsupported = "the template is a Pod, which only a Preflight rule runs, as a check in the pods of a workload"
 	default:
 		t.kind = kindRunner
 

@@ -243,8 +243,6 @@ var _ = Describe("The circuit breakers", func() {
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_StandingBoundDisabled_IgnoresCordonedCount
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage only, unchanged from previous behaviour
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage rounds up, so 1 percent of 288 is 3 not 2
-	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage rounds up, so 25 percent of 12 is 3
-	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/percentage rounds up rather than to zero on a small fleet
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/neither bound set yields no threshold, which disables the lookup
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_RejectsConfigsThatCannotLimit/percentage only is valid
 	It("stop the quarantines when a share of the nodes, rounded up, is quarantined in the window",
@@ -360,7 +358,6 @@ var _ = Describe("The circuit breakers", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CircuitBreakerKeepsDeletedNodeCordonWhileGPUNodesRemain
-	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestIsTripped_GPUNodeJoinsAfterZero_UsesNodeCount
 	It("keep counting a quarantined node that is deleted while other nodes remain", func(ctx context.Context) {
 		circuitBreaker := incidentv1alpha1.CircuitBreaker{MaxQuarantinedInWindow: ptr.To(intstr.FromString("100%"))}
 		policy := breakerPolicy(circuitBreaker, cordonRule("gpu-errors", matchAll()))

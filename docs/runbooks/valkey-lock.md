@@ -2,7 +2,7 @@
 
 ## Overview
 
-In the MongoDB mode with `apiserver.mongodb.lock.address`, the groups of writes of each resource take a lock in Valkey.
+With MongoDB and `apiserver.mongodb.lock.address`, the groups of writes of each resource take a lock in Valkey.
 Thus the apiserver replicas take turns on the revision counter. See
 [The Lock of the Groups](../configuration/mongodb-store.md#the-lock-of-the-groups).
 

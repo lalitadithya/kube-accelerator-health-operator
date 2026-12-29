@@ -177,4 +177,5 @@ a failed write. `/readyz` fails until a write succeeds.
 
 - Preflight runs only in the namespaces with the Pod Security level `privileged`.
 - A check runs only the containers of a Pod template. A `Preflight` rule can name only tests with a Pod template. Else
-  the rule stops the start of the apiserver.
+  the rule stops the start of the apiserver. Another rule that names a test with a Pod template stops the start of the
+  controller-manager: the validation controller does not run a Pod template.

@@ -71,7 +71,7 @@ var _ = Describe("The plan of a drain", func() {
 			Expect(startDrain(ctx, newDrainer(ctx, kinds), node.Name).Devices).To(Equal(want))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, message))
 		},
-		// NVSentinel: fault-remediation/pkg/reconciler/drain_scope_test.go: TestDrainCoversAction/partial drain does not cover an action on the full node
+		// NVSentinel: commons/pkg/drain/drain_test.go: TestPartialDrainEntity_UsesScopedActions/action that is not scoped drains the full node
 		// NVSentinel: node-drainer/pkg/evaluator/custom_drain_test.go: TestEvaluateEventWithDatabase_NewDecision_RecordsPartialDrainScope/other recommended action drains the full node
 		Entry(
 			"the failure of a GPU whose recovery starts with a reboot drains the whole node",
@@ -165,11 +165,9 @@ var _ = Describe("The plan of a drain", func() {
 			Expect(drainSection(ctx, node.Name)).To(BeNil())
 		},
 		// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HeldFaultsThatMustNotDrain_NeverEvict/stop rule set on the state label, with failed writes
-		// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule_KeepsPartialScope
 		// NVSentinel: node-drainer/pkg/evaluator/nodestore_test.go: TestEvaluateFault_Faults_DecideWithoutWriting/a stop rule match gives a stop
 		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestValidateRuleSets/AllNodeRules_Accepted
 		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestLoadTomlConfigFromString_ValidStopLoads
-		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/AnyAndStop_Accepted
 		Entry(
 			"a stop rule set matches the Node",
 			[]incidentv1alpha1.PipelineRule{
@@ -178,8 +176,7 @@ var _ = Describe("The plan of a drain", func() {
 			},
 			map[string]string{"example.com/state": "quarantined"},
 		),
-		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestLoadTomlConfigFromString_RuleSets/EmptyList_Loads
-		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_NoMatch/OnlyDisabledMatch
+		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_NoMatch/NoneMatch
 		Entry(
 			"no rule with a drain section matches the entry",
 			[]incidentv1alpha1.PipelineRule{
@@ -271,7 +268,6 @@ var _ = Describe("The plan of a drain", func() {
 			Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the pass of the plan also runs it")
 		})
 
-	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/healthy event does not stop
 	// NVSentinel: node-drainer/pkg/evaluator/entity_scope_test.go: TestEvaluateEventWithDatabase_HealthyEvent_DoesNotDrain
 	It("is not made, and writes nothing, for an Incident whose impacts were resolved before the drain started",
 		func(ctx SpecContext) {
@@ -298,9 +294,6 @@ var _ = Describe("The plan of a drain", func() {
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse())
 		})
 
-	// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestValidateRuleSets/HealthEventInAll_ReturnsErrStopWithHealthEventRule
-	// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestValidateRuleSets/HealthEventInAny_ReturnsErrStopWithHealthEventRule
-	// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_Check_SeesWholeRuleSet/StopWithHealthEventRule_Rejected
 	It("comes from a rule that reads the entry of the plan", func(ctx SpecContext) {
 		createPolicy(ctx, namedDrainRule(
 			"gpus",

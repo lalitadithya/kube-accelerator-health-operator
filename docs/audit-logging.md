@@ -10,7 +10,8 @@ The apiserver writes an event for these requests:
 
 - Each call of the incident gRPC API, also a call that a check refuses. A call over the limit of calls in flight and a
   message that gRPC cannot decode get no event.
-- In the MongoDB and PostgreSQL modes, each request of the API of the `Incident`s and the `IncidentReport`s.
+- With a database, each request of the API of the resources of the database: the `Incident`s, the `IncidentReport`s,
+  or both.
 
 ### Why Do You Need This?
 
@@ -43,8 +44,11 @@ audit policy of the kube-apiserver, before its other rules. They record the writ
     resources: ["pods"]
 ```
 
-The group `system:serviceaccounts:<namespace>` holds the ServiceAccounts of the controllers. In a database mode, also add
-the group `api.accelerator-health.node.x-k8s.io` of the `Incident`s.
+The group `system:serviceaccounts:<namespace>` holds the ServiceAccounts of the controllers.
+
+In the database mode, the controllers send their requests of the `Incident`s straight to the apiserver. Thus only the
+audit file of the apiserver records them. A request of a user, such as `kubectl`, still goes through the kube-apiserver.
+To record it there too, also add the group `api.accelerator-health.node.x-k8s.io` of the `Incident`s.
 
 ## How It Works
 

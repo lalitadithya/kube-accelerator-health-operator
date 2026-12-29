@@ -37,11 +37,20 @@ var getOptions = metav1.GetOptions{}
 
 // reportsGroupVersion returns the group and the version of the IncidentReports of the mode.
 func reportsGroupVersion() schema.GroupVersion {
-	if f.IncidentsFromAPIServer {
+	if f.ReportsFromAPIServer {
 		return incidentv1alpha1.APIGroupVersion
 	}
 
 	return incidentv1alpha1.GroupVersion
+}
+
+// incidentsGroup returns the group of the Incidents of the mode.
+func incidentsGroup() string {
+	if f.IncidentsFromAPIServer {
+		return incidentv1alpha1.APIGroupName
+	}
+
+	return incidentv1alpha1.GroupVersion.Group
 }
 
 // reportsClient writes, reads and watches the IncidentReports of the mode through the kube-apiserver.
@@ -56,7 +65,7 @@ type reportsClient struct {
 func newReportsClient(config *rest.Config) *reportsClient {
 	GinkgoHelper()
 
-	scheme := kubeclient.NewScheme(f.IncidentsFromAPIServer)
+	scheme := kubeclient.NewScheme(f.ReportsFromAPIServer)
 
 	kubeClient, err := client.NewWithWatch(config, client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())

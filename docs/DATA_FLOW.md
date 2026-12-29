@@ -460,8 +460,10 @@ spec:
 ### Database Connections
 
 - **CRD mode**: the Incidents and the IncidentReports are custom resources. The pipeline needs no database.
-- **MongoDB and PostgreSQL modes**: only the apiserver connects to the database. The controllers read the Incidents
-  through the apiserver. See [Storage Modes](external-datastore.md).
+- **History mode**: the Incidents are custom resources, and the IncidentReports are in MongoDB or PostgreSQL. Only the
+  apiserver connects to the database.
+- **Database mode**: the Incidents and the IncidentReports are in MongoDB or PostgreSQL. Only the apiserver connects to
+  the database. The controllers read the Incidents through the apiserver. See [Storage Modes](external-datastore.md).
 
 ---
 

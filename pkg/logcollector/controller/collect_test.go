@@ -89,7 +89,25 @@ var _ = Describe("The log collection", func() {
 				HaveField("Name", "collector"),
 				HaveField("Image", "busybox:1.36"),
 			)))
+		})
 
+	It("writes the Incident once: nothing while its pod runs, and the plan and Succeeded at the end",
+		func(ctx SpecContext) {
+			policies := loadPolicies(ctx, collectRule(true))
+			reconciler, _ := newCollector(policies, podFile)
+			name := drainedNode(ctx, nodeEntries)
+			drained := getIncident(ctx, name)
+
+			mustPass(ctx, reconciler, name)
+
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(drained.ResourceVersion), "no write at the start")
+
+			podName := PodName(drained.UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
+			endPod(ctx, podName, corev1.PodSucceeded)
+			syncPod(ctx, podName)
+			mustPass(ctx, reconciler, name)
+
+			incident := getIncident(ctx, name)
 			Expect(incident.Status.LogCollection).To(Equal(&incidentv1alpha1.LogCollectionStatus{
 				Plan: &incidentv1alpha1.LogCollectionPlan{
 					Type:       incidentv1alpha1.IncidentTypeNodeFailed,
@@ -99,9 +117,9 @@ var _ = Describe("The log collection", func() {
 				Policy:             policies.Items()[0].Name,
 			}))
 			Expect(logCollectedOf(incident)).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				"Collecting the logs of the node in the pod "+pod.Name,
+				metav1.ConditionTrue,
+				incidentv1alpha1.ReasonSucceeded,
+				"The pod "+podName+" of the log collection ended with the phase Succeeded",
 			))
 		})
 
@@ -263,11 +281,6 @@ var _ = Describe("The log collection", func() {
 			mustPass(ctx, reconciler, name)
 
 			repeatPodName := PodName(uid, incidentv1alpha1.IncidentTypeDeviceFailed, 2)
-			Expect(logCollectedOf(getIncident(ctx, name))).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				repeatPodName,
-			))
 			Expect(podsOf(ctx, name)).To(ConsistOf(HaveField("Name", firstPodName), HaveField("Name", repeatPodName)))
 
 			By("the copy of the escalation in the entry of the node")
@@ -277,11 +290,6 @@ var _ = Describe("The log collection", func() {
 			mustPass(ctx, reconciler, name)
 
 			nodePodName := PodName(uid, incidentv1alpha1.IncidentTypeNodeFailed, 1)
-			Expect(logCollectedOf(getIncident(ctx, name))).To(beCondition(
-				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
-				nodePodName,
-			))
 			Expect(podsOf(ctx, name)).To(ConsistOf(
 				HaveField("Name", firstPodName),
 				HaveField("Name", repeatPodName),
@@ -303,7 +311,6 @@ var _ = Describe("The logcollector controller in a manager", func() {
 			incident := getIncident(ctx, name)
 			podName = PodName(incident.UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
 			g.Expect(podsOf(ctx, name)).To(ConsistOf(HaveField("Name", podName)))
-			g.Expect(logCollectedOf(incident)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, podName))
 		}).Should(Succeed())
 
 		endPod(ctx, podName, corev1.PodSucceeded)
@@ -318,7 +325,7 @@ var _ = Describe("The logcollector controller in a manager", func() {
 	})
 
 	It("runs no pass for a status write of another stage, such as the remediation", func(ctx SpecContext) {
-		name := collectingNode(ctx)
+		name := collectedNode(ctx)
 
 		before, err := testenv.SettledPasses(ctx, Name)
 		Expect(err).NotTo(HaveOccurred())
@@ -339,7 +346,7 @@ var _ = Describe("The logcollector controller in a manager", func() {
 
 	DescribeTable("runs a pass for a change of each field of the Incident that the log collection reads",
 		func(ctx SpecContext, change func(ctx context.Context, name string)) {
-			name := collectingNode(ctx)
+			name := collectedNode(ctx)
 
 			before, err := testenv.SettledPasses(ctx, Name)
 			Expect(err).NotTo(HaveOccurred())
@@ -375,8 +382,8 @@ var _ = Describe("The logcollector controller in a manager", func() {
 	)
 })
 
-// collectingNode runs the controller on a drained node, and returns the name of the node while its pod runs.
-func collectingNode(ctx context.Context) string {
+// collectedNode runs the controller on a drained node, ends its pod, and returns the name of the node after the end.
+func collectedNode(ctx context.Context) string {
 	GinkgoHelper()
 
 	policies := loadPolicies(ctx, collectRule(true))
@@ -384,9 +391,13 @@ func collectingNode(ctx context.Context) string {
 
 	startManager(ctx, policies)
 
+	podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
+	Eventually(func() []corev1.Pod { return podsOf(ctx, name) }).Should(ConsistOf(HaveField("Name", podName)))
+
+	endPod(ctx, podName, corev1.PodSucceeded)
 	Eventually(func(g Gomega) {
 		g.Expect(logCollectedOf(getIncident(ctx, name))).
-			To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, collectingMessage))
+			To(beCondition(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, "ended with the phase Succeeded"))
 	}).Should(Succeed())
 
 	return name

@@ -19,7 +19,7 @@ type DeviceConfiguration struct {
 	Spec DeviceConfigurationSpec `json:"spec"`
 }
 
-// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: ValidationConfigurationSpec
+// NVSentinel: pod-device-mapper/pkg/config/config.go: fileConfig
 
 // DeviceConfigurationSpec holds the device kinds.
 type DeviceConfigurationSpec struct {

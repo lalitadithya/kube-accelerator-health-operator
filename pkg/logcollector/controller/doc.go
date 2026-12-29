@@ -10,7 +10,8 @@
 // apply makes one pod for each occurrence of an entry from the pod file: a repeat or escalation gets a new pod. Over
 // the file, apply sets the name, namespace, owner, label, node and a 5-minute deadline. A pod that ended, is older than
 // its deadline, or that the API server refuses, gives Succeeded. Other errors show in LogCollected InProgress, and the
-// pass retries. apply never deletes a pod, and makes a deleted pod again.
+// pass retries. apply never deletes a pod, and makes a deleted pod again. While the pod runs, a pass writes nothing,
+// unless LogCollected shows an error or a breaker wait: the end writes the plan and the condition.
 //
 // A TRIPPED breaker of the policy gives InProgress with breaker.WaitMessage, and no pod. A LogCollected that ended at
 // the generation stays. A change of a pod with the label queues its Incident.

@@ -267,7 +267,7 @@ controllerManager:
     # Write the state of the pipeline of an Incident to the label accelerator-health.node.x-k8s.io/state of its Node (--incident-node-state-label).
     nodeStateLabel: false
 
-# The apiserver: the incident gRPC API, the preflight webhook, and the API of the Incidents in a database mode.
+# The apiserver: the incident gRPC API, the preflight webhook, and with a database the API of the resources in it.
 apiserver:
   # The number of replicas of the apiserver when autoscaling.enabled is false.
   replicas: 2
@@ -277,7 +277,7 @@ apiserver:
     enabled: true
     # The minimum number of replicas.
     minReplicas: 2
-    # The maximum number of replicas. In a database mode, each replica writes the same counter, so 10 replicas wrote fewer changes than 4 in a measurement. With 4 replicas, a later measurement held 1,000 Report calls a second at 2 cores, and up to 1,600 in MongoDB at 4 cores. One shared disk of the test host bounds these rates (docs/configuration/apiserver.md).
+    # The maximum number of replicas. In the database mode, each replica writes the same counter, so 10 replicas wrote fewer changes than 4 in a measurement. With 4 replicas, a later measurement held 1,000 Report calls a second at 2 cores, and up to 1,600 in MongoDB at 4 cores. One shared disk of the test host bounds these rates (docs/configuration/apiserver.md).
     maxReplicas: 4
     # The CPU use of each replica, in percent of its CPU request, that the HorizontalPodAutoscaler keeps.
     targetCPUUtilizationPercentage: 70
@@ -295,13 +295,13 @@ apiserver:
   port: 10250
   # The seconds that the apiserver continues to serve after SIGTERM, while its /readyz fails.
   shutdownDelaySeconds: 10
-  # The most seconds that the start of a pod can take before /livez passes (the startupProbe). A database mode adds its startTimeoutSeconds. The liveness probe counts only after the start.
+  # The most seconds that the start of a pod can take before /livez passes (the startupProbe). A database adds its startTimeoutSeconds. The liveness probe counts only after the start.
   startupSeconds: 300
   # The fraction of the HTTP/2 requests of the secure port that get a GOAWAY, from 0 to 0.02 (--goaway-chance).
   goawayChance: 0.01
   # The most write requests that each replica serves at one time on the secure port (--max-mutating-requests-inflight).
   maxMutatingRequestsInFlight: 400
-  # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 700 changes of Incidents a second in the CRD mode, at 3 calls each.
+  # The QPS of the client of the kube-apiserver of each replica (--kube-api-qps): about 700 changes of Incidents a second as custom resources, at 3 calls each.
   kubeAPIQPS: 2100
   # The burst of the client of the kube-apiserver of each replica (--kube-api-burst).
   kubeAPIBurst: 4200
@@ -343,17 +343,23 @@ apiserver:
       window: 5m
   # Stop the apiserver when its watch cache of the Incidents does not agree with the database, as the end-to-end tests do.
   panicOnCacheInconsistency: false
+  # The Incidents.
+  incidents:
+    # Where the Incidents live (--incidents-storage): crd for custom resources, or database for the database of apiserver.mongodb or apiserver.postgresql.
+    storage: crd
   # The history of the incidents: the IncidentReports.
   history:
-    # Create an IncidentReport for each incident that the apiserver receives, and in the CRD mode install the CRD of the IncidentReports.
+    # Create an IncidentReport for each incident that the apiserver receives.
     enabled: false
-    # The most watches of the IncidentReports that each replica serves at one time in a database mode (--history-max-watches).
+    # Where the IncidentReports live (--history-storage), necessary with enabled: crd for custom resources, or database for the database of apiserver.mongodb or apiserver.postgresql. The history of the Incidents of a database is database.
+    storage: ""
+    # The most watches of the IncidentReports of the database that each replica serves at one time (--history-max-watches).
     maxWatches: 10
-    # The age after which a database mode deletes an IncidentReport (--history-retention). The CRD mode keeps no retention.
+    # The age after which the database deletes an IncidentReport (--history-retention). Custom resources have no retention.
     retention: 672h
-  # The webhook of the CRD mode that checks the writes of the Incidents and the creates of the IncidentReports, as a database mode does.
+  # The webhook of the custom resources. It checks the writes of the Incidents and the creates of the IncidentReports, as the apiserver checks its database.
   incidentWebhook:
-    # Turn on the webhook (--incident-webhook-enabled). With it off, only RBAC guards the Incidents: a user who may patch an Incident can change its impacts. Turn it on in production. With it on, each write of a spec needs a ready apiserver. A database mode refuses the value.
+    # Turn on the webhook (--incident-webhook-enabled). With it off, only RBAC guards the Incidents: a user who may patch an Incident can change its impacts. Turn it on in production. With it on, each write of a spec needs a ready apiserver. Incidents in a database refuse the value.
     enabled: false
   # The override rules of the incident service, in order (examples/overrideconfiguration.yaml). Each has a name, a CEL expression on report in when, and the status or the recoveryLadder that it sets in override. The chart writes them to the OverrideConfiguration of the ConfigMap apiserver-override-rules (--override-config). The first rule that matches an incident sets its fields.
   overrideRules: []
@@ -419,9 +425,9 @@ apiserver:
     secretName: ""
     # The PEM bundle of the CA of the certificate, for the kube-apiserver and for the ConfigMap apiserver-ca.
     caBundle: ""
-  # The MongoDB mode: the apiserver keeps the Incidents and the IncidentReports in MongoDB, in place of custom resources.
+  # MongoDB as the database of the apiserver, for the Incidents and the IncidentReports of the storage database.
   mongodb:
-    # Use the MongoDB mode, with a MongoDB 8.0 or later replica set that you bring.
+    # Use MongoDB, with a MongoDB 8.0 or later replica set that you bring.
     enabled: false
     # The Secret with the connection string of MongoDB, and its key.
     uriSecret:
@@ -457,9 +463,9 @@ apiserver:
       # The Secret with the CA certificate of Valkey in ca.crt, for TLS (--valkey-ca-file), or empty for no TLS.
       tlsSecret:
         name: ""
-  # The PostgreSQL mode: the apiserver keeps the Incidents and the IncidentReports in PostgreSQL, in place of custom resources. Use one database mode at most.
+  # PostgreSQL as the database of the apiserver, for the Incidents and the IncidentReports of the storage database. Use one database at most.
   postgresql:
-    # Use the PostgreSQL mode, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to maxOpenConnections + 2 connections, and one more for each watch of the IncidentReports: up to 37 with the defaults. Set max_connections of the server for autoscaling.maxReplicas, as docs/configuration/postgresql-store.md tells.
+    # Use PostgreSQL, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to maxOpenConnections + 2 connections, and one more for each watch of the IncidentReports: up to 37 with the defaults. Set max_connections of the server for autoscaling.maxReplicas, as docs/configuration/postgresql-store.md tells.
     enabled: false
     # The Secret with the connection string of PostgreSQL, and its key. The connection string has the host, the database, the user and the password, and no TLS parameter.
     uriSecret:

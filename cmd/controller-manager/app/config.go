@@ -174,7 +174,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to load the policies: %w", err)
 	}
 
-	kinds, tests, criteria, err := loadFiles(ctx, opts, policies)
+	kinds, tests, criteria, err := loadFiles(ctx, opts, policies, lifecyclePolicies)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the configuration files: %w", err)
 	}
@@ -202,6 +202,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		tracerProvider: clientTracerProvider,
 		scheme:         scheme,
 		mapper:         managerClients.mapper,
+		route:          managerClients.route,
 	}
 
 	controllerContext := ControllerContext{
@@ -308,11 +309,12 @@ func loadPolicies(
 	return policies, lifecyclePolicies, nil
 }
 
-// loadFiles reads the device kinds and the ValidationTests, and checks the tests that the revalidation rules name.
+// loadFiles reads the device kinds and the ValidationTests, and checks the tests that the rules of the policies name.
 func loadFiles(
 	ctx context.Context,
 	opts options.CompletedOptions,
 	policies *pipelinepolicy.Policies,
+	lifecyclePolicies *lifecyclepolicy.Policies,
 ) (incidentv1alpha1.DeviceKinds, map[string]*incidentv1alpha1.ValidationTest, *readiness.Criteria, error) {
 	kinds, err := devices.Load(opts.Drainer.DeviceConfig)
 	if err != nil {
@@ -328,6 +330,10 @@ func loadFiles(
 		return nil, nil, nil, fmt.Errorf("failed to check the tests of the PipelinePolicies: %w", err)
 	}
 
+	if err := lifecyclepolicy.CheckTests(lifecyclePolicies, tests); err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to check the tests of the LifecyclePolicies: %w", err)
+	}
+
 	criteria, err := readiness.Load(opts.NewNode.ReadinessConfig)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to load the readiness criteria: %w", err)
@@ -340,6 +346,8 @@ func loadFiles(
 type managerClients struct {
 	// config is the configuration of the client of the manager.
 	config *rest.Config
+	// route sends the requests of the API group of the apiserver straight to it, or is nil for custom resources.
+	route *kubeclient.APIGroupRoute
 	// mapper is the REST mapper of the manager and of the controllers.
 	mapper meta.RESTMapper
 	// clientset is the typed client of the manager.
@@ -348,7 +356,7 @@ type managerClients struct {
 	apiReader client.Reader
 }
 
-// newManagerClients returns the clients of the manager, with the credentials of baseConfig and --kube-api-qps.
+// newManagerClients returns the clients of the manager: the credentials of baseConfig, --kube-api-qps, and the route.
 func newManagerClients(
 	baseConfig *rest.Config,
 	opts options.CompletedOptions,
@@ -358,6 +366,19 @@ func newManagerClients(
 	limits := config.ClientConfiguration{QPS: opts.KubeAPIQPS, Burst: opts.KubeAPIBurst}
 	managerConfig := withRateLimit(rest.AddUserAgent(rest.CopyConfig(baseConfig), serviceName), limits)
 	managerConfig.Wrap(componenttracing.WrapperFor(tracerProvider))
+
+	var route *kubeclient.APIGroupRoute
+
+	if opts.IncidentsFromAPIServer {
+		var err error
+
+		route, err = kubeclient.NewAPIGroupRoute(opts.APIServerURL, opts.APIServerCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create the route to the apiserver: %w", err)
+		}
+
+		route.Apply(managerConfig)
+	}
 
 	httpClient, err := rest.HTTPClientFor(managerConfig)
 	if err != nil {
@@ -385,6 +406,7 @@ func newManagerClients(
 
 	return &managerClients{
 		config:    managerConfig,
+		route:     route,
 		mapper:    mapper,
 		clientset: clientset,
 		apiReader: apiReader,
@@ -401,6 +423,8 @@ type sharedClients struct {
 	scheme *runtime.Scheme
 	// mapper is the REST mapper of the clients.
 	mapper meta.RESTMapper
+	// route sends the requests of the API group of the apiserver straight to it, or is nil for custom resources.
+	route *kubeclient.APIGroupRoute
 }
 
 // newControllers creates each controller of controllerContext.Options, in the order of the pipeline, with its clients.

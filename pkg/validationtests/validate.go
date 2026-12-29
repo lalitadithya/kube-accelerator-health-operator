@@ -193,11 +193,14 @@ func validateTemplate(
 		return allErrs
 	}
 
-	if gvk != jobGVK && gvk != podGVK {
-		return validateRunner(spec, path)
+	switch gvk {
+	case jobGVK:
+		return validateJob(spec, path)
+	case podGVK:
+		return validatePod(spec, path)
 	}
 
-	return validateJobOrPod(spec, gvk, path)
+	return validateRunner(spec, path)
 }
 
 // hasRunnerField reports whether spec has a field of a test runner: nodesPath, successCondition or failureCondition.
@@ -205,29 +208,71 @@ func hasRunnerField(spec *incidentv1alpha1.ValidationTestSpec) bool {
 	return spec.NodesPath != "" || spec.SuccessCondition != nil || spec.FailureCondition != nil
 }
 
-// validateJobOrPod checks a test with the template of a Job or a Pod: no field of a runner, no passIf, and a decode.
-func validateJobOrPod(
+// validateJob checks a test with the template of a Job: the conditions of the outcome, no nodesPath, and a decode.
+func validateJob(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path) field.ErrorList {
+	allErrs := validateOutcome(spec, path)
+
+	if spec.NodesPath != "" {
+		forbidden := field.Forbidden(path.Child("nodesPath"), "a Job runs on the node of its pod, with no nodesPath")
+		allErrs = append(allErrs, forbidden)
+	}
+
+	return append(allErrs, decodeTemplate(spec, jobGVK, path)...)
+}
+
+// validatePod checks a test with the template of a Pod, which only a Preflight rule runs: no field of an outcome.
+func validatePod(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path) field.ErrorList {
+	allErrs := field.ErrorList{}
+
+	if hasRunnerField(spec) || spec.PassIf != "" {
+		forbidden := field.Forbidden(
+			path,
+			"a Pod runs only as a preflight check, with no nodesPath, successCondition, failureCondition or passIf",
+		)
+		allErrs = append(allErrs, forbidden)
+	}
+
+	return append(allErrs, decodeTemplate(spec, podGVK, path)...)
+}
+
+// decodeTemplate decodes the template of a Job or a Pod strictly, and returns the error of a field that it lacks.
+func decodeTemplate(
 	spec *incidentv1alpha1.ValidationTestSpec,
 	gvk schema.GroupVersionKind,
 	path *field.Path,
 ) field.ErrorList {
-	allErrs := field.ErrorList{}
-
-	if hasRunnerField(spec) {
-		forbidden := field.Forbidden(path, "a Job or a Pod takes no nodesPath, successCondition or failureCondition")
-		allErrs = append(allErrs, forbidden)
-	}
-
-	if spec.PassIf != "" {
-		forbidden := field.Forbidden(path.Child("passIf"), "a Job or a Pod passes or fails by itself, with no passIf")
-		allErrs = append(allErrs, forbidden)
-	}
-
 	if _, _, err := codecs.UniversalDeserializer().Decode(spec.Template.Raw, nil, nil); err != nil {
-		allErrs = append(allErrs, field.Invalid(path.Child("template"), gvk.Kind, err.Error()))
+		return field.ErrorList{field.Invalid(path.Child("template"), gvk.Kind, err.Error())}
 	}
 
-	return allErrs
+	return nil
+}
+
+// validateOutcome checks the conditions of the outcome of a Job or a runner: both are set, with a type and a status.
+func validateOutcome(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path) field.ErrorList {
+	if spec.SuccessCondition == nil || spec.FailureCondition == nil {
+		return field.ErrorList{
+			field.Required(path, "the template of a Job or a test runner needs successCondition and failureCondition"),
+		}
+	}
+
+	allErrs := validateCondition(spec.SuccessCondition, path.Child("successCondition"))
+
+	return append(allErrs, validateCondition(spec.FailureCondition, path.Child("failureCondition"))...)
+}
+
+// PreflightOnly reports whether the template of test is a Pod, which only the preflight webhook runs.
+func PreflightOnly(test *incidentv1alpha1.ValidationTest) bool {
+	if test.Spec.Template == nil {
+		return false
+	}
+
+	typeMeta := metav1.TypeMeta{}
+	if err := json.Unmarshal(test.Spec.Template.Raw, &typeMeta); err != nil {
+		return false
+	}
+
+	return typeMeta.GroupVersionKind() == podGVK
 }
 
 // templateKind returns the kind of the template raw, and the errors that the API server finds in an embedded resource.
@@ -242,15 +287,14 @@ func templateKind(ctx context.Context, raw []byte, path *field.Path) (schema.Gro
 
 // validateRunner checks a test with the template of a test runner, and that the core can set the nodes at nodesPath.
 func validateRunner(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path) field.ErrorList {
-	hasAllRunnerFields := spec.NodesPath != "" && spec.SuccessCondition != nil && spec.FailureCondition != nil
-	if !hasAllRunnerFields {
-		return field.ErrorList{
-			field.Required(path, "the template of a test runner needs nodesPath, successCondition and failureCondition"),
-		}
-	}
+	allErrs := validateOutcome(spec, path)
 
 	nodesPath := path.Child("nodesPath")
-	allErrs := maxCharacters(spec.NodesPath, maxNodesPathLength, nodesPath)
+	if spec.NodesPath == "" {
+		return append(allErrs, field.Required(nodesPath, "the template of a test runner needs the field of the nodes"))
+	}
+
+	allErrs = append(allErrs, maxCharacters(spec.NodesPath, maxNodesPathLength, nodesPath)...)
 
 	if !nodesPathFormat.MatchString(spec.NodesPath) {
 		allErrs = append(allErrs, field.Invalid(
@@ -262,17 +306,15 @@ func validateRunner(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path)
 
 	runner := &unstructured.Unstructured{}
 	if err := runner.UnmarshalJSON(spec.Template.Raw); err != nil {
-		allErrs = append(allErrs, field.Invalid(path.Child("template"), runner.GetKind(), err.Error()))
-	} else {
-		err := unstructured.SetNestedStringSlice(runner.Object, nil, strings.Split(spec.NodesPath, ".")...)
-		if err != nil {
-			allErrs = append(allErrs, field.Invalid(nodesPath, spec.NodesPath, err.Error()))
-		}
+		return append(allErrs, field.Invalid(path.Child("template"), runner.GetKind(), err.Error()))
 	}
 
-	allErrs = append(allErrs, validateCondition(spec.SuccessCondition, path.Child("successCondition"))...)
+	err := unstructured.SetNestedStringSlice(runner.Object, nil, strings.Split(spec.NodesPath, ".")...)
+	if err != nil {
+		allErrs = append(allErrs, field.Invalid(nodesPath, spec.NodesPath, err.Error()))
+	}
 
-	return append(allErrs, validateCondition(spec.FailureCondition, path.Child("failureCondition"))...)
+	return allErrs
 }
 
 // validateCondition checks a condition of a test runner: its type, and a status of True, False or Unknown.

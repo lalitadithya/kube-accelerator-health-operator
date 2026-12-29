@@ -2,6 +2,7 @@ package lifecyclepolicy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
 
 // Rule is a rule of the LifecyclePolicies, with the name of its policy.
@@ -91,6 +93,33 @@ func Rules(policies *Policies, trigger incidentv1alpha1.LifecycleTrigger) []Rule
 	}
 
 	return rules
+}
+
+// CheckTests returns an error for each rule, other than a Preflight rule, that names a test with a Pod template.
+func CheckTests(policies *Policies, tests map[string]*incidentv1alpha1.ValidationTest) error {
+	var errs []error
+
+	for _, item := range policies.evaluator.Items() {
+		if item.rule.Trigger == incidentv1alpha1.LifecycleTriggerPreflight {
+			continue
+		}
+
+		for _, test := range item.rule.Tests {
+			validationTest, found := tests[test.Name]
+
+			podTest := found && validationtests.PreflightOnly(validationTest)
+			if podTest {
+				errs = append(errs, fmt.Errorf(
+					"the %s rule %s names the ValidationTest %s, whose Pod template runs only in a Preflight rule",
+					item.rule.Trigger,
+					item.name,
+					test.Name,
+				))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // InitTrigger adds the series of the metrics of the rule sets of trigger at 0, for each rule of trigger.

@@ -31,7 +31,6 @@ type ladder struct {
 }
 
 // calculateLadders returns the ladder of each entity of plan, in the order of the plan, or none for no plan.
-// NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.candidate
 func (r *Reconciler) calculateLadders(
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.RemediationPlan,

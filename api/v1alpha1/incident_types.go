@@ -77,7 +77,7 @@ const (
 	// NodeStateDrainFailed is the state after a drain that failed.
 	// NVSentinel: commons/pkg/statemanager/statemanager.go: DrainFailedLabelValue
 	NodeStateDrainFailed NodeState = "drain-failed"
-	// NodeStateLogCollecting is the state while the pod of the log collection runs.
+	// NodeStateLogCollecting is the state while the log collection tries again after an error, or waits for a breaker.
 	NodeStateLogCollecting NodeState = "log-collecting"
 	// NodeStateLogCollectionSucceeded is the state after the log collection.
 	NodeStateLogCollectionSucceeded NodeState = "log-collection-succeeded"

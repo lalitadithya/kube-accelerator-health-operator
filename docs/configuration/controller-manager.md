@@ -94,7 +94,7 @@ passes, the default of the flags.
 
 A pass of these five controllers waits for its writes of the `Incident`. Thus more passes keep more writes in flight.
 In a measurement at 50 new `Incident`s a second, 64 passes in place of 16 raised the completed `Incident`s from 36 to 47
-a second. In a database mode, the apiserver then needs a higher limit of the write requests in flight. See
+a second. In the database mode, the apiserver then needs a higher limit of the write requests in flight. See
 [Requests in Flight](apiserver.md#requests-in-flight).
 
 The newnode controller keeps its batches of new nodes in memory. Thus it runs one pass at a time, with no flag of
@@ -121,6 +121,10 @@ level `leader-election`. 30 of the 245 shares of the built-in levels give about 
 
 With `flowControl.enabled` set to `false`, the built-in `FlowSchema` `service-accounts` applies. It sends the
 requests of the ServiceAccounts of the release to the built-in priority level `workload-low`.
+
+In the database mode, the controllers send their requests of the `Incident`s straight to the apiserver. These requests
+pass no `FlowSchema`. The limit of write requests in flight of the apiserver applies to them. See
+[The Direct Path of the Controllers](../apiserver.md#the-direct-path-of-the-controllers).
 
 ### Resources and Vertical Scaling
 
@@ -191,7 +195,9 @@ The metrics endpoint has a self-signed certificate. A request needs a token with
 
 | Flag | Chart | Description |
 | --- | --- | --- |
-| `--incidents-from-apiserver` | Set in a database mode | Read and write the `Incident`s in the API group of the apiserver. |
+| `--incidents-from-apiserver` | Set in the database mode | Read and write the `Incident`s in the API group of the apiserver. |
+| `--apiserver-url` | `https://apiserver.<namespace>.svc:443` in the database mode | The URL of the apiserver. The requests of its API group go straight to it. Required with `--incidents-from-apiserver`. |
+| `--apiserver-ca-file` | The CA of the ConfigMap `apiserver-ca` in the database mode | The file of the CA bundle of the certificate of the apiserver. Required with `--incidents-from-apiserver`. |
 | `--service-account-namespace` | The namespace of the pod | The namespace of the ServiceAccounts of the controllers. |
 | `--validation-test-dirs` | From `validationTests.configMaps` | The folders of the `ValidationTest`s. |
 | `--tracing-config-file` | From `tracing` | The `TracingConfiguration` of the traces. |

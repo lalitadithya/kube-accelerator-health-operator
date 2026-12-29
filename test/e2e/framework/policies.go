@@ -271,7 +271,7 @@ func (f *Framework) RestartControllers(ctx context.Context, deployments ...strin
 			continue
 		}
 
-		if !f.IncidentsFromAPIServer {
+		if !f.DatabaseAPI() {
 			continue
 		}
 

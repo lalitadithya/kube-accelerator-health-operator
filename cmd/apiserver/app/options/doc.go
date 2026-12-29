@@ -1,9 +1,11 @@
 // Package options holds the flags and the options of the apiserver.
 //
-// --mongodb-uri-file selects the MongoDB mode, --postgresql-uri-file the PostgreSQL mode, one at most. The apiserver
-// then serves the Incidents, their status and the IncidentReports from the database, as their CRDs do. Else it is in
-// the CRD mode, and serves no API group. A connection string can hold credentials: it comes from a file, such as a key
-// of a Secret. --postgresql-sslmode has no default: allow and prefer can fall back to no TLS, which must be a choice.
+// --mongodb-uri-file selects MongoDB as the database, --postgresql-uri-file PostgreSQL, one at most.
+// --incidents-storage and --history-storage put the Incidents and the IncidentReports in it, and the apiserver serves
+// them as their CRDs do. Incidents in the database need their history there too, and a database needs a resource. With
+// no database, the apiserver serves no API group. A connection string can hold credentials: it comes from a file, such
+// as a key of a Secret. --postgresql-sslmode has no default: allow and prefer can fall back to no TLS, which must be a
+// choice.
 //
 // The apiserver is an aggregated API server with no generic storage options, no admission, no priority and fairness,
 // and no profiles: the kube-apiserver applies them. The storage checks each report. The authorization allows the

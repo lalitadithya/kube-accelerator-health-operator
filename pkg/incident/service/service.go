@@ -47,8 +47,11 @@ var ErrLadderChanged = errors.New("the recovery ladder of an impact cannot chang
 type IncidentService struct {
 	incidentv1.UnimplementedIncidentServiceV1Server
 
-	// client reads the Incidents live, applies them, and creates the empty Incidents and the IncidentReports.
+	// client reads the Incidents live, applies them, and creates the empty Incidents.
 	client client.Client
+
+	// reports creates the IncidentReports: the client of the Incidents, or of the API server of the history.
+	reports client.Client
 
 	// nodes reads the metadata of the Nodes, from the Node cache of the apiserver.
 	nodes client.Reader
@@ -73,6 +76,13 @@ type IncidentService struct {
 
 	// overrides are the override rules that the service applies at the start of each call, or nil for none.
 	overrides *override.Overrides
+}
+
+// WithReports sets the client that creates the IncidentReports, when they live elsewhere than the Incidents.
+func WithReports(reports client.Client) Option {
+	return func(incidentService *IncidentService) {
+		incidentService.reports = client.WithFieldOwner(reports, FieldManager)
+	}
 }
 
 // WithIncidentController sets the agent of the incident controller as namespace/name: the agent of the copies.
@@ -109,6 +119,8 @@ func NewIncidentService(
 		aggregate:   map[incidentv1alpha1.IncidentType][]string{},
 		tracer:      noTracer,
 	}
+
+	incidentService.reports = incidentService.client
 
 	for _, option := range options {
 		option(incidentService)

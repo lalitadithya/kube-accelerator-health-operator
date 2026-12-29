@@ -166,6 +166,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	tracing.EndStep(ctx, applyErr)
 
+	quietStart := !tripped && applyErr == nil && condition.Reason == reasonRunning &&
+		!stage.Reports(incident, conditionType, reasonRunning)
+	if quietStart {
+		klog.FromContext(ctx).V(4).Info("Wrote nothing: the pod of the log collection runs, and its end writes the status",
+			"node", incidentv1alpha1.NodeName(&incident.Spec))
+
+		return reconcile.Result{RequeueAfter: requeueAfter}, nil
+	}
+
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
 	reply, err := r.persist(ctx, incident, plan, planPolicy, condition)

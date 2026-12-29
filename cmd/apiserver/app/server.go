@@ -61,8 +61,8 @@ func NewAPIServerCommand() *cobra.Command {
 serves the incident gRPC API for the reports of the agents, and the preflight
 webhook of the lifecycle stage. It writes the incidents of each node to the
 Incident of that node. With --mongodb-uri-file or --postgresql-uri-file, it
-also serves the Incidents and the IncidentReports from MongoDB or PostgreSQL as
-an aggregated API server.`,
+also serves the resources of --incidents-storage and --history-storage that
+live in MongoDB or PostgreSQL, as an aggregated API server.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -313,17 +313,9 @@ func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *
 		return fmt.Errorf("failed to start the cache of the Nodes: %w", err)
 	}
 
-	resources := config.Client
-
-	if !config.Options.CRDMode() {
-		var err error
-
-		loopbackOptions := client.Options{Scheme: kubeclient.NewScheme(true)}
-
-		resources, err = client.New(apiServer.GenericAPIServer.LoopbackClientConfig, loopbackOptions)
-		if err != nil {
-			return fmt.Errorf("failed to create the loopback client of the apiserver: %w", err)
-		}
+	incidents, reports, err := resourceClients(config, apiServer)
+	if err != nil {
+		return fmt.Errorf("failed to create the clients of the Incidents and the IncidentReports: %w", err)
 	}
 
 	validator := grpcauth.NewValidator(
@@ -335,10 +327,11 @@ func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *
 
 	service, err := incidentservice.NewIncidentService(
 		ctx,
-		resources,
+		incidents,
 		config.Nodes,
 		config.Options.HistoryEnabled,
 		config.Policies,
+		incidentservice.WithReports(reports),
 		incidentservice.WithTracerProvider(config.Tracer),
 		incidentservice.WithIncidentController(config.APIServer.ExtraConfig.IncidentController),
 		incidentservice.WithOverrides(config.Overrides),
@@ -364,6 +357,32 @@ func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *
 	incidentv1.RegisterIncidentServiceV1Server(apiServer.GRPC, service)
 
 	return nil
+}
+
+// resourceClients returns the clients of the Incidents and the IncidentReports: the loopback client for a database.
+func resourceClients(config CompletedConfig, apiServer *server.Server) (client.Client, client.Client, error) {
+	incidents, reports := config.Client, config.Client
+
+	if !config.Options.Database() {
+		return incidents, reports, nil
+	}
+
+	loopbackOptions := client.Options{Scheme: kubeclient.NewScheme(true)}
+
+	loopback, err := client.New(apiServer.GenericAPIServer.LoopbackClientConfig, loopbackOptions)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create the loopback client of the apiserver: %w", err)
+	}
+
+	if config.Options.IncidentsInDatabase() {
+		incidents = loopback
+	}
+
+	if config.Options.ReportsInDatabase() {
+		reports = loopback
+	}
+
+	return incidents, reports, nil
 }
 
 // reportInterceptors returns the interceptors after the authorization: the validation and the rate limits.

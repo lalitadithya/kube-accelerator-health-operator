@@ -117,6 +117,12 @@ spec:
           containers:
           - name: diag
             image: diag:1.0
+  successCondition:
+    type: Complete
+    status: "True"
+  failureCondition:
+    type: Failed
+    status: "True"
 `
 	// pluginTestFile is the YAML of a ValidationTest of a plugin.
 	pluginTestFile = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
@@ -487,7 +493,6 @@ var _ = Describe("The preflight webhook of the apiserver", Ordered, func() {
 		testServer = startPreflightServer(ctx, tests)
 	})
 
-	// NVSentinel: preflight/pkg/webhook/handler_test.go: TestHandleMutate/valid GPU pod returns patch
 	It("writes the entry of its template with the namespaces of the Preflight rules and the devices, and keeps the "+
 		"labels of the chart",
 		func(ctx SpecContext) {

@@ -728,8 +728,8 @@ subjects:
     name: {{ ternary "logcollector-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The Jobs and the Pods of the validation tests of the validation controller, in the namespace of the release. The
-# controller reads them from the shared cache.
+# The Jobs of the validation tests of the validation controller, in the namespace of the release. The controller reads
+# them from the shared cache.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -742,14 +742,6 @@ rules:
       - batch
     resources:
       - jobs
-    verbs:
-      - create
-      - patch
-      - delete
-  - apiGroups:
-      - ""
-    resources:
-      - pods
     verbs:
       - create
       - patch

@@ -3,7 +3,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -150,6 +152,26 @@ type quarantineStage struct {
 	*Reconciler
 	// informers is the cache of the manager of the stage.
 	informers ctrlcache.Cache
+	// nodePatches counts the patches of the Nodes that the stage sends.
+	nodePatches *atomic.Int32
+}
+
+// nodePatchCounter counts the patches of the Nodes that pass its transport.
+type nodePatchCounter struct {
+	// next sends each request.
+	next http.RoundTripper
+	// patches counts the patches of the Nodes.
+	patches *atomic.Int32
+}
+
+// RoundTrip counts a patch of a Node, and sends the request.
+func (c *nodePatchCounter) RoundTrip(request *http.Request) (*http.Response, error) {
+	nodePatch := request.Method == http.MethodPatch && strings.HasPrefix(request.URL.Path, "/api/v1/nodes/")
+	if nodePatch {
+		c.patches.Add(1)
+	}
+
+	return c.next.RoundTrip(request)
 }
 
 // splitReader reads the Nodes with nodes, and any other object with incidents.
@@ -200,12 +222,25 @@ func startStageWith(ctx context.Context, nodeInformers client.Reader) *quarantin
 	breaker.Reset()
 	Expect(breaker.Load(ctx, breakerConfig(policies, stageInformers))).To(Succeed())
 
+	nodePatches := &atomic.Int32{}
+	nodesConfig := rest.CopyConfig(env.Config)
+	nodesConfig.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return &nodePatchCounter{
+			next:    next,
+			patches: nodePatches,
+		}
+	})
+
+	nodesClient, err := kubernetes.NewForConfig(nodesConfig)
+	Expect(err).NotTo(HaveOccurred())
+
 	reader := splitReader{incidents: stageInformers, nodes: nodeInformers}
-	reconciler := NewReconciler(cachedClient(reader), env.Clientset.CoreV1().Nodes(), policies)
+	reconciler := NewReconciler(cachedClient(reader), nodesClient.CoreV1().Nodes(), policies)
 
 	return &quarantineStage{
-		Reconciler: reconciler,
-		informers:  stageInformers,
+		Reconciler:  reconciler,
+		informers:   stageInformers,
+		nodePatches: nodePatches,
 	}
 }
 

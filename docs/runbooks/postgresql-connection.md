@@ -2,11 +2,12 @@
 
 ## Overview
 
-In the PostgreSQL mode, the apiserver keeps the `Incident`s and the `IncidentReport`s in a PostgreSQL server of your
-own. The writes commit in groups, one transaction for each group, and each watch holds a `LISTEN` connection. Once a
-minute, one replica deletes the expired events of each resource, and rotates the weekly partitions of the
-`IncidentReport`s. This page covers the alerts `AcceleratorHealthPostgreSQLRetentionFailures` and
-`AcceleratorHealthPostgreSQLPartitionFailures`, and the failed connections.
+With PostgreSQL, the apiserver keeps the resources of its database in a PostgreSQL server of your own. These are the
+`IncidentReport`s in the history mode, and also the `Incident`s in the database mode. The writes commit in groups, one
+transaction for each group, and each watch holds a `LISTEN` connection. Once a minute, one replica deletes the expired
+events of each resource, and rotates the weekly partitions of the `IncidentReport`s. This page covers the alerts
+`AcceleratorHealthPostgreSQLRetentionFailures` and `AcceleratorHealthPostgreSQLPartitionFailures`, and the failed
+connections.
 
 ## Symptoms
 

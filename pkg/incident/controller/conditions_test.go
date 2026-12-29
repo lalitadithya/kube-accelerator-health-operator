@@ -236,7 +236,6 @@ var _ = Describe("The end of the impacts of an entry", func() {
 
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_TransitionTimeUpdates
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestUpdateOnChange_NewFaultJoiningIsAChange
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_AddMessages
 	It("keeps the transition time while the status stays, and moves the heartbeat time only with a change",
 		func(ctx SpecContext) {
 			name := uniqueName("times")
@@ -279,7 +278,7 @@ var _ = Describe("The end of the impacts of an entry", func() {
 			)
 		})
 
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestUpdateOnChange_PartialRecoveryKeepsOtherFaults
+	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_platform_connector_test.go: TestUpdateNodeCondition_RemoveMessages
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_RemoveMessages
 	It("keeps the condition open while another entity of the type fails", func(ctx SpecContext) {
 		name := uniqueName("partial")
@@ -340,7 +339,7 @@ var _ = Describe("The end of the impacts of an entry", func() {
 
 var _ = Describe("The message limit", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_platform_connector_test.go: TestTruncateConditionMessage
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events_truncation_test.go: TestTruncateConditionMessage_KeepsEveryEntryMatchable
+	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/process_node_events_truncation_test.go: TestTruncateConditionMessage_DropsWholeEntriesWhenShrunkEntriesOverflow
 	It("keeps the first entities whole within 1024 bytes, and counts the entities that do not fit",
 		func(ctx SpecContext) {
 			name := uniqueName("limit")
@@ -363,7 +362,7 @@ var _ = Describe("The message limit", func() {
 			Expect(text).To(HaveSuffix(fmt.Sprintf("; %d more in the Incident", incidentv1alpha1.MaxEntities-kept)))
 		})
 
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_platform_connector_test.go: TestTruncateConditionMessage_EntityIdentifierPreservation
+	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_platform_connector_test.go: TestTruncateConditionMessage/Single message exceeding limit - should truncate not produce ;...
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestK8sConnector_WithEnvtest_SpecialCharactersInMessage
 	It("cuts an entity that alone does not fit at a rune boundary, and never writes an empty message",
 		func(ctx SpecContext) {

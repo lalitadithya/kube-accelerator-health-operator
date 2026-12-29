@@ -3,6 +3,7 @@ package validation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,7 +19,6 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -62,7 +62,7 @@ const (
 	conditionFailed = "Failed"
 )
 
-// testObjectKinds are the kinds of the test objects of the specs.
+// testObjectKinds are the kinds of the objects of the tests of the specs: the test objects, and the pods of the Jobs.
 var testObjectKinds = []schema.GroupVersionKind{jobGVK, podGVK, testRunGVK}
 
 // quotaJobs is the object count quota of the Jobs of a namespace.
@@ -160,9 +160,9 @@ func withPassIf(expression string) testOption {
 	return func(spec *incidentv1alpha1.ValidationTestSpec) { spec.PassIf = expression }
 }
 
-// jobTest returns a ValidationTest with a Job template.
+// jobTest returns a ValidationTest with a Job template, which passes at Complete and fails at Failed.
 func jobTest(name string, opts ...testOption) *incidentv1alpha1.ValidationTest {
-	return newValidationTest(
+	validationTest := newValidationTest(
 		name,
 		map[string]any{
 			"apiVersion": "batch/v1",
@@ -177,9 +177,19 @@ func jobTest(name string, opts ...testOption) *incidentv1alpha1.ValidationTest {
 		},
 		opts...,
 	)
+	validationTest.Spec.SuccessCondition = &incidentv1alpha1.ConditionMatch{
+		Type:   string(batchv1.JobComplete),
+		Status: metav1.ConditionTrue,
+	}
+	validationTest.Spec.FailureCondition = &incidentv1alpha1.ConditionMatch{
+		Type:   string(batchv1.JobFailed),
+		Status: metav1.ConditionTrue,
+	}
+
+	return validationTest
 }
 
-// podTest returns a ValidationTest with a Pod template.
+// podTest returns a ValidationTest with a Pod template: a preflight check, which the validation controller cannot run.
 func podTest(name string, opts ...testOption) *incidentv1alpha1.ValidationTest {
 	return newValidationTest(
 		name,
@@ -617,7 +627,13 @@ func (h *harness) passOn(
 ) (reconcile.Result, error) {
 	GinkgoHelper()
 
-	if !h.reconciler.checkPreconditions(validationRequest) {
+	cacheBehind, err := h.reconciler.cacheBehindWrite(ctx, validationRequest)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	skipped := cacheBehind || !h.reconciler.checkPreconditions(validationRequest)
+	if skipped {
 		return reconcile.Result{}, nil
 	}
 
@@ -626,22 +642,13 @@ func (h *harness) passOn(
 		return reconcile.Result{}, err
 	}
 
-	if !apiequality.Semantic.DeepEqual(decision.request.Status, validationRequest.Status) {
-		return reconcile.Result{}, h.reconciler.persistDecision(ctx, validationRequest, decision)
+	status, requeueAfter, executeErr := h.reconciler.execute(ctx, decision)
+
+	if err := h.reconciler.persist(ctx, validationRequest, status); err != nil {
+		return reconcile.Result{}, errors.Join(err, executeErr)
 	}
 
-	status, requeueAfter, err := h.reconciler.execute(ctx, decision)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
-
-	if !apiequality.Semantic.DeepEqual(status, &validationRequest.Status) {
-		if err := h.reconciler.persistCondition(ctx, validationRequest, status); err != nil {
-			return reconcile.Result{}, err
-		}
-	}
-
-	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+	return reconcile.Result{RequeueAfter: requeueAfter}, executeErr
 }
 
 // hasRunningAttempt reports whether a test group of validationRequest runs an attempt with a test object.
@@ -994,8 +1001,6 @@ func (h *harness) finish(ctx context.Context, testName, objectName string, runRe
 	switch h.testOf(testName).kind {
 	case kindJob:
 		finishJob(ctx, key, runReport)
-	case kindPod:
-		finishPod(ctx, key, runReport)
 	case kindRunner:
 		finishTestRun(ctx, key, runReport)
 	}
@@ -1014,8 +1019,13 @@ func finishJob(ctx context.Context, key types.NamespacedName, runReport report) 
 
 	Expect(err).NotTo(HaveOccurred())
 
-	if done, _ := jobFinished(job); done {
-		return
+	for _, condition := range job.Status.Conditions {
+		endType := condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed
+
+		ended := endType && condition.Status == corev1.ConditionTrue
+		if ended {
+			return
+		}
 	}
 
 	pod := &corev1.Pod{
@@ -1068,26 +1078,6 @@ func finishJob(ctx context.Context, key types.NamespacedName, runReport report) 
 	}
 
 	Expect(env.Client.Status().Update(ctx, job)).To(Succeed())
-}
-
-// finishPod does what the kubelet does for a test Pod: it runs the pod and reports the exit of its test container.
-func finishPod(ctx context.Context, key types.NamespacedName, runReport report) {
-	GinkgoHelper()
-
-	pod := &corev1.Pod{}
-
-	err := env.Client.Get(ctx, key, pod)
-	if apierrors.IsNotFound(err) {
-		return
-	}
-
-	Expect(err).NotTo(HaveOccurred())
-
-	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-		return
-	}
-
-	endPod(ctx, pod, runReport)
 }
 
 // endPod ends the containers of pod as the kubelet does: the first exits with runReport, and the others with 0.

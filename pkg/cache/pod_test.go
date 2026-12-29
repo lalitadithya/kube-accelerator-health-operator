@@ -123,7 +123,7 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 	}
 }
 
-// keptRichPod returns what the pod transform keeps of the richPod pod: the fields of the drains and of the validation.
+// keptRichPod returns what the pod transform keeps of the richPod pod: the fields of the drains.
 func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -131,13 +131,12 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 			Namespace:         pod.Namespace,
 			UID:               pod.UID,
 			ResourceVersion:   "11",
-			CreationTimestamp: pod.CreationTimestamp,
 			DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
 			Labels:            map[string]string{incidentv1alpha1.ValidationTestLabel: "true"},
 			Annotations: map[string]string{
 				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
 			},
-			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "owner"}},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet"}},
 		},
 		Spec: corev1.PodSpec{
 			NodeName: pod.Spec.NodeName,
@@ -155,9 +154,7 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 			}},
 		},
 		Status: corev1.PodStatus{
-			Phase:   corev1.PodRunning,
-			Reason:  pod.Status.Reason,
-			Message: pod.Status.Message,
+			Phase: corev1.PodRunning,
 			ResourceClaimStatuses: []corev1.PodResourceClaimStatus{
 				{Name: "gpu", ResourceClaimName: new("eligible-gpu")},
 			},
@@ -191,9 +188,8 @@ func transformPod(pod *corev1.Pod) *corev1.Pod {
 
 var _ = Describe("The transform of the pods, which the drains read", func() {
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformRetainsDrainFieldsOnly
-	// NVSentinel: preflight/pkg/controller/cache_test.go: TestTransformPodForCache_InactiveNamespace_ReturnsStub
-	It("keeps only the fields that the drains and the validation of a test pod read, and of the containers only the "+
-		"limits of the device resources",
+	It("keeps only the fields that the drains read, also of a test pod, and of the containers only the limits of the "+
+		"device resources",
 		func() {
 			pod := richPod("workload", "eligible", "node-a")
 
@@ -206,10 +202,6 @@ var _ = Describe("The transform of the pods, which the drains read", func() {
 
 			keptWorkload := keptRichPod(pod)
 			keptWorkload.Labels = nil
-			keptWorkload.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet"}}
-			keptWorkload.CreationTimestamp = metav1.Time{}
-			keptWorkload.Status.Reason = ""
-			keptWorkload.Status.Message = ""
 			Expect(transformPod(workloadPod)).To(Equal(keptWorkload), "a pod that is not of a test")
 
 			noResource, err := podTransform(nil, nil)(pod.DeepCopy())

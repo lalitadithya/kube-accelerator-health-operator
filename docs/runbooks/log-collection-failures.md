@@ -10,7 +10,8 @@ page when your log store has no logs of a node.
 
 - The message of `LogCollected` tells that the pod failed, timed out, or that the API server refused it.
 - No logs of the node exist in your log store.
-- The state label of a node stays `log-collecting`. The pod has at most 5 minutes.
+- The state label of a node stays `drain-succeeded` while the pod runs, or `log-collecting` after an error. The pod has
+  at most 5 minutes.
 
 ## Procedure
 

@@ -70,9 +70,9 @@ at the generation of `Quarantined`, the latest stage first:
 | --- | --- |
 | `quarantined` | The quarantine stage quarantined the node. No later stage started, or the drain stopped. |
 | `draining` | The drain moves the pods. |
-| `drain-succeeded` | The drain ended. |
+| `drain-succeeded` | The drain ended. The pod of the log collection can run. |
 | `drain-failed` | The drain cannot run. |
-| `log-collecting` | The log collector pod runs. |
+| `log-collecting` | The log collection tries again after an error, or waits for a circuit breaker. |
 | `log-collection-succeeded` | The log collection ended. |
 | `remediating` | The remediation or its validation runs. |
 | `remediation-succeeded` | The remediation succeeded, and its tests passed, if it had tests. |
@@ -127,8 +127,8 @@ The apiserver writes the impacts of an `Incident`, and a user writes only `spec.
 is the one other writer of the spec. The apiserver must know its service account in each storage mode:
 
 - The incident service tells the copies of the incident controller from the impacts of the agents.
-- The apiserver lets the incident controller resolve impacts and add copies. In the CRD mode, its webhook does this
-  when it is on.
+- The apiserver lets the incident controller resolve impacts and add copies. For the `Incident`s of custom resources,
+  its webhook does this when it is on.
 
 The chart sets the flag `--incident-controller-service-account` of the apiserver to the account of the incident
 controller:

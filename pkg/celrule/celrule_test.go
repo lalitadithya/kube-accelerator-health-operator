@@ -35,7 +35,6 @@ func nodeEntry(nodeName string) *incidentv1alpha1.IncidentEntry {
 
 var _ = Describe("NodeRule", func() {
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestNodeRule_EmptyMaps_EvaluateGuards
-	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestNodeRule_NodeWithNoAnnotations_ReportsThemAbsent
 	It("evaluates the guards of a node whose maps were pruned to empty maps", func(ctx SpecContext) {
 		rule, err := NewNodeRule(
 			`!('nvsentinel.dgxc.nvidia.com/managed' in node.metadata.labels) &&
@@ -104,8 +103,6 @@ var _ = Describe("CheckBooleanExpression", func() {
 			Expect(err).To(MatchError(ContainSubstring(wantErr)))
 		},
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/DynFieldRead
-		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/BooleanComparison
-		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/BooleanLiteral
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/DynBooleanFieldRead_Accepted
 		Entry("a dyn field read", IncidentVar, `incident.type`, ""),
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/IntExpression

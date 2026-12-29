@@ -36,7 +36,7 @@ func reportsOf(ctx context.Context, incident *framework.IncidentBuilder) []incid
 // reportsPath returns the path of the IncidentReports of the mode.
 func reportsPath() string {
 	groupVersion := incidentv1alpha1.GroupVersion
-	if f.IncidentsFromAPIServer {
+	if f.ReportsFromAPIServer {
 		groupVersion = incidentv1alpha1.APIGroupVersion
 	}
 
@@ -147,7 +147,7 @@ var _ = Describe("The history of the incident service", func() {
 			}
 
 			want := []string{"Name", "Node", "Agent", "Reason", "Status", "Age"}
-			if f.IncidentsFromAPIServer {
+			if f.ReportsFromAPIServer {
 				want = append(want, "Component", "Action")
 			}
 
@@ -161,7 +161,7 @@ var _ = Describe("The history of the incident service", func() {
 				"CRITICAL",
 			}))
 
-			if f.IncidentsFromAPIServer {
+			if f.ReportsFromAPIServer {
 				Expect(printed.Rows[0].Cells[6:]).To(Equal([]any{"node/" + nodeName, framework.DefaultAction}))
 			}
 

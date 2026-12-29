@@ -54,15 +54,30 @@ docker_build(
     },
 )
 
-# INCIDENTS_STORAGE selects the store of the Incidents and the IncidentReports: crd (the default), mongodb or
-# postgresql. In the database modes mongodb and postgresql, the apiserver serves them.
+# INCIDENTS_STORAGE selects the store of the Incidents: crd (the default), mongodb or postgresql. HISTORY_STORAGE
+# selects the store of the IncidentReports, by default the same store. The apiserver serves the resources of a
+# database. INCIDENTS_STORAGE=crd with HISTORY_STORAGE=mongodb or postgresql is the history mode: the apiserver serves
+# only the IncidentReports.
 incidents_storage = os.getenv('INCIDENTS_STORAGE', 'crd')
 if incidents_storage not in ['crd', 'mongodb', 'postgresql']:
     fail('INCIDENTS_STORAGE must be crd, mongodb or postgresql, not %s' % incidents_storage)
+history_storage = os.getenv('HISTORY_STORAGE', incidents_storage)
+if history_storage not in ['crd', 'mongodb', 'postgresql']:
+    fail('HISTORY_STORAGE must be crd, mongodb or postgresql, not %s' % history_storage)
 database_mode = incidents_storage != 'crd'
+if database_mode and history_storage != incidents_storage:
+    fail('HISTORY_STORAGE must be %s with INCIDENTS_STORAGE=%s: the history of the Incidents of a database is in it'
+         % (incidents_storage, incidents_storage))
+
+# The database of the apiserver, or crd for none.
+database = history_storage if incidents_storage == 'crd' else incidents_storage
 
 # The history is off in the chart, and on in the development environment, for the demo.
-chart_values = ['apiserver.history.enabled=true']
+chart_values = [
+    'apiserver.incidents.storage=%s' % ('database' if database_mode else 'crd'),
+    'apiserver.history.enabled=true',
+    'apiserver.history.storage=%s' % ('crd' if history_storage == 'crd' else 'database'),
+]
 
 # The ConfigMap validation-tests holds the ValidationTests of the controller-manager and the apiserver, with one test in
 # each key. It starts empty: the demo and the end-to-end tests write their tests to it, and then restart both.
@@ -159,17 +174,17 @@ spec:
         resource_deps=['namespace'],
     )
 
-# With E2E=1 in the CRD mode, the webhook of the apiserver checks the writes of the Incidents, as in a production install.
+# With E2E=1 and the Incidents as custom resources, the webhook of the apiserver checks their writes, as in production.
 incident_webhook = e2e and incidents_storage == 'crd'
 if incident_webhook:
     chart_values += ['apiserver.incidentWebhook.enabled=true']
 
-# In a database mode, the controller-manager starts after the apiserver, which serves the Incidents.
+# In the database mode, the controller-manager starts after the apiserver, which serves the Incidents.
 incidents_deps = ['apiserver'] if database_mode else []
 
-# In the mode mongodb, Tilt deploys the MongoDB of test/mongodb: a replica set of one member, with TLS. The
+# With the database mongodb, Tilt deploys the MongoDB of test/mongodb: a replica set of one member, with TLS. The
 # apiserver connects with a client certificate and the X.509 authentication.
-if incidents_storage == 'mongodb':
+if database == 'mongodb':
     chart_values += [
         'apiserver.mongodb.enabled=true',
         'apiserver.mongodb.uriSecret.name=mongodb-uri',
@@ -185,9 +200,9 @@ if incidents_storage == 'mongodb':
     )
     k8s_resource('mongodb-init', resource_deps=['mongodb'])
 
-# In the mode postgresql, Tilt deploys the PostgreSQL of test/postgresql: one server, with TLS only. The apiserver
+# With the database postgresql, Tilt deploys the PostgreSQL of test/postgresql: one server, with TLS only. The apiserver
 # connects with a client certificate, the sslmode verify-full and the schema accelerator_health: the chart defaults.
-if incidents_storage == 'postgresql':
+if database == 'postgresql':
     chart_values += [
         'apiserver.postgresql.enabled=true',
         'apiserver.postgresql.uriSecret.name=postgresql-uri',
@@ -202,8 +217,8 @@ if incidents_storage == 'postgresql':
         resource_deps=['namespace'],
     )
 
-# The apiserver of a database mode starts after its database is ready.
-database_deps = {'crd': [], 'mongodb': ['mongodb-init'], 'postgresql': ['postgresql']}[incidents_storage]
+# The apiserver with a database starts after its database is ready.
+database_deps = {'crd': [], 'mongodb': ['mongodb-init'], 'postgresql': ['postgresql']}[database]
 
 # The chart, with its default values, which are the values of the development environment.
 k8s_yaml(helm(
@@ -225,7 +240,9 @@ if e2e:
 # One Tilt resource for all the CRDs of the chart. The other resources depend on it.
 crd_plurals = ['pipelinepolicies', 'drainrequests', 'remediationrequests', 'validationrequests', 'lifecyclepolicies']
 if incidents_storage == 'crd':
-    crd_plurals += ['incidents', 'incidentreports']
+    crd_plurals += ['incidents']
+if history_storage == 'crd':
+    crd_plurals += ['incidentreports']
 
 k8s_resource(
     new_name='crds',
@@ -314,10 +331,10 @@ k8s_resource(
         'apiserver-ca:configmap',
         'apiserver:horizontalpodautoscaler',
         'apiserver:poddisruptionbudget',
-    ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if database_mode else []) +
+    ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if database != 'crd' else []) +
     (['tracing:configmap'] if e2e else []) +
     (['%s-incidents:validatingwebhookconfiguration' % namespace] if incident_webhook else []) +
-    (['apiserver-postgresql-statements:configmap'] if incidents_storage == 'postgresql' else []),
+    (['apiserver-postgresql-statements:configmap'] if database == 'postgresql' else []),
     resource_deps=['namespace', 'crds', 'validation-tests'] + database_deps,
 )
 

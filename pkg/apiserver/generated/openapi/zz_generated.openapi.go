@@ -2522,7 +2522,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQ
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PostgreSQLStatements is the file of the SQL of the PostgreSQL mode of the apiserver, and no custom resource.",
+				Description: "PostgreSQLStatements is the file of the SQL of the apiserver for PostgreSQL, and no custom resource.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -4435,7 +4435,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					},
 					"template": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Template is the resource of each run of the test: a batch/v1 Job, a v1 Pod, or the custom resource of a runner.",
+							Description: "Template is the resource of each run: a batch/v1 Job or the custom resource of a runner, or a preflight v1 Pod.",
 							Ref:         ref(runtime.RawExtension{}.OpenAPIModelName()),
 						},
 					},
@@ -4448,19 +4448,19 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 					},
 					"successCondition": {
 						SchemaProps: spec.SchemaProps{
-							Description: "SuccessCondition is the condition of the custom resource of a test runner that tells that the run passed.",
+							Description: "SuccessCondition is the condition of the Job or of the runner resource of a run that tells that the run passed.",
 							Ref:         ref(v1alpha1.ConditionMatch{}.OpenAPIModelName()),
 						},
 					},
 					"failureCondition": {
 						SchemaProps: spec.SchemaProps{
-							Description: "FailureCondition is the condition of the custom resource of a test runner that tells that the run failed.",
+							Description: "FailureCondition is the condition of the Job or of the runner resource of a run that tells that the run failed.",
 							Ref:         ref(v1alpha1.ConditionMatch{}.OpenAPIModelName()),
 						},
 					},
 					"passIf": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PassIf is a CEL expression on the status of the custom resource of a test runner that a run must match to pass.",
+							Description: "PassIf is a CEL expression on the status of the Job or of the runner resource that a run must match to pass.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

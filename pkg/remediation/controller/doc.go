@@ -14,4 +14,5 @@
 // with no escalation, an Escalate with no open impact fails the ladder unless an impact has tests.
 //
 // A TRIPPED breaker of the policy gives InProgress and no step. apply reads no stage condition and deletes no request.
+// A pass writes for a new plan, a new request, a breaker wait and the end. A step between them writes nothing.
 package controller

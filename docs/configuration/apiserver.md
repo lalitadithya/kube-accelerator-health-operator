@@ -2,7 +2,7 @@
 
 ## Overview
 
-The apiserver serves the incident gRPC API, the preflight webhook and, in a database mode, the API of the `Incident`s.
+The apiserver serves the incident gRPC API, the preflight webhook and, with a database, the API of the resources in it.
 This document describes its chart values and its flags. See [The apiserver](../apiserver.md) for how it works.
 
 ## Configuration Reference
@@ -91,10 +91,10 @@ apiserver:
 | --- | --- |
 | `port` | The secure port: the API, the preflight webhook, `/metrics` and the health checks. Some managed clusters let the control plane reach a pod only on the ports 443 and 10250. |
 | `grpcPort` | The port of the incident gRPC API, on the container and on the Service. |
-| `startupSeconds` | The most seconds that the start of a pod can take before `/livez` passes. The PostgreSQL mode adds `postgresql.startTimeoutSeconds`. |
+| `startupSeconds` | The most seconds that the start of a pod can take before `/livez` passes. PostgreSQL adds `postgresql.startTimeoutSeconds`. |
 | `shutdownDelaySeconds` | The seconds that the apiserver continues to serve after SIGTERM, while its `/readyz` fails. |
 
-In a database mode, the writes commit during the shutdown delay. After it, each write that waits, and each new write,
+With a database, its writes commit during the shutdown delay. After it, each write that waits, and each new write,
 gets `503 Service Unavailable` with `Retry-After: 1`, and the client sends it again.
 
 The startup probe checks `/livez` each 10 seconds. A slow list of the policies or a slow database can slow the start.
@@ -111,10 +111,11 @@ apiserver:
 | --- | --- | --- | --- |
 | `goawayChance` | `--goaway-chance` | `0` | The fraction of the HTTP/2 requests of the secure port that get a GOAWAY, from 0 to 0.02. The chart sets `0.01`. |
 
-In a database mode, the kube-apiserver sends the `Incident` requests of all the controllers over one HTTP/2
-connection to one replica. That replica then sends all the `SubjectAccessReview`s, and its client of these reviews has
-a fixed rate of 200 a second. A GOAWAY closes the connection after the requests in flight. The kube-apiserver then
-connects again, and the new connection can go to another replica.
+In the database mode, the controller-manager sends the `Incident` requests of all the controllers to the Service
+`apiserver`. They go over few HTTP/2 connections, often one, to one replica. That replica then sends all the
+`SubjectAccessReview`s, and its client of these reviews has a fixed rate of 200 a second. A GOAWAY closes the connection
+after the requests in flight. The controller-manager then connects again, and the new connection can go to another
+replica. The kube-apiserver sends the requests of the users in the same way.
 
 In a measurement with 4 replicas, the value `0.01` spread the requests over all the replicas. At 20 new `Incident`s a
 second, the pipeline then completed 29% more `Incident`s a second. Kubernetes recommends `0.001` as a start, and
@@ -131,15 +132,19 @@ apiserver:
 | --- | --- | --- | --- |
 | `maxMutatingRequestsInFlight` | `--max-mutating-requests-inflight` | `200` | The most write requests that a replica serves at one time on the secure port. 0 sets no limit. The chart sets `400`. |
 
-A write request is each request other than a get, a list or a watch. Examples are a write of an `Incident` in a
-database mode, and a call of a webhook. Over the limit, a replica answers `429 TooManyRequests`, and the client sends
-the request again after a wait. The counter `apiserver_request_total` counts these answers with the code `429`. The
-gauge `apiserver_current_inflight_requests{request_kind="mutating"}` gives the highest number of write requests of the
-last second.
+A write request is each request other than a get, a list or a watch. Examples are a write of an `Incident` or of an
+`IncidentReport` of the database, and a call of a webhook. Over the limit, a replica answers `429 TooManyRequests`, and
+the client sends the request again after a wait. The counter `apiserver_request_total` counts these answers with the
+code `429`. The gauge `apiserver_current_inflight_requests{request_kind="mutating"}` gives the highest number of write
+requests of the last second.
+
+In the database mode, the controllers send their requests of the `Incident`s straight to the apiserver. Thus this limit
+applies to them, not the API Priority and Fairness of the kube-apiserver. See
+[The Direct Path of the Controllers](../apiserver.md#the-direct-path-of-the-controllers).
 
 The chart runs 64 passes at the same time for each of the five controllers of the `Incident`s. A measurement in the
 MongoDB mode used these passes. Each replica reached the limit of 200, and answered `429` 2,466 to 4,108 times in a
-series. With 400, no replica answered `429`. In a database mode, when you raise the passes of the controllers, raise
+series. With 400, no replica answered `429`. In the database mode, when you raise the passes of the controllers, raise
 this value too. See [Kubernetes Clients](controller-manager.md#kubernetes-clients).
 
 ### Incident gRPC API
@@ -210,8 +215,23 @@ apiserver:
 
 The QPS and the burst of the client of the incident service to the kube-apiserver, the flags `--kube-api-qps` and
 `--kube-api-burst`. In the CRD mode, the default gives about 700 changes of `Incident`s a second, at 3 calls each: the
-read of the `Incident`, its apply and the `IncidentReport`. In a database mode, these calls go to the apiserver itself.
+read of the `Incident`, its apply and the `IncidentReport`. The calls of the resources of the database go to the
+apiserver itself.
 The `Node`s come from the cache of each replica, with no call for each change.
+
+### Storage of the Incidents
+
+```yaml
+apiserver:
+  incidents:
+    storage: crd
+```
+
+| Value | Flag | Default | Description |
+| --- | --- | --- | --- |
+| `incidents.storage` | `--incidents-storage` | `crd` | Where the `Incident`s live: `crd` for custom resources, or `database` for the database of `mongodb` or `postgresql`. |
+
+See [Storage Modes](../external-datastore.md).
 
 ### History
 
@@ -219,19 +239,26 @@ The `Node`s come from the cache of each replica, with no call for each change.
 apiserver:
   history:
     enabled: false
+    storage: ""
     maxWatches: 10
     retention: 672h
 ```
 
 With `history.enabled` (`--history-enabled`), the apiserver creates an `IncidentReport` for each incident of each call.
-In the CRD mode, the chart then installs the CRD of the `IncidentReport`s. See [History](../apiserver.md#history).
+`history.storage` (`--history-storage`) places the reports, and the chart needs it with `history.enabled`: `crd` for
+custom resources, or `database` for the database of `mongodb` or `postgresql`. For `crd`, the chart installs the CRD of
+the `IncidentReport`s. The `Incident`s of a database need `database`. See [History](../apiserver.md#history).
 
-In a database mode, each replica serves at most `history.maxWatches` (`--history-max-watches`) watches of the
+Keep the history off when the `IncidentReport`s are custom resources, as in the CRD mode. The chart default does. Each
+report costs about 3 KB of etcd and 16 to 20 KB of memory of the kube-apiserver, and no component deletes the reports.
+See [The Cost of Reports as Custom Resources](../apiserver.md#the-cost-of-reports-as-custom-resources).
+
+In the database, each replica serves at most `history.maxWatches` (`--history-max-watches`) watches of the
 `IncidentReport`s at one time. Each watch holds a connection to the database. Over the limit, a watch gets
 `429 TooManyRequests` with a `Retry-After` of 1 second.
 
-In a database mode, the storage deletes an `IncidentReport` after `history.retention` (`--history-retention`), 4 weeks
-by default. The value must be positive. In the CRD mode, the flag does nothing. See
+In the database, the storage deletes an `IncidentReport` after `history.retention` (`--history-retention`), 4 weeks by
+default. The value must be positive. For custom resources, the flag does nothing. See
 [Retention](../apiserver.md#retention).
 
 ### Override Rules
@@ -299,7 +326,7 @@ The chart sets `--incident-controller-service-account` to the service account of
 `<namespace>:<name>`. The apiserver lets this account resolve impacts and add copies. See
 [The Other Writer of the Spec](../incident-controller.md#the-other-writer-of-the-spec).
 
-### The Webhook of the CRD Mode
+### The Webhook of the Custom Resources
 
 ```yaml
 apiserver:
@@ -309,13 +336,14 @@ apiserver:
 
 | Value | Flag | Default | Description |
 | --- | --- | --- | --- |
-| `incidentWebhook.enabled` | `--incident-webhook-enabled` | `false` | Serve the webhook of the `Incident`s in the CRD mode. A database mode refuses it. |
+| `incidentWebhook.enabled` | `--incident-webhook-enabled` | `false` | Serve the webhook of the `Incident`s and the `IncidentReport`s that are custom resources. The `Incident`s of a database refuse it. |
 
 With the value on, the chart creates the `ValidatingWebhookConfiguration` `<namespace>-incidents`. It sends the creates
-and the spec updates of the `Incident`s to the path `/incidents/validate` of the apiserver. It also sends the creates
-of the `IncidentReport`s. Its failure policy is `Fail`, and the CA bundle is `apiserver.tls.caBundle`. The chart gives the
-apiserver the right to create a `SelfSubjectReview`, which gives the user of its writes. With the value off, the chart
-creates neither, and the apiserver serves no webhook. See [The Webhook of the CRD Mode](../apiserver.md#the-webhook-of-the-crd-mode).
+and the spec updates of the `Incident`s to the path `/incidents/validate` of the apiserver. For `history.storage: crd`,
+it also sends the creates of the `IncidentReport`s. Its failure policy is `Fail`, and the CA bundle is
+`apiserver.tls.caBundle`. The chart gives the apiserver the right to create a `SelfSubjectReview`, which gives the user
+of its writes. With the value off, the chart creates neither, and the apiserver serves no webhook. See
+[The Webhook of the Custom Resources](../apiserver.md#the-webhook-of-the-custom-resources).
 
 ### TLS
 
@@ -336,9 +364,10 @@ The apiserver serves the certificate of the Secret on each port, with the flags 
 
 See [Audit Logs](../audit-logging.md#configuration).
 
-### Database Modes
+### Database
 
-See [MongoDB Store](mongodb-store.md) and [PostgreSQL Store](postgresql-store.md).
+See [Storage Modes](../external-datastore.md), [MongoDB Store](mongodb-store.md) and
+[PostgreSQL Store](postgresql-store.md).
 
 ### Logs
 
@@ -359,5 +388,5 @@ apiserver:
 ```
 
 With `true`, the apiserver stops when its watch cache of the `Incident`s does not agree with the database. The
-end-to-end tests use it. In a database mode, the check always runs. The metric
+end-to-end tests use it. In the database mode, the check always runs. The metric
 `apiserver_storage_consistency_checks_total` counts its results.

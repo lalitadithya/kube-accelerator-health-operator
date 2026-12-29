@@ -15,6 +15,7 @@ import (
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
+	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/apiserver/pkg/storage/names"
 	"k8s.io/utils/clock"
 
@@ -104,6 +105,11 @@ func (r *REST) New() runtime.Object {
 // Destroy implements rest.Storage. It closes the storage.Interface of the reports.
 func (r *REST) Destroy() {
 	r.store.Destroy()
+}
+
+// Store returns the storage.Interface of the reports, which reads the database.
+func (r *REST) Store() storage.Interface {
+	return r.store.Storage.Storage
 }
 
 // NamespaceScoped implements rest.Scoper.

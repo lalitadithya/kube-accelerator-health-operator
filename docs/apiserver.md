@@ -7,8 +7,8 @@ The apiserver is the front door of the pipeline. Each report of an agent goes th
 - **The incident gRPC API**: the agents report their incidents, and the apiserver writes them into the `Incident` of
   each node.
 - **The preflight webhook**: the kube-apiserver sends it the new pods, and it adds the preflight checks to them.
-- **The API of the Incidents**: in a database mode, it serves the Incidents and the IncidentReports from MongoDB or
-  PostgreSQL, as an aggregated API server.
+- **The API of its database**: with MongoDB or PostgreSQL, it serves the resources of the database as an aggregated
+  API server: the Incidents and the IncidentReports, or only the IncidentReports in the history mode.
 
 ### Why Do You Need This?
 
@@ -142,18 +142,21 @@ the steps 3 to 10:
 
 - It creates a report also for an `INFO` incident, a dry run, and a dropped incident.
 - The name of each report is a new UUIDv7, so the names sort by the time of the create. A report that an agent sends
-  again gets a new `IncidentReport`. In a database mode, the apiserver refuses a report with another name. In the CRD
-  mode, the webhook of the apiserver refuses it when `apiserver.incidentWebhook.enabled` is on.
+  again gets a new `IncidentReport`. For the reports of the database, the apiserver refuses a report with another
+  name. For the reports of custom resources, the webhook of the apiserver refuses it when
+  `apiserver.incidentWebhook.enabled` is on.
 - A failed create of a report does not fail the call. The metric
   `accelerator_health_incident_service_lost_reports_total` counts the reports that the apiserver did not create.
-- In a database mode, the storage deletes the reports after the retention `apiserver.history.retention`
+- `apiserver.history.storage` (`--history-storage`) places the reports: `crd` for custom resources, or `database` for
+  the database of the apiserver. See [Storage Modes](external-datastore.md).
+- In the database, the storage deletes the reports after the retention `apiserver.history.retention`
   (`--history-retention`), 4 weeks by default. See [Retention](#retention).
-- In the CRD mode, no component deletes the reports, and `--history-retention` does nothing. Keep the history off in
-  the CRD mode, or delete the old reports yourself. At thousands of reports a second, the history can fill etcd: use a
-  database mode.
+- As custom resources, no component deletes the reports, and `--history-retention` does nothing. Keep the history
+  off in the CRD mode, or use the history mode. See
+  [The Cost of Reports as Custom Resources](#the-cost-of-reports-as-custom-resources).
 - A reader lists the reports, and watches them from the `resourceVersion` of the list. See
   [Write an Exporter](event-exporter.md).
-- In a database mode, a list with no `limit` gets all the reports, up to 1,000. With more reports, it gets
+- In the database, a list with no `limit` gets all the reports, up to 1,000. With more reports, it gets
   `400 BadRequest`: set a `limit`, and send the `continue` token of each page to get the next page. The largest page
   has 1,000 reports, and a page has no `remainingItemCount`. `kubectl get` lists in pages of 500.
 - A list with a selector reads at most 100,000 reports for one page. A page can then have fewer reports than its
@@ -163,13 +166,24 @@ the steps 3 to 10:
   does not get `410 Gone` for its next page. The page does not have the reports that the retention deleted after that
   revision.
 
+#### The Cost of Reports as Custom Resources
+
+When the `IncidentReport`s are custom resources, as in the CRD mode, keep the history off. The history mode keeps them
+in a database, and the `Incident`s as custom resources. With
+the history on, each `Report` call also creates an `IncidentReport`. Each report has about 3 KB in etcd, and 16 to 20 KB
+in the memory of the kube-apiserver. No component deletes these reports, so etcd grows until you delete them.
+
+A measurement of the CRD mode held 800 `Report` calls a second with the history, and at least 1,400 without it. After
+the rate of 1,200 calls a second with the history, etcd had 5.69 GiB and 2,046,882 keys. After the rate of 2,000 calls
+a second without the history, it had 4.20 GiB and 128,451 keys. At such rates, keep the history in a database.
+
 #### Retention
 
-The retention of a database mode deletes the reports with no `DELETED` event. A watch of the reports does not see the
+The retention of the database deletes the reports with no `DELETED` event. A watch of the reports does not see the
 delete. A reader sees it when it lists again. Long-term history goes to a log store, through an exporter that watches
 the reports. See [Write an Exporter](event-exporter.md).
 
-| Mode | How the reports go | How long a report stays |
+| Storage of the reports | How the reports go | How long a report stays |
 | --- | --- | --- |
 | PostgreSQL | Each UTC week of the UUIDv7 names has a partition of the table of the reports. The apiserver drops a partition when its newest report is older than the retention. | The retention, plus up to one week. |
 | MongoDB | A TTL index deletes each report after the retention, from the time of its create. The TTL monitor of MongoDB runs each 60 seconds. | The retention, plus up to 60 seconds, and more when MongoDB is busy. |
@@ -183,11 +197,14 @@ See [Preflight](preflight.md).
 
 ### The API of the Incidents
 
-In the MongoDB and the PostgreSQL modes, the apiserver serves the Incidents and the IncidentReports in the API group
-`api.accelerator-health.node.x-k8s.io`. The kube-apiserver sends these requests to the apiserver through an
-`APIService`. `kubectl get incidents` works as in the CRD mode. See [Storage Modes](external-datastore.md).
+With a database, the apiserver serves the resources of the database in the API group
+`api.accelerator-health.node.x-k8s.io`: the Incidents of `apiserver.incidents.storage: database`, and the
+IncidentReports of `apiserver.history.storage: database`. The history mode keeps the Incidents as custom resources,
+and the apiserver serves only the IncidentReports. The kube-apiserver sends the requests of the users to the apiserver
+through an `APIService`, and the controllers send theirs straight to the apiserver. `kubectl get incidents` works as in
+the CRD mode. See [Storage Modes](external-datastore.md).
 
-In these modes, the apiserver checks each write of the spec of an `Incident`. A user changes only
+For the Incidents of the database, the apiserver checks each write of the spec of an `Incident`. A user changes only
 `spec.responsePaused`. The incident controller only resolves impacts with tests, and adds the copies of escalations.
 
 The apiserver checks the rights of each request with a `SubjectAccessReview` to the kube-apiserver, and keeps each
@@ -201,15 +218,38 @@ When the check with no name does not allow the request, the apiserver checks it 
 of the kube-apiserver must read no name in the same way. A webhook that allows all the objects of a resource but denies
 one of them loses that denial in the API of the apiserver.
 
-### The Webhook of the CRD Mode
+### The Direct Path of the Controllers
 
-In the CRD mode, the kube-apiserver stores the `Incident`s. The webhook of the apiserver runs the checks of the
-database modes on their writes. It is off by default. With it off, RBAC alone protects the `Incident`s: a user who may
-patch an `Incident` can change its impacts. Turn it on in production with `apiserver.incidentWebhook.enabled`, the flag
-`--incident-webhook-enabled`. The apiserver then serves the webhook at the path `/incidents/validate`. The chart
-creates its `ValidatingWebhookConfiguration` `<namespace>-incidents`:
+For the Incidents of the database, the controllers send each request of the group
+`api.accelerator-health.node.x-k8s.io` straight to the Service `apiserver`, on the port 443. This path is always on,
+and no value turns it off. Every other request of the controllers, such as the discovery of `/apis`, goes to the
+kube-apiserver, so the controllers keep one shared cache.
 
-- The webhook checks each create and each spec update of an `Incident`, and each create of an `IncidentReport`.
+- The controller-manager trusts the certificate of the apiserver with the CA of the ConfigMap `apiserver-ca`. The
+  chart mounts it, and sets the flags `--apiserver-url` and `--apiserver-ca-file`.
+- Each controller sends the token of its own ServiceAccount. The apiserver checks the token with a `TokenReview`, and
+  keeps the answer for 10 seconds. It checks the rights with the same `SubjectAccessReview`s as on the path through
+  the kube-apiserver. Thus the RBAC of the controllers stays the same.
+- These requests do not pass the API Priority and Fairness, nor the audit log, of the kube-apiserver. The in-flight
+  limit and the audit file of the apiserver apply to them. See
+  [Requests in Flight](configuration/apiserver.md#requests-in-flight) and [Audit Logs](audit-logging.md).
+- A request of a user, such as `kubectl get incidents`, still goes through the kube-apiserver.
+
+A measurement with the Incidents in MongoDB sent the requests of the controllers through the kube-apiserver. In a burst
+of 5,000 failures, the aggregation layer answered 95 requests of `Incident`s a second with `503`. Its proxy took about
+14.5% of the CPU of the kube-apiserver at 50 `Incident`s a second. The direct path has no such answers, and one hop
+less.
+
+### The Webhook of the Custom Resources
+
+In the CRD and the history modes, the kube-apiserver stores the `Incident`s. The webhook of the apiserver runs the
+checks of the database on their writes. It is off by default. With it off, RBAC alone protects the `Incident`s: a user
+who may patch an `Incident` can change its impacts. Turn it on in production with `apiserver.incidentWebhook.enabled`,
+the flag `--incident-webhook-enabled`. The apiserver then serves the webhook at the path `/incidents/validate`. The
+chart creates its `ValidatingWebhookConfiguration` `<namespace>-incidents`:
+
+- The webhook checks each create and each spec update of an `Incident`, and each create of an `IncidentReport` that is
+  a custom resource.
 - The writer of a request comes from its user. The user of the apiserver is the incident service: a
   `SelfSubjectReview` at the start gives it. The flag `--incident-controller-service-account` names the incident
   controller. Each other user changes only `spec.responsePaused`.
@@ -258,8 +298,8 @@ the files again when they change. A bad certificate at the start stops the apise
 
 - The cache of the `Node`s has no first list yet. The apiserver needs the rights to list and watch the `Node`s.
 - The apiserver did not write the entry of the preflight webhook yet. It writes the entry at its start.
-- In a database mode, the cache of the `Incident`s has no first list yet.
-- In a database mode, three reads of the revision of the database in a row failed. The apiserver reads it each 10
+- For the Incidents of the database, the cache of the `Incident`s has no first list yet.
+- With a database, three reads of the revision of the database in a row failed. The apiserver reads it each 10
   seconds. `/readyz` passes again after a read that succeeds.
 
 ### Graceful Shutdown
@@ -273,10 +313,11 @@ Both webhooks have the failure policy `Fail`. Thus an outage of the apiserver st
 
 - The preflight webhook: the kube-apiserver refuses each new pod that the webhook matches, after a wait of up to 10
   seconds.
-- The webhook of the CRD mode, when it is on: the kube-apiserver refuses each write of the spec of an `Incident`, and
-  each create of an `IncidentReport`.
+- The webhook of the custom resources, when it is on: the kube-apiserver refuses each write of the spec of an
+  `Incident`, and each create of an `IncidentReport` that is a custom resource.
 - The incident gRPC API: each caller gets `UNAVAILABLE`, and must try again later.
-- In a database mode, the API of the `Incident`s stops. The controllers try again until an apiserver is ready.
+- With a database, the API of its resources stops. For the Incidents of the database, the controllers try again until
+  an apiserver is ready.
 
 Two or more replicas and the `PodDisruptionBudget` keep an apiserver ready through a drain or a rollout.
 
@@ -298,9 +339,10 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 ## Known Limits
 
 - An `Incident` holds at most 8 impacts, and its impacts stay until its delete. A ninth impact gets `UNAVAILABLE`.
-- The webhook of the CRD mode is off by default. Then a user who may patch an `Incident` can change its impacts.
+- The webhook of the custom resources is off by default. Then a user who may patch an `Incident` can change its
+  impacts.
 - With the webhook on, the writes of the spec of an `Incident` fail while no apiserver is ready. The creates of an
   `IncidentReport` also fail.
-- In a database mode, the IncidentReports serve no delete. A watch of the reports needs the `resourceVersion` of a
+- In the database, the IncidentReports serve no delete. A watch of the reports needs the `resourceVersion` of a
   list: a watch with no `resourceVersion`, or with `0`, gets `400 BadRequest`. `kubectl get --watch` works, because it
   lists first.

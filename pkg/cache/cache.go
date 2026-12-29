@@ -130,6 +130,7 @@ func Setup(ctx context.Context, cache ctrlcache.Cache, kinds incidentv1alpha1.De
 }
 
 // podNode returns the node of a pod that is not of a DaemonSet, the value of NodeIndex, or none.
+// NVSentinel: node-drainer/pkg/informers/informers.go: NodeIndexFunc
 func podNode(obj client.Object) []string {
 	pod, ok := obj.(*corev1.Pod)
 	if !ok {

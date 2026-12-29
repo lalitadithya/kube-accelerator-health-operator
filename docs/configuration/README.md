@@ -42,9 +42,9 @@ metrics-server. See [Replicas and Resources](apiserver.md#replicas-and-resources
 ## Uninstall the Chart
 
 > [!WARNING]
-> In the CRD mode, `helm uninstall` deletes the CRDs of the `Incident`s and the `IncidentReport`s. Thus it deletes
-> each `Incident` and each report of the history. In a database mode, the `Incident`s and the history stay in the
-> database. See [The Data That Stays](#the-data-that-stays).
+> `helm uninstall` deletes the CRDs of the `Incident`s and the `IncidentReport`s that are custom resources. Thus it
+> deletes each `Incident` and each report of the history there. The resources of a database stay in the database. See
+> [The Data That Stays](#the-data-that-stays).
 
 Do these steps in this order.
 
@@ -92,8 +92,8 @@ release:
 helm uninstall kube-accelerator-health-operator --namespace kube-accelerator-health-operator
 ```
 
-When the controller-manager stops first, the `Incident`s keep their finalizer. In the CRD mode, the CRD of the
-`Incident`s then stays in the state `Terminating`. To end it, remove the finalizer of each `Incident` that stays. Then
+When the controller-manager stops first, the `Incident`s keep their finalizer. When they are custom resources, their
+CRD then stays in the state `Terminating`. To end it, remove the finalizer of each `Incident` that stays. Then
 remove the conditions and the label from the `Node`s yourself:
 
 ```bash
@@ -116,10 +116,10 @@ maintenance.
 
 Helm keeps the CRDs of the folder `crds` of the chart, such as the CRD of the `PipelinePolicy`s.
 
-In a database mode, the data of the apiserver stays. A new install on the same database reads the old `Incident`s and
+With a database, the data of the apiserver stays. A new install on the same database reads the old `Incident`s and
 reports again. To remove the data, check the name and the content first. Then remove only the data of the apiserver:
 
-- In the MongoDB mode, the collections `incidents_meta`, `incidents_objects`, `incidentreports_meta` and
+- With MongoDB, the collections `incidents_meta`, `incidents_objects`, `incidentreports_meta` and
   `incidentreports_objects` stay in the database of `apiserver.mongodb.database`, by default `accelerator-health`:
 
   ```javascript
@@ -128,7 +128,7 @@ reports again. To remove the data, check the name and the content first. Then re
   ["incidents_meta", "incidents_objects", "incidentreports_meta", "incidentreports_objects"].forEach(name => database.getCollection(name).drop())
   ```
 
-- In the PostgreSQL mode, the tables of the `incidents` and the `incidentreports` stay in the schema of
+- With PostgreSQL, the tables of the `incidents` and the `incidentreports` stay in the schema of
   `apiserver.postgresql.schema`, by default `accelerator_health`. Drop the schema only when the list has only these
   tables: their names start with `incidents_` or `incidentreports_`.
 
@@ -279,8 +279,8 @@ No component writes a status into a policy.
 - [ValidationTest](validation-tests.md): the files of the tests.
 - [Preflight](preflight.md): the `Preflight` rules, the gangs and the webhook.
 - [Node-agent](node-agent.md): the device kinds and the incident relay.
-- [MongoDB Store](mongodb-store.md): the MongoDB mode.
-- [PostgreSQL Store](postgresql-store.md): the PostgreSQL mode.
+- [MongoDB Store](mongodb-store.md): MongoDB as the database of the apiserver.
+- [PostgreSQL Store](postgresql-store.md): PostgreSQL as the database of the apiserver.
 
 For the log collection, see [Log Collection](../log-collection.md#configuration). For the incident controller, see
 [Incident Controller](../incident-controller.md#configuration).

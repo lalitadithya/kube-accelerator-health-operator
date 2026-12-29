@@ -75,9 +75,8 @@ Each pass has a span for each of its steps. The name of a span starts with the n
 | --- | --- |
 | `<controller>.preconditions` | The checks before the pass starts. |
 | `<controller>.decide` | The evaluation of the policy, or the plan. |
-| `<controller>.persist_decision` | The write of a new decision. |
 | `<controller>.execute` | The action of the pass, such as the patch of the `Node`. |
-| `<controller>.persist_condition` | The write of the condition. |
+| `<controller>.persist_condition` | The one write of the pass: the condition, or the status of a `ValidationRequest`. |
 
 The incident controller has the steps `remove_conditions`, `delete_expired`, `resolve`, `escalate`,
 `sync_conditions` and `sync_state`. The remediation also has a span for each step of a ladder: `remediation.remediate`,

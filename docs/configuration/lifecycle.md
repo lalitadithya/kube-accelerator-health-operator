@@ -33,7 +33,7 @@ spec:
 | `priority` | The priority of the rule. Of the rules of a trigger that match, the rule with the highest priority decides. |
 | `trigger` | When the rule runs its tests: `NewNode`, `Preflight`, `Periodic` or `Postflight`. |
 | `match` | The condition of the rule. `NewNode` and `Periodic` rules use `Node` conditions. `Preflight` and `Postflight` rules use `Pod` conditions. |
-| `tests` | The names of 1 to 16 `ValidationTest`s. |
+| `tests` | The names of 1 to 16 `ValidationTest`s. Only a `Preflight` rule can name a test with a Pod template. |
 | `groupBy` | A node label key that groups the nodes, such as the nodes of a rack. Only for `NewNode` and `Periodic`. |
 | `interval` | The time between two runs, at least `1h`. Only for `Periodic`, and required there. |
 | `gangDiscovery` | How the core finds the gang of a pod. Only for `Preflight` and `Postflight`. See [Preflight Configuration](preflight.md). |

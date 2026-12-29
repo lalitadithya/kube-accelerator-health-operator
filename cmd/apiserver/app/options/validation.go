@@ -51,18 +51,21 @@ func (s CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--history-retention must be positive, got %s", s.HistoryRetention))
 	}
 
-	if s.IncidentWebhookEnabled && !s.CRDMode() {
+	if s.IncidentWebhookEnabled && s.IncidentsInDatabase() {
 		errs = append(errs, errors.New(
-			"--incident-webhook-enabled needs the CRD mode: a database mode checks the Incidents in the apiserver",
+			"--incident-webhook-enabled needs --incidents-storage=crd: the apiserver checks the Incidents of its database",
 		))
 	}
 
 	return errs
 }
 
-// validateStorages checks the flags of the databases: one database mode at most, and each flag with its mode.
+// validateStorages checks the places of the resources and the flags of the databases: one database at most.
 func (s CompletedOptions) validateStorages() []error {
 	var errs []error
+
+	errs = append(errs, s.validatePlaces()...)
+	errs = append(errs, s.validateDatabaseUse()...)
 
 	if s.MongoDB() && s.PostgreSQL() {
 		errs = append(errs, errors.New("--mongodb-uri-file and --postgresql-uri-file exclude each other"))
@@ -78,6 +81,51 @@ func (s CompletedOptions) validateStorages() []error {
 		errs = append(errs, s.validatePostgreSQL()...)
 	} else {
 		errs = append(errs, s.unusedPostgreSQLFlags()...)
+	}
+
+	return errs
+}
+
+// validatePlaces checks the values of --incidents-storage and --history-storage, and their pair.
+func (s CompletedOptions) validatePlaces() []error {
+	var errs []error
+
+	if !slices.Contains(storages, s.IncidentsStorage) {
+		errs = append(errs, fmt.Errorf("--incidents-storage must be crd or database, got %q", s.IncidentsStorage))
+	}
+
+	if !slices.Contains(storages, s.HistoryStorage) {
+		errs = append(errs, fmt.Errorf("--history-storage must be crd or database, got %q", s.HistoryStorage))
+	}
+
+	reportsInCRDs := s.HistoryEnabled && !s.ReportsInDatabase()
+	if s.IncidentsInDatabase() && reportsInCRDs {
+		errs = append(errs, errors.New(
+			"--history-enabled with --incidents-storage=database needs --history-storage=database: the history of "+
+				"Incidents in a database does not go into custom resources",
+		))
+	}
+
+	return errs
+}
+
+// validateDatabaseUse checks that a resource in the database has a database, and that a database has a resource.
+func (s CompletedOptions) validateDatabaseUse() []error {
+	var errs []error
+
+	if s.IncidentsInDatabase() && !s.Database() {
+		errs = append(errs, errors.New("--incidents-storage=database needs --mongodb-uri-file or --postgresql-uri-file"))
+	}
+
+	if s.ReportsInDatabase() && !s.Database() {
+		errs = append(errs, errors.New("--history-storage=database needs --mongodb-uri-file or --postgresql-uri-file"))
+	}
+
+	unusedDatabase := s.Database() && !s.IncidentsInDatabase() && !s.ReportsInDatabase()
+	if unusedDatabase {
+		errs = append(errs, errors.New(
+			"--mongodb-uri-file and --postgresql-uri-file need --incidents-storage=database or --history-storage=database",
+		))
 	}
 
 	return errs
@@ -106,7 +154,7 @@ func (s CompletedOptions) unusedMongoDBFlags() []error {
 	return errs
 }
 
-// validateMongoDB checks the options of the MongoDB mode, with the rules of MongoDB for a database name.
+// validateMongoDB checks the options of MongoDB, with the rules of MongoDB for a database name.
 func (s CompletedOptions) validateMongoDB() []error {
 	var errs []error
 
@@ -159,7 +207,7 @@ func (s CompletedOptions) validateValkeyLock() []error {
 	return errs
 }
 
-// validatePostgreSQL checks the options of the PostgreSQL mode: the schema, the sslmode, the timeout and the TLS files.
+// validatePostgreSQL checks the options of PostgreSQL: the schema, the sslmode, the timeout and the TLS files.
 func (s CompletedOptions) validatePostgreSQL() []error {
 	var errs []error
 
@@ -385,7 +433,7 @@ func (s CompletedOptions) validateLimits() []error {
 	return errs
 }
 
-// validateGroupCaps checks the caps of the groups of the database mode whose flags start with the prefix.
+// validateGroupCaps checks the caps of the groups of the database whose flags start with the prefix.
 func validateGroupCaps(prefix string, maxWrites, maxBytes int) []error {
 	var errs []error
 

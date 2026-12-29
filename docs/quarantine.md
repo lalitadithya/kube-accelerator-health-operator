@@ -164,7 +164,9 @@ uncordon the node yourself, and remove the taint and the label of the quarantine
 ### Optimistic Locking
 
 Each patch of a `Node` has the `resourceVersion` of the cached `Node`. A patch from a stale `Node` gets a conflict, and
-the controller runs the pass again. Thus a stale cache cannot write its gaps over the live `Node`.
+the controller runs the pass again. Thus a stale cache cannot write its gaps over the live `Node`. A release that finds
+nothing to lift in the cached `Node` sends no patch. When the cache gets a part of the quarantine later, the `Node`
+event starts a pass, and the pass lifts the part.
 
 ## Related Documentation
 

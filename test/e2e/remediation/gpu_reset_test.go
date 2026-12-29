@@ -89,12 +89,12 @@ var _ = Describe("The reset of a failed GPU", Ordered, func() {
 		)
 
 		Expect(f.CompleteRemediationRequest(ctx, remediationRequest.Name, true, "The GPU reset")).To(Succeed())
-		Eventually(ctx, func() *metav1.Condition {
+		Consistently(ctx, func() *metav1.Condition {
 			return f.Condition(ctx, nodeName, incidentv1alpha1.ConditionRemediated)
 		}).
-			WithTimeout(framework.Timeout).
+			WithTimeout(framework.NeverTimeout).
 			WithPolling(framework.Interval).
-			Should(HaveField("Message", HavePrefix("CoolOff:")), "the remediation waits for the impacts to resolve")
+			Should(HaveField("Reason", incidentv1alpha1.ReasonInProgress), "the remediation waits for the impacts to resolve")
 
 		resetStep := incidentv1alpha1.RecoveryStep{Scope: incidentv1alpha1.ScopeDevice, Action: framework.ComponentReset}
 		expectRemediation(ctx, nodeName, planOf(incidentv1alpha1.IncidentTypeDeviceFailed, gpuSelector, resetStep))

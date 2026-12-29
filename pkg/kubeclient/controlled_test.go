@@ -184,7 +184,7 @@ var _ = Describe("ApplyControlled", func() {
 			Expect(stored.OwnerReferences).To(BeEmpty())
 		})
 
-	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/read fails
+	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRs/CR of an earlier version cannot be read
 	It("is ErrUnverified when the read fails, and creates nothing", func(ctx SpecContext) {
 		owner := createOwner(ctx)
 		kubeClient, creates := wrappedCreates(nil)

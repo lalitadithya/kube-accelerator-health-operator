@@ -2,21 +2,35 @@
 
 ## Overview
 
-The pipeline keeps the `Incident`s and the `IncidentReport`s in one of three storage modes:
+The pipeline keeps the `Incident`s and the `IncidentReport`s as custom resources in etcd, or in the database of the
+apiserver: MongoDB or PostgreSQL. Two chart values place them:
 
-| Mode | Chart value | Where the objects are | API group of the objects |
-| --- | --- | --- | --- |
-| CRD | The default | Custom resources in etcd | `accelerator-health.node.x-k8s.io` |
-| MongoDB | `apiserver.mongodb.enabled: true` | A MongoDB 8.0 or later replica set | `api.accelerator-health.node.x-k8s.io` |
-| PostgreSQL | `apiserver.postgresql.enabled: true` | A PostgreSQL 14 or later server | `api.accelerator-health.node.x-k8s.io` |
+| Value | Values | What it places |
+| --- | --- | --- |
+| `apiserver.incidents.storage` | `crd`, the default, or `database` | The `Incident`s. |
+| `apiserver.history.storage` | `crd` or `database`, necessary with `apiserver.history.enabled` | The `IncidentReport`s. |
 
-Use one mode at a time. The policies, the requests and the other resources are always custom resources.
+`apiserver.mongodb.enabled` or `apiserver.postgresql.enabled` gives the database, one at most. The values make three
+modes:
+
+| Mode | `incidents.storage` | `history.storage` | API group of the `Incident`s | API group of the `IncidentReport`s |
+| --- | --- | --- | --- | --- |
+| CRD | `crd` | `crd`, or no history | `accelerator-health.node.x-k8s.io` | `accelerator-health.node.x-k8s.io` |
+| History | `crd` | `database` | `accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
+| Database | `database` | `database`, or no history | `api.accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
+
+The database mode is also the MongoDB or the PostgreSQL mode, after its database. The chart and the apiserver refuse
+two other cases. `incidents.storage: database` with `history.storage: crd` puts the reports into etcd, but the
+database keeps the `Incident`s out of etcd. A database that keeps no resource is an error of the values. The
+policies, the requests and the other resources are always custom resources.
 
 ### Why Do You Need This?
 
 The CRD mode needs no database, and is the simplest. On a large cluster, the Incidents and the history of each report
-can give etcd much load. A database mode moves this load out of etcd. The chart has no database server: you run
-the database.
+can give etcd much load. The history is most of this load: see
+[The Cost of Reports as Custom Resources](apiserver.md#the-cost-of-reports-as-custom-resources). The history mode
+moves only the reports out of etcd, and the database mode moves both. The chart has no database server: you run the
+database.
 
 ## How It Works
 
@@ -28,16 +42,31 @@ writes them through the kube-apiserver, and the controllers read them from the k
 > [!WARNING]
 > The chart installs these CRDs from its templates. `helm uninstall` deletes the CRDs, with all their objects.
 
-### Database Modes
+### History Mode
 
-In the MongoDB and PostgreSQL modes, the apiserver is an aggregated API server for the `Incident`s and the
-`IncidentReport`s:
+In the history mode, the `Incident`s stay custom resources, as in the CRD mode. The apiserver serves only the
+`IncidentReport`s from the database:
+
+1. The chart installs the CRD of the `Incident`s, and the `APIService` `v1alpha1.api.accelerator-health.node.x-k8s.io`.
+2. The incident service applies the impacts of each agent to the `Incident` through the kube-apiserver, as in the CRD
+   mode. It creates the `IncidentReport`s in the database.
+3. The controllers read and write the `Incident`s through the kube-apiserver. When it is on, the webhook of the custom
+   resources checks the writes of the `Incident`s. See
+   [The Webhook of the Custom Resources](apiserver.md#the-webhook-of-the-custom-resources).
+4. The apiserver has no watch cache of the `Incident`s. It serves the reports from the database, with the watch of the
+   reports and the retention.
+
+### Database Mode
+
+In the database mode, the apiserver is an aggregated API server for the `Incident`s and the `IncidentReport`s:
 
 1. The chart creates the `APIService` `v1alpha1.api.accelerator-health.node.x-k8s.io`.
 2. The kube-apiserver sends each request of this group to the Service `apiserver`.
 3. The apiserver serves the `Incident`s from a watch cache over the database, and the `IncidentReport`s from the
    database.
-4. The controllers read and write the `Incident`s in this group, with the flag `--incidents-from-apiserver`.
+4. The controllers read and write the `Incident`s in this group, with the flag `--incidents-from-apiserver`. They send
+   these requests straight to the Service `apiserver`, not through the kube-apiserver. See
+   [The Direct Path of the Controllers](apiserver.md#the-direct-path-of-the-controllers).
 5. Only the apiserver connects to the database.
 
 `kubectl get incidents` and `kubectl get incidentreports` work as in the CRD mode.
@@ -55,15 +84,15 @@ In the MongoDB and PostgreSQL modes, the apiserver is an aggregated API server f
   generation and watch.
 - The apiserver checks each write of the spec of an `Incident` with its own rules. A user changes only
   `spec.responsePaused`. The apiserver does not check the OpenAPI schema of the CRD.
-- The readiness check of the Incidents fails until the first list of the watch cache. Then it stays ready, also during
-  a failover of the database.
-- A second readiness check reads the revision of the database each 10 seconds. After three failed reads in a row, it
-  fails until a read succeeds. Thus a replica that loses the database leaves its Service, and a short failover does
-  not remove it.
-- In the PostgreSQL mode, a watch listens again after a lost connection or a failed read. It tries for up to 5
-  minutes, then reads the events after its last revision. In the MongoDB mode, a watch goes on when the client of
-  MongoDB starts the change stream again with the next revision. A missed event or a longer failure ends the watch.
-  The watch cache, or the client of a watch of the reports, then lists again.
+- With the `Incident`s in the database, a readiness check fails until the first list of the watch cache. Then it
+  stays ready, also during a failover of the database.
+- A readiness check reads the revision of the database each 10 seconds. After three failed reads in a row, it fails
+  until a read succeeds. Thus a replica that loses the database leaves its Service, and a short failover does not
+  remove it.
+- With PostgreSQL, a watch listens again after a lost connection or a failed read. It tries for up to 5 minutes, then
+  reads the events after its last revision. With MongoDB, a watch goes on when the client of MongoDB starts the change
+  stream again with the next revision. A missed event or a longer failure ends the watch. The watch cache, or the
+  client of a watch of the reports, then lists again.
 - A list of the `IncidentReport`s with a selector reads at most 100,000 reports for one page. It can return fewer
   reports than its limit, or none, with a continue token. A list with a selector and no limit that reads more gets
   `400 BadRequest`. A list of the `Incident`s with a selector reads all the `Incident`s.
@@ -71,35 +100,35 @@ In the MongoDB and PostgreSQL modes, the apiserver is an aggregated API server f
   `groupCommit.maxWrites` writes and `groupCommit.maxBytes` bytes of values. A write gets its answer only after the
   commit of its group. When a group fails, each of its writes gets the error, also when the result of the commit is
   not known. A group ends at the earliest deadline of its writes.
-- In the MongoDB mode, the groups of a resource can take turns across the replicas with a lock in Valkey. The lock is
-  off by default. See [The Lock of the Groups](configuration/mongodb-store.md#the-lock-of-the-groups).
+- With MongoDB, the groups of a resource can take turns across the replicas with a lock in Valkey. The lock is off by
+  default. See [The Lock of the Groups](configuration/mongodb-store.md#the-lock-of-the-groups).
 - The metric of the number of the `IncidentReport`s is an estimate of the database, with no scan. MongoDB gives it from
   the metadata of its collection, and PostgreSQL from its statistics.
 - The `IncidentReport`s serve create, get, list and watch, and no update or delete. A watch of the reports is a watch
-  of the database, with no watch cache. See [Write an Exporter](event-exporter.md#watch-in-a-database-mode).
+  of the database, with no watch cache. See [Write an Exporter](event-exporter.md#watch-of-a-database).
 - The storage deletes the `IncidentReport`s after `apiserver.history.retention`, 4 weeks by default. PostgreSQL drops
   the partition of a week, and MongoDB deletes each report with a TTL index. The next page of a list reads at the
   older `resourceVersion` of the list. It does not have the reports that the retention deleted after that revision.
   See [Retention](apiserver.md#retention).
 - A change of the mode moves no data. Install the pipeline again in the new mode.
 
-## MongoDB Mode
+## MongoDB
 
 ### Requirements
 
 - A replica set of MongoDB 8.0 or later. The apiserver uses transactions and change streams.
 - A user with the role `readWrite` on the database, with the action `changeStream`. A change of the retention also
   needs the action `collMod`. See [The User](configuration/mongodb-store.md#the-user).
-- A change stream for each watch: one for the watch cache of the `Incident`s, and one for each watch of the
-  `IncidentReport`s. Each replica serves at most `apiserver.history.maxWatches` watches of the reports.
+- A change stream for each watch: one for the watch cache of the `Incident`s of the database, and one for each watch of
+  the `IncidentReport`s. Each replica serves at most `apiserver.history.maxWatches` watches of the reports.
 - A primary that the apiserver can reach. The apiserver reads and writes on the primary, with the concern `majority`.
 
 The chart has no MongoDB server, because the server has the SSPL license.
 
 ### Configuration
 
-Put the connection string in a Secret, and turn the mode on. Do not type the password in a command, because the shell
-history keeps it. Write the connection string into a file with an editor, such as
+Put the connection string in a Secret, turn MongoDB on, and place the resources in it. Do not type the password in a
+command, because the shell history keeps it. Write the connection string into a file with an editor, such as
 `mongodb://accelerator-health:<password>@mongodb-0.mongodb:27017,mongodb-1.mongodb:27017/?replicaSet=rs0&tls=true&authSource=accelerator-health`.
 `authSource` names the database where `createUser` made the user. Then make the Secret from the file, and remove the
 file:
@@ -114,6 +143,11 @@ A secret manager can also make the Secret.
 
 ```yaml
 apiserver:
+  incidents:
+    storage: database
+  history:
+    enabled: true
+    storage: database
   mongodb:
     enabled: true
     uriSecret:
@@ -126,9 +160,10 @@ apiserver:
     timeout: 10s
 ```
 
-For the TLS and the X.509 authentication, see [MongoDB Store Configuration](configuration/mongodb-store.md).
+For the history mode, set `incidents.storage` to `crd`. For the TLS and the X.509 authentication, see
+[MongoDB Store Configuration](configuration/mongodb-store.md).
 
-## PostgreSQL Mode
+## PostgreSQL
 
 ### Requirements
 
@@ -143,9 +178,9 @@ For the TLS and the X.509 authentication, see [MongoDB Store Configuration](conf
 
 ### Configuration
 
-Put the connection string in a Secret, and turn the mode on. The connection string has the host, the database, the user
-and the password, and no TLS parameter. Do not type the password in a command, because the shell history keeps it.
-Write the connection string into a file with an editor, such as
+Put the connection string in a Secret, turn PostgreSQL on, and place the resources in it. The connection string has
+the host, the database, the user and the password, and no TLS parameter. Do not type the password in a command,
+because the shell history keeps it. Write the connection string into a file with an editor, such as
 `postgresql://accelerator_health:<password>@postgresql.database.svc:5432/accelerator_health`. Then make the Secret from
 the file, and remove the file:
 
@@ -157,6 +192,11 @@ rm postgresql-uri
 
 ```yaml
 apiserver:
+  incidents:
+    storage: database
+  history:
+    enabled: true
+    storage: database
   postgresql:
     enabled: true
     uriSecret:
@@ -170,39 +210,39 @@ apiserver:
     timeout: 10s
 ```
 
-For the TLS, the `sslmode`, the client certificates and the file of the SQL statements, see
-[PostgreSQL Store Configuration](configuration/postgresql-store.md).
+For the history mode, set `incidents.storage` to `crd`. For the TLS, the `sslmode`, the client certificates and the
+file of the SQL statements, see [PostgreSQL Store Configuration](configuration/postgresql-store.md).
 
-## Monitor a Database Mode
+## Monitor the Database
 
-The `PrometheusRule` of the chart adds these alerts in a database mode:
+The `PrometheusRule` of the chart adds these alerts with a database:
 
 | Alert | Description |
 | --- | --- |
-| `AcceleratorHealthWatchBehind` | The watch of the `Incident`s has no proof that it is caught up for 25 minutes. |
-| `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. |
-| `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the `Incident`s unavailable for 5 minutes. |
-| `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache of the apiserver failed. |
-| `AcceleratorHealthPostgreSQLRetentionFailures` | The deletes of the expired events fail for 15 minutes. PostgreSQL mode only. |
-| `AcceleratorHealthPostgreSQLPartitionFailures` | The rotations of the weekly partitions of the `IncidentReport`s fail for 15 minutes. PostgreSQL mode only. |
+| `AcceleratorHealthWatchBehind` | The watch of the `Incident`s has no proof that it is caught up for 25 minutes. Database mode only. |
+| `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. Database mode only. |
+| `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the apiserver unavailable for 5 minutes. |
+| `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache of the apiserver failed. Database mode only. |
+| `AcceleratorHealthPostgreSQLRetentionFailures` | The deletes of the expired events fail for 15 minutes. PostgreSQL only. |
+| `AcceleratorHealthPostgreSQLPartitionFailures` | The rotations of the weekly partitions of the `IncidentReport`s fail for 15 minutes. PostgreSQL only. |
 
 The metrics of the storage have the prefixes `accelerator_health_storage_`, `accelerator_health_mongodb_` and
 `accelerator_health_postgresql_`. See [Metrics](METRICS.md#storage).
 
 ## Known Limits
 
-- In the database modes, a watch of the `IncidentReport`s needs the `resourceVersion` of a recent list: the events of
-  5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
+- With the reports in a database, a watch of the `IncidentReport`s needs the `resourceVersion` of a recent list: the
+  events of 5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.
-- In the database modes, the retention deletes an `IncidentReport` with no `DELETED` event. etcd sends an event for
-  each delete. A watch of the reports does not see the delete, and a client sees it when it lists again.
+- With the reports in a database, the retention deletes an `IncidentReport` with no `DELETED` event. etcd sends an
+  event for each delete. A watch of the reports does not see the delete, and a client sees it when it lists again.
 - In the CRD mode, no component deletes the `IncidentReport`s, and `--history-retention` does nothing. The history
-  stays off by default. Keep it off in the CRD mode, or delete the old reports yourself.
-- In the MongoDB mode, no snapshot holds a revision inside a group. An exact list at such a revision gets `410 Gone`.
-  The consistency check of the watch cache then reports an error, and checks again after its period. The counter
+  stays off by default. Keep it off in the CRD mode, or use the history mode.
+- With MongoDB, no snapshot holds a revision inside a group. An exact list at such a revision gets `410 Gone`. The
+  consistency check of the watch cache then reports an error, and checks again after its period. The counter
   `accelerator_health_mongodb_too_old_total{reason="inside_group"}` counts these reads.
-- In the database modes, a list of more than 1,000 `IncidentReport`s with no `limit` gets `400 BadRequest`. List in
-  pages of at most 1,000.
-- In the CRD mode, the webhook of the apiserver is off by default. With it off, RBAC alone protects the `Incident`s.
-  Turn on `apiserver.incidentWebhook.enabled` in production. Then a write of a spec fails while no apiserver is
-  ready.
+- With the reports in a database, a list of more than 1,000 `IncidentReport`s with no `limit` gets `400 BadRequest`.
+  List in pages of at most 1,000.
+- With the `Incident`s as custom resources, the webhook of the apiserver is off by default. With it off, RBAC alone
+  protects the `Incident`s. Turn on `apiserver.incidentWebhook.enabled` in production. Then a write of a spec fails
+  while no apiserver is ready.

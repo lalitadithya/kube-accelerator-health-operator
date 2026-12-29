@@ -42,7 +42,8 @@ The **apiserver** is the front door of the pipeline:
 - It authenticates and authorizes each call, checks each incident, and applies the rate limits.
 - It writes the incidents of each node into the `Incident` of that node.
 - It serves the preflight webhook, which adds checks to the pods of workloads.
-- In a database mode, it also serves the Incidents from MongoDB or PostgreSQL.
+- With MongoDB or PostgreSQL, it serves the IncidentReports from the database. In the database mode, it also serves
+  the Incidents.
 - See [The apiserver](apiserver.md).
 
 The **node-agent** runs on each node:
@@ -139,8 +140,9 @@ start with a rule that has only a quarantine section. See [Configuration](config
   call the secure port of the apiserver.
 - The apiserver writes an audit event for each call: see [Audit Logs](audit-logging.md).
 - A `ValidatingAdmissionPolicy` lets the node-agent change only the device annotation of the pods of its node.
-- In the CRD mode, the webhook of the apiserver checks the writes of the `Incident`s. It is off by default: turn on
-  `apiserver.incidentWebhook.enabled` in production. See [The Webhook of the CRD Mode](apiserver.md#the-webhook-of-the-crd-mode).
+- When the `Incident`s are custom resources, the webhook of the apiserver checks their writes. It is off by default:
+  turn on `apiserver.incidentWebhook.enabled` in production. See
+  [The Webhook of the Custom Resources](apiserver.md#the-webhook-of-the-custom-resources).
 
 ## Known Limits
 
@@ -151,9 +153,9 @@ The prototype has these limits. They are not promises of later work.
 - The lifecycle stage runs only the `NewNode` and `Preflight` rules. It runs no `Periodic` or `Postflight` rule.
 - The lifecycle stage calls no test plugin. A `ValidationTest` with `plugin` fails.
 - The lifecycle stage does not publish or localize the failures of a `ValidationRequest`.
-- In the CRD mode with the webhook off, the default, RBAC alone protects the impacts of an `Incident`.
-- In the database modes, a watch of the IncidentReports needs the `resourceVersion` of a recent list: the events of
-  5 minutes in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
+- When the `Incident`s are custom resources and the webhook is off, the default, RBAC alone protects their impacts.
+- A watch of the IncidentReports in a database needs the `resourceVersion` of a recent list: the events of 5 minutes
+  in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.
 - The drain mode `EvictionRequest` stops the start.
 - No component writes a status into a `PipelinePolicy` or a `LifecyclePolicy`.

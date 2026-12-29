@@ -54,8 +54,6 @@ var _ = Describe("The release of a node", func() {
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release healthy control releases normally
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check releases the gate when the last request is deleted and the node is ready
-	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check keeps the gate when a deleted request was not the last session entry
 	It("waits with the generation of its stored plan while the remediation runs, and releases the node after it",
 		func(ctx context.Context) {
 			name := uniqueName("repaired")
@@ -166,8 +164,6 @@ var _ = Describe("The release of a node", func() {
 		}
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release quarantine during the test fails the attempt
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate when the last request is deleted while the node fails readiness
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check keeps an already released node released when a later node fails its check
 		It("holds the node again when an entry opens again during its remediation", func(ctx context.Context) {
 			resolve(ctx, xidTaint)
 
@@ -181,7 +177,6 @@ var _ = Describe("The release of a node", func() {
 		})
 
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check lets a later request with the same tests clear the failed entry and release the node
 		DescribeTable("puts back the parts of the stored plan that an operator removes from a node that it holds, and "+
 			"writes nothing",
 			func(ctx context.Context, remediated, message string) {
@@ -214,14 +209,13 @@ var _ = Describe("The release of a node", func() {
 					removeTaint(xidTaintKey)(node)
 				})
 				uncordoned := getNode(ctx, name)
+				patches := testStage.nodePatches.Load()
 
 				testStage.settle(ctx, name)
 
 				expectReleased(ctx, name)
-				Expect(getNode(ctx, name).ResourceVersion).To(
-					Equal(uncordoned.ResourceVersion),
-					"the check of the cache changes nothing on the Node",
-				)
+				Expect(getNode(ctx, name).ResourceVersion).To(Equal(uncordoned.ResourceVersion))
+				Expect(testStage.nodePatches.Load()).To(Equal(patches), "no patch, also none of only the resourceVersion")
 			})
 	})
 

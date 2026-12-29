@@ -33,7 +33,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Get(ctx, apiserverDeployment, getOptions)
 	Expect(err).NotTo(HaveOccurred(), framework.EnvironmentHint)
 
-	if f.IncidentsFromAPIServer {
+	if f.DatabaseAPI() {
 		Expect(f.WaitForAPIService(ctx)).To(Succeed(), framework.EnvironmentHint)
 	}
 })

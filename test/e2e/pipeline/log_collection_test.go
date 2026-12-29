@@ -13,7 +13,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// NVSentinel: tests/log_collector_test.go: TestLogCollectorFailure
 var _ = Describe("A node failure with a rule that collects the logs of the node", Ordered, func() {
 	var (
 		nodeName string
@@ -70,7 +69,6 @@ var _ = Describe("A node failure with a rule that collects the logs of the node"
 				"Succeeded"))
 		})
 
-	// NVSentinel: tests/log_collector_test.go: TestLogCollectorFailure: Remediation succeeds despite log-collector failure
 	It("requests the reboot of the node only after the log collection", func(ctx SpecContext) {
 		remediationRequestName := framework.RemediationRequestName(nodeName, framework.NodeSelector(nodeName), reboot)
 		remediationRequest := f.WaitForRemediationRequest(ctx, remediationRequestName)

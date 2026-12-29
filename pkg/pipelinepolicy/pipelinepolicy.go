@@ -13,6 +13,7 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
 
 // Stage is one stage of the pipeline: its name in the metrics of the rule sets, and its section in a rule.
@@ -151,7 +152,7 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 	return &Policies{items: list.Items, evaluator: evaluator}, nil
 }
 
-// CheckTests returns an error for each test of a revalidation section that no file has, or that skips one node.
+// CheckTests returns an error for each test of a revalidation section of no file, of a Pod, or that skips one node.
 func CheckTests(policies *Policies, tests map[string]*incidentv1alpha1.ValidationTest) error {
 	var errs []error
 
@@ -161,6 +162,17 @@ func CheckTests(policies *Policies, tests map[string]*incidentv1alpha1.Validatio
 			if !found {
 				errs = append(errs, fmt.Errorf(
 					"the revalidation of rule %s names the ValidationTest %s, which no test file has",
+					rule.Name,
+					test.Name,
+				))
+
+				continue
+			}
+
+			if validationtests.PreflightOnly(validationTest) {
+				errs = append(errs, fmt.Errorf(
+					"the revalidation of rule %s names the ValidationTest %s, whose Pod template runs only in a "+
+						"Preflight rule",
 					rule.Name,
 					test.Name,
 				))

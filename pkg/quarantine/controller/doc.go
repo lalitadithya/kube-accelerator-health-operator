@@ -8,7 +8,7 @@
 //
 // A lower type holds a quarantined Node, and repairs it, while Remediated is InProgress or Failed. Else apply patches
 // the Node from one diff: it adds the parts that the Node lacks, also as a repair, and lifts the parts of the old plan.
-// Unquarantine lifts on each pass. With no part to lift, a patch of the cached resourceVersion checks the cache.
+// Unquarantine lifts on each pass: a Node event of a part that the cache did not have yet lifts it in a later pass.
 //
 // A first quarantine, also with no patch, calls breaker.Admit with the rule of the plan, which the status keeps. The
 // release calls breaker.Release after the patch. While the policy of a held quarantine is TRIPPED, the pass changes no

@@ -36,8 +36,8 @@ const (
 const incidentReportSchema = "io.x-k8s.node.accelerator-health.v1alpha1.IncidentReport"
 
 var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", func() {
-	It("resolves incidents and incidentreports to the group of the mode, as kubectl does: the apiserver in a "+
-		"database mode, else the CRD; and serves the schema of IncidentReport that kubectl explain reads",
+	It("resolves incidents and incidentreports to the group of the mode, as kubectl does: the apiserver for a "+
+		"resource of its database, else the CRD; and serves the schema of IncidentReport that kubectl explain reads",
 		func() {
 			groupResources, err := restmapper.GetAPIGroupResources(f.Clientset.Discovery())
 			if err != nil {
@@ -46,10 +46,13 @@ var _ = Describe("The IncidentReports of the mode, through the kube-apiserver", 
 
 			mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
 
-			for _, name := range []string{"incidents", "incidentreports"} {
+			for name, group := range map[string]string{
+				"incidents":       incidentsGroup(),
+				"incidentreports": reportsGroupVersion().Group,
+			} {
 				resource, err := mapper.ResourceFor(schema.GroupVersionResource{Resource: name})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(resource.Group).To(Equal(reportsGroupVersion().Group), name)
+				Expect(resource.Group).To(Equal(group), name)
 			}
 
 			paths, err := f.Clientset.Discovery().

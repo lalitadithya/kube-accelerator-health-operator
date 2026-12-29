@@ -114,8 +114,8 @@ status:
 - **Continue the trace**: read the annotation `accelerator-health.node.x-k8s.io/traceparent`, and start your spans
   under it.
 
-A request that no plugin accepts waits with no time limit. The condition `Remediated` then has the message
-`Remediate: waiting for the RemediationRequest <name> of <kind> <match>`.
+A request that no plugin accepts waits with no time limit, and `Remediated` stays `InProgress`. For the first request of
+a plan, the message of `Remediated` is `Remediate: waiting for the RemediationRequest <name> of <kind> <match>`.
 
 ## Recovery Actions
 

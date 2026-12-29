@@ -13,7 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
-// A user changes only spec.responsePaused: the webhook of the CRD mode, or the API of a database mode, checks it.
+// A user changes only spec.responsePaused: the webhook of the custom resources, or the API of the database, checks it.
 var _ = Describe("The writes of the spec of an Incident by a user", func() {
 	It("refuses a change of an impact and a create of an Incident", func(ctx SpecContext) {
 		nodeName := f.SelectNode(ctx, framework.KWOK)

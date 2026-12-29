@@ -48,7 +48,7 @@ The parts of the pipeline, in the order of the flow:
 
 - [Runbooks](runbooks/README.md): the symptoms, the checks and the fix of each alert of the pipeline.
 - [Stop the Response](cancelling-breakfix.md): pause an `Incident`, delete it, or keep nodes out of the response.
-- [Storage Modes](external-datastore.md): the CRD, MongoDB and PostgreSQL modes.
+- [Storage Modes](external-datastore.md): the CRD, history and database modes, with MongoDB or PostgreSQL.
 - [Audit Logs](audit-logging.md): the audit events of the apiserver.
 - [Traces](tracing.md): the OpenTelemetry traces of the pipeline.
 - [Incident Data Model](incident-data-model.md): the fields of the incident gRPC API and of the `Incident`.
@@ -58,7 +58,7 @@ The parts of the pipeline, in the order of the flow:
 - [Write an Agent](agents.md): report the failures of your hardware to the pipeline.
 - [Write a Remediation Plugin](remediation-plugin.md): do the recovery actions of the `RemediationRequest`s.
 - [Write a Drain Plugin](drain-plugin.md): drain the pods of the `DrainRequest`s.
-- [Write a Test Runner](validation-runner.md): run the validation tests that a Job or a Pod cannot run.
+- [Write a Test Runner](validation-runner.md): run the validation tests that a Job cannot run.
 - [Write an Exporter](event-exporter.md): send the failures to a system of your own.
 
 ## Examples

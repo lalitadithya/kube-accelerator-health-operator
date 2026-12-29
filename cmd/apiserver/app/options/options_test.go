@@ -53,6 +53,16 @@ const (
 	namespace = "--grpc-authorization-namespace=kube-accelerator-health-operator"
 )
 
+// bothInDatabase are the flags that put the Incidents and the IncidentReports in the database, as the chart does.
+var bothInDatabase = []string{"--incidents-storage=database", "--history-storage=database"}
+
+// parseDatabase returns the completed options of args, with the Incidents and the IncidentReports in the database.
+func parseDatabase(args ...string) CompletedOptions {
+	GinkgoHelper()
+
+	return parse(append(args, bothInDatabase...)...)
+}
+
 // parse returns the completed options of socket, namespace and args.
 func parse(args ...string) CompletedOptions {
 	GinkgoHelper()
@@ -70,22 +80,56 @@ var _ = Describe("The options of the apiserver", func() {
 	It("need no storage in the CRD mode, and refuse a flag of MongoDB with no file of the connection string",
 		func() {
 			Expect(parse().Validate()).To(BeEmpty())
-			Expect(parse(uriFile, database).Validate()).To(BeEmpty())
+			Expect(parseDatabase(uriFile, database).Validate()).To(BeEmpty())
 			Expect(parse(database).Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--mongodb-database needs --mongodb-uri-file")),
 			))
 		},
 	)
 
-	It("take the webhook of the Incidents in the CRD mode, open its path to the kube-apiserver, and refuse it in a "+
-		"database mode",
+	It("put the Incidents and the IncidentReports in a database only with a database, refuse the history of the "+
+		"Incidents of a database as custom resources, and refuse a database that keeps no resource",
+		func() {
+			history := []string{"--history-enabled", "--history-storage=database"}
+			incidents := "--incidents-storage=database"
+
+			Expect(parse("--history-enabled").Validate()).To(BeEmpty())
+			Expect(parse(append([]string{uriFile, database}, history...)...).Validate()).To(BeEmpty())
+			Expect(parse(append([]string{uriFile, database, incidents}, history...)...).Validate()).To(BeEmpty())
+			Expect(parse(uriFile, database, incidents).Validate()).To(BeEmpty())
+			Expect(parse(uriFile, database, incidents, "--history-enabled").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring(
+					"--history-enabled with --incidents-storage=database needs --history-storage=database",
+				)),
+			))
+			Expect(parse(uriFile, database, "--history-enabled").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring(
+					"--mongodb-uri-file and --postgresql-uri-file need --incidents-storage=database or " +
+						"--history-storage=database",
+				)),
+			))
+			Expect(parse(incidents, "--history-storage=database").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring(
+					"--incidents-storage=database needs --mongodb-uri-file or --postgresql-uri-file",
+				)),
+				MatchError(ContainSubstring("--history-storage=database needs --mongodb-uri-file or --postgresql-uri-file")),
+			))
+			Expect(parse("--incidents-storage=etcd", "--history-storage=").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring(`--incidents-storage must be crd or database, got "etcd"`)),
+				MatchError(ContainSubstring(`--history-storage must be crd or database, got ""`)),
+			))
+		},
+	)
+
+	It("take the webhook of the Incidents in the CRD mode, open its path to the kube-apiserver, and refuse it with "+
+		"the Incidents in a database",
 		func() {
 			webhook := parse("--incident-webhook-enabled")
 			Expect(webhook.Validate()).To(BeEmpty())
 			Expect(webhook.RecommendedOptions.Authorization.AlwaysAllowPaths).To(ContainElement("/incidents/validate"))
 			Expect(parse().RecommendedOptions.Authorization.AlwaysAllowPaths).NotTo(ContainElement("/incidents/validate"))
-			Expect(parse(uriFile, database, "--incident-webhook-enabled").Validate()).To(ConsistOf(
-				MatchError(ContainSubstring("--incident-webhook-enabled needs the CRD mode")),
+			Expect(parseDatabase(uriFile, database, "--incident-webhook-enabled").Validate()).To(ConsistOf(
+				MatchError(ContainSubstring("--incident-webhook-enabled needs --incidents-storage=crd")),
 			))
 		},
 	)
@@ -93,11 +137,11 @@ var _ = Describe("The options of the apiserver", func() {
 	It("reject the MongoDB mode with no database, a database name that MongoDB refuses, no timeout, or a negative "+
 		"start timeout",
 		func() {
-			Expect(parse("--mongodb-uri-file=/uri").Validate()).To(ConsistOf(
+			Expect(parseDatabase("--mongodb-uri-file=/uri").Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--mongodb-database is necessary with --mongodb-uri-file")),
 			))
 
-			errs := parse(
+			errs := parseDatabase(
 				"--mongodb-uri-file=/uri",
 				"--mongodb-database=a.b",
 				"--mongodb-timeout=0s",
@@ -114,7 +158,7 @@ var _ = Describe("The options of the apiserver", func() {
 	It("reject a client certificate of MongoDB with no key, a key with no certificate, and TLS files with no file "+
 		"of the connection string",
 		func() {
-			validTLS := parse(
+			validTLS := parseDatabase(
 				uriFile,
 				database,
 				"--mongodb-ca-file=/ca.crt",
@@ -122,11 +166,11 @@ var _ = Describe("The options of the apiserver", func() {
 				"--mongodb-key-file=/tls.key",
 			)
 			Expect(validTLS.Validate()).To(BeEmpty())
-			Expect(parse(uriFile, database, "--mongodb-ca-file=/ca.crt").Validate()).To(BeEmpty())
-			Expect(parse(uriFile, database, "--mongodb-cert-file=/tls.crt").Validate()).To(ConsistOf(
+			Expect(parseDatabase(uriFile, database, "--mongodb-ca-file=/ca.crt").Validate()).To(BeEmpty())
+			Expect(parseDatabase(uriFile, database, "--mongodb-cert-file=/tls.crt").Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--mongodb-cert-file needs --mongodb-key-file")),
 			))
-			Expect(parse(uriFile, database, "--mongodb-key-file=/tls.key").Validate()).To(ConsistOf(
+			Expect(parseDatabase(uriFile, database, "--mongodb-key-file=/tls.key").Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--mongodb-key-file needs --mongodb-cert-file")),
 			))
 			Expect(parse("--mongodb-ca-file=/ca.crt").Validate()).To(ConsistOf(
@@ -137,20 +181,20 @@ var _ = Describe("The options of the apiserver", func() {
 		},
 	)
 
-	It("take the lock of the groups in Valkey only in the MongoDB mode, with a password file and a positive TTL",
+	It("take the lock of the groups in Valkey only with MongoDB, with a password file and a positive TTL",
 		func() {
 			lock := []string{"--valkey-address=valkey:6379", "--valkey-password-file=/var/run/apiserver/valkey/password"}
 			mongoDBLock := append([]string{uriFile, database}, lock...)
 
-			Expect(parse(mongoDBLock...).Validate()).To(BeEmpty())
-			Expect(parse(append(mongoDBLock, "--valkey-ca-file=/ca.crt")...).Validate()).To(BeEmpty())
-			Expect(parse(uriFile, database, "--valkey-address=valkey:6379").Validate()).To(ConsistOf(
+			Expect(parseDatabase(mongoDBLock...).Validate()).To(BeEmpty())
+			Expect(parseDatabase(append(mongoDBLock, "--valkey-ca-file=/ca.crt")...).Validate()).To(BeEmpty())
+			Expect(parseDatabase(uriFile, database, "--valkey-address=valkey:6379").Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--valkey-address needs --valkey-password-file")),
 			))
-			Expect(parse(uriFile, database, "--valkey-ca-file=/ca.crt").Validate()).To(ConsistOf(
+			Expect(parseDatabase(uriFile, database, "--valkey-ca-file=/ca.crt").Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--valkey-password-file and --valkey-ca-file need --valkey-address")),
 			))
-			Expect(parse(append(mongoDBLock, "--valkey-lock-ttl=0s")...).Validate()).To(ConsistOf(
+			Expect(parseDatabase(append(mongoDBLock, "--valkey-lock-ttl=0s")...).Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--valkey-lock-ttl must be positive")),
 			))
 			Expect(parse(lock...).Validate()).To(ConsistOf(
@@ -164,8 +208,8 @@ var _ = Describe("The options of the apiserver", func() {
 	It("reject the MongoDB mode and the PostgreSQL mode together, and a flag of PostgreSQL with no file of the "+
 		"connection string",
 		func() {
-			Expect(parse(postgreSQLURIFile, statementsFile, schema, sslMode).Validate()).To(BeEmpty())
-			bothModes := parse(uriFile, database, postgreSQLURIFile, statementsFile, schema, sslMode)
+			Expect(parseDatabase(postgreSQLURIFile, statementsFile, schema, sslMode).Validate()).To(BeEmpty())
+			bothModes := parseDatabase(uriFile, database, postgreSQLURIFile, statementsFile, schema, sslMode)
 			Expect(bothModes.Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--mongodb-uri-file and --postgresql-uri-file exclude each other")),
 			))
@@ -185,13 +229,13 @@ var _ = Describe("The options of the apiserver", func() {
 	It("reject the PostgreSQL mode with no schema, sslmode or statements file, a schema name that PostgreSQL refuses, "+
 		"an unknown sslmode, or a timeout or a limit of the pool out of range",
 		func() {
-			Expect(parse(postgreSQLURIFile).Validate()).To(ConsistOf(
+			Expect(parseDatabase(postgreSQLURIFile).Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--postgresql-schema is necessary with --postgresql-uri-file")),
 				MatchError(ContainSubstring("--postgresql-sslmode is necessary with --postgresql-uri-file")),
 				MatchError(ContainSubstring("--postgresql-statements-file is necessary with --postgresql-uri-file")),
 			))
 
-			errs := parse(
+			errs := parseDatabase(
 				postgreSQLURIFile,
 				statementsFile,
 				"--postgresql-schema=pg_catalog",
@@ -214,7 +258,7 @@ var _ = Describe("The options of the apiserver", func() {
 				MatchError(ContainSubstring("--postgresql-connection-lifetime must be positive")),
 			))
 
-			moreIdleThanOpen := parse(
+			moreIdleThanOpen := parseDatabase(
 				postgreSQLURIFile,
 				statementsFile,
 				schema,
@@ -231,11 +275,11 @@ var _ = Describe("The options of the apiserver", func() {
 		"and TLS files with the sslmode disable",
 		func() {
 			for _, mode := range []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"} {
-				modeOptions := parse(postgreSQLURIFile, statementsFile, schema, "--postgresql-sslmode="+mode)
+				modeOptions := parseDatabase(postgreSQLURIFile, statementsFile, schema, "--postgresql-sslmode="+mode)
 				Expect(modeOptions.Validate()).To(BeEmpty(), mode)
 			}
 
-			validTLS := parse(
+			validTLS := parseDatabase(
 				postgreSQLURIFile,
 				statementsFile,
 				schema,
@@ -245,17 +289,29 @@ var _ = Describe("The options of the apiserver", func() {
 				"--postgresql-key-file=/tls.key",
 			)
 			Expect(validTLS.Validate()).To(BeEmpty())
-			certificateOnly := parse(postgreSQLURIFile, statementsFile, schema, sslMode, "--postgresql-cert-file=/tls.crt")
+			certificateOnly := parseDatabase(
+				postgreSQLURIFile,
+				statementsFile,
+				schema,
+				sslMode,
+				"--postgresql-cert-file=/tls.crt",
+			)
 			Expect(certificateOnly.Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--postgresql-cert-file needs --postgresql-key-file")),
 			))
 
-			keyOnly := parse(postgreSQLURIFile, statementsFile, schema, sslMode, "--postgresql-key-file=/tls.key")
+			keyOnly := parseDatabase(
+				postgreSQLURIFile,
+				statementsFile,
+				schema,
+				sslMode,
+				"--postgresql-key-file=/tls.key",
+			)
 			Expect(keyOnly.Validate()).To(ConsistOf(
 				MatchError(ContainSubstring("--postgresql-key-file needs --postgresql-cert-file")),
 			))
 
-			noTLS := parse(
+			noTLS := parseDatabase(
 				postgreSQLURIFile,
 				statementsFile,
 				schema,

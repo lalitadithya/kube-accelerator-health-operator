@@ -160,7 +160,7 @@ A change of the node starts a pass of the quarantine stage. Then the stages act 
 
 The rights to patch and delete `incidents` give these actions. Give them only to the operators.
 
-Only a database mode, or the webhook of the CRD mode, lets a user change only `spec.responsePaused`. Turn the webhook
-on with `apiserver.incidentWebhook.enabled`. With the webhook off, the default of the CRD mode, RBAC alone guards the
-`Incident`s. Then a user who can patch an `Incident` can change all of its spec, also its impacts. Give the right to
+Only the database mode, or the webhook of the custom resources, lets a user change only `spec.responsePaused`. Turn the
+webhook on with `apiserver.incidentWebhook.enabled`. With the webhook off, the default, RBAC alone guards the custom
+resources. Then a user who can patch an `Incident` can change all of its spec, also its impacts. Give the right to
 patch `incidents` only to the users who may change the whole spec.

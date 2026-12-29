@@ -92,7 +92,7 @@ func (s *IncidentService) createReports(
 // createReport creates an IncidentReport, and counts it as lost when its create fails or the end of ctx stops it.
 func (s *IncidentService) createReport(ctx context.Context, report *incidentv1alpha1.IncidentReport) {
 	logger := klog.FromContext(ctx)
-	err := s.client.Create(ctx, report)
+	err := s.reports.Create(ctx, report)
 
 	switch {
 	case err == nil:

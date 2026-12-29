@@ -75,7 +75,7 @@ rules:
     verbs:
       - create
 ---
-# The rights of the incident service: the watch of the Nodes, the PipelinePolicies, and in the CRD mode the Incidents and reports.
+# The rights of the incident service: the watch of the Nodes, the PipelinePolicies, and the custom resources that it writes.
 # With the webhook of the Incidents, a SelfSubjectReview at the start gives the user of the incident service.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -84,7 +84,7 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 rules:
-  {{- if not (include "kube-accelerator-health-operator.databaseMode" .) }}
+  {{- if not (include "kube-accelerator-health-operator.incidentsInDatabase" .) }}
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
@@ -93,6 +93,7 @@ rules:
       - get
       - create
       - patch
+  {{- end }}
   {{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
   - apiGroups:
       - authentication.k8s.io
@@ -101,14 +102,13 @@ rules:
     verbs:
       - create
   {{- end }}
-  {{- if .Values.apiserver.history.enabled }}
+  {{- if eq (include "kube-accelerator-health-operator.historyStorage" .) "crd" }}
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
       - incidentreports
     verbs:
       - create
-  {{- end }}
   {{- end }}
   - apiGroups:
       - accelerator-health.node.x-k8s.io

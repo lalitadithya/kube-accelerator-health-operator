@@ -37,7 +37,7 @@ The apiserver serves its metrics at `/metrics` on its secure port, `10250`.
 
 ### Storage
 
-The storage metrics have values only in a database mode.
+The storage metrics have values only with a database: in the history mode and in the database mode.
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
@@ -60,7 +60,7 @@ The storage metrics have values only in a database mode.
 A replica commits the writes of a resource that wait in its queue in groups. When the queue wait grows and the
 groups have `groupCommit.maxWrites` writes, the database limits the writes. When the groups fail, check the database.
 
-With the lock of the groups in the MongoDB mode, a rise of `accelerator_health_storage_lock_fallbacks_total` shows a
+With the lock of the groups of MongoDB, a rise of `accelerator_health_storage_lock_fallbacks_total` shows a
 Valkey that does not answer. See [The Lock of the Groups in Valkey](runbooks/valkey-lock.md).
 
 The reasons of `accelerator_health_storage_watch_ends_total`:
@@ -222,12 +222,12 @@ With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with
 | `AcceleratorHealthReportsLost` | `info` | The history lost `IncidentReport`s in 10 minutes. |
 | `AcceleratorHealthAPIServerDown` | `critical` | Prometheus gets the metrics of no replica of the apiserver for 5 minutes, also in the CRD mode. The rule reads `accelerator_health_incident_service_incidents_received_total`, so Prometheus must scrape the apiserver. |
 | `AcceleratorHealthRemediationFailed` | `warning` | A remediation failed, and the quarantine stage holds the node. The label `node` names the node. |
-| `AcceleratorHealthAPIServiceUnavailable` | `critical` | The kube-apiserver marks the `APIService` of the `Incident`s unavailable for 5 minutes. Database modes only. |
-| `AcceleratorHealthCacheInconsistent` | `critical` | A consistency check of the watch cache of the apiserver failed. Database modes only. |
-| `AcceleratorHealthWatchBehind` | `warning` | The watch of the `Incident`s in the database is not caught up. Database modes only. |
-| `AcceleratorHealthWatchLagUnknown` | `warning` | The watch of the `Incident`s in the database has no known lag. Database modes only. |
-| `AcceleratorHealthPostgreSQLRetentionFailures` | `warning` | The deletes of the expired events in PostgreSQL fail for 15 minutes. PostgreSQL mode only. |
-| `AcceleratorHealthPostgreSQLPartitionFailures` | `warning` | The rotations of the weekly partitions of the `IncidentReport`s fail for 15 minutes. PostgreSQL mode only. |
+| `AcceleratorHealthAPIServiceUnavailable` | `critical` | The kube-apiserver marks the `APIService` of the apiserver unavailable for 5 minutes. History and database modes only. |
+| `AcceleratorHealthCacheInconsistent` | `critical` | A consistency check of the watch cache of the apiserver failed. Database mode only. |
+| `AcceleratorHealthWatchBehind` | `warning` | The watch of the `Incident`s in the database is not caught up. Database mode only. |
+| `AcceleratorHealthWatchLagUnknown` | `warning` | The watch of the `Incident`s in the database has no known lag. Database mode only. |
+| `AcceleratorHealthPostgreSQLRetentionFailures` | `warning` | The deletes of the expired events in PostgreSQL fail for 15 minutes. With PostgreSQL only. |
+| `AcceleratorHealthPostgreSQLPartitionFailures` | `warning` | The rotations of the weekly partitions of the `IncidentReport`s fail for 15 minutes. With PostgreSQL only. |
 
 ## Metrics Configuration
 

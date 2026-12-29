@@ -20,9 +20,7 @@ var _ = Describe("The Node transform", func() {
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/status read drops status and keeps spec
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsMetadataTheRuleReads/no rules keeps only the identity
 	// NVSentinel: commons/pkg/nodecache/keys_test.go: TestNewPruningKeys_KeepsNothingUntilACallerAddsIt
-	// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/spec field names no map key
 	// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/status is recorded and not cached as a key
-	// NVSentinel: fault-quarantine/pkg/informer/node_informer_cache_test.go: TestNodeCacheTransform_RetainAll_StripsOnlyStatus
 	It("drops the labels, the annotations and the conditions that no controller reads, and the managed fields",
 		func() {
 			created := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))

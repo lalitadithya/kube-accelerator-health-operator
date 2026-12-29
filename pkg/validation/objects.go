@@ -162,17 +162,7 @@ func (r *Reconciler) checkTestGroupObjectStatus(
 		return false, false, testReport{}, fmt.Errorf("failed to read %s %s: %w", attempt.ObjectKind, objectName, err)
 	}
 
-	var done bool
-
-	switch validationTest.kind {
-	case kindJob:
-		done, report, err = jobReport(testObject)
-	case kindPod:
-		done, report, err = podObjectReport(testObject)
-	case kindRunner:
-		done, report, err = runnerReport(ctx, validationTest, testObject)
-	}
-
+	done, report, err := conditionReport(ctx, validationTest, testObject)
 	if err != nil {
 		return false, false, testReport{}, fmt.Errorf(
 			"failed to read the report of %s %s: %w",
@@ -191,9 +181,9 @@ func (r *Reconciler) checkTestGroupObjectStatus(
 	return passed, !passed, report, nil
 }
 
-// runnerReport reads the outcome of a run from a condition of a test runner resource, and passIf on a passed run.
+// conditionReport reads the outcome of a run from the conditions of the test in status.conditions, then passIf.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_provider.go: ValidationRequestReconciler.checkTestGroupObjectStatus
-func runnerReport(
+func conditionReport(
 	ctx context.Context,
 	validationTest *test,
 	testObject *unstructured.Unstructured,
@@ -231,9 +221,10 @@ func runnerReport(
 		statusText, _ := condition["status"].(string)
 		conditionStatus := metav1.ConditionStatus(statusText)
 		conditionMessage, _ := condition["message"].(string)
+		message := truncateMessage(conditionMessage)
 
 		if conditionType == success.Type && conditionStatus == success.Status {
-			report := testReport{outcome: incidentv1alpha1.ValidationOutcomePassed, message: conditionMessage}
+			report := testReport{outcome: incidentv1alpha1.ValidationOutcomePassed, message: message}
 			if validationTest.passIf != nil {
 				report = applyPassIf(ctx, validationTest, status, report)
 			}
@@ -242,7 +233,7 @@ func runnerReport(
 		}
 
 		if conditionType == failure.Type && conditionStatus == failure.Status {
-			return true, testReport{outcome: incidentv1alpha1.ValidationOutcomeFailed, message: conditionMessage}, nil
+			return true, testReport{outcome: incidentv1alpha1.ValidationOutcomeFailed, message: message}, nil
 		}
 	}
 
@@ -265,8 +256,6 @@ func (r *Reconciler) renderTestGroupObject(
 	switch validationTest.kind {
 	case kindJob:
 		testObject, err = renderJob(validationTest, group.Nodes[0], validationRequest.Spec.PriorityClassName)
-	case kindPod:
-		testObject, err = renderPod(validationTest, group.Nodes[0], validationRequest.Spec.PriorityClassName)
 	case kindRunner:
 		testObject = validationTest.template.DeepCopy()
 		testObject.SetLabels(withTestLabel(testObject.GetLabels()))
@@ -308,27 +297,6 @@ func renderJob(validationTest *test, nodeName, priorityClassName string) (*unstr
 	return &unstructured.Unstructured{Object: object}, nil
 }
 
-// renderPod returns the Pod of the template of a test, which runs once on node.
-func renderPod(validationTest *test, nodeName, priorityClassName string) (*unstructured.Unstructured, error) {
-	pod := &corev1.Pod{}
-
-	err := runtime.DefaultUnstructuredConverter.FromUnstructured(validationTest.template.Object, pod)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode the Pod: %w", err)
-	}
-
-	pod.Labels = withTestLabel(pod.Labels)
-	pod.Spec.ActiveDeadlineSeconds = deadlineSeconds(validationTest.spec.Timeout.Duration)
-	renderPodSpec(&pod.Spec, nodeName, priorityClassName)
-
-	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode the Pod: %w", err)
-	}
-
-	return &unstructured.Unstructured{Object: object}, nil
-}
-
 // deadlineSeconds returns timeout in whole seconds, rounded up, so that a run gets at least the time of its timeout.
 func deadlineSeconds(timeout time.Duration) *int64 {
 	return ptr.To(int64((timeout + time.Second - 1) / time.Second))
@@ -345,7 +313,7 @@ func withTestLabel(labels map[string]string) map[string]string {
 	return labels
 }
 
-// renderPodSpec binds a test pod to node for one run, and sets its tolerations and its priority class.
+// renderPodSpec binds the pod of a test Job to node for one run, and sets its tolerations and its priority class.
 func renderPodSpec(spec *corev1.PodSpec, nodeName, priorityClassName string) {
 	spec.NodeName = nodeName
 	spec.RestartPolicy = corev1.RestartPolicyNever

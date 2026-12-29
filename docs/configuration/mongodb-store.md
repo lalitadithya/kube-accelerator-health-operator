@@ -2,9 +2,9 @@
 
 ## Overview
 
-In the MongoDB mode, the apiserver keeps the `Incident`s and the `IncidentReport`s in a MongoDB database of your own.
-This document describes the values and the flags of the mode. See [Storage Modes](../external-datastore.md) for how the
-database modes work.
+With MongoDB, the apiserver keeps the `Incident`s, the `IncidentReport`s, or both, in a MongoDB database of your own.
+`apiserver.incidents.storage` and `apiserver.history.storage` place each resource. This document describes the values
+and the flags of MongoDB. See [Storage Modes](../external-datastore.md) for how the modes work.
 
 ## Requirements
 
@@ -14,6 +14,8 @@ database modes work.
 - A change stream for each watch: one for the watch cache of the `Incident`s, and one for each watch of the
   `IncidentReport`s. Each replica serves at most `apiserver.history.maxWatches` watches of the reports.
 - A network path from the apiserver pods to each member of the replica set.
+- A cache size for each member: the flag `--wiredTigerCacheSizeGB` of `mongod`. See
+  [The Cache of Each Member](#the-cache-of-each-member).
 
 The chart has no MongoDB server, because the server has the SSPL license.
 
@@ -43,6 +45,19 @@ db.getSiblingDB("accelerator-health").runCommand({
 })
 ```
 
+### The Cache of Each Member
+
+Set the cache of WiredTiger of each member of the replica set, such as 8 GB:
+
+```text
+mongod --replSet rs0 --wiredTigerCacheSizeGB 8
+```
+
+With no flag, the cache of a member is half of the memory, less 1 GB, and the member uses memory up to that size. A
+measurement of the MongoDB mode with the default cache found 12.8 to 13.9 GiB in each member at the highest rates. With
+a cache of 8 GB, each member held 7.3 to 7.9 GiB. Up to 1,000 `Report` calls a second, the latency changed by less
+than 10%, or fell. Give each member the memory of its cache plus about 0.5 GiB.
+
 ## Configuration Reference
 
 ```yaml
@@ -65,7 +80,7 @@ apiserver:
 
 | Value | Flag | Description |
 | --- | --- | --- |
-| `enabled` | `--mongodb-uri-file` | Turn on the MongoDB mode. The flag names the file of the connection string. |
+| `enabled` | `--mongodb-uri-file` | Use MongoDB as the database of the apiserver. The flag names the file of the connection string. |
 | `uriSecret.name`, `uriSecret.key` | `--mongodb-uri-file` | The Secret with the connection string of MongoDB, and its key. |
 | `tlsSecret.name` | `--mongodb-ca-file` | The Secret with the TLS files of MongoDB: `ca.crt`, and `tls.crt` and `tls.key`. Empty for no TLS files. |
 | `tlsSecret.clientCertificate` | `--mongodb-cert-file`, `--mongodb-key-file` | True: the Secret has `tls.crt` and `tls.key`, the client certificate of the X.509 authentication. |
@@ -75,7 +90,9 @@ apiserver:
 | `groupCommit.maxWrites` | `--mongodb-group-max-writes` | The most writes of one group. |
 | `groupCommit.maxBytes` | `--mongodb-group-max-bytes` | The most bytes of the values of one group. The first write of a group always goes in. |
 
-Use one database mode at a time. The chart refuses both modes.
+Use one database at a time. The chart refuses both databases. A database needs `apiserver.incidents.storage: database`,
+or `apiserver.history.storage: database`, or both. In the history mode, the database has only the collections of the
+`IncidentReport`s.
 
 ### The Connection String
 

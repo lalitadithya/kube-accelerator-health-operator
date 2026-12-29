@@ -26,4 +26,11 @@ data:
                 - sh
                 - -c
                 - echo "Simulated DCGM diagnostics passed"
+      # The conditions of the Job give the outcome: Complete passes the test, and Failed fails it.
+      successCondition:
+        type: Complete
+        status: "True"
+      failureCondition:
+        type: Failed
+        status: "True"
       timeout: 5m

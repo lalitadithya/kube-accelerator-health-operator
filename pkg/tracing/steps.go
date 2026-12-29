@@ -21,8 +21,6 @@ const (
 	StepPreconditions = "preconditions"
 	// StepDecide is the step that decides, or plans, the work of the pass.
 	StepDecide = "decide"
-	// StepPersistDecision is the step that writes a new decision.
-	StepPersistDecision = "persist_decision"
 	// StepExecute is the step that applies the decision.
 	StepExecute = "execute"
 	// StepPersistCondition is the step that writes the condition.

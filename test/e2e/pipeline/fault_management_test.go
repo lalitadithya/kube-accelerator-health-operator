@@ -114,16 +114,7 @@ var _ = Describe("A node that someone uncordons during its drain", Ordered, func
 		start = drainStart(ctx, nodeName)
 	})
 
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonPropagation: manually uncordon the node
 	// NVSentinel: tests/fault_management_test.go: TestManualUncordonPropagation: verify FQ detects manual uncordon and sets annotation
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonCancelsEveryEventOfTheSession
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonCancelsEveryEventOfTheSession: two events on different GPUs form one session
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonCancelsEveryEventOfTheSession: manual uncordon cancels both events
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonWithFaultRemediation
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonWithFaultRemediation: create pods and trigger quarantine
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonWithFaultRemediation: verify fault remediation creates CR
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonWithFaultRemediation: manually uncordon the node
-	// NVSentinel: tests/fault_management_test.go: TestManualUncordonWithFaultRemediation: verify FR clears remediation state annotation
 	It("cordons the node again when the operator uncordons it, and keeps the quarantine", func(ctx SpecContext) {
 		Expect(f.Cordon(ctx, nodeName, false)).To(Succeed())
 

@@ -34,7 +34,7 @@ revalidation:
 | Field | Description |
 | --- | --- |
 | `enabled` | `true`: test each repaired entity with the tests of the section. `false`: test each entity only with the tests of its impacts. With no test, the entity passes. |
-| `tests` | The names of 1 to 16 `ValidationTest`s. A disabled section names no test. |
+| `tests` | The names of 1 to 16 `ValidationTest`s. A disabled section names no test. A test with a Pod template stops the start: only a `Preflight` rule runs it. |
 
 As for each stage, the first rule with a revalidation section that matches gives the tests. This rule can be another
 rule than the rule of the remediation section. A rule with `enabled: false` gives

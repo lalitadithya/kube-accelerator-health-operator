@@ -20,12 +20,14 @@ exporter of its own. It keeps its data in Kubernetes objects, and an exporter re
 | Node conditions | The open failures of each node, such as `NodeFailed`, with `--incident-node-conditions`. | Watch the `Node`s, or use kube-state-metrics. |
 | Events | A `Warning` Event of each failed pass of a stage, on the `Incident`. | Watch the Events of the namespace `default`. |
 
-The API group of the `Incident`s and the `IncidentReport`s depends on the storage mode:
+The API group of the `Incident`s and the `IncidentReport`s depends on the storage mode. See
+[Storage Modes](external-datastore.md):
 
-| Mode | API group |
-| --- | --- |
-| CRD | `accelerator-health.node.x-k8s.io` |
-| MongoDB or PostgreSQL | `api.accelerator-health.node.x-k8s.io` |
+| Mode | API group of the `Incident`s | API group of the `IncidentReport`s |
+| --- | --- | --- |
+| CRD | `accelerator-health.node.x-k8s.io` | `accelerator-health.node.x-k8s.io` |
+| History | `accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
+| Database: MongoDB or PostgreSQL | `api.accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
 
 ## How It Works
 
@@ -35,9 +37,9 @@ With the history on, the apiserver creates one `IncidentReport` for each inciden
 changes, and its name is a new UUIDv7. A list gives the reports in the order of their names, not in the order of their
 creation. Thus a time filter can skip a report that the apiserver created late. To send each report once:
 
-1. List the first page of the `IncidentReport`s with `limit` and no time filter, and keep its `resourceVersion`. In a
-   database mode, the largest page has 1,000 reports. A list with no `limit` of more than 1,000 reports gets
-   `400 BadRequest`.
+1. List the first page of the `IncidentReport`s with `limit` and no time filter, and keep its `resourceVersion`. For
+   the reports of a database, the largest page has 1,000 reports. A list with no `limit` of more than 1,000 reports
+   gets `400 BadRequest`.
 2. At once, watch the `IncidentReport`s from the `resourceVersion` of the first page. Keep each report of the watch in
    durable storage. The watch gets each report that the apiserver creates after the first page.
 3. List the other pages. Send each report of the list whose name you did not send before. After each delivery, keep
@@ -47,7 +49,7 @@ creation. Thus a time filter can skip a report that the apiserver created late. 
 6. When the watch ends, or after a restart, watch again from the checkpoint.
 7. When the watch gets `410 Gone` with the reason `Expired`, go back to step 1.
 
-The list of a large history can take longer than the history of the watch: 5 minutes in the PostgreSQL mode. A watch
+The list of a large history can take longer than the history of the watch: 5 minutes in PostgreSQL. A watch
 that starts after the whole list then gets `410 Gone` each time, and the export never gets to the live reports. Thus
 start the watch after the first page.
 
@@ -57,15 +59,15 @@ the name also stops a second send.
 An informer of client-go lists, watches and lists again after `410 Gone`. It keeps no checkpoint, so after a restart it
 lists each report again: send only the reports whose names you did not send.
 
-In a database mode, the apiserver refuses the watch list of the informer, so the informer lists, then watches. After a
-first list of one page, the informer lists again with no `limit`. With more than 1,000 reports, that list gets
-`400 BadRequest`. Thus set a `limit` in each list of the informer, with the option `WithTweakListOptions` of the
-informer factory. A history of 1,000 reports or fewer does not need it.
+For the reports of a database, the apiserver refuses the watch list of the informer, so the informer lists, then
+watches. After a first list of one page, the informer lists again with no `limit`. With more than 1,000 reports, that
+list gets `400 BadRequest`. Thus set a `limit` in each list of the informer, with the option `WithTweakListOptions` of
+the informer factory. A history of 1,000 reports or fewer does not need it.
 
-### Watch in a Database Mode
+### Watch of a Database
 
-In the MongoDB and the PostgreSQL modes, the apiserver serves the watch of the reports from the database. It has no
-watch cache:
+In the history and the database modes, the apiserver serves the watch of the reports from the database. It has no
+watch cache of the reports:
 
 - The database keeps a short history of the reports. PostgreSQL keeps the events of the last 5 minutes. MongoDB keeps
   the cluster times of the last 1024 revisions. A watch from an older `resourceVersion` gets `410 Gone`.
@@ -117,8 +119,8 @@ Use the name of the report as the `id`. A receiver then drops a report that the 
 ## RBAC
 
 The `ClusterRole` `<namespace>-apiserver-reader` of the chart gives `get`, `list` and `watch` of the
-`IncidentReport`s. It uses the API group of the mode. The `ClusterRole`s `view`, `edit` and `admin` include it. Bind it to
-the exporter:
+`IncidentReport`s. It uses the API group of the reports of the mode. The `ClusterRole`s `view`, `edit` and `admin`
+include it. Bind it to the exporter:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -135,7 +137,7 @@ subjects:
   namespace: incident-exporter
 ```
 
-To watch the `Incident`s, add a `ClusterRole` of your own, and bind it to the exporter. In a database mode, use the
+To watch the `Incident`s, add a `ClusterRole` of your own, and bind it to the exporter. In the database mode, use the
 group `api.accelerator-health.node.x-k8s.io`:
 
 ```yaml
@@ -169,7 +171,9 @@ kubectl auth can-i watch incidentreports.accelerator-health.node.x-k8s.io --as=s
 kubectl auth can-i watch incidents.accelerator-health.node.x-k8s.io --as=system:serviceaccount:incident-exporter:incident-exporter
 ```
 
-Each command prints `yes`. In a database mode, use the group `api.accelerator-health.node.x-k8s.io` in the commands.
+Each command prints `yes`. Use the group of each resource of the mode in the commands:
+`api.accelerator-health.node.x-k8s.io` for the reports of the history and the database modes, and for the `Incident`s
+of the database mode.
 
 ## Rules of an Exporter
 
@@ -182,7 +186,7 @@ Each command prints `yes`. In a database mode, use the group `api.accelerator-he
 
 ## Known Limits
 
-- In a database mode, a watch of the `IncidentReport`s needs the `resourceVersion` of a list, and sends no initial
-  events. A watch from a `resourceVersion` that the database no longer keeps gets `410 Gone`.
-- In a database mode, the storage deletes the reports after `apiserver.history.retention`, 4 weeks by default. In the
-  CRD mode, no component deletes the reports: delete the old reports after their export.
+- For the reports of a database, a watch of the `IncidentReport`s needs the `resourceVersion` of a list, and sends no
+  initial events. A watch from a `resourceVersion` that the database no longer keeps gets `410 Gone`.
+- For the reports of a database, the storage deletes the reports after `apiserver.history.retention`, 4 weeks by
+  default. In the CRD mode, no component deletes the reports: delete the old reports after their export.

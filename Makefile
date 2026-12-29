@@ -2,7 +2,8 @@
 CONTROLLER_GEN_VERSION ?= v0.23.0
 CONTROLLER_GEN ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
 
-# Helm installs the CRDs of CRD_DIR in each mode. The templates render the CRDs of CRD_FILES_DIR in the CRD mode.
+# Helm installs the CRDs of CRD_DIR in each mode. The templates render a CRD of CRD_FILES_DIR when its kind is a custom
+# resource.
 CRD_DIR ?= deploy/kube-accelerator-health-operator/crds
 CRD_FILES_DIR ?= deploy/kube-accelerator-health-operator/files/crds
 CRD_FILES := accelerator-health.node.x-k8s.io_incidents.yaml accelerator-health.node.x-k8s.io_incidentreports.yaml

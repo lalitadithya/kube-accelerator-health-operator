@@ -57,7 +57,7 @@ func testJob() *batchv1.Job {
 }
 
 var _ = Describe("The test objects of the validation controller, which the cache selects by their label", func() {
-	It("keeps of a test Job its identity, its controller, its create, its deletion and its conditions, and selects "+
+	It("keeps of a test Job its identity, its controller, its create, its deletion and its status, and selects "+
 		"the Jobs and the runner objects of the namespace of the tests by their label",
 		func() {
 			job := testJob()
@@ -74,7 +74,7 @@ var _ = Describe("The test objects of the validation controller, which the cache
 					DeletionTimestamp: job.DeletionTimestamp,
 					OwnerReferences:   job.OwnerReferences,
 				},
-				Status: batchv1.JobStatus{Conditions: job.Status.Conditions},
+				Status: job.Status,
 			}))
 
 			options := OptionsFor(nodecache.NewPruningKeys(), nil, nil)

@@ -79,6 +79,10 @@ type Options struct {
 	ServiceAccountNamespace string
 	// IncidentsFromAPIServer reads and writes the Incidents in the group of the apiserver, in place of the CRD.
 	IncidentsFromAPIServer bool
+	// APIServerURL is the URL of the apiserver, which gets the requests of its API group straight from the controllers.
+	APIServerURL string
+	// APIServerCAFile is the file of the CA bundle of the certificate of the apiserver.
+	APIServerCAFile string
 	// ValidationTestDirs are the folders of the files of the ValidationTests, with one ValidationTest in each file.
 	ValidationTestDirs []string
 
@@ -208,6 +212,19 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		"incidents-from-apiserver",
 		o.IncidentsFromAPIServer,
 		"Read and write the Incidents in the API group of the apiserver, not as custom resources.",
+	)
+	fs.StringVar(
+		&o.APIServerURL,
+		"apiserver-url",
+		o.APIServerURL,
+		"Set the URL of the apiserver, such as https://apiserver.<namespace>.svc: the requests of its API group go "+
+			"straight to it.",
+	)
+	fs.StringVar(
+		&o.APIServerCAFile,
+		"apiserver-ca-file",
+		o.APIServerCAFile,
+		"Set the file of the CA bundle of the certificate of the apiserver.",
 	)
 	fs.StringSliceVar(
 		&o.ValidationTestDirs,

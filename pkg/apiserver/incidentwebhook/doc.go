@@ -1,9 +1,9 @@
-// Package incidentwebhook is the admission webhook that checks the Incidents and the IncidentReports in the CRD mode.
+// Package incidentwebhook is the admission webhook that checks the Incidents and the IncidentReports of the CRDs.
 //
-// In a database mode, the apiserver checks each write of the spec of an Incident with ValidateIncidentSpec, for the
-// writer of the request. In the CRD mode, the kube-apiserver stores the custom resources, so this webhook runs the same
-// checks. The writer comes from the user of the request. The user of the client of the apiserver is the incident
-// service, and --incident-controller-service-account names the incident controller. Each other user changes only
+// For the Incidents of its database, the apiserver checks each write of the spec with ValidateIncidentSpec, for the
+// writer of the request. The kube-apiserver stores the custom resources, so this webhook runs the same checks. The
+// writer comes from the user of the request. The user of the client of the apiserver is the incident service, and
+// --incident-controller-service-account names the incident controller. Each other user changes only
 // spec.responsePaused. The webhook also checks the create of an IncidentReport with ValidateIncidentReport.
 //
 // With --incident-webhook-enabled, the apiserver serves the webhook on its secure port, next to the preflight webhook,

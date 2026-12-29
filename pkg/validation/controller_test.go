@@ -57,15 +57,9 @@ var _ = Describe("ValidationRequest controller", func() {
 				}))
 			},
 			Entry(
-				"a Job, which passes from its condition Complete, and not from what its test container writes",
+				"a Job, which passes from its success condition Complete, and not from what its test container writes",
 				testBuilder(jobTest),
 				report{exitCode: 0, message: `{"metrics":{"busbw_gbps":420.5},"message":"passed"}`},
-				incidentv1alpha1.ValidationResult{Outcome: incidentv1alpha1.ValidationOutcomePassed},
-			),
-			Entry(
-				"a Pod, whose test container writes no result",
-				testBuilder(podTest),
-				passed,
 				incidentv1alpha1.ValidationResult{Outcome: incidentv1alpha1.ValidationOutcomePassed},
 			),
 			Entry(
@@ -144,39 +138,47 @@ var _ = Describe("ValidationRequest controller", func() {
 			}
 		})
 
-		It("fails each test that it cannot run, with no attempt and a result that says why", func(ctx SpecContext) {
-			pluginTest := &incidentv1alpha1.ValidationTest{
-				ObjectMeta: metav1.ObjectMeta{Name: "plugin-test"},
-				Spec:       incidentv1alpha1.ValidationTestSpec{Plugin: "example.com/knowledge"},
-			}
-			harness := newHarness(ctx, pluginTest)
-			validationRequestName, nodeName, missing := harness.name("vr"), harness.name("node"), harness.name("missing")
-			harness.createNodes(ctx, nodeName)
-			harness.createRequest(ctx, validationRequestName, []string{nodeName}, missing, "plugin-test")
+		It("fails each test that it cannot run, also the Pod template of a preflight check, with no attempt and a result "+
+			"that says why",
+			func(ctx SpecContext) {
+				pluginTest := &incidentv1alpha1.ValidationTest{
+					ObjectMeta: metav1.ObjectMeta{Name: "plugin-test"},
+					Spec:       incidentv1alpha1.ValidationTestSpec{Plugin: "example.com/knowledge"},
+				}
+				harness := newHarness(ctx, pluginTest, podTest("pod-test"))
+				validationRequestName, nodeName, missing := harness.name("vr"), harness.name("node"), harness.name("missing")
+				harness.createNodes(ctx, nodeName)
+				harness.createRequest(ctx, validationRequestName, []string{nodeName}, missing, "plugin-test", "pod-test")
 
-			validationRequest := harness.run(ctx, validationRequestName)
+				validationRequest := harness.run(ctx, validationRequestName)
 
-			Expect(validationRequest.Status.Phase).To(Equal(incidentv1alpha1.ValidationPhaseFailed))
-			Expect(validationRequest.Status.TestGroups).To(HaveEach(And(
-				HaveField("Phase", incidentv1alpha1.ValidationPhaseFailed),
-				HaveField("Attempts", BeEmpty()),
-			)))
-			Expect(validationRequest.Status.Results).To(ConsistOf(
-				incidentv1alpha1.ValidationResult{
-					Target:  nodeName,
-					Test:    missing,
-					Outcome: incidentv1alpha1.ValidationOutcomeUnknown,
-					Message: "no ValidationTest " + missing + " was in the test files when the controller-manager started",
-				},
-				incidentv1alpha1.ValidationResult{
-					Target:  nodeName,
-					Test:    "plugin-test",
-					Outcome: incidentv1alpha1.ValidationOutcomeUnknown,
-					Message: "the test needs the plugin example.com/knowledge, and the validation controller calls no " +
-						"plugin yet",
-				},
-			))
-		})
+				Expect(validationRequest.Status.Phase).To(Equal(incidentv1alpha1.ValidationPhaseFailed))
+				Expect(validationRequest.Status.TestGroups).To(HaveEach(And(
+					HaveField("Phase", incidentv1alpha1.ValidationPhaseFailed),
+					HaveField("Attempts", BeEmpty()),
+				)))
+				Expect(validationRequest.Status.Results).To(ConsistOf(
+					incidentv1alpha1.ValidationResult{
+						Target:  nodeName,
+						Test:    missing,
+						Outcome: incidentv1alpha1.ValidationOutcomeUnknown,
+						Message: "no ValidationTest " + missing + " was in the test files when the controller-manager started",
+					},
+					incidentv1alpha1.ValidationResult{
+						Target:  nodeName,
+						Test:    "plugin-test",
+						Outcome: incidentv1alpha1.ValidationOutcomeUnknown,
+						Message: "the test needs the plugin example.com/knowledge, and the validation controller calls no " +
+							"plugin yet",
+					},
+					incidentv1alpha1.ValidationResult{
+						Target:  nodeName,
+						Test:    "pod-test",
+						Outcome: incidentv1alpha1.ValidationOutcomeUnknown,
+						Message: "the template is a Pod, which only a Preflight rule runs, as a check in the pods of a workload",
+					},
+				))
+			})
 	})
 
 	Context("pending phase", func() {
@@ -323,7 +325,7 @@ var _ = Describe("ValidationRequest controller", func() {
 
 	Context("running phase", func() {
 		DescribeTable("passes again on a request with a running test only at the timeout of the test, because each change "+
-			"of the test object starts a pass",
+			"of the conditions of the test object starts a pass",
 			func(ctx SpecContext, newTest testBuilder) {
 				harness := newHarness(ctx, newTest("basic", withTimeout(30*time.Minute)))
 				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
@@ -344,7 +346,6 @@ var _ = Describe("ValidationRequest controller", func() {
 				)
 			},
 			Entry("a Job", jobTest),
-			Entry("a Pod", podTest),
 			Entry("the resource of a test runner", runnerTest),
 		)
 
@@ -489,7 +490,6 @@ var _ = Describe("ValidationRequest controller", func() {
 		})
 
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller running phase fails a pending group without starting it when its nodes are deleted below the batch minimum with BatchFailurePolicyFail is set to fail
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller_test.go: ValidationRequest Controller running phase succeeds a pending group without starting it when a deleted node violates the batch minimum and BatchFailurePolicyIgnore is set to ignore
 		It("fails a pending group without starting it when its node is deleted below the batch minimum with "+
 			"BatchFailurePolicyFail is set to fail",
 			func(ctx SpecContext) {
@@ -618,7 +618,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				}))
 			},
 			Entry(
-				"a Job whose test container fails, from the condition Failed of the Job, and not from its result",
+				"a Job whose test container fails, from the failure condition Failed of the Job, and not from its result",
 				func(name string) *incidentv1alpha1.ValidationTest { return jobTest(name) },
 				report{
 					exitCode: 1,
@@ -626,7 +626,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				},
 				incidentv1alpha1.ValidationResult{
 					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
-					Message: "BackoffLimitExceeded: Job has reached the specified backoff limit",
+					Message: "Job has reached the specified backoff limit",
 				},
 			),
 			Entry(
@@ -635,16 +635,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				report{exitCode: 2, message: "no DCGM hostengine Service resolved"},
 				incidentv1alpha1.ValidationResult{
 					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
-					Message: "BackoffLimitExceeded: Job has reached the specified backoff limit",
-				},
-			),
-			Entry(
-				"a Pod whose test container fails, from the phase of the Pod",
-				func(name string) *incidentv1alpha1.ValidationTest { return podTest(name) },
-				failed,
-				incidentv1alpha1.ValidationResult{
-					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
-					Message: "the Pod failed",
+					Message: "Job has reached the specified backoff limit",
 				},
 			),
 			Entry(
@@ -713,7 +704,7 @@ var _ = Describe("ValidationRequest controller", func() {
 					Target:  nodeName,
 					Test:    "basic",
 					Outcome: incidentv1alpha1.ValidationOutcomeFailed,
-					Message: "BackoffLimitExceeded: Job has reached the specified backoff limit",
+					Message: "Job has reached the specified backoff limit",
 				}},
 			}))
 		})
@@ -1088,14 +1079,8 @@ var _ = Describe("ValidationRequest controller", func() {
 					Expect(job.Labels).To(HaveKeyWithValue(incidentv1alpha1.ValidationTestLabel, "true"))
 
 					podSpec, podLabels = job.Spec.Template.Spec, job.Spec.Template.Labels
-				case kindPod:
-					pod := &corev1.Pod{}
-					Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(testObject.Object, pod)).To(Succeed())
-					Expect(pod.Spec.ActiveDeadlineSeconds).To(Equal(deadline))
-
-					podSpec, podLabels = pod.Spec, pod.Labels
 				case kindRunner:
-					Fail("the example is not a Job or a Pod")
+					Fail("the example is not a Job")
 				}
 
 				Expect(podLabels).To(
@@ -1136,12 +1121,11 @@ var _ = Describe("ValidationRequest controller", func() {
 				)
 			},
 			Entry("the Job of dcgm-diag-test", "dcgm-diag-test"),
-			Entry("the Pod of preflight-dcgm-diag", "preflight-dcgm-diag"),
 		)
 
-		DescribeTable("gives a run of a test whose timeout has a part of a second the next whole second as its deadline",
-			func(ctx SpecContext, newTest testBuilder) {
-				harness := newHarness(ctx, newTest("fraction", withTimeout(1500*time.Millisecond)))
+		It("gives the Job of a test whose timeout has a part of a second the next whole second as its deadline",
+			func(ctx SpecContext) {
+				harness := newHarness(ctx, jobTest("fraction", withTimeout(1500*time.Millisecond)))
 				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
 				harness.createNodes(ctx, nodeName)
 				harness.createRequest(ctx, validationRequestName, []string{nodeName}, "fraction")
@@ -1159,10 +1143,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(found).To(BeTrue())
 				Expect(deadline).To(BeEquivalentTo(2), "a run of a test with a timeout of 1.5 seconds")
-			},
-			Entry("the Job of a test", testBuilder(jobTest)),
-			Entry("the Pod of a test", testBuilder(podTest)),
-		)
+			})
 
 		It("fails the test group with no retry when the API server refuses a field of the test runner resource",
 			func(ctx SpecContext) {
@@ -1275,7 +1256,6 @@ var _ = Describe("ValidationRequest controller", func() {
 				Expect(liveReads.count(harness.testOf("basic").gvk.Kind)).To(BeZero(), "the live reads of the test object")
 			},
 			Entry("a Job", jobTest),
-			Entry("a Pod", podTest),
 			Entry("the resource of a test runner", runnerTest),
 		)
 

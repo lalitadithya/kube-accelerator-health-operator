@@ -214,9 +214,6 @@ var _ = Describe("The node condition controller", func() {
 		})
 
 	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain
-	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain: create pod in deleteAfterTimeout namespace
-	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain: trigger drain with fatal health event
-	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain: wait for draining state
 	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain: delete node from cluster
 	// NVSentinel: tests/fault_management_test.go: TestNodeDeletedDuringDrain: verify no RebootNode CR created after timeout
 	It("lets the garbage collector delete the Incident of a node that someone deletes, because the Node owns it, and "+

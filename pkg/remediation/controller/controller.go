@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
@@ -227,7 +228,7 @@ func remediatedCondition(incident *incidentv1alpha1.Incident, reason, message st
 	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, policy, condition, generation and the stored and new requests when one changed, and the reply.
+// persist writes the section and the condition on a change, except a step of a running ladder, and returns the reply.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordRemediation
 func (r *Reconciler) persist(
 	ctx context.Context,
@@ -248,8 +249,11 @@ func (r *Reconciler) persist(
 
 	condition.ObservedGeneration = generation
 
-	unchanged := !generationChanged && !stage.ConditionChanged(incident, condition) && slices.Equal(allRequests, stored)
-	if unchanged {
+	sameSection := !generationChanged && slices.Equal(allRequests, stored)
+	unchanged := sameSection && !stage.ConditionChanged(incident, condition)
+
+	foldedStep := sameSection && stepOfRunningLadder(incident, condition)
+	if unchanged || foldedStep {
 		return nil, nil
 	}
 
@@ -268,4 +272,17 @@ func (r *Reconciler) persist(
 	}
 
 	return reply, nil
+}
+
+// stepOfRunningLadder reports whether condition and the stored Remediated are steps of the ladders at one generation.
+func stepOfRunningLadder(incident *incidentv1alpha1.Incident, condition metav1.Condition) bool {
+	current := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
+	if current == nil {
+		return false
+	}
+
+	bothRun := condition.Reason == reasonRunning && current.Reason == reasonRunning
+	noBreakerWait := condition.Message != breaker.WaitMessage && current.Message != breaker.WaitMessage
+
+	return bothRun && noBreakerWait && current.ObservedGeneration == condition.ObservedGeneration
 }

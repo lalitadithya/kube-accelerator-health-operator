@@ -1,7 +1,8 @@
 {{- if .Values.metrics.prometheusRule.enabled }}
 # The alerts of the pipeline: the alerts of the docs of NVSentinel, and the alerts of this operator. Set the thresholds.
 {{- $ns := printf "namespace=%q" .Release.Namespace }}
-{{- $databaseMode := include "kube-accelerator-health-operator.databaseMode" . }}
+{{- $incidentsInDatabase := include "kube-accelerator-health-operator.incidentsInDatabase" . }}
+{{- $databaseAPI := include "kube-accelerator-health-operator.databaseAPI" . }}
 {{- $postgreSQL := include "kube-accelerator-health-operator.postgreSQL" . }}
 {{- $runbooks := trimSuffix "/" (required "metrics.prometheusRule.runbookURL is necessary: the base URL of the runbooks" .Values.metrics.prometheusRule.runbookURL) }}
 apiVersion: monitoring.coreos.com/v1
@@ -112,7 +113,7 @@ spec:
               {{`{{ $value | humanize }}`}} requests in 10 minutes. A refused
               report can hold a failure or its end. Find the agent that sends
               too many reports before you change a limit.
-        {{- if $databaseMode }}
+        {{- if $incidentsInDatabase }}
         # The watch of the Incidents in the database is late, so the watch cache of the apiserver is late. The alerts
         # leave out the watches of the IncidentReports: each one ends with its client, and its last proof stays.
         - alert: AcceleratorHealthWatchBehind
@@ -226,8 +227,8 @@ spec:
             description: >-
               Prometheus gets the metrics of no replica of the apiserver in the
               namespace {{ .Release.Namespace }}. The agents cannot report
-              incidents, and in a database mode the API of the Incidents is
-              not available.
+              incidents, and with a database the API of the apiserver is not
+              available.
         # A remediation failed, so the quarantine stage keeps the node until an operator releases it.
         - alert: AcceleratorHealthRemediationFailed
           expr: |
@@ -253,8 +254,8 @@ spec:
             description: >-
               {{`{{ $value | humanize }}`}} IncidentReports were lost with the
               reason {{`{{ $labels.reason }}`}} in 10 minutes.
-        {{- if $databaseMode }}
-        # The kube-apiserver cannot reach the apiserver, so the API of the Incidents is not available.
+        {{- if $databaseAPI }}
+        # The kube-apiserver cannot reach the apiserver, so the API of its database is not available.
         - alert: AcceleratorHealthAPIServiceUnavailable
           expr: |
             max by (name) (aggregator_unavailable_apiservice{name="v1alpha1.api.accelerator-health.node.x-k8s.io"}) == 1
@@ -263,10 +264,12 @@ spec:
             severity: critical
           annotations:
             runbook_url: {{ $runbooks }}/datastore-connection.md
-            summary: The API of the Incidents is unavailable.
+            summary: The API of the apiserver is unavailable.
             description: >-
               The kube-apiserver marks the APIService {{`{{ $labels.name }}`}}
               as unavailable.
+        {{- end }}
+        {{- if $incidentsInDatabase }}
         # The watch cache of the apiserver differs from the database.
         - alert: AcceleratorHealthCacheInconsistent
           expr: |

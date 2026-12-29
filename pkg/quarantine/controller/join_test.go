@@ -146,8 +146,6 @@ var _ = Describe("An entry that joins a quarantine", func() {
 })
 
 var _ = Describe("An entry of another type", func() {
-	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestE2E_LaterEventOnQuarantinedNode_AppliesItsTaintAndCordon
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_LateCallbackAfterAJoin_StillCancelsTheSession/a fault on another GPU
 	It("lifts at an escalation the parts that only the device plan has, and adds the parts of the node plan, in one "+
 		"Node update, also while Remediated is InProgress",
 		func(ctx context.Context) {
@@ -256,11 +254,10 @@ var _ = Describe("A pass with no work", func() {
 
 var _ = Describe("A stage whose informers lag", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestHandleEvent_OwnWriteNotInCache_DecidesFromLiveNode/recovery after a fault uncordons the node
-	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestHandleEvent_OwnWriteNotInCache_DecidesFromLiveNode/a repeated recovery leaves the node in service
-	It("fails a release that finds no part to lift on a Node that its informers have from before the quarantine, "+
-		"writes nothing, and releases the node once its informers have the Node",
+	It("records the release with no Node patch when its informers have the Node from before the quarantine, and "+
+		"lifts the cordon in a later pass once its informers have the Node",
 		func(ctx context.Context) {
-			name := uniqueName("lagging-conflict")
+			name := uniqueName("lagging-release")
 			createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), cordonRule("all", matchAll())))
 			createNode(ctx, name)
 			testStage := startStageWith(ctx, frozenInformers(ctx))
@@ -270,22 +267,20 @@ var _ = Describe("A stage whose informers lag", func() {
 
 			setEntries(ctx, name, resolvedEntry(entry))
 			testStage.recordNoValidation(ctx, name)
-			resolved := getIncident(ctx, name)
 			cordoned := getNode(ctx, name)
+			patches := testStage.nodePatches.Load()
 
-			_, err := testStage.pass(ctx, name)
-			Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
-			expectNoRecord(ctx, resolved)
+			testStage.mustPass(ctx, name)
+			Expect(testStage.nodePatches.Load()).To(Equal(patches), "no patch of only the resourceVersion")
 			Expect(getNode(ctx, name)).To(And(
 				HaveField("Spec.Unschedulable", BeTrue()),
 				HaveField("ResourceVersion", cordoned.ResourceVersion),
 			))
-			expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+			expectReleased(ctx, name)
 
 			startStage(ctx).settle(ctx, name)
 
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-			expectReleased(ctx, name)
+			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse(), "a later pass lifts the cordon")
 		})
 
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/spec change includes original resource version

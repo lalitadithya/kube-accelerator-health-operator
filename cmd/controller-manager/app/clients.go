@@ -90,6 +90,10 @@ func newControllerManager(
 	withRateLimit(controllerConfig, settings.client)
 	controllerConfig.Wrap(componenttracing.WrapperFor(shared.tracerProvider))
 
+	if shared.route != nil {
+		shared.route.Apply(controllerConfig)
+	}
+
 	httpClient, err := rest.HTTPClientFor(controllerConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the HTTP client: %w", err)

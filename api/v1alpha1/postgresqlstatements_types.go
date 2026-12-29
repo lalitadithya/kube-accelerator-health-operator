@@ -6,7 +6,7 @@ import (
 
 // +kubebuilder:object:root=true
 
-// PostgreSQLStatements is the file of the SQL of the PostgreSQL mode of the apiserver, and no custom resource.
+// PostgreSQLStatements is the file of the SQL of the apiserver for PostgreSQL, and no custom resource.
 type PostgreSQLStatements struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

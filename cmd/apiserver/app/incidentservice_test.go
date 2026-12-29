@@ -331,6 +331,14 @@ func impactsManager(agent string, entryType incidentv1alpha1.IncidentType, entit
 func expectWritten(ctx context.Context, kubeClient client.Client, node *corev1.Node, failure *incidentv1.Incident) {
 	GinkgoHelper()
 
+	expectIncident(ctx, kubeClient, node, failure)
+	expectReport(ctx, kubeClient, node, failure)
+}
+
+// expectIncident checks the Incident of the node that k8sClient reads: its owner, its entries and its field managers.
+func expectIncident(ctx context.Context, kubeClient client.Client, node *corev1.Node, failure *incidentv1.Incident) {
+	GinkgoHelper()
+
 	incident := getIncident(ctx, kubeClient, node.Name)
 	Expect(incident.Spec.NodeMeta).To(Equal(&incidentv1alpha1.NodeMeta{Name: node.Name, UID: node.UID}))
 
@@ -383,6 +391,11 @@ func expectWritten(ctx context.Context, kubeClient client.Client, node *corev1.N
 			HaveField("Operation", metav1.ManagedFieldsOperationApply),
 		),
 	))
+}
+
+// expectReport checks a report of the failure of the agent on the node that k8sClient reads.
+func expectReport(ctx context.Context, kubeClient client.Client, node *corev1.Node, failure *incidentv1.Incident) {
+	GinkgoHelper()
 
 	Expect(reportsOf(ctx, kubeClient, node.Name, failure)).To(ContainElement(And(
 		HaveField("Name", MatchRegexp(uuidV7Name)),

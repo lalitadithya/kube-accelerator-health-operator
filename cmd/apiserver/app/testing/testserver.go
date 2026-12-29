@@ -285,7 +285,7 @@ func addUser(
 	return path, nil
 }
 
-// incidentServiceRules are the rules of the ClusterRole of the incident service in the chart, in the CRD mode.
+// incidentServiceRules are the rules of the ClusterRole of the incident service in the chart, for custom resources.
 var incidentServiceRules = []rbacv1.PolicyRule{
 	{
 		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
@@ -379,10 +379,10 @@ type Options struct {
 	// Clock gives the creation time of a report and its age in the table of kubectl, or nil for the real clock.
 	Clock clock.PassiveClock
 
-	// MongoDB is the replica set of the MongoDB mode, or nil.
+	// MongoDB is the replica set of the database, or nil. With no flag of the storages, the resources live in it.
 	MongoDB *mongodbtest.Server
 
-	// PostgreSQL is the server of the PostgreSQL mode, or nil. With no MongoDB and no PostgreSQL, the mode is CRD.
+	// PostgreSQL is the server of the database, or nil. With no MongoDB and no PostgreSQL, the resources are CRDs.
 	PostgreSQL *postgresqltest.Server
 
 	// Full runs the whole apiserver as its command does, with the gRPC server of the incident service.
@@ -405,6 +405,18 @@ type reviewCounter struct {
 
 	// reviews counts the creates of a SubjectAccessReview.
 	reviews *atomic.Int32
+}
+
+// useDatabase puts the Incidents and the IncidentReports in the database of the test when the flags give no storage.
+func useDatabase(opts *apiserveroptions.ServerRunOptions, fs *pflag.FlagSet, testOptions Options) {
+	databaseOption := testOptions.MongoDB != nil || testOptions.PostgreSQL != nil
+	database := databaseOption || fs.Changed("mongodb-uri-file") || fs.Changed("postgresql-uri-file")
+	storagesUnset := !fs.Changed("incidents-storage") && !fs.Changed("history-storage")
+
+	if database && storagesUnset {
+		opts.IncidentsStorage = apiserveroptions.StorageDatabase
+		opts.HistoryStorage = apiserveroptions.StorageDatabase
+	}
 }
 
 // countReviews makes the client of the authorization of opts count its SubjectAccessReviews in reviews, unless nil.
@@ -452,6 +464,8 @@ func StartTestServer(
 	if err := fs.Parse(customFlags); err != nil {
 		return nil, fmt.Errorf("failed to parse the flags: %w", err)
 	}
+
+	useDatabase(opts, fs, testOptions)
 
 	dir, err := os.MkdirTemp("", "apiserver-")
 	if err != nil {

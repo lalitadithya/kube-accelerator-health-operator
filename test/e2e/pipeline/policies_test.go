@@ -183,8 +183,10 @@ func dcgmDiagTestPolicy() *incidentv1alpha1.ValidationTest {
 	return &incidentv1alpha1.ValidationTest{
 		ObjectMeta: metav1.ObjectMeta{Name: dcgmDiagTest},
 		Spec: incidentv1alpha1.ValidationTestSpec{
-			Template: &runtime.RawExtension{Raw: []byte(dcgmDiagTestJob)},
-			Timeout:  &metav1.Duration{Duration: 5 * time.Minute},
+			Template:         &runtime.RawExtension{Raw: []byte(dcgmDiagTestJob)},
+			SuccessCondition: &incidentv1alpha1.ConditionMatch{Type: "Complete", Status: metav1.ConditionTrue},
+			FailureCondition: &incidentv1alpha1.ConditionMatch{Type: "Failed", Status: metav1.ConditionTrue},
+			Timeout:          &metav1.Duration{Duration: 5 * time.Minute},
 		},
 	}
 }

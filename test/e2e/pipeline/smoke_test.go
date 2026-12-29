@@ -177,7 +177,6 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 		})
 
 		// NVSentinel: tests/smoke_test.go: TestFatalHealthEvent: RebootNode CR is created and completes
-		// NVSentinel: tests/fault_management_test.go: TestPartialRecoveryClearsStaleRemediationFailed: supported failure on GPU0 remediates
 		It("requests the reboot of the node, and waits after its success", func(ctx SpecContext) {
 			remediationRequestName := framework.RemediationRequestName(nodeName, framework.NodeSelector(nodeName), reboot)
 			remediationRequest := f.WaitForRemediationRequest(ctx, remediationRequestName)
@@ -197,12 +196,12 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 			waitForState(ctx, nodeName, incidentv1alpha1.NodeStateRemediating)
 			Expect(f.CompleteRemediationRequest(ctx, remediationRequestName, true, "The node rebooted")).To(Succeed())
 
-			Eventually(ctx, func() *metav1.Condition {
+			Consistently(ctx, func() *metav1.Condition {
 				return f.Condition(ctx, nodeName, incidentv1alpha1.ConditionRemediated)
 			}).
-				WithTimeout(framework.Timeout).
+				WithTimeout(framework.NeverTimeout).
 				WithPolling(framework.Interval).
-				Should(HaveField("Message", HavePrefix("CoolOff:")), "the remediation waits for the impacts to resolve")
+				Should(HaveField("Reason", incidentv1alpha1.ReasonInProgress), "the remediation waits for the impacts to resolve")
 
 			Expect(getIncident(ctx, nodeName).Status.Remediation).To(HaveField("Plan", Not(BeNil())))
 		})
@@ -349,7 +348,6 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 			waitForState(ctx, nodeName, incidentv1alpha1.NodeStateRemediationFailed)
 		})
 
-		// NVSentinel: tests/smoke_test.go: TestFatalUnsupportedHealthEvent: Can send healthy event
 		// NVSentinel: tests/smoke_test.go: TestFatalUnsupportedHealthEvent: Node is uncordoned
 		It("holds the node with no test after the end of the failure, until an operator deletes the Incident and removes "+
 			"the marks of its plan",

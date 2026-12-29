@@ -85,11 +85,16 @@ func validationTest(
 	return &incidentv1alpha1.ValidationTest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
 }
 
-// jobTest returns a ValidationTest that runs the script in a Job.
+// jobTest returns a ValidationTest that runs the script in a Job, which passes at Complete and fails at Failed.
 func jobTest(name, script string) *incidentv1alpha1.ValidationTest {
 	GinkgoHelper()
 
-	return validationTest(name, incidentv1alpha1.ValidationTestSpec{}, map[string]any{
+	spec := incidentv1alpha1.ValidationTestSpec{
+		SuccessCondition: &incidentv1alpha1.ConditionMatch{Type: "Complete", Status: metav1.ConditionTrue},
+		FailureCondition: &incidentv1alpha1.ConditionMatch{Type: "Failed", Status: metav1.ConditionTrue},
+	}
+
+	return validationTest(name, spec, map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "Job",
 		"spec": map[string]any{

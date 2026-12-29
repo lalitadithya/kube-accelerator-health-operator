@@ -99,7 +99,7 @@ var _ = Describe("The state label of the Node", func() {
 			Expect(stateOf(ctx, name)).To(Equal(incidentv1alpha1.NodeStateRemediationFailed))
 		})
 
-	// NVSentinel: tests/smoke_test.go: TestFatalHealthEvent: Node is uncordoned
+	// NVSentinel: tests/smoke_test.go: TestFatalHealthEvent: Observed NVSentinel expected state label changes
 	It("removes the label at the release, and shows the stages again from quarantined for a later quarantine",
 		func(ctx SpecContext) {
 			name := uniqueName("release")

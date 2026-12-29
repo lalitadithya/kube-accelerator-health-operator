@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -228,11 +227,7 @@ func (r *Reconciler) release(
 
 	lifted := nodequarantine.Lift(desired, newPlan, storedQuarantine)
 
-	if lifted.Empty() {
-		if err := r.checkNodeVersion(ctx, node); err != nil {
-			return metav1.Condition{}, fmt.Errorf("failed to check the version of the Node: %w", err)
-		}
-	} else {
+	if !lifted.Empty() {
 		if err := r.patchNode(ctx, node, desired); err != nil {
 			return metav1.Condition{}, fmt.Errorf("failed to lift the parts: %w", err)
 		}
@@ -284,22 +279,6 @@ func (r *Reconciler) addMissing(
 	default:
 		repairs.Inc()
 		logger.Info("Applied the quarantine again: the node lacked a part of it", "node", node.Name, "parts", missing)
-	}
-
-	return nil
-}
-
-// checkNodeVersion sends a patch with only the resourceVersion of the cached node: a stale cache gets a conflict.
-// NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.GetNode
-func (r *Reconciler) checkNodeVersion(ctx context.Context, cached *corev1.Node) error {
-	patch, err := json.Marshal(map[string]map[string]string{"metadata": {"resourceVersion": cached.ResourceVersion}})
-	if err != nil {
-		return fmt.Errorf("failed to encode the patch: %w", err)
-	}
-
-	_, err = r.nodes.Patch(ctx, cached.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: Name})
-	if err != nil {
-		return fmt.Errorf("failed to patch the resourceVersion of node %s: %w", cached.Name, err)
 	}
 
 	return nil

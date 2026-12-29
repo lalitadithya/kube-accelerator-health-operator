@@ -3,8 +3,8 @@
 ## Overview
 
 The validation controller runs active tests on nodes. A `ValidationRequest` names the tests and the nodes. The
-controller runs each test in a Job, a Pod, or the custom resource of a test runner. It records the outcome of each test
-on each node in the status of the request.
+controller runs each test in a Job or in the custom resource of a test runner. It records the outcome of each test on
+each node in the status of the request.
 
 Three parts of the pipeline create `ValidationRequest`s:
 
@@ -25,25 +25,32 @@ The controller does these steps for each `ValidationRequest`:
 1. It makes a test group for each test on each node. A test with `supportsBatchingNodes` gets one group for all the
    nodes.
 2. For a `NewNode` request, it waits for each node to meet the readiness criteria.
-3. It creates the test object of the group: a Job, a Pod, or the custom resource of a runner. The timeout of the
-   attempt starts at the creation of the object. When the API server refuses the object of a group, the controller
-   starts no other group in that pass.
-4. It checks a test at each change of its test object, and at the timeout of the test.
+3. It creates the test object of the group: a Job or the custom resource of a runner. The timeout of the attempt
+   starts at the creation of the object. When the API server refuses the object of a group, the controller starts no
+   other group in that pass.
+4. It checks a test at each change of the conditions of its test object, at its delete, and at the timeout of the test.
 5. It records the outcome of the test on each node of the group. After a failure, it tries again, up to `retries`.
 6. At the end, it sets the phase of the request to `Succeeded` or `Failed`.
+
+A pass writes the status of the request once, at its end, after it creates and deletes the test objects. A start that
+fails does not stop this write. The controller keeps the `resourceVersion` of its last write of each request. A pass
+that reads an older request from the cache ends at once, with no call to the API server. The event of the write then
+starts the next pass.
 
 A request does not wait for the other requests of its nodes. The controller has 16 workers by default, so the passes of
 16 requests run at the same time. The remediation runs one request of a node at a time. The test groups of one request
 that share a node run one after the other.
 
-The controller deletes the test object of each finished attempt. The request controls its test objects, so the garbage
-collector also deletes them with the request. After the controller finds no test object of an ended request, it reads
-none again until its restart.
+The controller deletes the test object of each finished attempt, in the pass after the status records the end of the
+attempt. Thus the result is in the request before its test object goes. The request controls its test objects, so the
+garbage collector also deletes them with the request. After the controller finds no test object of an ended request,
+it reads none again until its restart.
 
 Each test object has the label `accelerator-health.node.x-k8s.io/validation-test`. The controller watches the test
 objects of each kind, and reads them from the cache of the controller-manager, not from the API server: the Jobs and the
-runner objects with this label, and the Pods. Thus the end of a test starts a pass at once. A new test object that the
-cache does not have yet counts as running for up to one minute.
+runner objects with this label. A change of the conditions of a test object starts a pass at once, and so does its
+delete. Its create and its other changes, such as the measurements of a runner, start no pass. A new test object that
+the cache does not have yet counts as running for up to one minute.
 
 The controller-manager watches the runner kinds of the `ValidationTest`s that it reads at its start. A runner kind that
 the API server does not serve at the start gets no watch. A request with its test fails it, with the result
@@ -55,22 +62,34 @@ A change of the readiness fields of a node starts a pass only of its `NewNode` r
 
 ### Test Outcomes
 
-A Job test passes or fails from the conditions of the Job: `Complete` gives `Passed`, and `Failed` gives `Failed`. A
-Pod test passes or fails from the phase of the Pod: `Succeeded` gives `Passed`, and `Failed` gives `Failed`. The
-controller reads no pod of a Job, and no exit code or termination message. Thus a Job or a Pod test applies its own
-threshold, and exits with a code other than `0` when the node fails it. The message of the result is the reason and the
-message of the end of the Job or the Pod.
+One rule gives the outcome of each test object, a Job or the custom resource of a runner. The `successCondition` of
+its `ValidationTest` in `status.conditions` gives `Passed`, and the `failureCondition` gives `Failed`. The message of
+the condition becomes the message of the result. A Job test states the conditions of the Job:
 
-A runner test reports its outcome with the `successCondition` and the `failureCondition` of its custom resource. A
-`passIf` expression of the `ValidationTest` can fail a run that meets its success condition. It reads the `status` of
-the custom resource as the variable `status`:
+```yaml
+successCondition:
+  type: Complete
+  status: "True"
+failureCondition:
+  type: Failed
+  status: "True"
+```
+
+The controller reads no pod of a Job, and no exit code or termination message. Thus a Job test applies its own
+threshold, and exits with a code other than `0` when the node fails it.
+
+A `passIf` expression of the `ValidationTest` can fail a run that meets its success condition. It reads the `status` of
+the test object as the variable `status`:
 
 ```yaml
 passIf: double(status.busBandwidthGBps) >= 400.0
 ```
 
-A false result gives `Failed`, and an error of the expression gives `Unknown`. A Job or a Pod test with a `passIf`
-stops the start of the apiserver and of the controller-manager. See [Write a Test Runner](validation-runner.md).
+A false result gives `Failed`, and an error of the expression gives `Unknown`. See
+[Write a Test Runner](validation-runner.md).
+
+A test with a Pod template is a preflight check: only a `Preflight` rule runs it. A request that names such a test fails
+it, with a result that says why.
 
 ### Attempts and Failures
 
@@ -90,8 +109,8 @@ plugin yet. A node that no longer exists goes into `status.skipped.nodes`. A tes
 on a field outside the cache fails each test of a `NewNode` request. This applies also to a test that the batch policy
 skips.
 
-Each test `Job` and `Pod`, and each pod of a test `Job`, has the label
-`accelerator-health.node.x-k8s.io/validation-test: "true"`. The drain does not move such a pod in the test namespace.
+Each test `Job`, and each pod of a test `Job`, has the label `accelerator-health.node.x-k8s.io/validation-test: "true"`.
+The drain does not move such a pod in the test namespace.
 
 A remediation counts a skipped test as a failure: the revalidation did not test the entity.
 

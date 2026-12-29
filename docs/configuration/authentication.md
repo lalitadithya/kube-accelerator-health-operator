@@ -108,8 +108,8 @@ Keep `hostPath` volumes for the namespaces that you trust: the Pod Security leve
 The chart has a `NetworkPolicy` with the name of the release for each pod of its namespace:
 
 - Each pod of the namespace of the release can call each port of these pods.
-- Each source can call the secure port of the apiserver. The kube-apiserver calls the preflight webhook there, and in a
-  database mode the API of the `Incident`s.
+- Each source can call the secure port of the apiserver. The kube-apiserver calls the webhooks there, and the API of
+  the resources of the database.
 - Kubernetes always lets the kubelet probe the pods of its node.
 
 A caller of another namespace needs a `NetworkPolicy` in the namespace of the release. This example lets the agents of

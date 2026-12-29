@@ -30,7 +30,7 @@ const (
 	reportKind = "IncidentReport"
 )
 
-// Webhook checks the Incidents and the IncidentReports of the CRD mode with the checks of a database mode.
+// Webhook checks the Incidents and the IncidentReports of custom resources with the checks of the database.
 type Webhook struct {
 	// apiServer is the username of the writes of the incident service: the user of the client of the apiserver.
 	apiServer string
@@ -121,7 +121,7 @@ func (w *Webhook) checkIncident(req admission.Request) (field.ErrorList, error) 
 	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, oldSpec, writer, w.incidentController), nil
 }
 
-// writerOf returns the writer of a user, as the strategy of the Incidents of the database modes decides it.
+// writerOf returns the writer of a user, as the strategy of the Incidents of the database decides it.
 func (w *Webhook) writerOf(username string) incidentvalidation.Writer {
 	switch {
 	case username == w.apiServer:

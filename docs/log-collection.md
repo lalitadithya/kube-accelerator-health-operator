@@ -18,7 +18,8 @@ paused `Incident`:
 
 1. It finds the top rule of the `PipelinePolicy`s with a log collection section that matches the open entry.
 2. With `enabled: true`, it creates one pod on the node from the pod file of the controller-manager.
-3. It waits for the pod to end, for not more than 5 minutes.
+3. It waits for the pod to end, for not more than 5 minutes. It writes `LogCollected` in this time only after an
+   error or a wait for a circuit breaker.
 4. It sets `LogCollected` to `True`, and the remediation starts.
 
 The stage has these outcomes:
@@ -26,7 +27,7 @@ The stage has these outcomes:
 | Case | `LogCollected` | Message |
 | --- | --- | --- |
 | No rule turns the log collection on. | `True` | `No rule turns the log collection on` |
-| The pod runs. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>` |
+| The pod runs, after an error or a wait for a circuit breaker. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>` |
 | The pod ended, with success or failure. | `True` | `The pod <name> of the log collection ended with the phase <phase>` |
 | The pod ran for 5 minutes. | `True` | `The pod <name> of the log collection timed out after 5m0s` |
 | The API server refused the pod. | `True` | `The API server refused the pod <name> of the log collection: <error>` |
@@ -123,7 +124,7 @@ controllerManager:
 The pod runs on a quarantined node, so tolerate each taint of your quarantine sections. The pod gets the node only.
 A pod that needs the failure reads it from the `Incident` of the node. Such a pod needs a token and the right to get
 `incidents`: give it a ServiceAccount of its own with `automountServiceAccountToken: true`, and bind a `ClusterRole` to
-it. In a database mode, use the group `api.accelerator-health.node.x-k8s.io`. Keep the default pod with no token and
+it. In the database mode, use the group `api.accelerator-health.node.x-k8s.io`. Keep the default pod with no token and
 no rights.
 
 ```yaml

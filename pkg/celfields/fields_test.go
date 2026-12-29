@@ -25,7 +25,6 @@ var _ = Describe("FieldPaths", func() {
 		},
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/comprehension covers per-element bindings
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/node-not-ready predicate as shipped
-		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/gpu-operator pod predicate
 		Entry(
 			"comprehension covers per-element bindings",
 			`resource.status.conditions.exists(c, c.type == "Ready" && c.status == "False")`,
@@ -33,7 +32,6 @@ var _ = Describe("FieldPaths", func() {
 			true,
 		),
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/computed index retains the whole subtree and the key expression
-		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/computed key retains the whole map
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MapLevelOperations_RetainTheWholeMap/key built at runtime
 		Entry(
 			"computed index retains the whole subtree and the key expression",
@@ -44,8 +42,6 @@ var _ = Describe("FieldPaths", func() {
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/literal index key containing dots stays a single segment
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/node association
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/literal index narrows to the entry
-		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/presence test records the tested path
-		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MapLevelOperations_RetainTheWholeMap/presence of the map itself
 		Entry(
 			"literal index key with dots stays a single segment",
 			`resource.metadata.labels["nvidia.com/gpu.present"] == "true"`,
@@ -53,8 +49,6 @@ var _ = Describe("FieldPaths", func() {
 			true,
 		),
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/opaque use of the whole object fails extraction
-		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/iterating the object itself fails extraction
-		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_Expressions_ExtractsExpectedPaths/computed index on the whole object fails extraction
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/a whole-object use elsewhere still fails extraction
 		Entry("opaque use of the whole object fails extraction", `size(resource) > 0`, [][]string(nil), false),
 	)
@@ -68,7 +62,6 @@ var _ = Describe("FieldPaths", func() {
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/membership alone, with no read of the value
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/annotations are narrowed the same way
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/membership of a list records a segment that prunes nothing
-		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MembershipTest_NarrowsToTheTestedKey/membership on the object itself is a top-level field read
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestNodeFieldPaths
 		Entry(
 			"guarded read of one label",
@@ -87,7 +80,6 @@ var _ = Describe("FieldPaths", func() {
 			Expect(got).To(Equal(want))
 		},
 		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MapLevelOperations_RetainTheWholeMap/comprehension over the map
-		// NVSentinel: commons/pkg/celfields/fields_test.go: TestFieldPaths_MapLevelOperations_RetainTheWholeMap/size of the map
 		Entry(
 			"comprehension over the map",
 			`node.metadata.labels.exists(k, k.startsWith("nvidia.com/"))`,

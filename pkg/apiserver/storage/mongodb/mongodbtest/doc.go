@@ -1,5 +1,5 @@
-// Package mongodbtest gives the tests a MongoDB replica set: the tests of the storage layer, and of the apiserver in
-// the MongoDB mode.
+// Package mongodbtest gives the tests a MongoDB replica set: the tests of the storage layer, and of the apiserver with
+// MongoDB.
 //
 // Server is the replica set of MONGODB_URI, or a new container that the package starts with the docker CLI. MongoDB
 // never runs on the host. The container has a replica set of one member, with its data on tmpfs, and it ends with the

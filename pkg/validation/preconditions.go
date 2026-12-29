@@ -13,7 +13,6 @@ import (
 )
 
 // checkPreconditions is step 1: it skips a deleted request. Step 2 checks the nodes of a Pending request once a pass.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 func (r *Reconciler) checkPreconditions(validationRequest *incidentv1alpha1.ValidationRequest) bool {
 	return validationRequest.DeletionTimestamp.IsZero()
 }
@@ -79,12 +78,13 @@ func (r *Reconciler) checkEligibility(
 	return true, true, nil
 }
 
-// forget removes the cleanup record of the deleted request name.
+// forget removes the cleanup record and the version of the last write of the deleted request name.
 func (r *Reconciler) forget(name string) {
-	r.cleanedMu.Lock()
-	defer r.cleanedMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
 	delete(r.cleaned, name)
+	delete(r.written, name)
 }
 
 // nodeState is what one pass knows of a node: whether it exists, and the first readiness criterion that it misses.
@@ -134,7 +134,7 @@ func (r *Reconciler) fetchDeletedAndNotReadyNodes(
 }
 
 // readNodeState reads the node, and the first readiness criterion of the request that it misses.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.fetchDeletedAndNotReadyNodes
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_nodes.go: ValidationRequestReconciler.checkGroupNodeReadiness
 func (r *Reconciler) readNodeState(
 	ctx context.Context,
 	validationRequest *incidentv1alpha1.ValidationRequest,

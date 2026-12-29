@@ -31,8 +31,8 @@ The apiserver writes the `Incident` from the reports of the health checks. A
 user sets `spec.responsePaused` of an `Incident` to `true` to pause the
 quarantine, the drain, the log collection and the remediation of its node. A
 pause is not a cancel: a plugin can still run an open `RemediationRequest`.
-Before maintenance, check the open requests with the owner of the plugin. A
-database mode, or the webhook of the CRD mode, lets a user change only
+Before maintenance, check the open requests with the owner of the plugin. The
+database mode, or the webhook of the custom resources, lets a user change only
 `spec.responsePaused`. With the webhook off, the default, a user who can patch
 an `Incident` can change all of its spec.
 
@@ -140,14 +140,12 @@ status:
   conditions:
   - {type: Accepted, status: 'True', reason: Accepted, message: Rebooting the node, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Rebooted, message: The node rebooted, lastTransitionTime: $(date -u +%FT%TZ)}"
-
-# After the reboot, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes
-kubectl wait incident/accelerator-health-worker --timeout=1m \
-  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="CoolOff: waiting up to 10m0s for the impacts of Node accelerator-health-worker to resolve after the RemediationRequest $REBOOT"
 ```
 
-Report the end of the failure before the end of the cool-down. When the
-cool-down ends first, the remediation fails, and the node stays cordoned.
+After the reboot, the pipeline waits for the end of the failure for not more
+than the cool-down of 10 minutes. Report the end of the failure before the end
+of the cool-down. When the cool-down ends first, the remediation fails, and the
+node stays cordoned.
 
 ```bash
 # Report the end of the failure. The pipeline tests the node with the simulated dcgm-diag-test in a ValidationRequest.
@@ -209,10 +207,7 @@ status:
   - {type: Accepted, status: 'True', reason: Accepted, message: Resetting the GPU, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Reset, message: The GPU reset, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# After the reset, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes
-kubectl wait incident/accelerator-health-worker2 --timeout=1m \
-  --for=jsonpath='{.status.conditions[?(@.type=="Remediated")].message}'="CoolOff: waiting up to 10m0s for the impacts of gpu $GPU to resolve after the RemediationRequest $RESET"
-
+# After the reset, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes.
 # Report the end of the failure, with the same impact. The rule of the pool inference names no test, so Remediated becomes True at once.
 # The pipeline uncordons the node, and the incident controller deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \

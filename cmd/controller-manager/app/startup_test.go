@@ -87,6 +87,44 @@ spec:
           containers:
           - name: test
             image: busybox
+  successCondition:
+    type: Complete
+    status: "True"
+  failureCondition:
+    type: Failed
+    status: "True"
+`
+
+// noOutcomeTestFile is the YAML of the ValidationTest dcgm-diag-test, a Job with no condition of its outcome.
+const noOutcomeTestFile = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: dcgm-diag-test
+spec:
+  template:
+    apiVersion: batch/v1
+    kind: Job
+    spec:
+      template:
+        spec:
+          containers:
+          - name: test
+            image: busybox
+`
+
+// podTestFile is the YAML of the ValidationTest preflight-check, whose Pod template only a Preflight rule runs.
+const podTestFile = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: ValidationTest
+metadata:
+  name: preflight-check
+spec:
+  template:
+    apiVersion: v1
+    kind: Pod
+    spec:
+      containers:
+      - name: check
+        image: busybox
 `
 
 // badLabelTestFile is the YAML of the ValidationTest nccl-all-reduce, whose runner template has a label with spaces.
@@ -177,6 +215,61 @@ func withSkippedTest(ctx context.Context) []string {
 	)
 
 	return withTests(pairTest)(ctx)
+}
+
+// withPodRevalidation creates the PipelinePolicy start-pod-revalidation, whose revalidation names a Pod-template test.
+func withPodRevalidation(ctx context.Context) []string {
+	create(ctx, &incidentv1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "start-pod-revalidation"},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{{
+				Name: "revalidate",
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: "incident.type == 'NodeFailed'",
+					}},
+				},
+				Revalidation: &incidentv1alpha1.RevalidationSection{
+					Enabled: true,
+					Tests:   []incidentv1alpha1.ValidationTestReference{{Name: "preflight-check"}},
+				},
+			}},
+		},
+	})
+
+	return withTests(podTestFile)(ctx)
+}
+
+// withPodLifecycleRules creates the LifecyclePolicy start-pod-lifecycle: a NewNode and a Postflight rule of a Pod test.
+func withPodLifecycleRules(ctx context.Context) []string {
+	podTest := []incidentv1alpha1.ValidationTestReference{{Name: "preflight-check"}}
+
+	create(ctx, &incidentv1alpha1.LifecyclePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "start-pod-lifecycle"},
+		Spec: incidentv1alpha1.LifecyclePolicySpec{
+			Rules: []incidentv1alpha1.LifecycleRule{
+				{
+					Name:    "new-nodes",
+					Trigger: incidentv1alpha1.LifecycleTriggerNewNode,
+					Match: incidentv1alpha1.Match{
+						All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindNode, Expression: "true"}},
+					},
+					Tests: podTest,
+				},
+				{
+					Name:    "failed-jobs",
+					Trigger: incidentv1alpha1.LifecycleTriggerPostflight,
+					Match: incidentv1alpha1.Match{
+						All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindPod, Expression: "true"}},
+					},
+					Tests: podTest,
+				},
+			},
+		},
+	})
+
+	return withTests(podTestFile)(ctx)
 }
 
 // withBrokenPolicy creates the PipelinePolicy start-broken, whose rule broken does not compile, until the spec ends.
@@ -345,6 +438,14 @@ var _ = Describe("The start of the controller-manager", func() {
 			},
 		),
 		Entry(
+			"--incidents-from-apiserver with no route to the apiserver",
+			withFlags("--controllers=incident", "--incidents-from-apiserver"),
+			[]string{
+				"--apiserver-url is required with --incidents-from-apiserver",
+				"--apiserver-ca-file is required with --incidents-from-apiserver",
+			},
+		),
+		Entry(
 			"an --incident-ttl of less than 1m",
 			withFlags("--controllers=incident", "--incident-ttl=59s"),
 			[]string{"--incident-ttl must be at least 1m0s, got 59s"},
@@ -362,7 +463,6 @@ var _ = Describe("The start of the controller-manager", func() {
 			withFlags("--controllers=remediation", "--remediation-action-priority=REBOOT,COMPONENT_RESET,REBOOT"),
 			[]string{"--remediation-action-priority must list each action once, with no empty action"},
 		),
-		// NVSentinel: data-models/pkg/model/partial_remediation_test.go: TestPartialRemediationEntityTypesValidate/empty entity type name
 		Entry(
 			"a device kind of --device-config with letters that are not lowercase",
 			withDeviceKinds(`{GPU_UUID: {devices: [{resourceNames: [nvidia.com/gpu]}]}}`),
@@ -415,12 +515,19 @@ var _ = Describe("The start of the controller-manager", func() {
 			[]string{"failed to validate the ValidationTest dcgm-diag-test", "spec.timeout", "must be at least 1s"},
 		),
 		Entry(
-			"a ValidationTest with the template of a Job and a passIf",
-			withTests(fmt.Sprintf(jobTestFile, "passIf: status.passed", "")),
+			"a ValidationTest with the template of a Job and no successCondition or failureCondition",
+			withTests(noOutcomeTestFile),
 			[]string{
 				"failed to validate the ValidationTest dcgm-diag-test",
-				"spec.passIf",
-				"a Job or a Pod passes or fails by itself, with no passIf",
+				"the template of a Job or a test runner needs successCondition and failureCondition",
+			},
+		),
+		Entry(
+			"a ValidationTest with the template of a Pod and a passIf",
+			withTests(podTestFile+"  passIf: status.passed\n"),
+			[]string{
+				"failed to validate the ValidationTest preflight-check",
+				"a Pod runs only as a preflight check, with no nodesPath, successCondition, failureCondition or passIf",
 			},
 		),
 		Entry(
@@ -449,6 +556,26 @@ var _ = Describe("The start of the controller-manager", func() {
 				"failed to check the tests of the PipelinePolicies",
 				"the revalidation of rule start-skipped-test/revalidate names the ValidationTest dcgm-diag-test, which " +
 					"needs 2 nodes in a run and skips one node with the batchFailurePolicy Ignore",
+			},
+		),
+		Entry(
+			"a revalidation rule that names a ValidationTest with a Pod template, which only a Preflight rule runs",
+			withPodRevalidation,
+			[]string{
+				"failed to check the tests of the PipelinePolicies",
+				"the revalidation of rule start-pod-revalidation/revalidate names the ValidationTest preflight-check, " +
+					"whose Pod template runs only in a Preflight rule",
+			},
+		),
+		Entry(
+			"a NewNode rule and a Postflight rule that name a ValidationTest with a Pod template",
+			withPodLifecycleRules,
+			[]string{
+				"failed to check the tests of the LifecyclePolicies",
+				"the NewNode rule start-pod-lifecycle/new-nodes names the ValidationTest preflight-check, whose Pod " +
+					"template runs only in a Preflight rule",
+				"the Postflight rule start-pod-lifecycle/failed-jobs names the ValidationTest preflight-check, whose Pod " +
+					"template runs only in a Preflight rule",
 			},
 		),
 		Entry(

@@ -62,7 +62,7 @@ type ServerRunOptions struct {
 	// Logs is the configuration of the logs.
 	Logs *logsapi.LoggingConfiguration
 
-	// MongoDBURIFile is the file with the connection string of MongoDB, which selects the MongoDB mode.
+	// MongoDBURIFile is the file with the connection string of MongoDB, which selects MongoDB as the database.
 	MongoDBURIFile string
 
 	// MongoDBDatabase is the database of the apiserver in MongoDB.
@@ -101,7 +101,7 @@ type ServerRunOptions struct {
 	// ValkeyLockTTL is the longest hold of the lock of a group of writes.
 	ValkeyLockTTL time.Duration
 
-	// PostgreSQLURIFile is the file with the connection string of PostgreSQL, which selects the PostgreSQL mode.
+	// PostgreSQLURIFile is the file with the connection string of PostgreSQL, which selects PostgreSQL as the database.
 	PostgreSQLURIFile string
 
 	// PostgreSQLSchema is the schema of the apiserver in PostgreSQL.
@@ -122,7 +122,7 @@ type ServerRunOptions struct {
 	// PostgreSQLKeyFile is the file of the key of the client certificate for PostgreSQL.
 	PostgreSQLKeyFile string
 
-	// PostgreSQLStatementsFile is the YAML file of the PostgreSQLStatements: the SQL of the PostgreSQL mode.
+	// PostgreSQLStatementsFile is the YAML file of the PostgreSQLStatements: the SQL of PostgreSQL.
 	PostgreSQLStatementsFile string
 
 	// PostgreSQLConnectTimeout is the longest time of the start of one connection to PostgreSQL.
@@ -156,16 +156,22 @@ type ServerRunOptions struct {
 	// KubeAPIBurst is the burst of the client of the incident service to the kube-apiserver.
 	KubeAPIBurst int
 
+	// IncidentsStorage is where the Incidents live: StorageCRD or StorageDatabase.
+	IncidentsStorage string
+
 	// HistoryEnabled makes the incident service create an IncidentReport for each incident.
 	HistoryEnabled bool
 
-	// IncidentWebhookEnabled serves the webhook of the Incidents in the CRD mode, after a SelfSubjectReview at the start.
+	// HistoryStorage is where the IncidentReports live: StorageCRD or StorageDatabase.
+	HistoryStorage string
+
+	// IncidentWebhookEnabled serves the webhook of the custom resources, after a SelfSubjectReview at the start.
 	IncidentWebhookEnabled bool
 
 	// HistoryMaxWatches is the most watches of the IncidentReports that each replica serves at one time.
 	HistoryMaxWatches int
 
-	// HistoryRetention is the age after which a database mode deletes an IncidentReport.
+	// HistoryRetention is the age after which the database deletes an IncidentReport.
 	HistoryRetention time.Duration
 
 	// OverrideConfig is the YAML file of the OverrideConfiguration of the incident service, or empty for none.
@@ -194,7 +200,7 @@ type ServerRunOptions struct {
 	// TracingConfigFile is the file of the tracing configuration, or empty for no tracing.
 	TracingConfigFile string
 
-	// Audit holds the audit policy and the audit log of the incident gRPC API, and of the API of a database mode.
+	// Audit holds the audit policy and the audit log of the incident gRPC API, and of the API of the database.
 	Audit *genericoptions.AuditOptions
 
 	// ValidationTestDirs are the folders of the files of the ValidationTests, with one ValidationTest in each file.
@@ -205,19 +211,40 @@ type ServerRunOptions struct {
 	IncidentRelaySocket string
 }
 
-// MongoDB reports whether the apiserver is in the MongoDB mode: it has a file of the connection string of MongoDB.
+// The places of the Incidents and of the IncidentReports.
+const (
+	// StorageCRD keeps the resource as custom resources of the kube-apiserver.
+	StorageCRD = "crd"
+	// StorageDatabase keeps the resource in the database, and the apiserver serves it in its API group.
+	StorageDatabase = "database"
+)
+
+// storages are the values of --incidents-storage and --history-storage.
+var storages = []string{StorageCRD, StorageDatabase}
+
+// MongoDB reports whether the database of the apiserver is MongoDB: it has a file of the connection string of MongoDB.
 func (s *ServerRunOptions) MongoDB() bool {
 	return s.MongoDBURIFile != ""
 }
 
-// PostgreSQL reports whether the apiserver is in the PostgreSQL mode: it has a file of the connection string.
+// PostgreSQL reports whether the database of the apiserver is PostgreSQL: it has a file of the connection string.
 func (s *ServerRunOptions) PostgreSQL() bool {
 	return s.PostgreSQLURIFile != ""
 }
 
-// CRDMode reports whether the apiserver is in the CRD mode, with the Incidents and the reports as custom resources.
-func (s *ServerRunOptions) CRDMode() bool {
-	return !s.MongoDB() && !s.PostgreSQL()
+// Database reports whether the apiserver has a database, and serves the resources of the database in its API group.
+func (s *ServerRunOptions) Database() bool {
+	return s.MongoDB() || s.PostgreSQL()
+}
+
+// IncidentsInDatabase reports whether the Incidents live in the database of the apiserver.
+func (s *ServerRunOptions) IncidentsInDatabase() bool {
+	return s.IncidentsStorage == StorageDatabase
+}
+
+// ReportsInDatabase reports whether the IncidentReports live in the database of the apiserver.
+func (s *ServerRunOptions) ReportsInDatabase() bool {
+	return s.HistoryStorage == StorageDatabase
 }
 
 // The defaults of the timeouts of the databases.
@@ -289,6 +316,8 @@ func NewServerRunOptions() *ServerRunOptions {
 		MaxCallsInFlight:   grpcratelimit.DefaultMaxCallsInFlight,
 		PrimaryLimits:      grpcratelimit.DefaultPrimaryLimits,
 		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
+		IncidentsStorage:   StorageCRD,
+		HistoryStorage:     StorageCRD,
 		HistoryMaxWatches:  incidentreport.DefaultMaxWatches,
 		HistoryRetention:   DefaultHistoryRetention,
 
@@ -323,6 +352,7 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.addAuthFlags(fss.FlagSet("grpc authentication"))
 	s.addLimitFlags(fss.FlagSet("grpc rate limits"))
 	s.addKubeFlags(fss.FlagSet("kubernetes"))
+	s.addIncidentsFlags(fss.FlagSet("incidents"))
 	s.addHistoryFlags(fss.FlagSet("history"))
 	s.addOverrideFlags(fss.FlagSet("overrides"))
 	s.addPreflightFlags(fss.FlagSet("preflight"))
@@ -333,13 +363,13 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	return fss
 }
 
-// addMongoDBFlags adds the flags of the MongoDB mode to fs.
+// addMongoDBFlags adds the flags of MongoDB to fs.
 func (s *ServerRunOptions) addMongoDBFlags(fs *pflag.FlagSet) {
 	fs.StringVar(
 		&s.MongoDBURIFile,
 		"mongodb-uri-file",
 		s.MongoDBURIFile,
-		"Set the file with the connection string of MongoDB, and turn on the MongoDB mode.",
+		"Set the file with the connection string of MongoDB, the database of the apiserver.",
 	)
 	fs.StringVar(
 		&s.MongoDBDatabase,
@@ -391,7 +421,7 @@ func (s *ServerRunOptions) addMongoDBFlags(fs *pflag.FlagSet) {
 	)
 }
 
-// addValkeyLockFlags adds the flags of the lock in Valkey of the groups of writes of the MongoDB mode to fs.
+// addValkeyLockFlags adds the flags of the lock in Valkey of the groups of writes of MongoDB to fs.
 func (s *ServerRunOptions) addValkeyLockFlags(fs *pflag.FlagSet) {
 	fs.StringVar(
 		&s.ValkeyAddress,
@@ -419,13 +449,13 @@ func (s *ServerRunOptions) addValkeyLockFlags(fs *pflag.FlagSet) {
 	)
 }
 
-// addPostgreSQLFlags adds the flags of the PostgreSQL mode to fs.
+// addPostgreSQLFlags adds the flags of PostgreSQL to fs.
 func (s *ServerRunOptions) addPostgreSQLFlags(fs *pflag.FlagSet) {
 	fs.StringVar(
 		&s.PostgreSQLURIFile,
 		"postgresql-uri-file",
 		s.PostgreSQLURIFile,
-		"Set the file with the connection string of PostgreSQL, and turn on the PostgreSQL mode.",
+		"Set the file with the connection string of PostgreSQL, the database of the apiserver.",
 	)
 	fs.StringVar(
 		&s.PostgreSQLSchema,
@@ -467,7 +497,7 @@ func (s *ServerRunOptions) addPostgreSQLFlags(fs *pflag.FlagSet) {
 		&s.PostgreSQLStatementsFile,
 		"postgresql-statements-file",
 		s.PostgreSQLStatementsFile,
-		"Set the YAML file of the PostgreSQLStatements: the SQL of the PostgreSQL mode.",
+		"Set the YAML file of the PostgreSQLStatements: the SQL of PostgreSQL.",
 	)
 	s.addPostgreSQLPoolFlags(fs)
 }
@@ -666,7 +696,17 @@ func (s *ServerRunOptions) addIncidentWebhookFlags(fs *pflag.FlagSet) {
 		&s.IncidentWebhookEnabled,
 		"incident-webhook-enabled",
 		s.IncidentWebhookEnabled,
-		"Serve the webhook of the Incidents and the IncidentReports in the CRD mode at /incidents/validate.",
+		"Serve the webhook of the Incidents and the IncidentReports that are custom resources at /incidents/validate.",
+	)
+}
+
+// addIncidentsFlags adds the flag of the place of the Incidents to fs.
+func (s *ServerRunOptions) addIncidentsFlags(fs *pflag.FlagSet) {
+	fs.StringVar(
+		&s.IncidentsStorage,
+		"incidents-storage",
+		s.IncidentsStorage,
+		"Set where the Incidents live: crd for custom resources, or database for the database of the apiserver.",
 	)
 }
 
@@ -678,17 +718,23 @@ func (s *ServerRunOptions) addHistoryFlags(fs *pflag.FlagSet) {
 		s.HistoryEnabled,
 		"Create an IncidentReport for each incident that the incident service receives.",
 	)
+	fs.StringVar(
+		&s.HistoryStorage,
+		"history-storage",
+		s.HistoryStorage,
+		"Set where the IncidentReports live: crd for custom resources, or database for the database of the apiserver.",
+	)
 	fs.IntVar(
 		&s.HistoryMaxWatches,
 		"history-max-watches",
 		s.HistoryMaxWatches,
-		"Set the most watches of the IncidentReports that the apiserver serves at one time in a database mode.",
+		"Set the most watches of the IncidentReports of the database that the apiserver serves at one time.",
 	)
 	fs.DurationVar(
 		&s.HistoryRetention,
 		"history-retention",
 		s.HistoryRetention,
-		"Set the age after which a database mode deletes an IncidentReport.",
+		"Set the age after which the database deletes an IncidentReport.",
 	)
 }
 

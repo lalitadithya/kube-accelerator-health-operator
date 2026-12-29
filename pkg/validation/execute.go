@@ -20,7 +20,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
-// execute is step 4: it deletes the test objects of the cleanup, and starts the planned attempts until a start fails.
+// execute is step 4: it deletes the cleanup, starts the planned attempts, and returns the status, also with an error.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.reconcileRunning
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.persistAndCleanup
 func (r *Reconciler) execute(
@@ -37,13 +37,13 @@ func (r *Reconciler) execute(
 		return nil, 0, fmt.Errorf("failed to decide the running test groups: %w", decision.err)
 	}
 
+	validationRequest := decision.request.DeepCopy()
+
 	for _, object := range decision.cleanup {
 		if err := r.deleteTestObject(ctx, object); err != nil {
-			return nil, 0, fmt.Errorf("failed to clean up the finished attempts: %w", err)
+			return &validationRequest.Status, 0, fmt.Errorf("failed to clean up the finished attempts: %w", err)
 		}
 	}
-
-	validationRequest := decision.request.DeepCopy()
 
 	for i := range validationRequest.Status.TestGroups {
 		group := &validationRequest.Status.TestGroups[i]
@@ -52,7 +52,7 @@ func (r *Reconciler) execute(
 		}
 
 		if err := r.startAttempt(ctx, validationRequest, group); err != nil {
-			return nil, 0, fmt.Errorf("failed to start an attempt of test group %s: %w", group.Name, err)
+			return &validationRequest.Status, 0, fmt.Errorf("failed to start an attempt of test group %s: %w", group.Name, err)
 		}
 
 		if group.Phase == incidentv1alpha1.ValidationPhaseFailed {

@@ -167,7 +167,7 @@ func nodesOf(limit *intstr.IntOrString, totalNodes int) (int, error) {
 }
 
 // The bounds of the window limit of a breaker, in the label bound of its metric.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: Bound
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: boundFleetSize
 const (
 	// boundWindow is the bound maxQuarantinedInWindow.
 	boundWindow = "maxQuarantinedInWindow"

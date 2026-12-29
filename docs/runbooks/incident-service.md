@@ -83,8 +83,8 @@ has no line of the call, and the audit has no event. Check these points:
    ```promql
    histogram_quantile(0.99, sum by (le, pod) (rate(grpc_server_handling_seconds_bucket{grpc_method="Report"}[5m])))
    ```
-3. The health of the backend: the kube-apiserver in the CRD mode, or the database in a database mode. A slow write of
-   the `Incident`s keeps the calls in flight. See [Failed Writes and Lost Reports](#failed-writes-and-lost-reports).
+3. The health of the backends: the kube-apiserver for the custom resources, and the database for its resources. A
+   slow write of the `Incident`s keeps the calls in flight. See [Failed Writes and Lost Reports](#failed-writes-and-lost-reports).
 4. The limit: the value `apiserver.grpc.maxCallsInFlight`, 500 calls by default for each replica. Raise it only when
    the backend has capacity, or add replicas.
 
@@ -93,7 +93,7 @@ has no line of the call, and the audit has no event. Check these points:
 The alert `AcceleratorHealthAPIServerDown` fires in each storage mode when Prometheus gets the metrics of no replica of
 the apiserver for 5 minutes. The rule reads a metric of the incident service, which each replica serves. Thus
 Prometheus must scrape the apiserver: with the `PodMonitor` of the chart (`metrics.podMonitor.enabled`), or with a
-scrape of your own. With no replica, the agents cannot report, and in a database mode the API of the `Incident`s is not
+scrape of your own. With no replica, the agents cannot report, and the API of the resources of the database is not
 available. Find why the pods do not start:
 
 ```bash
@@ -109,8 +109,8 @@ log of the last start of a pod with `kubectl logs --previous`.
 The metric `accelerator_health_incident_service_incident_writes_total` counts the writes by result. The result
 `invalid` is a write that a check of the service or of the API refused. The result `error` is another failed write:
 
-- In the CRD mode, check the kube-apiserver. See [CRD Mode](crd-mode.md).
-- In a database mode, check the database. See [Datastore Connection](datastore-connection.md).
+- For the custom resources, check the kube-apiserver. See [CRD Mode](crd-mode.md).
+- For the resources of the database, check the database. See [Datastore Connection](datastore-connection.md).
 
 The results `no_node` and `earlier_node` are refusals that the agent sends again. The cache of the `Node`s of a
 replica does not have the `Node` yet, or has the old UID of a replaced `Node`. Many of them for one `Node` over minutes

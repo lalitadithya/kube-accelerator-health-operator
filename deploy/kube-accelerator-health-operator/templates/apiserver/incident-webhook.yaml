@@ -1,8 +1,8 @@
 {{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
-# The webhook of the CRD mode, with apiserver.incidentWebhook.enabled. The apiserver checks the creates and the spec
-# updates of the Incidents, and the creates of the IncidentReports, as in a database mode. With the failure policy Fail,
-# a write of a spec needs a ready apiserver. The webhook gets no write of the status, no delete, and no update that
-# keeps the spec.
+# The webhook of the custom resources, with apiserver.incidentWebhook.enabled. The apiserver checks the creates and the
+# spec updates of the Incidents, and the creates of the IncidentReports. These are the checks of its database. With the
+# failure policy Fail, a write of a spec needs a ready apiserver. The webhook gets no write of the status, no delete,
+# and no update that keeps the spec.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
 metadata:
@@ -24,11 +24,13 @@ webhooks:
         resources: ["incidents"]
         operations: ["CREATE", "UPDATE"]
         scope: Cluster
+      {{- if eq (include "kube-accelerator-health-operator.historyStorage" .) "crd" }}
       - apiGroups: ["accelerator-health.node.x-k8s.io"]
         apiVersions: ["v1alpha1"]
         resources: ["incidentreports"]
         operations: ["CREATE"]
         scope: Cluster
+      {{- end }}
     matchConditions:
       - name: create-or-spec-change
         expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"

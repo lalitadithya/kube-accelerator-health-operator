@@ -20,7 +20,6 @@ import (
 
 var _ = Describe("The writes of the conditions", func() {
 	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestUpdateOnChange_SkipsRepeats
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_envtest_test.go: TestUpdateOnChange_SaturatedMessageIsStillARepeat
 	It("send no request when the Node has the conditions of the Incident, also after a write of a stage and at a "+
 		"later time",
 		func(ctx SpecContext) {
@@ -140,7 +139,6 @@ var _ = Describe("The writes of the conditions", func() {
 		Expect(conditionOf(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed)).To(Equal(want))
 	})
 
-	// NVSentinel: platform-connectors/pkg/connectors/kubernetes/k8s_connector_condition_race_envtest_test.go: TestK8sConnector_WithEnvtest_ConditionWriteKeepsConcurrentConditionChange
 	It("keep the conditions of the kubelet and of the other writers, also at the removal of its own",
 		func(ctx SpecContext) {
 			name := uniqueName("others")

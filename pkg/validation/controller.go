@@ -2,6 +2,7 @@ package validation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -40,7 +42,7 @@ type decision struct {
 	request *incidentv1alpha1.ValidationRequest
 	// err is the error of a test group whose test object step 2 could not read.
 	err error
-	// cleanup are the test objects of the finished attempts that the request controls: step 4 deletes them.
+	// cleanup are the test objects of the attempts that the stored status ended: step 4 deletes them.
 	cleanup []*unstructured.Unstructured
 	// groupsToStart are the names of the test groups whose next attempt step 4 starts.
 	groupsToStart []string
@@ -50,7 +52,7 @@ type decision struct {
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler
 type Reconciler struct {
 	client.Client
-	// Cache reads the test objects: the Jobs, the Pods and the objects of the runner kinds of the tests.
+	// Cache reads the test objects: the Jobs and the objects of the runner kinds of the tests.
 	Cache client.Reader
 	// APIReader reads the API server directly, where the cache can lag.
 	APIReader client.Reader
@@ -64,10 +66,12 @@ type Reconciler struct {
 	// readinessFields are the fields of a Node that the readiness criteria read.
 	readinessFields celrule.NodeFields
 
-	// cleanedMu locks cleaned.
-	cleanedMu sync.Mutex
+	// mu locks cleaned and written.
+	mu sync.Mutex
 	// cleaned holds, by name, the UIDs of the ended requests with no test object left, until their delete.
 	cleaned map[string]types.UID
+	// written holds, by name, the resourceVersion of the last status write of each request, until its delete.
+	written map[string]string
 
 	// newObjects are the test objects that the passes created, until a read finds them in the cache.
 	newObjects *newObjects
@@ -101,6 +105,7 @@ func NewReconciler(
 		Readiness:       criteria,
 		readinessFields: celrule.ReadNodeFields(expressions, celrule.CriteriaOptions()...),
 		cleaned:         map[string]types.UID{},
+		written:         map[string]string{},
 		newObjects:      &newObjects{created: map[string]time.Time{}},
 	}
 }
@@ -134,17 +139,19 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 
-	testPods := predicate.NewPredicateFuncs(func(pod client.Object) bool {
-		_, isTestPod := pod.GetLabels()[incidentv1alpha1.ValidationTestLabel]
-
-		return isTestPod
-	})
+	testOutcomeEvents := predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		UpdateFunc: func(updateEvent event.UpdateEvent) bool {
+			return !apiequality.Semantic.DeepEqual(testConditions(updateEvent.ObjectOld), testConditions(updateEvent.ObjectNew))
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		For(&incidentv1alpha1.ValidationRequest{}).
-		Owns(&batchv1.Job{}).
-		Owns(&corev1.Pod{}, builder.WithPredicates(testPods)).
+		Owns(&batchv1.Job{}, builder.WithPredicates(testOutcomeEvents)).
 		Watches(
 			&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.nodeToValidationRequest),
@@ -159,7 +166,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 	for _, runnerKind := range r.Tests.RunnerKinds() {
 		runnerObject := &unstructured.Unstructured{}
 		runnerObject.SetGroupVersionKind(runnerKind)
-		controllerBuilder = controllerBuilder.Owns(runnerObject)
+		controllerBuilder = controllerBuilder.Owns(runnerObject, builder.WithPredicates(testOutcomeEvents))
 	}
 
 	if r.Readiness.ResourceSlices.Enabled {
@@ -173,6 +180,20 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 	traced := stage.Traced[incidentv1alpha1.ValidationRequest](Name, mgr.GetCache(), r)
 	if err := controllerBuilder.Complete(traced); err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
+	}
+
+	return nil
+}
+
+// testConditions returns status.conditions of a test object: a Job as the cache keeps it, or the object of a runner.
+func testConditions(testObject client.Object) any {
+	switch object := testObject.(type) {
+	case *batchv1.Job:
+		return object.Status.Conditions
+	case *unstructured.Unstructured:
+		conditions, _, _ := unstructured.NestedFieldNoCopy(object.Object, "status", "conditions")
+
+		return conditions
 	}
 
 	return nil
@@ -233,7 +254,7 @@ func (r *Reconciler) resourceSliceToValidationRequest(
 	return r.unfinishedRequests(ctx, nodeName, true)
 }
 
-// Reconcile runs one pass on the ValidationRequest of req, in the five steps of package stage.
+// Reconcile runs one pass on the ValidationRequest of req, in the five steps of package stage, with one status write.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_controller.go: ValidationRequestReconciler.Reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	validationRequest := &incidentv1alpha1.ValidationRequest{}
@@ -251,6 +272,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepPreconditions)
 
+	cacheBehind, err := r.cacheBehindWrite(ctx, validationRequest)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to check the cache: %w", err)
+	}
+
+	if cacheBehind {
+		return reconcile.Result{}, nil
+	}
+
 	if !r.checkPreconditions(validationRequest) {
 		return reconcile.Result{RequeueAfter: r.nextRequeueAfter(validationRequest)}, nil
 	}
@@ -262,58 +292,69 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fmt.Errorf("failed to decide the status: %w", err)
 	}
 
-	if !apiequality.Semantic.DeepEqual(decision.request.Status, validationRequest.Status) {
-		ctx = tracing.Step(ctx, tracing.StepPersistDecision)
-
-		if err := r.persistDecision(ctx, validationRequest, decision); err != nil {
-			return reconcile.Result{}, fmt.Errorf("failed to persist the decision: %w", err)
-		}
-
-		return reconcile.Result{}, nil
-	}
-
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
-	status, requeueAfter, err := r.execute(ctx, decision)
+	status, requeueAfter, executeErr := r.execute(ctx, decision)
+	if executeErr != nil {
+		executeErr = fmt.Errorf("failed to execute the decision: %w", executeErr)
+	}
+
+	tracing.EndStep(ctx, executeErr)
+
+	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+
+	if err := r.persist(ctx, validationRequest, status); err != nil {
+		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the status: %w", err), executeErr)
+	}
+
+	return reconcile.Result{RequeueAfter: requeueAfter}, executeErr
+}
+
+// cacheBehindWrite reports whether the cached validationRequest is older than the last status write of the controller.
+func (r *Reconciler) cacheBehindWrite(
+	ctx context.Context,
+	validationRequest *incidentv1alpha1.ValidationRequest,
+) (bool, error) {
+	r.mu.Lock()
+	written, recorded := r.written[validationRequest.Name]
+	r.mu.Unlock()
+
+	if !recorded {
+		return false, nil
+	}
+
+	order, err := resourceversion.CompareResourceVersion(validationRequest.ResourceVersion, written)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to execute the decision: %w", err)
+		return false, fmt.Errorf(
+			"failed to compare the resourceVersion %s with %s: %w",
+			validationRequest.ResourceVersion,
+			written,
+			err,
+		)
 	}
 
-	if !apiequality.Semantic.DeepEqual(status, &validationRequest.Status) {
-		ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+	if order < 0 {
+		klog.FromContext(ctx).V(4).Info("Ended the pass: the cache does not have the last status write yet",
+			"cached", validationRequest.ResourceVersion,
+			"written", written)
 
-		if err := r.persistCondition(ctx, validationRequest, status); err != nil {
-			return reconcile.Result{}, fmt.Errorf("failed to persist the status: %w", err)
-		}
+		return true, nil
 	}
 
-	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+	return false, nil
 }
 
-// persistDecision is step 3: it applies the decided status.
-func (r *Reconciler) persistDecision(
-	ctx context.Context,
-	validationRequest *incidentv1alpha1.ValidationRequest,
-	decision decision,
-) error {
-	return r.applyStatus(ctx, validationRequest, &decision.request.Status)
-}
-
-// persistCondition is step 5: it applies the status with the attempts that step 4 started.
-func (r *Reconciler) persistCondition(
+// persist is step 5: it applies the owned fields of a changed status, and records the resourceVersion of the write.
+func (r *Reconciler) persist(
 	ctx context.Context,
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	status *incidentv1alpha1.ValidationRequestStatus,
 ) error {
-	return r.applyStatus(ctx, validationRequest, status)
-}
+	unchanged := status == nil || apiequality.Semantic.DeepEqual(status, &validationRequest.Status)
+	if unchanged {
+		return nil
+	}
 
-// applyStatus applies the fields of status that the controller owns, and ends the pass with no error on a conflict.
-func (r *Reconciler) applyStatus(
-	ctx context.Context,
-	validationRequest *incidentv1alpha1.ValidationRequest,
-	status *incidentv1alpha1.ValidationRequestStatus,
-) error {
 	owned := status.DeepCopy()
 	for i := range owned.TestGroups {
 		owned.TestGroups[i].Conditions = nil
@@ -322,7 +363,7 @@ func (r *Reconciler) applyStatus(
 
 	logger := klog.FromContext(ctx)
 
-	_, err := kubeclient.ApplyStatus(ctx, r.Client, validationRequest, owned, Name, true)
+	reply, err := kubeclient.ApplyStatus(ctx, r.Client, validationRequest, owned, Name, true)
 	if apierrors.IsConflict(err) {
 		logger.V(2).Info("ValidationRequest changed during the pass; the next pass reads it", "err", err)
 
@@ -332,6 +373,10 @@ func (r *Reconciler) applyStatus(
 	if err != nil {
 		return fmt.Errorf("failed to apply the status of ValidationRequest %q: %w", validationRequest.Name, err)
 	}
+
+	r.mu.Lock()
+	r.written[validationRequest.Name] = reply.GetResourceVersion()
+	r.mu.Unlock()
 
 	countPhase(&validationRequest.Status, status)
 	logger.V(2).Info("Recorded the status", "phase", status.Phase)

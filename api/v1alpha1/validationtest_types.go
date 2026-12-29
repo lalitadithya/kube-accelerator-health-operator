@@ -39,7 +39,7 @@ type ValidationTestSpec struct {
 	// +optional
 	Plugin string `json:"plugin,omitempty"`
 
-	// Template is the resource of each run of the test: a batch/v1 Job, a v1 Pod, or the custom resource of a runner.
+	// Template is the resource of each run: a batch/v1 Job or the custom resource of a runner, or a preflight v1 Pod.
 	// +optional
 	Template *runtime.RawExtension `json:"template,omitempty"`
 
@@ -47,15 +47,15 @@ type ValidationTestSpec struct {
 	// +optional
 	NodesPath string `json:"nodesPath,omitempty"`
 
-	// SuccessCondition is the condition of the custom resource of a test runner that tells that the run passed.
+	// SuccessCondition is the condition of the Job or of the runner resource of a run that tells that the run passed.
 	// +optional
 	SuccessCondition *ConditionMatch `json:"successCondition,omitempty"`
 
-	// FailureCondition is the condition of the custom resource of a test runner that tells that the run failed.
+	// FailureCondition is the condition of the Job or of the runner resource of a run that tells that the run failed.
 	// +optional
 	FailureCondition *ConditionMatch `json:"failureCondition,omitempty"`
 
-	// PassIf is a CEL expression on the status of the custom resource of a test runner that a run must match to pass.
+	// PassIf is a CEL expression on the status of the Job or of the runner resource that a run must match to pass.
 	// +optional
 	PassIf string `json:"passIf,omitempty"`
 

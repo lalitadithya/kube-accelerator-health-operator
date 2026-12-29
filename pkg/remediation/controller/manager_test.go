@@ -38,17 +38,13 @@ var _ = Describe("The remediation controller", func() {
 					"Remediate:",
 				))
 			}).Should(Succeed())
-
-			remediationSucceeded(ctx, requestName)
-			Eventually(ctx, func(g Gomega) {
-				g.Expect(remediatedOf(ctx, name)).To(beCondition(
-					metav1.ConditionFalse,
-					incidentv1alpha1.ReasonInProgress,
-					"CoolOff:",
-				))
-			}).Should(Succeed())
 			planned := getIncident(ctx, name).Status.Remediation
 			Expect(planned.Plan).NotTo(BeNil())
+
+			remediationSucceeded(ctx, requestName)
+			Consistently(ctx, func() *metav1.Condition { return remediatedOf(ctx, name) }).
+				WithTimeout(time.Second).
+				Should(HaveField("Reason", incidentv1alpha1.ReasonInProgress), "the CoolOff step waits for the impacts")
 
 			resolveAll(ctx, name)
 			Eventually(ctx, func(g Gomega) {
