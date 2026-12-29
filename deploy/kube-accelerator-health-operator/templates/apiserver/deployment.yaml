@@ -164,6 +164,13 @@ spec:
             - --grpc-auth-review-burst={{ .authReviewBurst | int }}
             - --grpc-token-cache-size={{ .tokenCacheSize | int }}
             - --grpc-max-calls-in-flight={{ .maxCallsInFlight | int }}
+            - --grpc-max-connection-age={{ .maxConnectionAge }}
+            - --grpc-max-connection-age-grace={{ .maxConnectionAgeGrace }}
+            - --grpc-connection-timeout={{ .connectionTimeout }}
+            - --grpc-max-concurrent-streams={{ .maxConcurrentStreams | int }}
+            - --grpc-max-header-list-bytes={{ .maxHeaderListBytes | int }}
+            - --grpc-keepalive-min-time={{ .keepalive.minTime }}
+            - --grpc-keepalive-permit-without-stream={{ .keepalive.permitWithoutStream }}
             - --grpc-primary-rate-limit-enabled={{ .primaryRateLimit.enabled }}
             - --grpc-primary-rate-limit-per-minute={{ .primaryRateLimit.perMinute }}
             - --grpc-primary-rate-limit-burst={{ .primaryRateLimit.burst | int }}

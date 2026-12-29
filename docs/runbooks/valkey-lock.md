@@ -41,16 +41,17 @@ rate. No alert of the chart fires for the lock.
    | `WRONGPASS`, `NOAUTH` | The password of `lock.passwordSecret` is not the password of Valkey. |
    | `x509`, `tls` | The CA of `lock.tlsSecret` does not sign the certificate of Valkey, or Valkey does not use TLS. |
 
-2. Check that Valkey runs and answers. Use the namespace and the password of your Valkey:
+2. Check that Valkey runs and answers. Use the namespace of your Valkey. Type its password only at the prompt, so that
+   no command line, history or log keeps it:
 
    ```bash
-   kubectl -n valkey exec deploy/valkey -- valkey-cli -a '<password>' --no-auth-warning ping
+   kubectl -n valkey exec -it deploy/valkey -- valkey-cli --askpass ping
    ```
 
 3. Check the latency of Valkey. A command that waits more than 200 ms falls back:
 
    ```bash
-   kubectl -n valkey exec deploy/valkey -- valkey-cli -a '<password>' --no-auth-warning --latency-history -i 5
+   kubectl -n valkey exec -it deploy/valkey -- valkey-cli --askpass --latency-history -i 5
    ```
 
 ## Fix

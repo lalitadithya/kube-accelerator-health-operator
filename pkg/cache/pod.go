@@ -96,6 +96,7 @@ func podTransform(podLabelKeys []string, kinds incidentv1alpha1.DeviceKinds) too
 		}
 
 		// needed by drainer: the pod selectors, the devices, the owner kinds and the readiness
+		// needed by logcollector: the name and the UID of the controller, which tell the pod of its Incident
 		kept.Labels = podLabels(pod.Labels, podLabelKeys)
 		kept.Annotations = deviceAnnotation(pod.Annotations)
 		kept.OwnerReferences = ownerKinds(pod.OwnerReferences)
@@ -195,7 +196,7 @@ func withGangRecords(kept, annotations map[string]string) map[string]string {
 	return kept
 }
 
-// ownerKinds returns the kind and the controller flag of each owner, in references of their own.
+// ownerKinds returns the kind and the controller flag of each owner, and the name and the UID of the controller.
 // NVSentinel: node-drainer/pkg/informers/informers.go: drainEligiblePodCacheObject
 func ownerKinds(owners []metav1.OwnerReference) []metav1.OwnerReference {
 	kept := make([]metav1.OwnerReference, len(owners))
@@ -204,6 +205,12 @@ func ownerKinds(owners []metav1.OwnerReference) []metav1.OwnerReference {
 
 		if owner.Controller != nil {
 			kept[idx].Controller = new(*owner.Controller)
+		}
+
+		isController := owner.Controller != nil && *owner.Controller
+		if isController {
+			kept[idx].Name = owner.Name
+			kept[idx].UID = owner.UID
 		}
 	}
 

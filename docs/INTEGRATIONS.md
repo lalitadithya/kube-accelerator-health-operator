@@ -207,13 +207,43 @@ The pipeline also has metrics of its own. See [Metrics](METRICS.md).
 
 ### Read the Events of a Stage
 
-The quarantine, drain, log collection, remediation and incident controllers write a `Warning` Event on the `Incident`
-for each failed pass. The Events of an `Incident` are in the namespace `default`:
+The controllers write Events on the `Incident`. The Events of an `Incident` are in the namespace `default`:
 
 ```shell
 kubectl describe incident <node>
 kubectl get events -n default --field-selector involvedObject.kind=Incident
 ```
+
+A stage writes an Event when its pass gives the condition of the stage a new status or reason. A change to the reason
+`Failed` gives a `Warning` Event, so that `type=Warning` selects each failure. Each other change gives a `Normal` Event.
+The message of the Event is the message of the condition. When the condition names a changed object, such as a log
+pod, the Event names it too:
+
+| Condition | Status and reason | Event type | Event reason |
+| --- | --- | --- | --- |
+| `Quarantined` | `False`, `InProgress` | `Normal` | `QuarantineInProgress` |
+| `Quarantined` | `True`, `Succeeded` | `Normal` | `Quarantined` |
+| `Quarantined` | `False`, `Unquarantined` | `Normal` | `Unquarantined` |
+| `Drained` | `False`, `InProgress` | `Normal` | `DrainInProgress` |
+| `Drained` | `True`, `Succeeded` | `Normal` | `Drained` |
+| `Drained` | `False`, `Failed` | `Warning` | `DrainFailed` |
+| `Drained` | `False`, `Stopped` | `Normal` | `DrainStopped` |
+| `LogCollected` | `False`, `InProgress` | `Normal` | `LogCollectionInProgress` |
+| `LogCollected` | `True`, `Succeeded` | `Normal` | `LogsCollected` |
+| `Remediated` | `False`, `InProgress` | `Normal` | `RemediationInProgress` |
+| `Remediated` | `True`, `Succeeded` | `Normal` | `Remediated` |
+| `Remediated` | `False`, `Failed` | `Warning` | `RemediationFailed` |
+
+These actions change no status and no reason, so they write no Event of a change:
+
+- A new message with the same status and reason: a quarantine that waits for the remediation, a drain that waits for
+  a `PodDisruptionBudget`, or the error of a pass.
+- The requests of the steps of a remediation ladder. `Remediated` stays `InProgress`, and the stage does not write the
+  steps of a ladder that runs.
+- Each action of the incident controller, such as an escalation copy or the delete at the TTL. The incident
+  controller writes no condition of the `Incident`.
+
+Each controller also writes a `Warning` Event for each failed pass:
 
 | Reason | Controller |
 | --- | --- |
@@ -223,8 +253,16 @@ kubectl get events -n default --field-selector involvedObject.kind=Incident
 | `RemediationPassFailed` | Remediation |
 | `IncidentPassFailed` | Incident controller |
 
-Each controller writes at most 5 Events a second, and drops the others. The log of the controller-manager keeps each
-error.
+Each controller writes at most 5 `Warning` Events a second: failed passes and changes to `Failed`. By default, a stage
+also writes at most 5 `Normal` Events a second. A controller drops the other Events. Each limit has its own token
+bucket, so the `Normal` Events never take the budget of the failures. The value `normalEventQPS` of each stage sets its
+limit. See [Events](configuration/controller-manager.md#events).
+
+At scale, the Events are a sample. In the model of 100,000 nodes, 30 new `Incident`s arrive each second. Then each
+stage makes about 60 condition changes a second. Its limit of 5 writes about one `Normal` Event in twelve. The
+kube-apiserver keeps an Event for one hour by default. At their limits, the four stages keep at most 72,000 `Normal`
+Events, about 74 MB at 1.03 KB each. The `Warning` Events of the five controllers add at most 90,000. The status of the
+`Incident`, the metrics, the logs and the traces stay the full record.
 
 ### Read the Incident
 

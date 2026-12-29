@@ -128,8 +128,21 @@ raise the request and the limit together.
 ## RBAC
 
 The node-agent has the ServiceAccount `node-agent`. It reads the `ResourceSlice`s, and the pods of its node from the
-kubelet with the subresource `nodes/pods`. It patches the pods. The `ValidatingAdmissionPolicy` `<namespace>-node-agent`
-lets it change only the device annotation, and only on the pods of its own node.
+kubelet with the subresource `nodes/pods`. It patches the pods, and reads no pod from the API server. The
+`ValidatingAdmissionPolicy` `<namespace>-node-agent` lets it change only the device annotation, and only on the pods of
+its own node: the node of its token. The policy refuses a request with no node in its token.
+
+### Accepted Risks
+
+The team accepts these risks:
+
+- All the node-agent pods share one ServiceAccount, and RBAC has no rule for one node. Thus the token of a node-agent
+  can read the `/pods` endpoint of each kubelet. It can also list each `ResourceSlice` of the cluster. With the token
+  of one node, a root user can read the pod specs and the devices of the other nodes. The risk stays until a portable
+  identity for each node exists.
+- The node-agent does not check the certificate that the kubelet serves, as NVSentinel v1.37.0 does not. A kubelet can
+  serve a self-signed certificate. Thus a user who takes the address of the kubelet on the node can answer the reads
+  of the node-agent.
 
 The requests of the node-agent pods go to the priority level of the pipeline, in one flow. See
 [API Priority and Fairness](controller-manager.md#api-priority-and-fairness).

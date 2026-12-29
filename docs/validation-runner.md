@@ -90,6 +90,9 @@ no `nodesPath`. See [ValidationTest Configuration](configuration/validation-test
   Stop the test, and free the nodes.
 - **Use the namespace of the release**: the objects are in the namespace of the release, the flag `--test-namespace` of
   the controller-manager.
+- **Label the pods of the test**: create the pods of a test in the namespace of the release, with the label
+  `accelerator-health.node.x-k8s.io/validation-test: "true"` in each pod template. A drain skips only such pods. The
+  label of the runner object does not protect its pods.
 
 The request does not use the nodes of an attempt again, and does not end, until its object is gone. Thus a runner that
 keeps the object with a finalizer holds the request.

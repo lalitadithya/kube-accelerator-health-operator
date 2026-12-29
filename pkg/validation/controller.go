@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
@@ -289,7 +292,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	decision, err := r.decide(ctx, validationRequest)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to decide the status: %w", err)
+		decideErr := fmt.Errorf("failed to decide the status: %w", err)
+
+		tracing.EndStep(ctx, decideErr)
+
+		ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+
+		status := withValidated(validationRequest, validationRequest.Status.DeepCopy(), decideErr)
+		if err := r.persist(ctx, validationRequest, status); err != nil {
+			return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the status: %w", err), decideErr)
+		}
+
+		return reconcile.Result{}, decideErr
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
@@ -303,11 +317,45 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	if err := r.persist(ctx, validationRequest, status); err != nil {
+	if err := r.persist(ctx, validationRequest, withValidated(validationRequest, status, executeErr)); err != nil {
 		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the status: %w", err), executeErr)
 	}
 
 	return reconcile.Result{RequeueAfter: requeueAfter}, executeErr
+}
+
+// withValidated sets Validated in status from its phase, with the error of the pass in its message, and returns status.
+func withValidated(
+	validationRequest *incidentv1alpha1.ValidationRequest,
+	status *incidentv1alpha1.ValidationRequestStatus,
+	passErr error,
+) *incidentv1alpha1.ValidationRequestStatus {
+	validated := metav1.Condition{
+		Type:               incidentv1alpha1.ConditionValidated,
+		Status:             metav1.ConditionFalse,
+		Reason:             incidentv1alpha1.ReasonInProgress,
+		ObservedGeneration: validationRequest.Generation,
+	}
+
+	switch status.Phase {
+	case incidentv1alpha1.ValidationPhaseSucceeded:
+		validated.Status, validated.Reason, validated.Message = metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded,
+			"The request succeeded"
+	case incidentv1alpha1.ValidationPhaseFailed:
+		validated.Reason, validated.Message = incidentv1alpha1.ReasonFailed, "The request failed"
+	case incidentv1alpha1.ValidationPhaseRunning:
+		validated.Message = "The tests run"
+	case "", incidentv1alpha1.ValidationPhasePending:
+		validated.Message = "The tests wait to start"
+	}
+
+	if passErr != nil {
+		validated.Message += ": " + passErr.Error()
+	}
+
+	meta.SetStatusCondition(&status.Conditions, validated)
+
+	return status
 }
 
 // cacheBehindWrite reports whether the cached validationRequest is older than the last status write of the controller.
@@ -360,6 +408,10 @@ func (r *Reconciler) persist(
 		owned.TestGroups[i].Conditions = nil
 		owned.TestGroups[i].Patch = nil
 	}
+
+	owned.Conditions = slices.DeleteFunc(owned.Conditions, func(condition metav1.Condition) bool {
+		return condition.Type != incidentv1alpha1.ConditionValidated
+	})
 
 	logger := klog.FromContext(ctx)
 

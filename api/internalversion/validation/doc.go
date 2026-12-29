@@ -7,8 +7,10 @@
 // list must be complete. At most one of id, name and label identifies an entity, as in the incident gRPC API. A
 // measurement is the JSON form of a google.protobuf.Any, with a @type.
 //
-// The limits, in bytes, keep the spec of a report below about 75 KiB. The agent is namespace/name of the service
-// account of the call.
+// The limits, in bytes, keep the spec of a report below about 75 KiB. A list over its count gives only that error.
+// The agent is namespace/name of the service account of the call.
+//
+// The counts of the entries and of the impacts of each entry, also of the old spec, come first, with one error.
 //
 // Three writers change the spec of an Incident. The API server creates it and adds the impacts: the lists only grow.
 // The key of an impact is its entity, reason and agent, and its recovery ladder cannot change. A user changes only

@@ -33,16 +33,24 @@ The error tells the cause:
 ### 2. Check the Rights
 
 The ServiceAccount of the controller is `incident-controller`, or `controller-manager` with
-`controllerManager.useServiceAccountCredentials: false`:
+`controllerManager.useServiceAccountCredentials: false`. Run each check only for the chart value that is on.
+
+With `controllerManager.incident.nodeConditions`, check the right to patch the status of the Nodes:
 
 ```bash
-kubectl auth can-i patch nodes/status \
+kubectl auth can-i patch nodes --subresource=status \
   --as=system:serviceaccount:kube-accelerator-health-operator:incident-controller
 ```
 
-The chart gives the right to patch `nodes/status` only with `controllerManager.incident.nodeConditions`, and the right
-to patch `nodes` only with `controllerManager.incident.nodeStateLabel`. A flag that you set with no chart value has no
-right.
+With `controllerManager.incident.nodeStateLabel`, check the right to patch the Nodes:
+
+```bash
+kubectl auth can-i patch nodes \
+  --as=system:serviceaccount:kube-accelerator-health-operator:incident-controller
+```
+
+The chart gives the right to patch `nodes/status` only with `nodeConditions`, and the right to patch `nodes` only with
+`nodeStateLabel`. A flag that you set with no chart value has no right.
 
 ### 3. Check the Result
 

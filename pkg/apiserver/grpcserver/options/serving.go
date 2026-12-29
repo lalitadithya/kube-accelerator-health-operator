@@ -3,6 +3,7 @@ package options
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -41,8 +42,20 @@ type SecureServingOptions struct {
 
 	// MaxConnectionAge is the longest age of a connection.
 	MaxConnectionAge time.Duration
+	// MaxConnectionAgeGrace is the time after MaxConnectionAge that the calls of a connection have to end.
+	MaxConnectionAgeGrace time.Duration
 	// MaxConnectionIdle is the longest idle time of a connection.
 	MaxConnectionIdle time.Duration
+	// ConnectionTimeout is the longest time of the TLS handshake and the HTTP/2 setup of a new connection.
+	ConnectionTimeout time.Duration
+	// MaxConcurrentStreams is the most calls of one connection at one time.
+	MaxConcurrentStreams uint32
+	// MaxHeaderListBytes is the most bytes of the headers of a call.
+	MaxHeaderListBytes uint32
+	// KeepaliveMinTime is the shortest time between two pings of a client: a client that pings more often is closed.
+	KeepaliveMinTime time.Duration
+	// KeepalivePermitWithoutStream lets a client ping a connection with no call.
+	KeepalivePermitWithoutStream bool
 	// ReadBufferBytes is the size of the read buffer of each connection, in bytes.
 	ReadBufferBytes int
 	// WriteBufferBytes is the size of the write buffer of each connection, in bytes.
@@ -52,13 +65,18 @@ type SecureServingOptions struct {
 // NewSecureServingOptions returns the default options of the gRPC listener and of its connections.
 func NewSecureServingOptions() *SecureServingOptions {
 	return &SecureServingOptions{
-		BindAddress:       net.ParseIP("0.0.0.0"),
-		BindPort:          50051,
-		MinTLSVersion:     "VersionTLS12",
-		MaxConnectionAge:  10 * time.Minute,
-		MaxConnectionIdle: 30 * time.Second,
-		ReadBufferBytes:   0,
-		WriteBufferBytes:  8192,
+		BindAddress:           net.ParseIP("0.0.0.0"),
+		BindPort:              50051,
+		MinTLSVersion:         "VersionTLS12",
+		MaxConnectionAge:      10 * time.Minute,
+		MaxConnectionAgeGrace: 30 * time.Second,
+		MaxConnectionIdle:     30 * time.Second,
+		ConnectionTimeout:     10 * time.Second,
+		MaxConcurrentStreams:  100,
+		MaxHeaderListBytes:    16384,
+		KeepaliveMinTime:      5 * time.Minute,
+		ReadBufferBytes:       0,
+		WriteBufferBytes:      8192,
 	}
 }
 
@@ -78,10 +96,46 @@ func (s *SecureServingOptions) AddFlags(fs *pflag.FlagSet) {
 		"Set the longest age of a gRPC connection.",
 	)
 	fs.DurationVar(
+		&s.MaxConnectionAgeGrace,
+		"grpc-max-connection-age-grace",
+		s.MaxConnectionAgeGrace,
+		"Set the time after --grpc-max-connection-age that the calls of a gRPC connection have to end.",
+	)
+	fs.DurationVar(
 		&s.MaxConnectionIdle,
 		"grpc-max-connection-idle",
 		s.MaxConnectionIdle,
 		"Set the longest idle time of a gRPC connection.",
+	)
+	fs.DurationVar(
+		&s.ConnectionTimeout,
+		"grpc-connection-timeout",
+		s.ConnectionTimeout,
+		"Set the longest time of the TLS handshake and the HTTP/2 setup of a new gRPC connection.",
+	)
+	fs.Uint32Var(
+		&s.MaxConcurrentStreams,
+		"grpc-max-concurrent-streams",
+		s.MaxConcurrentStreams,
+		"Set the most calls of one gRPC connection at one time.",
+	)
+	fs.Uint32Var(
+		&s.MaxHeaderListBytes,
+		"grpc-max-header-list-bytes",
+		s.MaxHeaderListBytes,
+		"Set the most bytes of the headers of a gRPC call.",
+	)
+	fs.DurationVar(
+		&s.KeepaliveMinTime,
+		"grpc-keepalive-min-time",
+		s.KeepaliveMinTime,
+		"Set the shortest time between two pings of a gRPC client. The server closes a client that pings more often.",
+	)
+	fs.BoolVar(
+		&s.KeepalivePermitWithoutStream,
+		"grpc-keepalive-permit-without-stream",
+		s.KeepalivePermitWithoutStream,
+		"Let a gRPC client ping a connection that has no call.",
 	)
 	fs.IntVar(
 		&s.ReadBufferBytes,
@@ -120,11 +174,22 @@ func (s *SecureServingOptions) validateConnections() []error {
 		value time.Duration
 	}{
 		{"--grpc-max-connection-age", s.MaxConnectionAge},
+		{"--grpc-max-connection-age-grace", s.MaxConnectionAgeGrace},
 		{"--grpc-max-connection-idle", s.MaxConnectionIdle},
+		{"--grpc-connection-timeout", s.ConnectionTimeout},
+		{"--grpc-keepalive-min-time", s.KeepaliveMinTime},
 	} {
 		if d.value <= 0 {
 			errs = append(errs, fmt.Errorf("%s must be positive, got %s", d.flag, d.value))
 		}
+	}
+
+	if s.MaxConcurrentStreams == 0 {
+		errs = append(errs, errors.New("--grpc-max-concurrent-streams must be positive, got 0"))
+	}
+
+	if s.MaxHeaderListBytes == 0 {
+		errs = append(errs, errors.New("--grpc-max-header-list-bytes must be positive, got 0"))
 	}
 
 	if s.ReadBufferBytes < 0 {
@@ -145,9 +210,17 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 	info := &grpcserver.SecureServingInfo{
 		ServerOptions: []grpc.ServerOption{
 			grpc.KeepaliveParams(keepalive.ServerParameters{
-				MaxConnectionAge:  s.MaxConnectionAge,
-				MaxConnectionIdle: s.MaxConnectionIdle,
+				MaxConnectionAge:      s.MaxConnectionAge,
+				MaxConnectionAgeGrace: s.MaxConnectionAgeGrace,
+				MaxConnectionIdle:     s.MaxConnectionIdle,
 			}),
+			grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+				MinTime:             s.KeepaliveMinTime,
+				PermitWithoutStream: s.KeepalivePermitWithoutStream,
+			}),
+			grpc.ConnectionTimeout(s.ConnectionTimeout),
+			grpc.MaxConcurrentStreams(s.MaxConcurrentStreams),
+			grpc.MaxHeaderListSize(s.MaxHeaderListBytes),
 			grpc.ReadBufferSize(s.ReadBufferBytes),
 			grpc.WriteBufferSize(s.WriteBufferBytes),
 		},

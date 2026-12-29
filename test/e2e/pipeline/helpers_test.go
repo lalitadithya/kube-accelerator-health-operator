@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -80,6 +81,27 @@ func waitForCordon(ctx context.Context, nodeName string, cordoned bool) {
 		WithTimeout(framework.Timeout).
 		WithPolling(framework.Interval).
 		Should(Succeed(), "the cordon of node %s", nodeName)
+}
+
+// waitForNormalEvent waits for a `Normal` Event with reason on the Incident of the node, in the namespace default.
+func waitForNormalEvent(ctx context.Context, nodeName, reason string) {
+	GinkgoHelper()
+
+	incidentEvents := metav1.ListOptions{
+		FieldSelector: "involvedObject.kind=Incident,involvedObject.uid=" + string(getIncident(ctx, nodeName).UID),
+	}
+
+	Eventually(ctx, func(g Gomega) {
+		events, err := f.Clientset.CoreV1().Events(metav1.NamespaceDefault).List(ctx, incidentEvents)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(events.Items).To(ContainElement(And(
+			HaveField("Type", corev1.EventTypeNormal),
+			HaveField("Reason", reason),
+		)))
+	}).
+		WithTimeout(framework.Timeout).
+		WithPolling(framework.Interval).
+		Should(Succeed(), "the Normal Event %s on the Incident of node %s", reason, nodeName)
 }
 
 // waitForState waits until the state label of the node has the value state.

@@ -34,6 +34,11 @@ Then the controller applies the plan to the `Node` with one merge patch:
 - Before a new quarantine, it asks the [circuit breaker](circuit-breaker.md) of the rule.
 - It writes the plan to `status.quarantine`, and the condition `Quarantined`.
 
+When the plan or its application fails, the stage writes the error into the message of `Quarantined`, and tries again.
+For example, a rule can fail to evaluate on a `Node`. The stored plan stays. A quarantine that holds keeps the status
+`True`, the reason `Succeeded` and the generation of its plan. Thus the circuit breaker still counts it, and the drain
+of a new generation waits until its plan succeeds. Else the condition is `False` with the reason `InProgress`.
+
 **When the stage quarantines a node:**
 
 - With a cordon or a `NoSchedule` taint, the scheduler does not schedule new pods on the node. A `PreferNoSchedule`

@@ -5,7 +5,8 @@
 //
 // A pass decides, creates and deletes the test objects, and then applies the status once. It deletes only the objects
 // of the attempts that the stored status ended, so each result is durable first. A pass on a cached request that is
-// older than the last write of the controller ends with no API call.
+// older than the last write of the controller ends with no API call. The condition Validated follows the phase, and
+// its message holds the error of a failed pass.
 //
 // A change of the conditions of a test object, or its delete, queues its request. Its create does not. A Node delete
 // queues the unfinished requests of the node, and a readiness change its NewNode requests.

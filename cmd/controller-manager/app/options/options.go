@@ -49,7 +49,7 @@ var ControllerNames = []string{
 	Incident,
 }
 
-// EventControllers are the controllers that reconcile Incidents: each writes a `Warning` Event for a failed pass.
+// EventControllers are the controllers that reconcile Incidents: each writes the Events of its passes on the Incident.
 var EventControllers = []string{Quarantine, Drainer, LogCollector, Remediation, Incident}
 
 // LeaseName is the default name of the lease of the leader election.

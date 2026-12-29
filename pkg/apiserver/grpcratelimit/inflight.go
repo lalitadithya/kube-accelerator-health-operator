@@ -11,7 +11,7 @@ import (
 // DefaultMaxCallsInFlight is the default limit of the calls that each replica runs at one time.
 const DefaultMaxCallsInFlight = 500
 
-// NewInFlightTap returns a tap handle that runs at most limit calls, before gRPC reads a request: else Unavailable.
+// NewInFlightTap returns a tap handle that refuses a call over limit with ResourceExhausted, before gRPC reads it.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/filters/maxinflight.go: WithMaxInFlightLimit
 func NewInFlightTap(limit int) tap.ServerInHandle {
 	RegisterMetrics()
@@ -29,7 +29,11 @@ func NewInFlightTap(limit int) tap.ServerInHandle {
 		default:
 			refusals.WithLabelValues(limitInFlight, "").Inc()
 
-			return ctx, status.Errorf(codes.Unavailable, "the apiserver runs %d calls, its limit of calls in flight", limit)
+			return ctx, status.Errorf(
+				codes.ResourceExhausted,
+				"the apiserver runs %d calls, its limit of calls in flight",
+				limit,
+			)
 		}
 	}
 }

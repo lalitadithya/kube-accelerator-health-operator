@@ -3,6 +3,7 @@ package mongodb
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +48,62 @@ func (l *commandLog) started(_ context.Context, startedEvent *event.CommandStart
 // monitor returns the command monitor of the log, with the commit monitor of Connect.
 func (l *commandLog) monitor() *event.CommandMonitor {
 	return commitMonitor(&event.CommandMonitor{Started: l.started})
+}
+
+// foundFields records the fields of each document that a find of the entries returns in its first batch.
+type foundFields struct {
+	// mu guards documents.
+	mu sync.Mutex
+
+	// documents are the field names of each document since the last take.
+	documents [][]string
+}
+
+// succeeded records the field names of the documents of the reply of a find of the entries.
+func (f *foundFields) succeeded(_ context.Context, succeededEvent *event.CommandSucceededEvent) {
+	if succeededEvent.CommandName != "find" {
+		return
+	}
+
+	namespace, _ := succeededEvent.Reply.Lookup("cursor", "ns").StringValueOK()
+	batch, _ := succeededEvent.Reply.Lookup("cursor", "firstBatch").ArrayOK()
+
+	values, err := batch.Values()
+
+	findOfEntries := err == nil && strings.HasSuffix(namespace, objectsSuffix)
+	if !findOfEntries {
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for _, value := range values {
+		document, _ := value.DocumentOK()
+
+		elements, err := document.Elements()
+		if err != nil {
+			return
+		}
+
+		fields := make([]string, 0, len(elements))
+		for _, element := range elements {
+			fields = append(fields, element.Key())
+		}
+
+		f.documents = append(f.documents, fields)
+	}
+}
+
+// take returns the field names of the documents since the last take, and clears them.
+func (f *foundFields) take() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	documents := f.documents
+	f.documents = nil
+
+	return documents
 }
 
 // pendingOf returns a copy of the pending slots of driver, with no assertion under pendingMu, which would block Close.
@@ -354,6 +411,31 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 			Expect(server.FailCommand(ctx, 0, []string{"commitTransaction"}, data)).To(Succeed())
 			DeferCleanup(server.FailCommandOff)
 		}),
+	)
+
+	DescribeTable("reads the value of a stored entry in the transaction of a group only for a delete, whose tombstone "+
+		"keeps the value",
+		func(ctx SpecContext, value []byte, fields []string) {
+			found := &foundFields{}
+			monitored := clientWithMonitor(ctx, commitMonitor(&event.CommandMonitor{Succeeded: found.succeeded}))
+			driver := open(ctx, monitored, server.NewDatabase())
+			revision := write(ctx, driver, "/pods/ns/a", []byte("a"), 0)
+
+			found.take()
+			write(ctx, driver, "/pods/ns/a", value, revision)
+
+			Expect(found.take()).To(ConsistOf(ConsistOf(fields)))
+		},
+		Entry(
+			"an update reads the key and the revisions",
+			[]byte("b"),
+			[]string{fieldID, fieldRev, fieldCreateRev},
+		),
+		Entry(
+			"a delete reads the whole document",
+			nil,
+			[]string{fieldID, fieldValue, fieldRev, fieldCreateRev},
+		),
 	)
 })
 

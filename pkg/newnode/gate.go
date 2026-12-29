@@ -2,6 +2,7 @@ package newnode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -179,20 +180,28 @@ func (r *GateReconciler) Reconcile(ctx context.Context, req reconcile.Request) (
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
-	condition, requeueAfter, err := r.applyGateRemoval(ctx, node, validationRequestName, released)
-	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to apply the removal of the gate taint: %w", err)
+	condition, requeueAfter, applyErr := r.applyGateRemoval(ctx, node, validationRequestName, released)
+	if applyErr != nil {
+		applyErr = fmt.Errorf("failed to apply the removal of the gate taint: %w", applyErr)
+		condition = resultCondition(
+			corev1.ConditionUnknown,
+			incidentv1alpha1.ReasonInProgress,
+			validationRequestName,
+			applyErr.Error(),
+		)
 	}
+
+	tracing.EndStep(ctx, applyErr)
 
 	if condition != nil && !sameResult(newNodeCondition(node), condition) {
 		ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
 		if err := r.persistCondition(ctx, node, condition); err != nil {
-			return reconcile.Result{}, fmt.Errorf("failed to persist the condition: %w", err)
+			return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the condition: %w", err), applyErr)
 		}
 	}
 
-	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+	return reconcile.Result{RequeueAfter: requeueAfter}, applyErr
 }
 
 // checkPreconditions returns the request that NewNodeValidated names, and skips a Node with no condition or a result.

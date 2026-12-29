@@ -161,7 +161,7 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 		))
 	})
 
-	It("refuses with InvalidArgument a call that a rule makes invalid, as the validation refuses it from an agent: "+
+	It("refuses with FailedPrecondition a call that a rule makes invalid, with the check of the validation of a call: "+
 		"a CRITICAL incident with no action",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
@@ -170,7 +170,7 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 			info.RemediationLadder = nil
 
 			err := full.report(ctx, node.Name, info)
-			Expect(err).To(haveCode(codes.InvalidArgument))
+			Expect(err).To(haveCode(codes.FailedPrecondition))
 			Expect(status.Convert(err).Message()).To(And(
 				ContainSubstring("after the override rules"),
 				ContainSubstring("a CRITICAL or WARNING incident needs a recovery step with an action"),
@@ -181,12 +181,12 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 		},
 	)
 
-	It("refuses with Unavailable a call with an incident that a rule fails to evaluate, and names the rule",
+	It("refuses with FailedPrecondition a call with an incident that a rule fails to evaluate, and names the rule",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
 
 			err := full.report(ctx, node.Name, withReason(nodeFailure(node.Name), "PhaseError"))
-			Expect(err).To(haveCode(codes.Unavailable))
+			Expect(err).To(haveCode(codes.FailedPrecondition))
 			Expect(status.Convert(err).Message()).To(ContainSubstring("failed to evaluate the override rule late-phase"))
 
 			expectNoIncident(ctx, node.Name)
@@ -194,7 +194,7 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 		},
 	)
 
-	It("refuses with InvalidArgument the ladder of a new rule for an impact that the Incident has with another "+
+	It("refuses with FailedPrecondition the ladder of a new rule for an impact that the Incident has with another "+
 		"ladder, as for an agent that sends another ladder",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
@@ -203,7 +203,7 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 			Expect(noRules.report(ctx, node.Name, xid)).To(Succeed())
 
 			err := full.report(ctx, node.Name, xid)
-			Expect(err).To(haveCode(codes.InvalidArgument))
+			Expect(err).To(haveCode(codes.FailedPrecondition))
 			Expect(status.Convert(err).Message()).To(ContainSubstring("the recovery ladder of an impact cannot change"))
 
 			Expect(openImpacts(ctx, node.Name)).To(ConsistOf(And(

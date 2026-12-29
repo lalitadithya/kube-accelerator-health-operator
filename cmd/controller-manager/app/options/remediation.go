@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
 )
 
 // RemediationControllerOptions holds the options of the remediation controller.
@@ -24,6 +25,7 @@ func newRemediationControllerOptions() *RemediationControllerOptions {
 		RemediationControllerConfiguration: &config.RemediationControllerConfiguration{
 			Client:               config.ClientConfiguration{QPS: 500, Burst: 1000},
 			ConcurrentReconciles: defaultConcurrentReconciles,
+			NormalEventQPS:       incidentevent.DefaultNormalLimit,
 			CoolDown:             10 * time.Minute,
 		},
 	}
@@ -33,6 +35,7 @@ func newRemediationControllerOptions() *RemediationControllerOptions {
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.AddFlags
 func (o *RemediationControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Remediation, &o.Client, &o.ConcurrentReconciles)
+	addEventFlag(fs, Remediation, &o.NormalEventQPS)
 	fs.DurationVar(
 		&o.CoolDown,
 		"remediation-cool-down",
@@ -51,6 +54,7 @@ func (o *RemediationControllerOptions) AddFlags(fs *pflag.FlagSet) {
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *RemediationControllerOptions) Validate() []error {
 	errs := validateController(Remediation, o.Client, &o.ConcurrentReconciles)
+	errs = append(errs, validateEvents(Remediation, o.Client, o.NormalEventQPS)...)
 
 	if o.CoolDown <= 0 {
 		errs = append(errs, fmt.Errorf("--remediation-cool-down must be positive, got %s", o.CoolDown))

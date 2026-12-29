@@ -19,8 +19,8 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
@@ -81,7 +81,7 @@ func NewReconciler(
 
 // SetupWithManager registers the controller with mgr, and watches Incidents, its pods and lock wakes after the load.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
+	withEvents := incidentevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
 	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
 
 	err := ctrl.NewControllerManagedBy(mgr).
@@ -126,7 +126,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		newPlan, policy, err := r.plan(ctx, &incident.Spec)
 		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("failed to plan the log collection: %w", err)
+			planErr := fmt.Errorf("failed to plan the log collection: %w", err)
+
+			return r.failPass(ctx, incident, "Cannot plan the log collection: "+err.Error(), planErr)
 		}
 
 		plan, planPolicy = newPlan, policy
@@ -177,7 +179,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	reply, err := r.persist(ctx, incident, plan, planPolicy, condition)
+	reply, err := r.persist(ctx, incident, plan, planPolicy, incident.Generation, condition)
 	if err != nil {
 		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the log collection: %w", err), applyErr)
 	}
@@ -185,6 +187,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	incidentlock.Record(reply)
 
 	return reconcile.Result{RequeueAfter: requeueAfter}, applyErr
+}
+
+// failPass writes the error of a pass into LogCollected with the stored section, and returns the error for a retry.
+func (r *Reconciler) failPass(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	message string,
+	passErr error,
+) (reconcile.Result, error) {
+	tracing.EndStep(ctx, passErr)
+
+	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+
+	plan, observedGeneration := storedPlan(incident)
+	failed := stage.ErrorCondition(incident, logCollectedCondition(incident, reasonRunning, message))
+
+	reply, err := r.persist(ctx, incident, plan, storedPolicy(incident), observedGeneration, failed)
+	if err != nil {
+		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to record the error of the pass: %w", err), passErr)
+	}
+
+	incidentlock.Record(reply)
+
+	return reconcile.Result{}, passErr
 }
 
 // storedPlan returns the plan in the log collection section of incident and the generation of the section, or nil, 0.
@@ -215,29 +241,33 @@ func logCollectedCondition(incident *incidentv1alpha1.Incident, reason, message 
 	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
 }
 
-// persist writes plan, its policy and the condition at the generation when one changed, and returns the reply or nil.
+// persist writes plan and its policy at generation, or no section at 0, and the condition, when one changed.
 func (r *Reconciler) persist(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.LogCollectionPlan,
 	policy string,
+	generation int64,
 	condition metav1.Condition,
 ) (*unstructured.Unstructured, error) {
 	_, observedGeneration := storedPlan(incident)
 
 	condition.ObservedGeneration = incident.Generation
 
-	unchanged := observedGeneration == incident.Generation && !stage.ConditionChanged(incident, condition)
+	unchanged := observedGeneration == generation && !stage.ConditionChanged(incident, condition)
 	if unchanged {
 		return nil, nil
 	}
 
-	status := &incidentv1alpha1.IncidentStatus{
-		LogCollection: &incidentv1alpha1.LogCollectionStatus{
+	status := &incidentv1alpha1.IncidentStatus{}
+
+	planStored := generation != 0
+	if planStored {
+		status.LogCollection = &incidentv1alpha1.LogCollectionStatus{
 			Plan:               plan,
-			ObservedGeneration: incident.Generation,
+			ObservedGeneration: generation,
 			Policy:             policy,
-		},
+		}
 	}
 
 	reply, err := stage.Record(ctx, r.client, incident, Name, status, condition)

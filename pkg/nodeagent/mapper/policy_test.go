@@ -226,6 +226,33 @@ var _ = Describe("The ValidatingAdmissionPolicy of the node-agent in the chart",
 		),
 	)
 
+	It("refuses a token of the node-agent with no node, such as a token that no pod binds", func(ctx SpecContext) {
+		pod := createPod(ctx, namespace, own, uniqueName("train"), nil)
+
+		tokenResponse, err := env.Clientset.CoreV1().
+			ServiceAccounts(namespace).
+			CreateToken(ctx, nodeAgentAccount, &authenticationv1.TokenRequest{}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+
+		config := rest.AnonymousClientConfig(env.Config)
+		config.BearerToken = tokenResponse.Status.Token
+
+		unbound, err := kubernetes.NewForConfig(config)
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = unbound.CoreV1().
+			Pods(namespace).
+			Patch(
+				ctx,
+				pod.Name,
+				types.MergePatchType,
+				[]byte(`{"metadata":{"annotations":{"accelerator-health.node.x-k8s.io/devices":"{}"}}}`),
+				metav1.PatchOptions{FieldManager: Name},
+			)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		Expect(err).To(MatchError(ContainSubstring(nodeMessage)))
+	})
+
 	It("does not limit another user", func(ctx SpecContext) {
 		pod := createPod(ctx, namespace, other, uniqueName("train"), nil)
 

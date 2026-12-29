@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -24,6 +27,7 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
@@ -194,6 +198,19 @@ func nodeReadCounter(reads *atomic.Int32) client.Client {
 	})
 }
 
+// forbiddenClient returns a client of a user with no permission: the API server refuses each of its requests.
+func forbiddenClient() client.Client {
+	GinkgoHelper()
+
+	config := rest.CopyConfig(env.Config)
+	config.Impersonate = rest.ImpersonationConfig{UserName: "nobody"}
+
+	forbidden, err := client.New(config, client.Options{Scheme: env.Scheme})
+	Expect(err).NotTo(HaveOccurred())
+
+	return forbidden
+}
+
 // beStatus succeeds for a gRPC error with the code, and with message in its message.
 func beStatus(code codes.Code, message string) OmegaMatcher {
 	return And(
@@ -235,6 +252,19 @@ func appliedFields(incident *incidentv1alpha1.Incident, manager string) string {
 
 	return fields[0]
 }
+
+// longOverrideRule is an OverrideConfiguration with a rule of 110 iterations: CEL checks the end of the call after 100.
+const longOverrideRule = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
+kind: OverrideConfiguration
+metadata:
+  name: override-rules
+spec:
+  rules:
+  - name: long-rule
+    when: "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(a, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(b, a * b < 0))"
+    override:
+      status: INFO
+`
 
 var _ = Describe("The writes of the incident service", func() {
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_EarlierNode_ReturnsErrEarlierNode
@@ -332,6 +362,44 @@ var _ = Describe("The writes of the incident service", func() {
 			return late
 		}, codes.DeadlineExceeded),
 	)
+
+	It("replies with the code of the end of a call that ends while an override rule runs, and writes nothing",
+		func(ctx SpecContext) {
+			name := uniqueName("interrupted")
+			createNode(ctx, name)
+			cleanupIncident(name)
+
+			file := filepath.Join(GinkgoT().TempDir(), "overrides.yaml")
+			Expect(os.WriteFile(file, []byte(longOverrideRule), 0o600)).To(Succeed())
+
+			overrides, err := override.Load(file)
+			Expect(err).NotTo(HaveOccurred())
+
+			incidentService, err := NewIncidentService(ctx, env.Client, env.Client, false, nil, WithOverrides(overrides))
+			Expect(err).NotTo(HaveOccurred())
+
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+
+			err = report(cancelled, incidentService, name, failure(name, "DeviceFellOffBus"))
+			Expect(status.Code(err)).To(Equal(codes.Canceled), "%v", err)
+			expectNoIncident(ctx, name)
+
+			Expect(report(ctx, incidentService, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
+		})
+
+	It("replies Internal to a call when the API server forbids the writes of the apiserver, and writes nothing",
+		func(ctx SpecContext) {
+			name := uniqueName("forbidden")
+			createNode(ctx, name)
+			cleanupIncident(name)
+
+			forbidden := serviceOf(forbiddenClient(), env.Client, false, nil)
+
+			err := report(ctx, forbidden, name, failure(name, "DeviceFellOffBus"))
+			Expect(err).To(beStatus(codes.Internal, "forbidden"))
+			expectNoIncident(ctx, name)
+		})
 
 	DescribeTable("writes nothing for a call that changes nothing",
 		func(ctx SpecContext, callAgent string, newIncident func(string) *incidentv1.Incident) {
@@ -476,7 +544,7 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(nodeFailed).To(HaveField("Impact", impactsAfterResend))
 		})
 
-	It("refuses with Unavailable a call that gives the Incident a 9th impact, and keeps the Incident as it is",
+	It("refuses with FailedPrecondition a call that gives the Incident a 9th impact, and keeps the Incident as it is",
 		func(ctx SpecContext) {
 			name := uniqueName("full")
 			createNode(ctx, name)
@@ -495,7 +563,7 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(entryOfType(stored, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", HaveLen(4)))
 
 			err := report(ctx, service, name, deviceFailure("GpuXidError", "gpu-4"))
-			Expect(err).To(beStatus(codes.Unavailable, ErrRefused.Error()))
+			Expect(err).To(beStatus(codes.FailedPrecondition, ErrRefused.Error()))
 
 			capMessage := fmt.Sprintf("an Incident has at most %d impacts", incidentv1alpha1.MaxEntities)
 			Expect(status.Convert(err).Message()).To(ContainSubstring(capMessage))

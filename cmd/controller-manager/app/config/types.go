@@ -20,6 +20,8 @@ type QuarantineControllerConfiguration struct {
 	Client ClientConfiguration
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
+	// NormalEventQPS is the most `Normal` Events that the controller writes each second.
+	NormalEventQPS float32
 }
 
 // DrainerControllerConfiguration is the configuration of the drainer.
@@ -28,6 +30,8 @@ type DrainerControllerConfiguration struct {
 	Client ClientConfiguration
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
+	// NormalEventQPS is the most `Normal` Events that the controller writes each second.
+	NormalEventQPS float32
 	// DeviceConfig is the YAML file of the DeviceConfiguration of the node-agent.
 	DeviceConfig string
 	// Namespace is the namespace of the DrainRequests.
@@ -44,6 +48,8 @@ type LogCollectorControllerConfiguration struct {
 	Client ClientConfiguration
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
+	// NormalEventQPS is the most `Normal` Events that the controller writes each second.
+	NormalEventQPS float32
 	// PodFile is the YAML file of the pod that collects the logs of a node: a v1 Pod.
 	PodFile string
 	// Namespace is the namespace of the pods that collect the logs.
@@ -56,6 +62,8 @@ type RemediationControllerConfiguration struct {
 	Client ClientConfiguration
 	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
 	ConcurrentReconciles int
+	// NormalEventQPS is the most `Normal` Events that the controller writes each second.
+	NormalEventQPS float32
 	// CoolDown is the longest wait for the impacts of an entity to resolve after the success of its RemediationRequest.
 	CoolDown time.Duration
 	// ActionPriority is the order of the recovery actions in a merged ladder, the first action first.

@@ -90,9 +90,11 @@ spec:
             - --quarantine-qps={{ .quarantine.qps }}
             - --quarantine-burst={{ .quarantine.burst | int }}
             - --quarantine-concurrent-reconciles={{ .quarantine.concurrentReconciles | int }}
+            - --quarantine-normal-event-qps={{ .quarantine.normalEventQPS }}
             - --drainer-qps={{ .drainer.qps }}
             - --drainer-burst={{ .drainer.burst | int }}
             - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}
+            - --drainer-normal-event-qps={{ .drainer.normalEventQPS }}
             - --drainer-eviction-timeout={{ .drainer.evictionTimeout }}
             - --drainer-not-ready-timeout={{ .drainer.notReadyTimeout }}
             # The DeviceConfiguration of the node-agent: a drain moves only the pods of a failed device.
@@ -102,12 +104,14 @@ spec:
             - --logcollector-qps={{ .logCollector.qps }}
             - --logcollector-burst={{ .logCollector.burst | int }}
             - --logcollector-concurrent-reconciles={{ .logCollector.concurrentReconciles | int }}
+            - --logcollector-normal-event-qps={{ .logCollector.normalEventQPS }}
             # The pod that collects the logs of a node, in the namespace of the release.
             - --log-collector-pod-file=/etc/log-collector/pod.yaml
             - --log-collector-namespace={{ $.Release.Namespace }}
             - --remediation-qps={{ .remediation.qps }}
             - --remediation-burst={{ .remediation.burst | int }}
             - --remediation-concurrent-reconciles={{ .remediation.concurrentReconciles | int }}
+            - --remediation-normal-event-qps={{ .remediation.normalEventQPS }}
             - --remediation-cool-down={{ .remediation.coolDown }}
             {{- with .remediation.actionPriority }}
             - --remediation-action-priority={{ join "," . }}

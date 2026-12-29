@@ -139,7 +139,9 @@ start with a rule that has only a quarantine section. See [Configuration](config
 - A `NetworkPolicy` lets the pods of the namespace of the release get calls only from this namespace. Each source can
   call the secure port of the apiserver.
 - The apiserver writes an audit event for each call: see [Audit Logs](audit-logging.md).
-- A `ValidatingAdmissionPolicy` lets the node-agent change only the device annotation of the pods of its node.
+- A `ValidatingAdmissionPolicy` lets the node-agent change only the device annotation of the pods of its node. The
+  node-agent reads no pod from the API server. Two risks of the node-agent stay: see
+  [Accepted Risks](configuration/node-agent.md#accepted-risks).
 - When the `Incident`s are custom resources, the webhook of the apiserver checks their writes. It is off by default:
   turn on `apiserver.incidentWebhook.enabled` in production. See
   [The Webhook of the Custom Resources](apiserver.md#the-webhook-of-the-custom-resources).
@@ -159,7 +161,7 @@ The prototype has these limits. They are not promises of later work.
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.
 - The drain mode `EvictionRequest` stops the start.
 - No component writes a status into a `PipelinePolicy` or a `LifecyclePolicy`.
-- An `Incident` holds at most 8 impacts, and keeps them until its delete. A ninth impact gets `UNAVAILABLE`.
+- An `Incident` holds at most 8 impacts, and keeps them until its delete. A ninth impact gets `FAILED_PRECONDITION`.
 - In the CRD mode, no component deletes the `IncidentReport`s of the history.
 - The apiserver reads the policies, the tests and the override rules only at its start. The controller-manager reads
   the policies and the tests only at its start.

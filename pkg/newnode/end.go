@@ -28,6 +28,9 @@ const validationRequestPrefix = "newnode-"
 // conditionMessagePrefix starts the message of NewNodeValidated, before the name of the ValidationRequest.
 const conditionMessagePrefix = "Request "
 
+// requestedDetail ends the message of NewNodeValidated while the ValidationRequest of the Node runs.
+const requestedDetail = "new node validation requested"
+
 // BatchSpanName is the name of the span of the end of a batch: the root of the trace of its ValidationRequest.
 const BatchSpanName = Name + ".batch"
 
@@ -290,7 +293,7 @@ func (r *Reconciler) setNewNodeValidationCondition(
 		WithType(incidentv1alpha1.NodeConditionNewNodeValidated).
 		WithStatus(corev1.ConditionUnknown).
 		WithReason(incidentv1alpha1.ReasonInProgress).
-		WithMessage(conditionMessage(validationRequestName, "new node validation requested")).
+		WithMessage(conditionMessage(validationRequestName, requestedDetail)).
 		WithLastHeartbeatTime(metav1.Now()).
 		WithLastTransitionTime(transition)
 

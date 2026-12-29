@@ -13,4 +13,7 @@
 // A first quarantine, also with no patch, calls breaker.Admit with the rule of the plan, which the status keeps. The
 // release calls breaker.Release after the patch. While the policy of a held quarantine is TRIPPED, the pass changes no
 // Node and writes nothing. The workers wait for the breaker load.
+//
+// A plan or apply error goes into the message of Quarantined with the stored plan, and the pass retries. A quarantine
+// that holds stays True and Succeeded at the generation of its plan: the breaker load counts it, and the drainer waits.
 package controller

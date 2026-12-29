@@ -56,6 +56,7 @@ func (o *IncidentControllerOptions) AddFlags(fs *pflag.FlagSet) {
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *IncidentControllerOptions) Validate() []error {
 	errs := validateController(Incident, o.Client, &o.ConcurrentReconciles)
+	errs = append(errs, validateEvents(Incident, o.Client, 0)...)
 
 	if o.IncidentTTL < minIncidentTTL {
 		errs = append(errs, fmt.Errorf("--incident-ttl must be at least %s, got %s", minIncidentTTL, o.IncidentTTL))

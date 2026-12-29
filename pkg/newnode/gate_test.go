@@ -248,6 +248,52 @@ var _ = Describe("The gate reconciler", func() {
 				Should(Succeed(), "the update of the Node wakes the reconciler")
 		})
 
+	It("shows the error of a readiness criterion that cannot be evaluated in NewNodeValidated, and removes the gate "+
+		"when the criterion passes",
+		func(ctx SpecContext) {
+			spec := specName()
+			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
+			startReconciler(ctx, 0, interceptor.Funcs{})
+
+			criterion := incidentv1alpha1.ReadinessCriterion{
+				Name:       "ready-label",
+				Expression: `node.metadata.labels["` + readyLabel + `"] == "true"`,
+			}
+			startGateReconciler(ctx, loadCriteria(criterion))
+
+			node := createNode(ctx, spec, "node", nil)
+			validationRequest := expectValidationRequest(ctx, node)
+			endValidationRequest(
+				ctx,
+				validationRequest,
+				incidentv1alpha1.ValidationPhaseSucceeded,
+				testResult(node, incidentv1alpha1.ValidationOutcomePassed),
+			)
+
+			Eventually(ctx, func(g Gomega) {
+				g.Expect(conditionOf(ctx, g, node.Name)).To(And(
+					HaveField("Status", corev1.ConditionUnknown),
+					HaveField("Reason", incidentv1alpha1.ReasonInProgress),
+					HaveField("Message", And(
+						HavePrefix("Request "+validationRequest.Name+": failed to apply the removal of the gate taint: "),
+						ContainSubstring("failed to evaluate the criterion ready-label"),
+					)),
+				))
+			}).
+				WithTimeout(timeout).
+				Should(Succeed(), "the condition shows the error, and keeps the name of the request")
+			Expect(gateOf(ctx, Default, node.Name)).To(ConsistOf(gate))
+
+			updateNode(ctx, node.Name, func(current *corev1.Node) { current.Labels[readyLabel] = "true" })
+
+			Eventually(ctx, func(g Gomega) {
+				g.Expect(gateOf(ctx, g, node.Name)).To(BeEmpty())
+				g.Expect(conditionOf(ctx, g, node.Name)).To(HaveField("Status", corev1.ConditionTrue))
+			}).
+				WithTimeout(wakeTimeout).
+				Should(Succeed(), "the update of the Node wakes the reconciler")
+		})
+
 	It("removes the gate taint one time for each request, so a gate taint that someone adds again stays",
 		func(ctx SpecContext) {
 			spec := specName()

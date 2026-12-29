@@ -110,7 +110,7 @@ message RemediationStep {
 The pipeline gives each action to a remediation plugin as is. Your plugins decide which actions they support. The chart
 orders the common actions in `controllerManager.remediation.actionPriority`.
 
-The ladder of an impact cannot change. A call that sends another ladder for a stored impact gets `INVALID_ARGUMENT`.
+The ladder of an impact cannot change. A call that sends another ladder for a stored impact gets `FAILED_PRECONDITION`.
 This rule holds also after the impact resolves, until the incident controller deletes the `Incident`.
 
 ## Measurements
@@ -119,6 +119,8 @@ A measurement is a `google.protobuf.Any` of a well-known type of protobuf, such 
 `google.protobuf.StringValue`:
 
 - The apiserver refuses a measurement of an unknown type, or with bad data.
+- The key of a measurement has at most 64 bytes.
+- Before the conversion to JSON, the type URL and the value of one measurement have at most 4,096 bytes.
 - The JSON of one measurement has at most 1,024 bytes.
 - An override rule reads a measurement as JSON, such as `report.measurements.xid.value == '109'`.
 

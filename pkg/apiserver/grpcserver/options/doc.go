@@ -9,5 +9,6 @@
 //
 // A connection has a maximum age, so that a rollout spreads the plugins over the new replicas. A connection with no
 // call for 30 seconds closes, so a plugin holds no connection between its reports. The read buffer is off, because TLS
-// keeps a buffer.
+// keeps a buffer. Five options bound a client that holds calls that do not end: the age grace, the streams of a
+// connection, the setup time, the header bytes and the ping policy.
 package options

@@ -42,7 +42,8 @@ var _ = Describe("ValidationRequest controller", func() {
 
 				result.Target, result.Test = nodeName, "basic"
 				Expect(validationRequest.Status).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-					Phase: incidentv1alpha1.ValidationPhaseSucceeded,
+					Phase:      incidentv1alpha1.ValidationPhaseSucceeded,
+					Conditions: validated(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, "The request succeeded"),
 					TestGroups: []incidentv1alpha1.TestGroupStatus{{
 						Name:   testGroupName,
 						Target: nodeName,
@@ -92,7 +93,8 @@ var _ = Describe("ValidationRequest controller", func() {
 				validationRequest := harness.run(ctx, validationRequestName, harness.finishing(passedWithMessage))
 
 				Expect(validationRequest.Status).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-					Phase: incidentv1alpha1.ValidationPhaseSucceeded,
+					Phase:      incidentv1alpha1.ValidationPhaseSucceeded,
+					Conditions: validated(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, "The request succeeded"),
 					TestGroups: []incidentv1alpha1.TestGroupStatus{{
 						Name:  testGroupName,
 						Tests: []string{"basic"},
@@ -194,8 +196,9 @@ var _ = Describe("ValidationRequest controller", func() {
 			validationRequest := harness.run(ctx, validationRequestName)
 
 			Expect(validationRequest.Status).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-				Phase:   incidentv1alpha1.ValidationPhaseSucceeded,
-				Skipped: &incidentv1alpha1.SkippedStatus{Nodes: []string{node1, node2}},
+				Phase:      incidentv1alpha1.ValidationPhaseSucceeded,
+				Conditions: validated(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, "The request succeeded"),
+				Skipped:    &incidentv1alpha1.SkippedStatus{Nodes: []string{node1, node2}},
 			}))
 		})
 
@@ -598,7 +601,8 @@ var _ = Describe("ValidationRequest controller", func() {
 
 				result.Target, result.Test = nodeName, "basic"
 				Expect(validationRequest.Status).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-					Phase: incidentv1alpha1.ValidationPhaseFailed,
+					Phase:      incidentv1alpha1.ValidationPhaseFailed,
+					Conditions: validated(metav1.ConditionFalse, incidentv1alpha1.ReasonFailed, "The request failed"),
 					TestGroups: []incidentv1alpha1.TestGroupStatus{{
 						Name:   testGroupName,
 						Target: nodeName,
@@ -678,7 +682,8 @@ var _ = Describe("ValidationRequest controller", func() {
 			validationRequest := harness.run(ctx, validationRequestName, harness.finishing(failed))
 
 			Expect(validationRequest.Status).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-				Phase: incidentv1alpha1.ValidationPhaseFailed,
+				Phase:      incidentv1alpha1.ValidationPhaseFailed,
+				Conditions: validated(metav1.ConditionFalse, incidentv1alpha1.ReasonFailed, "The request failed"),
 				TestGroups: []incidentv1alpha1.TestGroupStatus{{
 					Name:   testGroupName,
 					Target: nodeName,
@@ -723,7 +728,8 @@ var _ = Describe("ValidationRequest controller", func() {
 			validationRequest := harness.run(ctx, validationRequestName, harness.finishing(failed), harness.finishing(passed))
 
 			Expect(validationRequest.Status).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-				Phase: incidentv1alpha1.ValidationPhaseSucceeded,
+				Phase:      incidentv1alpha1.ValidationPhaseSucceeded,
+				Conditions: validated(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, "The request succeeded"),
 				TestGroups: []incidentv1alpha1.TestGroupStatus{{
 					Name:   testGroupName,
 					Target: nodeName,
@@ -859,7 +865,8 @@ var _ = Describe("ValidationRequest controller", func() {
 				validationRequest := harness.run(ctx, validationRequestName, deleteSecondNode, finishOnFirstNode)
 
 				Expect(validationRequest.Status).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-					Phase: incidentv1alpha1.ValidationPhaseSucceeded,
+					Phase:      incidentv1alpha1.ValidationPhaseSucceeded,
+					Conditions: validated(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, "The request succeeded"),
 					TestGroups: []incidentv1alpha1.TestGroupStatus{{
 						Name:  testGroupName,
 						Tests: []string{"basic"},
@@ -1229,7 +1236,8 @@ var _ = Describe("ValidationRequest controller", func() {
 
 				Eventually(func(g Gomega) {
 					g.Expect(normalized(get(ctx, validationRequestName).Status)).To(Equal(incidentv1alpha1.ValidationRequestStatus{
-						Phase: incidentv1alpha1.ValidationPhaseSucceeded,
+						Phase:      incidentv1alpha1.ValidationPhaseSucceeded,
+						Conditions: validated(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, "The request succeeded"),
 						TestGroups: []incidentv1alpha1.TestGroupStatus{{
 							Name:   testGroupName,
 							Target: nodeName,

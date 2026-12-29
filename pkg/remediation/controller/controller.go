@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -20,8 +21,8 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
@@ -88,7 +89,7 @@ func NewReconciler(
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	registerRequestEnds(r.priority)
 
-	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
+	withEvents := incidentevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
 	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
 
 	err := ctrl.NewControllerManagedBy(mgr).
@@ -138,7 +139,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	newPlan, newPolicy, enabled, err := r.plan(ctx, &incident.Spec, oldPlan, generationChanged, newWork)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to plan the remediation: %w", err)
+		planErr := fmt.Errorf("failed to plan the remediation: %w", err)
+
+		return r.failPass(ctx, incident, "Cannot plan the remediation: "+err.Error(), planErr)
 	}
 
 	noPlan := newPlan == nil && oldPlan == nil
@@ -179,7 +182,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if !tripped {
 		condition, requests, previous, requeueAfter, err = r.apply(ctx, incident, newPlan)
 		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("failed to apply the remediation plan: %w", err)
+			applyErr := fmt.Errorf("failed to apply the remediation plan: %w", err)
+
+			return r.failPass(ctx, incident, "Cannot apply the remediation plan: "+err.Error(), applyErr)
 		}
 	}
 
@@ -198,6 +203,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	incidentlock.Record(reply)
 
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// failPass writes the error of a pass into Remediated with the stored section, and returns the error for a retry.
+func (r *Reconciler) failPass(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	message string,
+	passErr error,
+) (reconcile.Result, error) {
+	tracing.EndStep(ctx, passErr)
+
+	failed := stage.ErrorCondition(incident, remediatedCondition(incident, reasonRunning, message))
+	if !stage.ConditionChanged(incident, failed) {
+		return reconcile.Result{}, passErr
+	}
+
+	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+
+	section := &incidentv1alpha1.IncidentStatus{Remediation: incident.Status.Remediation.DeepCopy()}
+
+	reply, err := stage.Record(ctx, r.client, incident, Name, section, failed)
+	if err != nil {
+		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to record the error of the pass: %w", err), passErr)
+	}
+
+	incidentlock.Record(reply)
+
+	return reconcile.Result{}, passErr
 }
 
 // storedPlan returns the plan in the remediation section of incident and the generation of the section, or nil and 0.

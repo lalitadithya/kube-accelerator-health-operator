@@ -242,6 +242,19 @@ var slotsFilter = bson.D{{Key: fieldID, Value: slotsID}}
 // counterValue is the projection of a read of the value of the counter.
 var counterValue = bson.D{{Key: fieldValue, Value: 1}}
 
+// The projections of the reads of the documents of the entries.
+var (
+	// allFields reads each field of a document: no projection.
+	allFields bson.D
+
+	// entryRevisions reads the key and the revisions of an entry, with no value.
+	entryRevisions = bson.D{
+		{Key: fieldID, Value: 1},
+		{Key: fieldRev, Value: 1},
+		{Key: fieldCreateRev, Value: 1},
+	}
+)
+
 // timeSlot returns the field of the slot of revision in the document of the slots, such as times.17.
 func (d *Driver) timeSlot(revision int64) string {
 	return fmt.Sprintf("%s.%d", fieldTimes, revision%d.shared)

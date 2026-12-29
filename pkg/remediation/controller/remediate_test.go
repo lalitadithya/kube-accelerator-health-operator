@@ -256,26 +256,34 @@ var _ = Describe("The plan of the remediation", func() {
 		}),
 	)
 
-	It("fails, and writes nothing, when a rule reads a label that the Node does not have", func(ctx SpecContext) {
-		rule := remediateRule("pool", incidentv1alpha1.Match{
-			All: []incidentv1alpha1.Rule{{
-				Kind:       incidentv1alpha1.RuleKindNode,
-				Expression: `node.metadata.labels["pool"] == "gpu"`,
-			}},
-		})
-		reconciler := newRemediation(loadPolicies(ctx, rule), clock.RealClock{})
-		name := drainedNode(ctx, rebootEntries)
-		before := getIncident(ctx, name).ResourceVersion
+	It("fails, and shows the error in Remediated with no plan, when a rule reads a label that the Node does not have",
+		func(ctx SpecContext) {
+			rule := remediateRule("pool", incidentv1alpha1.Match{
+				All: []incidentv1alpha1.Rule{{
+					Kind:       incidentv1alpha1.RuleKindNode,
+					Expression: `node.metadata.labels["pool"] == "gpu"`,
+				}},
+			})
+			reconciler := newRemediation(loadPolicies(ctx, rule), clock.RealClock{})
+			name := drainedNode(ctx, rebootEntries)
 
-		for range 2 {
 			_, err := pass(ctx, reconciler, name)
 			Expect(err).To(MatchError(ContainSubstring("failed to plan the remediation: failed to evaluate the " +
 				"remediation rules")))
-		}
 
-		Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before), "no write")
-		Expect(remediationRequestsOf(ctx, name)).To(BeEmpty(), "no RemediationRequest")
-	})
+			failed := getIncident(ctx, name)
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Cannot plan the remediation: failed to evaluate the remediation rules",
+			))
+			Expect(failed.Status.Remediation).To(BeNil(), "no plan")
+
+			_, err = pass(ctx, reconciler, name)
+			Expect(err).To(HaveOccurred())
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(failed.ResourceVersion), "the same error writes nothing")
+			Expect(remediationRequestsOf(ctx, name)).To(BeEmpty(), "no RemediationRequest")
+		})
 
 	It("is not made when no entry is open", func(ctx SpecContext) {
 		reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
@@ -418,8 +426,8 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 		})
 
 	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestHandleEvent/Failed RESTART_VM action
-	It("fails with no write while the request of an earlier Incident of the node has the name, and creates the "+
-		"request after it goes",
+	It("fails, and shows the error in Remediated, while the request of an earlier Incident of the node has the name, "+
+		"and creates the request after it goes",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, rebootEntries)
@@ -438,15 +446,19 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, old))).To(Succeed())
 			})
 
-			before := getIncident(ctx, name).ResourceVersion
-
 			for range 2 {
 				_, err := pass(ctx, reconciler, name)
 				Expect(err).To(MatchError(kubeclient.ErrOwnerMismatch))
 				Expect(err).NotTo(MatchError(kubeclient.ErrOtherOwner))
 			}
 
-			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before), "no write")
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Cannot apply the remediation plan: ",
+			))
+			Expect(remediatedOf(ctx, name).Message).To(ContainSubstring(rebootName))
+			Expect(getIncident(ctx, name).Status.Remediation).To(BeNil(), "no plan before its first steps run")
 			Expect(getRemediationRequest(ctx, rebootName)).To(HaveField("UID", old.UID), "the old request stays as it is")
 
 			Expect(env.Client.Delete(ctx, old)).To(Succeed(), "the garbage collector deletes the old request")

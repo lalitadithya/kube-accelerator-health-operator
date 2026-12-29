@@ -2,7 +2,7 @@
 //
 // A pass is level triggered, trusts the cache, and holds the lock of pkg/incident/lock. It acts when the Incident
 // is not deleted or paused, and Drained is Succeeded at the generation. When the generation changed, plan keeps the
-// type of stage.SelectedEntry when its rule is on.
+// type of stage.SelectedEntry when its rule is on. A plan error shows in LogCollected InProgress with the stored plan.
 //
 // With no rule on, LogCollected is Succeeded and the remediation goes on, where other stages write nothing. The
 // remediation needs this controller: it starts after LogCollected is Succeeded.

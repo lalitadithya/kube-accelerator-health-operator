@@ -20,8 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
@@ -89,7 +89,7 @@ func NewReconciler(
 
 // SetupWithManager registers the controller with mgr: it watches the Incidents, the lock wakes and the Nodes to write.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	withEvents := failevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
+	withEvents := incidentevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
 	traced := stage.Traced[incidentv1alpha1.Incident](Name, mgr.GetCache(), withEvents)
 
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).

@@ -25,7 +25,7 @@ Each `Report` call goes through these steps, in order. The first step that refus
 
 | Step | What it checks | Reply when it refuses |
 | --- | --- | --- |
-| 1. Calls in flight | At most 500 calls at one time in each replica, before the apiserver reads the request. | `UNAVAILABLE` |
+| 1. Calls in flight | At most 500 calls at one time in each replica, before the apiserver reads the request. | `RESOURCE_EXHAUSTED` |
 | 2. Metrics and log | Counts and logs each call, also a call that a later step refuses. | |
 | 3. Audit | Writes an audit event for the call, also for a call that a later step refuses. | |
 | 4. Token form | A bearer token, a compact JWS of three parts, with at most 8,192 bytes. | `UNAUTHENTICATED` |
@@ -34,8 +34,8 @@ Each `Report` call goes through these steps, in order. The first step that refus
 | 7. Validation | The size of the call, and the form of each incident. | `INVALID_ARGUMENT`, `PERMISSION_DENIED` or `UNIMPLEMENTED` |
 | 8. Primary rate limit | The requests of each node. | `RESOURCE_EXHAUSTED` |
 | 9. Secondary rate limit | The state changes of each impact. | `RESOURCE_EXHAUSTED` |
-| 10. Override rules | The rules change the status or the ladder of an incident. Then the validation runs again. | `INVALID_ARGUMENT` or `UNAVAILABLE` |
-| 11. Write | The merge into the `Incident`, and the `IncidentReport`s of the history. | `INVALID_ARGUMENT` or `UNAVAILABLE` |
+| 10. Override rules | The rules change the status or the ladder of an incident. Then the validation runs again. | `FAILED_PRECONDITION` |
+| 11. Write | The merge into the `Incident`, and the `IncidentReport`s of the history. | `FAILED_PRECONDITION`, `UNAVAILABLE` or `INTERNAL` |
 
 A call over the limit of calls in flight gets no audit event. The metric
 `accelerator_health_grpc_rate_limit_refusals_total` with the label `limit="inflight"` counts it.
@@ -58,13 +58,15 @@ The apiserver writes each call into the `Incident` with the name of the node of 
 
 The write checks refuse these calls:
 
-- A call for a deleted `Incident` that waits for its finalizer. Send the call again after the delete.
-- A call that gives a stored impact another ladder: the reply is `INVALID_ARGUMENT`.
+- A call for a deleted `Incident` that waits for its finalizer: the reply is `UNAVAILABLE`. Send the call again after
+  the delete.
+- A call that gives a stored impact another ladder.
 - A `RESOLVED` for an open impact with validation tests: a passed test resolves it.
 - A call that makes the `Incident` hold more than 8 impacts.
 
-Each refusal of the write, apart from a changed ladder, replies `UNAVAILABLE`. A call that loses a race with another
-write of the `Incident` also gets `UNAVAILABLE`: send it again.
+The last three refusals reply `FAILED_PRECONDITION`: the same call fails again. A call that loses a race with another
+write of the `Incident` gets `UNAVAILABLE`: send it again. When the kube-apiserver refuses a write for the rights of
+the apiserver, the reply is `INTERNAL`.
 
 A refusal writes nothing, but the write is not one step. For a new node, the apiserver first creates an empty
 `Incident`. Then it sends one apply for each entry type and entity whose impacts the call changes. When an apply
@@ -112,11 +114,12 @@ apiserver:
 The rules work in this way:
 
 - They run after the authentication, the RBAC and the validation. Thus a rule can raise an `INFO` incident.
-- The validation then checks the changed call again. A call that a rule makes invalid gets the reply of the validation.
+- The validation then checks the changed call again. A call that a rule makes invalid gets `FAILED_PRECONDITION`,
+  with the message of the validation.
 - The rate limits count the call as the agent sent it.
 - The history keeps the changed incident, with the rule in the annotation
   `accelerator-health.node.x-k8s.io/override-rule` of its `IncidentReport`.
-- A rule that fails to evaluate fails its call with `UNAVAILABLE`.
+- A rule that fails to evaluate fails its call with `FAILED_PRECONDITION`.
 - A change of the rules can give an impact of an `Incident` another ladder. Then the apiserver refuses its reports.
 
 See [Override Rules](configuration/apiserver.md#override-rules) for the format.
@@ -130,7 +133,7 @@ Each replica of the apiserver keeps its own limits:
 | Primary | 2 requests a minute, burst 2 | The requests of each node. | `RESOURCE_EXHAUSTED` |
 | Primary, `INFO` tier | 4 requests a minute, burst 4 | The requests of each node with only `INFO` incidents. | `RESOURCE_EXHAUSTED` |
 | Secondary | 2 changes in 5 minutes | The state changes of each impact: an open or a resolve. | `RESOURCE_EXHAUSTED` |
-| Calls in flight | 500 | The calls that a replica runs at one time. | `UNAVAILABLE` |
+| Calls in flight | 500 | The calls that a replica runs at one time. | `RESOURCE_EXHAUSTED` |
 
 An invalid call takes no token. A request over a rate limit also takes no token. An agent that gets
 `RESOURCE_EXHAUSTED` sends the call again later: its next periodic report also recovers the state.
@@ -265,8 +268,13 @@ rights, see [Authentication](configuration/authentication.md).
 apiserver:
   replicas: 2
   grpcPort: 50051
+  mongodb:
+    enabled: true
+    uriSecret:
+      name: mongodb-uri
   history:
     enabled: true
+    storage: database
   grpc:
     primaryRateLimit:
       enabled: true
@@ -277,6 +285,9 @@ apiserver:
       changes: 2
       window: 5m
 ```
+
+The history needs `history.storage`. This example keeps the reports in MongoDB, the history mode. See
+[Storage Modes](external-datastore.md).
 
 ## Key Features
 
@@ -304,8 +315,10 @@ the files again when they change. A bad certificate at the start stops the apise
 
 ### Graceful Shutdown
 
-At SIGTERM, `/readyz` fails first. The apiserver serves for 10 more seconds, so that the Service removes the pod. Then
-the gRPC server stops, and the calls in flight have 20 seconds to end. The generic server stops last.
+At SIGTERM, `/readyz` fails first, so that the Service removes the pod. At the same time, the gRPC server refuses each
+new call, and gives the calls in flight up to 20 seconds to end. The generic API serves for `shutdownDelaySeconds`
+more, 10 seconds by default. The generic server stops last. An agent sends a refused call again, and the Service sends
+it to another replica.
 
 ### When No Apiserver Is Ready
 
@@ -324,11 +337,18 @@ Two or more replicas and the `PodDisruptionBudget` keep an apiserver ready throu
 ### Policies at the Start
 
 The apiserver reads the `PipelinePolicy`s, the `LifecyclePolicy`s, the `ValidationTest`s and the override rules once,
-at its start. A bad rule stops the start. After a change, restart the apiserver:
+at its start. The controller-manager also reads the policies and the tests once, at its start. A bad rule stops the
+start. After a change of a `PipelinePolicy`, a `LifecyclePolicy` or a `ValidationTest`, restart both Deployments, and
+wait for their rollouts:
 
 ```bash
-kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
+kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver deployment/controller-manager
+kubectl -n kube-accelerator-health-operator rollout status deployment/apiserver
+kubectl -n kube-accelerator-health-operator rollout status deployment/controller-manager
 ```
+
+Until the rollouts end, the old pods act on the old policies. A change of only the override rules needs only a restart
+of the apiserver.
 
 ## Troubleshooting
 
@@ -338,7 +358,8 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 
 ## Known Limits
 
-- An `Incident` holds at most 8 impacts, and its impacts stay until its delete. A ninth impact gets `UNAVAILABLE`.
+- An `Incident` holds at most 8 impacts, and its impacts stay until its delete. A ninth impact gets
+  `FAILED_PRECONDITION`.
 - The webhook of the custom resources is off by default. Then a user who may patch an `Incident` can change its
   impacts.
 - With the webhook on, the writes of the spec of an `Incident` fail while no apiserver is ready. The creates of an

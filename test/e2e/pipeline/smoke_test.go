@@ -159,12 +159,14 @@ var _ = Describe("Two fatal failures of a GPU of a real node, the second after t
 		// NVSentinel: tests/smoke_test.go: TestFatalHealthEvent: Can start node label watcher
 		// NVSentinel: tests/smoke_test.go: TestFatalHealthEvent: Can send fatal health event
 		// NVSentinel: tests/smoke_test.go: TestFatalHealthEvent: Node is cordoned
-		It("cordons and taints the node for the failure of a GPU that a reboot of the node recovers",
+		It("cordons and taints the node for the failure of a GPU that a reboot of the node recovers, and tells it in a "+
+			"Normal Event on the Incident",
 			func(ctx SpecContext) {
 				Expect(states.States()).To(BeEmpty(), "the node %s has a state before its failure", nodeName)
 
 				f.Report(ctx, gpuFailure(nodeName, gpu0, reboot))
 				expectCordonedByRule(ctx, nodeName)
+				waitForNormalEvent(ctx, nodeName, "Quarantined")
 
 				entries := getIncident(ctx, nodeName).Spec.Incidents
 				Expect(entries).To(onlyNodeFailedEntry(nodeName, nodeImpact(framework.DefaultReason, false)))

@@ -293,7 +293,7 @@ var _ = Describe("A drain that runs", func() {
 		reconciler := newDrainer(ctx, gpuKinds())
 
 		startDrain(ctx, reconciler, node.Name)
-		expectRefusedEviction(ctx, reconciler, node.Name)
+		expectBudgetWait(ctx, reconciler, node.Name)
 		Expect(evicted(ctx, namespace, "gpu-0")).To(BeFalse())
 
 		updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
@@ -301,7 +301,7 @@ var _ = Describe("A drain that runs", func() {
 		})
 		catchUp(ctx, node.Name)
 
-		expectRefusedEviction(ctx, reconciler, node.Name)
+		expectBudgetWait(ctx, reconciler, node.Name)
 		Expect(drainPlan(ctx, node.Name).Devices).To(
 			Equal([]incidentv1alpha1.EntitySelector{gpu("GPU-0"), gpu("GPU-1")}),
 			"an impact that ends does not narrow the drain",
@@ -952,7 +952,7 @@ var _ = Describe("A drain that runs", func() {
 			Expect(drainedOf(ctx, node.Name)).To(HaveField("Message", ContainSubstring(namespace+"/batch-f, and 1 more")))
 		})
 
-	It("lists the refused evictions in the order of the pods, and writes nothing when the same evictions fail again",
+	It("lists the refused evictions in the order of the pods, and writes nothing when the same evictions wait again",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
@@ -968,8 +968,7 @@ var _ = Describe("A drain that runs", func() {
 			quarantine(ctx, node)
 			reconciler := newDrainer(ctx, nil)
 
-			_, err := pass(ctx, reconciler, node.Name)
-			Expect(err).To(HaveOccurred())
+			expectBudgetWait(ctx, reconciler, node.Name)
 
 			message := drainedOf(ctx, node.Name).Message
 			positions := make([]int, 0, len(names))
@@ -983,9 +982,64 @@ var _ = Describe("A drain that runs", func() {
 
 			before := getIncident(ctx, node.Name)
 
-			_, err = pass(ctx, reconciler, node.Name)
-			Expect(err).To(HaveOccurred())
+			expectBudgetWait(ctx, reconciler, node.Name)
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(before.ResourceVersion))
+		})
+
+	It("waits with no error while a PodDisruptionBudget refuses an eviction, also when the other evictions of the "+
+		"pass pass, and evicts the pod when the budget allows it",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			runPod(ctx, createPod(ctx, namespace, "free", node.Name))
+			runPod(ctx, createPod(ctx, namespace, "protected", node.Name, withLabels(map[string]string{"app": "protected"})))
+			unblock := blockEvictions(ctx, namespace, "app", "protected")
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, nil)
+
+			result, err := pass(ctx, reconciler, node.Name)
+			Expect(err).NotTo(HaveOccurred(), "a refusal of a budget is a wait, not a failed pass")
+			Expect(result.RequeueAfter).To(
+				And(BeNumerically(">", 0), BeNumerically("<=", budgetRetry)),
+				"the pass comes back soon, with no backoff",
+			)
+			Expect(evicted(ctx, namespace, "free")).To(BeTrue(), "the other eviction of the pass passes")
+			Expect(evicted(ctx, namespace, "protected")).To(BeFalse())
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"failed to evict pod "+namespace+"/protected: Cannot evict pod as it would violate the pod's "+
+					"disruption budget.",
+			), "the condition names the refusal")
+
+			unblock()
+
+			mustPass(ctx, reconciler, node.Name)
+			Expect(evicted(ctx, namespace, "protected")).To(BeTrue(), "the pass after the wait evicts the pod")
+		})
+
+	It("fails the pass of an eviction that fails for another cause, also next to a refusal of a budget",
+		func(ctx SpecContext) {
+			evictPolicy(ctx)
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			runPod(ctx, createPod(ctx, namespace, "protected", node.Name, withLabels(map[string]string{"app": "protected"})))
+			runPod(ctx, createPod(ctx, namespace, "twice", node.Name, withLabels(map[string]string{"app": "twice"})))
+			blockEvictions(ctx, namespace, "app", "protected")
+			blockEvictions(ctx, namespace, "app", "twice")
+			blockEvictions(ctx, namespace, "app", "twice")
+			createIncident(ctx, node.Name, nodeEntry(node.Name))
+			quarantine(ctx, node)
+			reconciler := newDrainer(ctx, nil)
+
+			_, err := pass(ctx, reconciler, node.Name)
+			Expect(err).To(MatchError(ContainSubstring("more than one PodDisruptionBudget")), "two budgets of a pod")
+			Expect(drainedOf(ctx, node.Name)).To(And(
+				haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, "more than one PodDisruptionBudget"),
+				HaveField("Message", ContainSubstring("Cannot evict pod as it would violate the pod's disruption budget.")),
+			), "the condition names each failed eviction")
 		})
 
 	It("with two timeouts of DeleteAfterTimeout deletes the pods of the shorter timeout first", func(ctx SpecContext) {
@@ -1066,7 +1120,7 @@ var _ = Describe("A drain that runs", func() {
 
 			waitPast(terminating, int64(evictionTimeout.Seconds()))
 
-			expectRefusedEviction(ctx, reconciler, node.Name)
+			expectBudgetWait(ctx, reconciler, node.Name)
 			Expect(gone(ctx, namespace, "stuck")).To(BeTrue(), "the overdue pod is deleted")
 			Expect(evicted(ctx, namespace, "protected")).To(BeFalse(), "the budget keeps the running pod")
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(

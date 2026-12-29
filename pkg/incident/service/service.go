@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -37,10 +38,10 @@ var (
 	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer")
 )
 
-// ErrRefused means that the check of the service refuses the Incident after the call: the reply is Unavailable.
+// ErrRefused means that the check of the service refuses the Incident after the call: the reply is FailedPrecondition.
 var ErrRefused = errors.New("the Incident refuses the call")
 
-// ErrLadderChanged means that the call changes the recovery ladder of an impact: the reply is InvalidArgument.
+// ErrLadderChanged means that the call changes the recovery ladder of an impact: the reply is FailedPrecondition.
 var ErrLadderChanged = errors.New("the recovery ladder of an impact cannot change")
 
 // IncidentService serves the IncidentServiceV1 gRPC API.
@@ -148,7 +149,7 @@ func NewIncidentService(
 	return incidentService, nil
 }
 
-// Report writes a call and its history: OK, InvalidArgument for a changed ladder, the end of the call, or Unavailable.
+// Report writes a call and its history: OK, the code of writeCode, or the code of the end of the call.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents) (*emptypb.Empty, error) {
 	defer grpcratelimit.ReservationsFromContext(ctx).Settle()
@@ -187,15 +188,22 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 		incidentWrites.WithLabelValues(writeError(err)).Inc()
 		klog.FromContext(ctx).Error(err, "Call not acknowledged")
 
-		code := codes.Unavailable
-		if errors.Is(err, ErrLadderChanged) {
-			code = codes.InvalidArgument
-		}
-
-		return nil, status.Errorf(code, "failed to write the Incident: %v", err)
+		return nil, status.Errorf(writeCode(err), "failed to write the Incident: %v", err)
 	}
 
 	return &emptypb.Empty{}, nil
+}
+
+// writeCode returns the code of a write that failed with err: Unavailable only for a failure that a retry can pass.
+func writeCode(err error) codes.Code {
+	switch {
+	case errors.Is(err, ErrRefused), errors.Is(err, ErrLadderChanged), apierrors.IsInvalid(err):
+		return codes.FailedPrecondition
+	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
+		return codes.Internal
+	default:
+		return codes.Unavailable
+	}
 }
 
 // applyOverrides returns the incidents of a call after the override rules, the rule of each copy, or the refusal.
@@ -210,17 +218,21 @@ func (s *IncidentService) applyOverrides(
 	}
 
 	overridden, rules, err := s.overrides.Apply(ctx, nodeName, agent, incidents)
+
+	callEnded := err != nil && ctx.Err() != nil
+	if callEnded {
+		return nil, nil, status.FromContextError(ctx.Err()).Err()
+	}
+
 	if err != nil {
-		return nil, nil, status.Errorf(codes.Unavailable, "failed to apply the override rules: %v", err)
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "failed to apply the override rules: %v", err)
 	}
 
 	if err := grpcvalidation.CheckOverridden(nodeName, agent, overridden); err != nil {
-		refusal := status.Convert(err)
-
 		return nil, nil, status.Errorf(
-			refusal.Code(),
+			codes.FailedPrecondition,
 			"failed to check the call after the override rules: %s",
-			refusal.Message(),
+			status.Convert(err).Message(),
 		)
 	}
 

@@ -88,7 +88,14 @@ func (r *GateReconciler) applyGateRemoval(
 	case validationRequest.Status.Phase != incidentv1alpha1.ValidationPhaseSucceeded:
 		logger.V(4).Info("The ValidationRequest of the Node runs", "phase", validationRequest.Status.Phase)
 
-		return nil, 0, nil
+		running := resultCondition(
+			corev1.ConditionUnknown,
+			incidentv1alpha1.ReasonInProgress,
+			validationRequestName,
+			requestedDetail,
+		)
+
+		return running, 0, nil
 	}
 
 	return r.releaseNode(ctx, node, validationRequest, released)

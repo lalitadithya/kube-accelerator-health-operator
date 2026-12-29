@@ -1110,11 +1110,16 @@ func deadlineResult(limit time.Duration) gomegatypes.GomegaMatcher {
 	return And(HaveField("RequeueAfter", BeNumerically("~", limit, 5*time.Second)), HaveField("Priority", BeNil()))
 }
 
-// expectRefusedEviction runs one pass of a drain whose eviction the API server refuses with 429, and checks the error.
-func expectRefusedEviction(ctx context.Context, reconciler *drainer, name string) {
+// expectBudgetWait runs one pass of a drain whose evictions a PodDisruptionBudget refuses: a short wait, no error.
+func expectBudgetWait(ctx context.Context, reconciler *drainer, name string) {
 	GinkgoHelper()
 
-	_, err := pass(ctx, reconciler, name)
-	Expect(err).To(MatchError(ContainSubstring("failed to request the evictions")))
-	Expect(apierrors.IsTooManyRequests(err)).To(BeTrue(), "error: %v", err)
+	result, err := pass(ctx, reconciler, name)
+	Expect(err).NotTo(HaveOccurred(), "a refusal of a budget is a wait")
+	Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", budgetRetry)))
+	Expect(drainedOf(ctx, name)).To(haveDrained(
+		metav1.ConditionFalse,
+		incidentv1alpha1.ReasonInProgress,
+		"Cannot evict pod as it would violate the pod's disruption budget.",
+	), "the condition names the refusal")
 }

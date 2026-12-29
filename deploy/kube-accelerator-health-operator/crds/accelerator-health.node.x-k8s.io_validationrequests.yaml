@@ -167,7 +167,8 @@ spec:
                 format: date-time
                 type: string
               conditions:
-                description: Conditions report the state of the request.
+                description: 'Conditions report the state of the request: Validated,
+                  which the validation controller writes.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

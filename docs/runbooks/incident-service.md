@@ -69,8 +69,8 @@ a limit. The values `apiserver.grpc.primaryRateLimit` and `apiserver.grpc.second
 
 ### The Limit `inflight`
 
-A replica refuses a call over its limit of calls in flight with `Unavailable`, before it reads the call. Thus the log
-has no line of the call, and the audit has no event. Check these points:
+A replica refuses a call over its limit of calls in flight with `ResourceExhausted`, before it reads the call. Thus
+the log has no line of the call, and the audit has no event. Check these points:
 
 1. The rate of the refusals of each replica:
 
@@ -107,7 +107,9 @@ log of the last start of a pod with `kubectl logs --previous`.
 ## Failed Writes and Lost Reports
 
 The metric `accelerator_health_incident_service_incident_writes_total` counts the writes by result. The result
-`invalid` is a write that a check of the service or of the API refused. The result `error` is another failed write:
+`invalid` is a write that a check of the service or of the API refused: the call gets `FailedPrecondition`, and the
+agent does not send it again. The result `error` is another failed write. Its call gets `Unavailable`, or `Internal`
+when the kube-apiserver refuses the rights of the apiserver:
 
 - For the custom resources, check the kube-apiserver. See [CRD Mode](crd-mode.md).
 - For the resources of the database, check the database. See [Datastore Connection](datastore-connection.md).

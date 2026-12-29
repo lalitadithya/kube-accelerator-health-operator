@@ -86,6 +86,7 @@ Put the smallest repair first, so that a reset of a device comes before a reboot
 | `--remediation-qps` | `controllerManager.remediation.qps` | `500` | The QPS of the client of the controller. |
 | `--remediation-burst` | `controllerManager.remediation.burst` | `1000` | The burst of the client of the controller. |
 | `--remediation-concurrent-reconciles` | `controllerManager.remediation.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
+| `--remediation-normal-event-qps` | `controllerManager.remediation.normalEventQPS` | `5` | The most `Normal` Events that the controller writes each second. `0` writes none. See [Read the Events of a Stage](../INTEGRATIONS.md#read-the-events-of-a-stage). |
 
 ## Metrics
 

@@ -776,8 +776,8 @@ func (undecodableCodec) Name() string {
 
 // A whole apiserver in the MongoDB mode with a limit of one call in flight, which a call that waits for MongoDB holds.
 var _ = Describe("The limit of calls in flight of the apiserver in the MongoDB mode", func() {
-	It("refuses each call over the limit at once with Unavailable, before the decode of the request, the token check and "+
-		"the authentication, and with no write, and takes calls again after the call in flight ends",
+	It("refuses each call over the limit at once with ResourceExhausted, before the decode of the request, the token "+
+		"check and the authentication, and with no write, and takes calls again after the call in flight ends",
 		func(ctx SpecContext) {
 			database := replicaSet.NewDatabase()
 			full := startFullServer(
@@ -813,11 +813,11 @@ var _ = Describe("The limit of calls in flight of the apiserver in the MongoDB m
 				ShouldNot(BeEmpty(), "the call writes its IncidentReport, and waits for the write of its Incident")
 
 			Expect(full.report(ctx, other.Name, nodeFailure(other.Name))).To(
-				haveCode(codes.Unavailable),
+				haveCode(codes.ResourceExhausted),
 				"a call of another node",
 			)
 			Expect(full.reportAs(ctx, "", other.Name, nodeFailure(other.Name))).To(
-				haveCode(codes.Unavailable),
+				haveCode(codes.ResourceExhausted),
 				"a call with no token, which the limit refuses before the token check",
 			)
 
@@ -827,7 +827,7 @@ var _ = Describe("The limit of calls in flight of the apiserver in the MongoDB m
 				grpc.ForceCodec(undecodableCodec{}),
 				grpc.PerRPCCredentials(full.agentToken),
 			)
-			Expect(err).To(haveCode(codes.Unavailable), "a call with a request that gRPC cannot decode")
+			Expect(err).To(haveCode(codes.ResourceExhausted), "a call with a request that gRPC cannot decode")
 
 			var replied error
 			Eventually(reply).

@@ -85,7 +85,8 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 })
 
 var _ = Describe("A quarantine whose Node is gone", func() {
-	It("fails its passes while the Node is gone, and applies itself to a new Node with the name",
+	It("keeps the quarantine with the error in Quarantined while the Node is gone, and applies itself to a new "+
+		"Node with the name",
 		func(ctx context.Context) {
 			name := uniqueName("node-again")
 			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
@@ -97,12 +98,17 @@ var _ = Describe("A quarantine whose Node is gone", func() {
 			deleteNode(ctx, name)
 			_, err := testStage.pass(ctx, name)
 			Expect(err).To(MatchError(ContainSubstring("failed to read node " + name + " from the cache")))
-			expectNoRecord(ctx, quarantinedIncident)
+
+			goneNode := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+			Expect(quarantinedMessage(goneNode)).To(HavePrefix(
+				"Cannot apply the quarantine plan: failed to read node "+name+" from the cache",
+			), "the quarantine holds, and the condition shows the error")
+			Expect(goneNode.Status.Quarantine).To(Equal(quarantinedIncident.Status.Quarantine), "the plan stays")
 
 			replacement := createNode(ctx, name)
 			testStage.settle(ctx, name)
 
-			expectNoRecord(ctx, quarantinedIncident)
+			Expect(quarantinedMessage(getIncident(ctx, name))).To(Equal("Quarantined"))
 			node := getNode(ctx, name)
 			Expect(node.UID).To(Equal(replacement.UID))
 			Expect(node.Spec.Unschedulable).To(BeTrue())

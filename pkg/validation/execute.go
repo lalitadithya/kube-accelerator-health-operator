@@ -34,7 +34,7 @@ func (r *Reconciler) execute(
 			}
 		}
 
-		return nil, 0, fmt.Errorf("failed to decide the running test groups: %w", decision.err)
+		return decision.request.Status.DeepCopy(), 0, fmt.Errorf("failed to decide the running test groups: %w", decision.err)
 	}
 
 	validationRequest := decision.request.DeepCopy()

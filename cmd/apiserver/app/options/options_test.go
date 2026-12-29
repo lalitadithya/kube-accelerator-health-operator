@@ -348,6 +348,30 @@ var _ = Describe("The options of the apiserver", func() {
 		},
 	)
 
+	It("take the limits of the gRPC connections, and reject a limit that is not positive", func() {
+		Expect(parse(
+			"--grpc-max-connection-age-grace=1m",
+			"--grpc-connection-timeout=5s",
+			"--grpc-max-concurrent-streams=10",
+			"--grpc-max-header-list-bytes=8192",
+			"--grpc-keepalive-min-time=1m",
+			"--grpc-keepalive-permit-without-stream",
+		).Validate()).To(BeEmpty())
+		Expect(parse(
+			"--grpc-max-connection-age-grace=0s",
+			"--grpc-connection-timeout=0s",
+			"--grpc-max-concurrent-streams=0",
+			"--grpc-max-header-list-bytes=0",
+			"--grpc-keepalive-min-time=0s",
+		).Validate()).To(ConsistOf(
+			MatchError(ContainSubstring("--grpc-max-connection-age-grace must be positive, got 0s")),
+			MatchError(ContainSubstring("--grpc-connection-timeout must be positive, got 0s")),
+			MatchError(ContainSubstring("--grpc-max-concurrent-streams must be positive, got 0")),
+			MatchError(ContainSubstring("--grpc-max-header-list-bytes must be positive, got 0")),
+			MatchError(ContainSubstring("--grpc-keepalive-min-time must be positive, got 0s")),
+		))
+	})
+
 	It("reject a retention of the history that is not positive", func() {
 		Expect(parse("--history-retention=0s").Validate()).To(ConsistOf(
 			MatchError(ContainSubstring("--history-retention must be positive, got 0s")),

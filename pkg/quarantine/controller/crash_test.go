@@ -45,7 +45,8 @@ var _ = Describe("A pass whose write fails", func() {
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_FailedStartNodeUpdate_NeverRecordsOrCordons
-	It("neither records nor cordons while the Node updates fail, and quarantines the node once they work",
+	It("records no plan and cordons nothing while the Node updates fail, shows the error in Quarantined, and "+
+		"quarantines the node once they work",
 		func(ctx context.Context) {
 			name := uniqueName("failed-start")
 			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("xid-rule", checkMatch("GpuXidError"))))
@@ -57,8 +58,11 @@ var _ = Describe("A pass whose write fails", func() {
 			expectFailedPass(ctx, testStage, name)
 
 			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-			incident := getIncident(ctx, name)
-			Expect(incident.Status.Conditions).To(BeEmpty())
+			incident := expectQuarantined(ctx, name, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
+			Expect(quarantinedMessage(incident)).To(And(
+				HavePrefix("Cannot apply the quarantine plan: "),
+				ContainSubstring("denied by the spec"),
+			))
 			Expect(incident.Status.Quarantine).To(BeNil())
 
 			allow()

@@ -41,5 +41,5 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(env.Stop)
 
-	_, chartUser = newUser(context.Background(), patchPods, getPods, listResourceSlices)
+	_, chartUser = newUser(context.Background(), patchPods, listResourceSlices)
 })

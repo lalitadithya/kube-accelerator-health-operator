@@ -3,7 +3,8 @@
 // Each resource has a revision counter in <resource>_meta, and the current entry of each key in <resource>_objects.
 // A group of package groupcommit is one transaction: a find of its keys, one increment, and a bulk write.
 // The revisions stay dense, in commit order. Until the commit, a majority may not hold the reads, so each result
-// waits for it. A delete writes a tombstone first: its change event has the last value.
+// waits for it. A delete writes a tombstone first: its change event has the last value. Thus the find reads the values
+// only for a group with a delete.
 //
 // The driver reads an older revision only at a cluster time of exactly its state: a slot at a group edge. A recorder
 // writes the slots after each commit, outside the transactions. A read inside a group gets mvcc.ErrTooOld. The

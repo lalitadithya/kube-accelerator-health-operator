@@ -62,6 +62,16 @@ func ValidateIncidentSpec(
 ) field.ErrorList {
 	path := field.NewPath("spec")
 
+	if errs := validateCounts(spec, path.Child("incidents")); len(errs) > 0 {
+		return errs
+	}
+
+	if old != nil {
+		if errs := validateCounts(old, field.NewPath("oldSpec", "incidents")); len(errs) > 0 {
+			return errs
+		}
+	}
+
 	switch writer {
 	case APIServer:
 		return validateIngest(spec, old, path, incidentController)
@@ -79,6 +89,22 @@ func ValidateIncidentSpec(
 
 	if !apiequality.Semantic.DeepEqual(spec, expected) {
 		return field.ErrorList{field.Forbidden(path, "a user changes only responsePaused")}
+	}
+
+	return nil
+}
+
+// validateCounts returns at once the error of more than MaxIncidentEntries entries, or MaxEntities impacts in an entry.
+func validateCounts(spec *incidentv1alpha1.IncidentSpec, path *field.Path) field.ErrorList {
+	if len(spec.Incidents) > MaxIncidentEntries {
+		return field.ErrorList{field.TooMany(path, len(spec.Incidents), MaxIncidentEntries)}
+	}
+
+	for i := range spec.Incidents {
+		impacts := len(spec.Incidents[i].Impact)
+		if impacts > incidentv1alpha1.MaxEntities {
+			return field.ErrorList{field.TooMany(path.Index(i).Child("impact"), impacts, incidentv1alpha1.MaxEntities)}
+		}
 	}
 
 	return nil
@@ -336,11 +362,6 @@ func validateEntries(
 	incidentController string,
 ) field.ErrorList {
 	allErrs := field.ErrorList{}
-
-	if len(entries) > MaxIncidentEntries {
-		allErrs = append(allErrs, field.TooMany(path, len(entries), MaxIncidentEntries))
-	}
-
 	impactCount := 0
 
 	for i := range entries {

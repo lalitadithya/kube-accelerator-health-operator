@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -271,7 +272,16 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 			reconcileRequest := reconcile.Request{NamespacedName: types.NamespacedName{Name: validationRequestName}}
 			_, err := restarted.Reconcile(ctx, reconcileRequest)
 			Expect(err).To(MatchError(ContainSubstring("attempt " + objectName)))
-			Expect(get(ctx, validationRequestName).Status).To(Equal(running.Status), "the request keeps its running attempt")
+
+			kept := get(ctx, validationRequestName)
+			Expect(kept.Status.TestGroups).To(Equal(running.Status.TestGroups), "the request keeps its running attempt")
+			Expect(meta.FindStatusCondition(kept.Status.Conditions, incidentv1alpha1.ConditionValidated)).To(And(
+				HaveField("Reason", incidentv1alpha1.ReasonInProgress),
+				HaveField("Message", And(
+					HavePrefix("The tests run: failed to execute the decision: failed to decide the running test groups"),
+					ContainSubstring("attempt "+objectName),
+				)),
+			), "the condition shows the error of the pass")
 
 			harness.finishRunning(ctx, running, passed)
 			harness.passUntil(ctx, validationRequestName, incidentv1alpha1.ValidationPhaseSucceeded, maxPasses)

@@ -215,6 +215,80 @@ var _ = Describe("The log collection", func() {
 			Expect(podsOf(ctx, name)).To(HaveLen(1))
 		})
 
+	It("shows a plan error in LogCollected, makes no pod, and writes nothing for the same error again",
+		func(ctx SpecContext) {
+			rule := collectRule(true)
+			rule.Match = incidentv1alpha1.Match{
+				All: []incidentv1alpha1.Rule{{
+					Kind:       incidentv1alpha1.RuleKindNode,
+					Expression: `node.metadata.labels["pool"] == "gpu"`,
+				}},
+			}
+			reconciler, _ := newCollector(loadPolicies(ctx, rule), podFile)
+			name := drainedNode(ctx, nodeEntries)
+
+			_, err := pass(ctx, reconciler, name)
+			Expect(err).To(MatchError(ContainSubstring("failed to plan the log collection")))
+
+			failed := getIncident(ctx, name)
+			Expect(logCollectedOf(failed)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Cannot plan the log collection: ",
+			))
+			Expect(failed.Status.LogCollection).To(BeNil(), "no plan")
+			Expect(podsOf(ctx, name)).To(BeEmpty())
+
+			_, err = pass(ctx, reconciler, name)
+			Expect(err).To(HaveOccurred())
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(failed.ResourceVersion), "the same error writes nothing")
+		})
+
+	It("takes its own pod after a create race: the cache gets the pod of an earlier pass only after the create fails",
+		func(ctx SpecContext) {
+			policies := loadPolicies(ctx, collectRule(true))
+			reconciler, _ := newCollector(policies, podFile)
+			name := drainedNode(ctx, nodeEntries)
+			podName := PodName(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
+
+			mustPass(ctx, reconciler, name)
+			syncPod(ctx, podName)
+			before := getIncident(ctx, name)
+
+			cachedClient, err := client.NewWithWatch(env.Config, client.Options{
+				Scheme: env.Scheme,
+				Cache:  &client.CacheOptions{Reader: suiteCache},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			cacheMisses := 2
+			lateCache := interceptor.NewClient(cachedClient, interceptor.Funcs{
+				Get: func(
+					ctx context.Context,
+					wrapped client.WithWatch,
+					key client.ObjectKey,
+					obj client.Object,
+					opts ...client.GetOption,
+				) error {
+					_, isPod := obj.(*corev1.Pod)
+					missedPod := isPod && key.Name == podName && cacheMisses > 0
+					if missedPod {
+						cacheMisses--
+
+						return apierrors.NewNotFound(corev1.Resource("pods"), key.Name)
+					}
+
+					return wrapped.Get(ctx, key, obj, opts...)
+				},
+			})
+			racer := NewReconciler(lateCache, policies, loadPodFile(podFile), namespace, clock.RealClock{})
+
+			Expect(mustPass(ctx, racer, name)).To(Equal(reconcile.Result{RequeueAfter: podTimeout}))
+			Expect(cacheMisses).To(BeZero(), "the pass read no pod, and its create found the pod")
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion), "no write: the pod runs")
+			Expect(podsOf(ctx, name)).To(HaveLen(1))
+		})
+
 	DescribeTable("records Succeeded when the pod ends or is older than its deadline, with the end in the message",
 		func(ctx SpecContext, end func(context.Context, *testingclock.FakePassiveClock, *corev1.Pod), message string) {
 			reconciler, fakeClock := newCollector(loadPolicies(ctx, collectRule(true)), podFile)

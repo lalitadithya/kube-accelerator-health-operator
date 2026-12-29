@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +37,14 @@ var retryPolicy = fmt.Sprintf(
 		`"initialBackoff": "0.1s", "maxBackoff": "2s", "backoffMultiplier": 2, "retryableStatusCodes": ["UNAVAILABLE"]}}]}`,
 	incidentv1.IncidentServiceV1_ServiceDesc.ServiceName,
 )
+
+// refusedCodes are the codes of a refusal that a resend of the same call gets again.
+var refusedCodes = []codes.Code{
+	codes.InvalidArgument,
+	codes.FailedPrecondition,
+	codes.PermissionDenied,
+	codes.Unimplemented,
+}
 
 // The exit codes of the check of --once.
 const (
@@ -235,7 +246,17 @@ func (a *agent) report(ctx context.Context, obj any) {
 		return
 	}
 
-	if err := a.send(ctx, incident); err != nil {
+	err = a.send(ctx, incident)
+
+	refused := slices.Contains(refusedCodes, status.Code(err))
+	if refused {
+		klog.ErrorS(err, "The apiserver refused the incident, so the client does not send it again", "node", a.nodeName)
+		a.reported = value
+
+		return
+	}
+
+	if err != nil {
 		klog.ErrorS(err, "Failed to report the incident, retrying at the next resync", "node", a.nodeName)
 		return
 	}

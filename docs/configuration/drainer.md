@@ -98,6 +98,7 @@ The first error stops the drain with `Drained` `Failed`. The other errors make t
 | `--drainer-qps` | `controllerManager.drainer.qps` | `500` | The QPS of the client of the controller. |
 | `--drainer-burst` | `controllerManager.drainer.burst` | `1000` | The burst of the client of the controller. |
 | `--drainer-concurrent-reconciles` | `controllerManager.drainer.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
+| `--drainer-normal-event-qps` | `controllerManager.drainer.normalEventQPS` | `5` | The most `Normal` Events that the controller writes each second. `0` writes none. See [Read the Events of a Stage](../INTEGRATIONS.md#read-the-events-of-a-stage). |
 | `--drainer-eviction-timeout` | `controllerManager.drainer.evictionTimeout` | `60s` | The grace period of an eviction, and the time after it until the drainer force-deletes the pod. |
 | `--drainer-not-ready-timeout` | `controllerManager.drainer.notReadyTimeout` | `5m` | The time after which a drain of the whole node ignores a pod that is not ready. |
 

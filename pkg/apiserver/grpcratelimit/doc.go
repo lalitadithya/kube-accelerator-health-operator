@@ -1,7 +1,7 @@
 // Package grpcratelimit holds the limits of the incident gRPC API, as a gRPC tap handle and gRPC interceptors.
 //
 // The tap handle takes a slot of the limit of calls in flight before gRPC reads a request. A call over the limit gets
-// Unavailable at once, with no decode and no audit event. The end of the stream of a call gives its slot back.
+// ResourceExhausted at once, with no decode and no audit event. The end of the stream of a call gives its slot back.
 //
 // Each rate limit is a token bucket of golang.org/x/time/rate for each key. A request over a rate limit gets
 // ResourceExhausted, and takes no token.

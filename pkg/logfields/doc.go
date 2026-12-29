@@ -6,6 +6,6 @@
 // format is the logger of klog, so each line gets the fields: the lines of our code, of controller-runtime, of
 // client-go and of k8s.io/apiserver.
 //
-// The text format does not get the fields, so Unlogged gives them to the start line in that format only. Thus the
-// start line has the version in each format, and a JSON line has no key twice.
+// The text format does not get the fields, so Unlogged gives them in that format only: to the start line, and in the
+// node-agent to its logger. Thus the start line has the version in each format, and a JSON line has no key twice.
 package logfields

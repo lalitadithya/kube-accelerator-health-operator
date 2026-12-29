@@ -88,6 +88,10 @@ controller keeps up with 100 nodes a second:
 The values are under `controllerManager`. The shared client serves the informers, the leader election and the token
 requests.
 
+With `incident.nodeConditions` and `incident.nodeStateLabel` off, the incident controller sends about 2 writes for each
+`Incident`: the resolve after a passed validation, and the delete after the release. Each of these values adds up to
+one write for each change of an `Incident`. Raise `incident.qps` and `incident.burst` when you turn one on.
+
 The chart runs 64 passes at the same time for each of the five controllers of the `Incident`s: `quarantine`,
 `drainer`, `logcollector`, `remediation` and `incident`. Each other controller with a flag of concurrent passes runs 16
 passes, the default of the flags.
@@ -100,6 +104,23 @@ a second. In the database mode, the apiserver then needs a higher limit of the w
 The newnode controller keeps its batches of new nodes in memory. Thus it runs one pass at a time, with no flag of
 concurrent passes. Near a bound of a circuit breaker, the order of the quarantine passes decides which nodes the breaker
 admits. The order of the reports does not.
+
+### Events
+
+The quarantine, drainer, logcollector, remediation and incident controllers write Events on the `Incident`s. Each
+controller has a core/v1 recorder on its own client. A `Warning` Event tells a failed pass, or a change of the condition
+of a stage to the reason `Failed`: at most 5 a second for each controller. A `Normal` Event tells each other new status
+or reason of the condition of a stage. The four stages write at most `normalEventQPS` of them a second, 5 by default:
+
+```yaml
+controllerManager:
+  quarantine:
+    normalEventQPS: 5
+```
+
+Each limit has its own token bucket, so the `Normal` Events never take the budget of the failures. The value `0` writes
+no `Normal` Event. The QPS of the client of a controller must be at least the sum of its two limits. See
+[Read the Events of a Stage](../INTEGRATIONS.md#read-the-events-of-a-stage) for each reason and the cost at scale.
 
 ### API Priority and Fairness
 

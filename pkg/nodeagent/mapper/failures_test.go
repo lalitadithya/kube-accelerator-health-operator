@@ -159,6 +159,43 @@ var _ = Describe("The reads and the writes of the pod device mapper", func() {
 				Should(BeEquivalentTo(1), "a failed pass reads the PodResources API again after a backoff")
 		})
 
+	It("skip a pod that the PodResources API no longer finds when a new list of the kubelet lacks it, with no read "+
+		"of the API server, also while the API server has the pod",
+		func(ctx SpecContext) {
+			kubelet := startKubelet()
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, kubelet.nodeName, "moved", nil)
+
+			lists := &atomic.Int32{}
+			kubelet.setPodsHook(func(writer http.ResponseWriter, _ *http.Request) bool {
+				firstList := lists.Add(1) == 1
+				if firstList {
+					return false
+				}
+
+				_, err := writer.Write([]byte(`{"kind":"PodList","items":[]}`))
+				Expect(err).NotTo(HaveOccurred())
+
+				return true
+			})
+
+			reads := &atomic.Int32{}
+			kubelet.setGetErr(func() error {
+				reads.Add(1)
+
+				return status.Error(codes.NotFound, "pod moved in namespace "+namespace+" not found")
+			})
+
+			source := startMapper(gpuKinds(), kubelet, chartUser, time.Hour)
+
+			Eventually(ready(source)).Should(Succeed())
+			Eventually(reads.Load).Should(BeEquivalentTo(1))
+			Consistently(reads.Load).
+				WithTimeout(2*time.Second).
+				Should(BeEquivalentTo(1), "a failed pass reads the PodResources API again after a backoff")
+			Expect(lists.Load()).To(BeEquivalentTo(2), "the pass lists the kubelet again for the pod")
+		})
+
 	It("start the lists of the kubelet one period apart, also when a list takes a part of the period",
 		func() {
 			const (

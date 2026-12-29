@@ -494,6 +494,41 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 			field.ErrorTypeForbidden,
 			"spec",
 		),
+		Entry(
+			"seven entries of the API server, with one error before the checks of the entries",
+			APIServer,
+			validSpec(),
+			func(spec *incidentv1alpha1.IncidentSpec) {
+				for range 4 {
+					spec.Incidents = append(spec.Incidents, spec.Incidents[0])
+				}
+			},
+			field.ErrorTypeTooMany,
+			"spec.incidents",
+		),
+		Entry(
+			"an entry with nine impacts, with one error before the checks of the impacts",
+			APIServer,
+			validSpec(),
+			func(spec *incidentv1alpha1.IncidentSpec) {
+				for range 8 {
+					spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, gpuImpact("gpu-0"))
+				}
+			},
+			field.ErrorTypeTooMany,
+			"spec.incidents[0].impact",
+		),
+		Entry(
+			"a user who pauses an Incident whose old spec has an entry with nine impacts",
+			User,
+			edited(addGPUs(8)),
+			func(spec *incidentv1alpha1.IncidentSpec) {
+				spec.Incidents[0].Impact = spec.Incidents[0].Impact[:1]
+				spec.ResponsePaused = true
+			},
+			field.ErrorTypeTooMany,
+			"oldSpec.incidents[0].impact",
+		),
 	)
 
 	It("splits an entity at its first slash, so that a match can have a slash", func() {

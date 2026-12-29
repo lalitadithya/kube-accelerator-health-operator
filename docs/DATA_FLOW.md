@@ -472,5 +472,8 @@ spec:
 1. **One object for each node**: the `Incident` holds the failures of the node and the progress of each stage.
 2. **Level triggered**: each pass reads the current state, and repeats an action that someone undid.
 3. **One writer for each part**: each stage writes only its own status section and condition.
-4. **Kubernetes native**: each action is a Kubernetes API call, so the audit log of the cluster records it.
+4. **Kubernetes native**: each action is a Kubernetes API call, and an audit log records it. The audit log of the
+   kube-apiserver records the requests that reach it. The audit file of each apiserver pod records the gRPC calls. With
+   a database, it also records the requests of the API of the apiserver: the direct requests of the controllers and the
+   writes of the incident service. See [Audit Logs](audit-logging.md).
 5. **Plugins at the edges**: the core creates requests, and the plugins do the vendor-specific work.

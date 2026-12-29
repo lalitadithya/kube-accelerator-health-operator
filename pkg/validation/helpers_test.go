@@ -749,7 +749,22 @@ func normalized(status incidentv1alpha1.ValidationRequestStatus) incidentv1alpha
 		}
 	}
 
+	for i := range withoutTimes.Conditions {
+		withoutTimes.Conditions[i].LastTransitionTime = metav1.Time{}
+	}
+
 	return withoutTimes
+}
+
+// validated returns the condition Validated of a new request with status, reason and message, as normalized keeps it.
+func validated(status metav1.ConditionStatus, reason, message string) []metav1.Condition {
+	return []metav1.Condition{{
+		Type:               incidentv1alpha1.ConditionValidated,
+		Status:             status,
+		ObservedGeneration: 1,
+		Reason:             reason,
+		Message:            message,
+	}}
 }
 
 // group returns the test group of validationRequest that tests testName on nodeName.

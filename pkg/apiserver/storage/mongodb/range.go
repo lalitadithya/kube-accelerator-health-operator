@@ -75,7 +75,7 @@ func (d *Driver) historyRange(ctx context.Context, request mvcc.RangeRequest) (*
 			{Key: fieldCreateRev, Value: bson.D{{Key: "$lte", Value: revision}}},
 		}
 
-		entries, err := d.find(ctx, filter, pageLimit(request.Limit))
+		entries, err := d.find(ctx, filter, pageLimit(request.Limit), allFields)
 		if err != nil {
 			return fmt.Errorf("failed to find the entries: %w", err)
 		}
@@ -151,7 +151,7 @@ func (d *Driver) readRange(
 
 	filter := bson.D{{Key: fieldID, Value: idRange(request)}}
 
-	entries, err := d.find(ctx, filter, pageLimit(request.Limit))
+	entries, err := d.find(ctx, filter, pageLimit(request.Limit), allFields)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to find the entries: %w", err)
 	}
@@ -251,9 +251,13 @@ func idRange(request mvcc.RangeRequest) bson.D {
 	return condition
 }
 
-// find returns the entries of <resource>_objects that the filter selects, in key order, at most limit, or all for 0.
-func (d *Driver) find(ctx context.Context, filter bson.D, limit int64) ([]mvcc.Entry, error) {
+// find returns the entries that filter selects with the fields of projection, in key order: at most limit, all for 0.
+func (d *Driver) find(ctx context.Context, filter bson.D, limit int64, projection bson.D) ([]mvcc.Entry, error) {
 	findOptions := options.Find().SetSort(bson.D{{Key: fieldID, Value: 1}})
+	if projection != nil {
+		findOptions.SetProjection(projection)
+	}
+
 	if limit > 0 {
 		findOptions.SetLimit(limit).SetBatchSize(batchSize(limit))
 	}

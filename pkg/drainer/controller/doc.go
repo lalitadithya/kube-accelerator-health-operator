@@ -8,7 +8,8 @@
 //
 // apply runs the new plan, never the stored plan: an eviction cannot be undone. A nil plan gives Stopped. Else apply
 // moves the selected pods, also after Succeeded. The first step of a plan records its start, from which
-// DeleteAfterTimeout counts. One write records the result.
+// DeleteAfterTimeout counts. One write records the result. A PodDisruptionBudget that refuses evictions is a wait of
+// budgetRetry at most, with no error.
 //
 // The pods of the mode External go to a drain plugin in a DrainRequest, which the Incident controls, one at a time.
 //

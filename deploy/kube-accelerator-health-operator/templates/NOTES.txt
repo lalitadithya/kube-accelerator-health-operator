@@ -116,9 +116,11 @@ of an Incident fails.
 {{- end }}
 {{- end }}
 
-Its logs:
+{{- $apiserverPods := add1 (ternary .Values.apiserver.autoscaling.maxReplicas .Values.apiserver.replicas .Values.apiserver.autoscaling.enabled) }}
 
-  kubectl logs --namespace {{ .Release.Namespace }} deployment/apiserver --follow
+The logs of all the apiserver pods:
+
+  kubectl logs --namespace {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=apiserver -c apiserver --prefix --tail=100 -f{{ if gt $apiserverPods 5 }} --max-log-requests={{ $apiserverPods }}{{ end }}
 
 The controller-manager runs the controllers in one Deployment, with --controllers={{ join "," .Values.controllerManager.controllers }}. Its logs:
 
@@ -143,13 +145,22 @@ The controllers:
   it. It writes no ConfigMap that it does not own. A ClusterRole with the label
   accelerator-health.node.x-k8s.io/aggregate-to-preflight lets it read the
   PodGroups of a scheduler.
-- incident: deletes the Incidents of the nodes that are gone, replaced or
-  released, and each Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}.
-  It resolves the faults that a passed validation ends, and applies each type
-  of failure of an Incident to a condition of its Node.
+- incident: deletes each resolved Incident after the release of its node, and
+  each Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}. It resolves the faults that a
+  passed validation ends.
+{{- if .Values.controllerManager.incident.nodeConditions }}
+  It applies each type of failure of an Incident to a condition of its Node.
+{{- end }}
+{{- if .Values.controllerManager.incident.nodeStateLabel }}
+  It writes the state of the pipeline to the label
+  accelerator-health.node.x-k8s.io/state of the Node.
+{{- end }}
+  The garbage collector deletes the Incident of a gone or replaced Node.
 
-The controllers write a Warning Event on the Incident of each failed pass. An
-Incident has no namespace, so its Events are in the namespace default:
+The controllers write a Warning Event on the Incident of each failed pass, and
+an Event for each new status or reason of the condition of a stage: Warning
+for the reason Failed, else Normal. An Incident has no namespace, so its Events
+are in the namespace default:
 
   kubectl get events --namespace default --field-selector involvedObject.kind=Incident
 {{- if .Values.controllerManager.useServiceAccountCredentials }}
@@ -220,9 +231,22 @@ quarantine plan of each node that the quarantine stage did not release:
 
   kubectl get incidents -o json | jq '[.items[] | select(.status.quarantine.plan) | select(any(.status.conditions[]?; .type == "Quarantined" and .reason == "Unquarantined") | not) | {node: .metadata.name, plan: .status.quarantine.plan}]' > quarantine-plans.json
 
+{{- $nodeMarks := list }}
+{{- if .Values.controllerManager.incident.nodeConditions }}
+{{- $nodeMarks = append $nodeMarks "Node conditions" }}
+{{- end }}
+{{- if .Values.controllerManager.incident.nodeStateLabel }}
+{{- $nodeMarks = append $nodeMarks "state label" }}
+{{- end }}
+{{- if $nodeMarks }}
+
 Then delete the Incidents while the controller-manager runs. The incident
-controller removes its conditions and its label from the Nodes, and the
-finalizers of the Incidents. Then uninstall the release:
+controller removes its {{ join " and its " $nodeMarks }} from the Nodes,
+and the finalizers of the Incidents. Then uninstall the release:
+{{- else }}
+
+Then delete the Incidents, and uninstall the release:
+{{- end }}
 
   kubectl delete incidents --all
   helm uninstall {{ .Release.Name }} --namespace {{ .Release.Namespace }}

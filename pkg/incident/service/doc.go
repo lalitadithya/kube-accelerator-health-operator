@@ -21,6 +21,6 @@
 //  6. With no change, the call writes nothing. Else the service creates the Incident when needed, and applies each
 //     changed manager.
 //
-// Another ladder of a stored impact replies InvalidArgument, and the end of a call replies its code. Other errors, also
-// a lost race, reply Unavailable: the caller sends the call again.
+// A refusal that a retry cannot pass replies FailedPrecondition. A fault of the rights of the apiserver replies
+// Internal. Other errors, also a lost race, reply Unavailable.
 package service

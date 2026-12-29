@@ -49,8 +49,9 @@ The drain ignores these pods:
   `--drainer-not-ready-timeout` sets this limit: 5 minutes by default.
 
 No pass waits. A change of a pod or of a `DrainRequest`, or a time limit, starts the next pass. One pass reads the
-clock once. When a step fails, the message of `Drained` shows the error, and the controller tries again. For example, a
-`PodDisruptionBudget` can refuse an eviction. The message lists the errors in the order of the pods.
+clock once. When a step fails, the message of `Drained` shows the error, and the controller tries again with a
+backoff. The message lists the errors in the order of the pods. A refusal of a `PodDisruptionBudget` is a wait, not a
+failure: see [Evictions and PodDisruptionBudgets](#evictions-and-poddisruptionbudgets).
 
 A change of a `Node` label that a drain rule reads also starts a pass. This pass is only for a quarantined `Incident`
 of the node with no plan yet. Thus a node that gets the label of a drain rule later drains then.
@@ -177,10 +178,16 @@ See [Write a Drain Plugin](drain-plugin.md).
 
 ### Evictions and PodDisruptionBudgets
 
-The mode `Evict` uses the Eviction API. A `PodDisruptionBudget` can refuse an eviction. Then the pass fails, and the
-controller tries again with a backoff. The metric `accelerator_health_drainer_pod_evictions_total` counts the
-evictions by result: `pdb_blocked` for a refusal of a `PodDisruptionBudget`, and `throttled` for another `429`, such as
-the flow control of the kube-apiserver.
+The mode `Evict` uses the Eviction API. A `PodDisruptionBudget` can refuse an eviction. Then the drain waits for the
+budget:
+
+- `Drained` stays `False` with the reason `InProgress`, and its message names each refused eviction.
+- The other evictions of the pass go on.
+- The pass runs again after at most 5 seconds, as `kubectl drain` does, or at an earlier time limit of the drain.
+
+Another failure of an eviction, also next to a refusal, fails the pass. Then the controller tries again with a
+backoff. The metric `accelerator_health_drainer_pod_evictions_total` counts the evictions by result: `pdb_blocked` for a
+refusal of a `PodDisruptionBudget`, and `throttled` for another `429`, such as the flow control of the kube-apiserver.
 
 Each eviction and each forced deletion has the UID and the `resourceVersion` of the pod as preconditions. Thus the
 drain never deletes a new pod with the same name.

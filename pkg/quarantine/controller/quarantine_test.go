@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
 const (
@@ -704,10 +705,55 @@ var _ = Describe("The quarantine of a node", func() {
 		))
 	})
 
+	It("keeps a held quarantine True at its old generation after a plan error of a new generation, so that the "+
+		"drain waits, and records the new generation after the fix",
+		func(ctx context.Context) {
+			name := uniqueName("held-plan-error")
+			poolMatch := incidentv1alpha1.Match{All: []incidentv1alpha1.Rule{
+				{Kind: incidentv1alpha1.RuleKindIncident, Expression: checkExpression("GpuXidError")},
+				{Kind: incidentv1alpha1.RuleKindNode, Expression: `node.metadata.labels["example.com/pool"] == "gpu"`},
+			}}
+			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), cordonRule("pool", poolMatch)))
+			createNode(ctx, name, withLabels(map[string]string{"example.com/pool": "gpu"}))
+			entry := checkEntry("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, entry)
+			testStage.settle(ctx, name)
+			held := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+
+			updateNode(ctx, name, func(node *corev1.Node) { delete(node.Labels, "example.com/pool") })
+			setEntries(ctx, name, reportedAgain(entry))
+
+			_, err := testStage.pass(ctx, name)
+			Expect(err).To(MatchError(ContainSubstring("failed to plan the quarantine of node " + name)))
+
+			failed := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+			Expect(failed.Generation).To(BeNumerically(">", held.Generation))
+			Expect(quarantined(ctx, name)).To(And(
+				HaveField("ObservedGeneration", held.Generation),
+				HaveField("Message", HavePrefix("Cannot plan the quarantine: ")),
+			), "the held quarantine keeps the generation of its plan")
+			Expect(stage.Reports(failed, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonSucceeded)).To(
+				BeFalse(),
+				"the drain of the new generation waits",
+			)
+			Expect(failed.Status.Quarantine).To(Equal(held.Status.Quarantine), "the plan stays")
+
+			updateNode(ctx, name, func(node *corev1.Node) { node.Labels["example.com/pool"] = "gpu" })
+			testStage.settle(ctx, name)
+
+			fixed := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+			Expect(quarantinedMessage(fixed)).To(Equal("Quarantined"))
+			Expect(stage.Reports(fixed, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonSucceeded)).To(
+				BeTrue(),
+				"the drain goes on",
+			)
+		})
+
 	// NVSentinel: fault-quarantine/pkg/reconciler/rule_label_error_test.go: TestEventMatchesAnyRule_PermanentEvaluationFailure_RecordsError
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorBeforeWinner_StopsTheDecision
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestHealthEventRule_EvaluationError
-	It("decides nothing, and fails each pass, when the rule with the highest priority cannot be evaluated",
+	It("decides nothing, fails each pass, and shows the error in Quarantined, when the rule with the highest "+
+		"priority cannot be evaluated",
 		func(ctx context.Context) {
 			name, policy := uniqueName("broken-first"), uniqueName("gpu")
 			testStage := newStage(ctx, pipelinePolicy(
@@ -718,41 +764,50 @@ var _ = Describe("The quarantine of a node", func() {
 			createNode(ctx, name)
 			createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
 
-			for range 2 {
-				_, err := testStage.pass(ctx, name)
-				Expect(err).To(MatchError(ContainSubstring("failed to plan the quarantine of node " + name)))
-				Expect(err).To(MatchError(ContainSubstring(incidentv1alpha1.RuleName(policy, "broken"))))
-			}
+			_, err := testStage.pass(ctx, name)
+			Expect(err).To(MatchError(ContainSubstring("failed to plan the quarantine of node " + name)))
+			Expect(err).To(MatchError(ContainSubstring(incidentv1alpha1.RuleName(policy, "broken"))))
+
+			failed := expectQuarantined(ctx, name, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
+			Expect(quarantinedMessage(failed)).To(And(
+				HavePrefix("Cannot plan the quarantine: "),
+				ContainSubstring(incidentv1alpha1.RuleName(policy, "broken")),
+			))
+			Expect(failed.Status.Quarantine).To(BeNil(), "no plan")
+
+			_, err = testStage.pass(ctx, name)
+			Expect(err).To(MatchError(ContainSubstring("failed to plan the quarantine of node " + name)))
+			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(failed.ResourceVersion), "the same error writes nothing")
 
 			node := getNode(ctx, name)
 			Expect(node.Labels).NotTo(HaveKey(quarantineLabelKey))
 			Expect(node.Spec.Unschedulable).To(BeFalse())
-			Expect(meta.FindStatusCondition(
-				getIncident(ctx, name).Status.Conditions,
-				incidentv1alpha1.ConditionQuarantined,
-			)).To(BeNil())
 			Expect(getIncident(ctx, name).Finalizers).To(BeEmpty())
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ColdStartCompletesEventForDeletedNode
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_NodeNotFound
-	It("writes nothing for the Incident of a node that does not exist, and fails each pass", func(ctx context.Context) {
-		name := uniqueName("no-node")
-		testStage := newStage(ctx, pipelinePolicy(
-			uniqueName("gpu"),
-			xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch")),
-		))
-		createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
+	It("shows the error in Quarantined for the Incident of a node that does not exist, and fails each pass",
+		func(ctx context.Context) {
+			name := uniqueName("no-node")
+			testStage := newStage(ctx, pipelinePolicy(
+				uniqueName("gpu"),
+				xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch")),
+			))
+			createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
 
-		for range 2 {
-			_, err := testStage.pass(ctx, name)
-			Expect(err).To(MatchError(ContainSubstring("failed to read node " + name + " from the cache")))
-		}
+			for range 2 {
+				_, err := testStage.pass(ctx, name)
+				Expect(err).To(MatchError(ContainSubstring("failed to read node " + name + " from the cache")))
+			}
 
-		incident := getIncident(ctx, name)
-		Expect(incident.Status.Conditions).To(BeEmpty())
-		Expect(incident.Finalizers).To(BeEmpty())
-	})
+			incident := expectQuarantined(ctx, name, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
+			Expect(quarantinedMessage(incident)).To(HavePrefix(
+				"Cannot plan the quarantine: failed to read node " + name + " from the cache",
+			))
+			Expect(incident.Status.Quarantine).To(BeNil(), "no plan")
+			Expect(incident.Finalizers).To(BeEmpty())
+		})
 })
 
 // The rule with the highest priority that matches an open entry and has a quarantine section decides.

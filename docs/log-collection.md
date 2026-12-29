@@ -32,6 +32,7 @@ The stage has these outcomes:
 | The pod ran for 5 minutes. | `True` | `The pod <name> of the log collection timed out after 5m0s` |
 | The API server refused the pod. | `True` | `The API server refused the pod <name> of the log collection: <error>` |
 | Another error, such as a timeout of the API server. The controller tries again. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>: <error>` |
+| The plan fails, such as a rule that fails to evaluate. The controller tries again. | `False`, `InProgress` | `Cannot plan the log collection: <error>` |
 
 The log collection never stops the remediation. A failed or a refused pod also gives `True`, and the message tells
 why. With no rule on, the stage still sets `LogCollected` to `True`. Thus the remediation needs the logcollector
@@ -170,6 +171,7 @@ resources of your pod.
 | `--logcollector-qps` | `controllerManager.logCollector.qps` | `300` | The QPS of the client of the controller. |
 | `--logcollector-burst` | `controllerManager.logCollector.burst` | `600` | The burst of the client of the controller. |
 | `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
+| `--logcollector-normal-event-qps` | `controllerManager.logCollector.normalEventQPS` | `5` | The most `Normal` Events that the controller writes each second. `0` writes none. See [Read the Events of a Stage](INTEGRATIONS.md#read-the-events-of-a-stage). |
 
 ## Key Features
 

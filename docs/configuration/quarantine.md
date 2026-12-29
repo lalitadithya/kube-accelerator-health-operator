@@ -90,6 +90,7 @@ name of the policy, in the namespace of the release. See [Circuit Breakers](../c
 | `--quarantine-qps` | `controllerManager.quarantine.qps` | `300` | The QPS of the client of the controller. |
 | `--quarantine-burst` | `controllerManager.quarantine.burst` | `600` | The burst of the client of the controller. |
 | `--quarantine-concurrent-reconciles` | `controllerManager.quarantine.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
+| `--quarantine-normal-event-qps` | `controllerManager.quarantine.normalEventQPS` | `5` | The most `Normal` Events that the controller writes each second. `0` writes none. See [Read the Events of a Stage](../INTEGRATIONS.md#read-the-events-of-a-stage). |
 
 The circuit breakers admit the new quarantines one at a time, so the passes are safe at the same time. Near a limit of
 a breaker, the order of the passes decides which nodes it admits. The order of the reports does not.

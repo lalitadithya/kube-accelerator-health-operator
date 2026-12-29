@@ -13,6 +13,9 @@ const EntityKindNodeGroup = "NodeGroup"
 // ValidationTestLabel is the label, with the value "true", of the test Pod or Job of a ValidationRequest and its pods.
 const ValidationTestLabel = "accelerator-health.node.x-k8s.io/validation-test"
 
+// ConditionValidated is the state of a ValidationRequest, InProgress, Succeeded or Failed, with the error of a pass.
+const ConditionValidated = "Validated"
+
 // The conditions of a test group of a ValidationRequest, which the plugin of its tests sets.
 const (
 	// ConditionEnvironmentReady is True when the plugin prepared the environment of the run and the patch of its pods.
@@ -229,7 +232,7 @@ type ValidationRequestStatus struct {
 	// +optional
 	Skipped *SkippedStatus `json:"skipped,omitempty"`
 
-	// Conditions report the state of the request.
+	// Conditions report the state of the request: Validated, which the validation controller writes.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

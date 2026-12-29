@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
 )
 
 // DrainerControllerOptions holds the options of the drainer.
@@ -24,6 +25,7 @@ func newDrainerControllerOptions() *DrainerControllerOptions {
 		DrainerControllerConfiguration: &config.DrainerControllerConfiguration{
 			Client:               config.ClientConfiguration{QPS: 500, Burst: 1000},
 			ConcurrentReconciles: defaultConcurrentReconciles,
+			NormalEventQPS:       incidentevent.DefaultNormalLimit,
 			EvictionTimeout:      60 * time.Second,
 			NotReadyTimeout:      5 * time.Minute,
 		},
@@ -34,6 +36,7 @@ func newDrainerControllerOptions() *DrainerControllerOptions {
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.AddFlags
 func (o *DrainerControllerOptions) AddFlags(fs *pflag.FlagSet) {
 	addControllerFlags(fs, Drainer, &o.Client, &o.ConcurrentReconciles)
+	addEventFlag(fs, Drainer, &o.NormalEventQPS)
 	fs.StringVar(&o.DeviceConfig, "device-config", o.DeviceConfig, "Set the YAML file of the DeviceConfiguration.")
 	fs.StringVar(
 		&o.Namespace,
@@ -60,6 +63,7 @@ func (o *DrainerControllerOptions) AddFlags(fs *pflag.FlagSet) {
 // NVSentinel: node-drainer/pkg/config/config.go: setTimeoutDefaults
 func (o *DrainerControllerOptions) Validate() []error {
 	errs := validateController(Drainer, o.Client, &o.ConcurrentReconciles)
+	errs = append(errs, validateEvents(Drainer, o.Client, o.NormalEventQPS)...)
 
 	if o.EvictionTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("--%s-eviction-timeout must be positive, got %s", Drainer, o.EvictionTimeout))

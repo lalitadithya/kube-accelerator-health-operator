@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,6 +23,9 @@ import (
 
 // maxNamedPods is the most pods that the condition Drained names.
 const maxNamedPods = 5
+
+// budgetRetry is the longest wait of a drain whose evictions the PodDisruptionBudgets refuse, as kubectl drain waits.
+const budgetRetry = 5 * time.Second
 
 // apply runs the next step of plan, which started at startedAt, on the pods of the node now, and of its DrainRequest.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrains
@@ -73,8 +77,15 @@ func (r *Reconciler) apply(
 	deleteAt, err := r.runAction(ctx, action, name, startedAt.Time, now)
 	if err != nil {
 		err = fmt.Errorf("failed to run the %s step of the drain: %w", action.Action, err)
+		refused := drainedCondition(incident, reasonRunning, running.Message+": "+err.Error())
 
-		return drainedCondition(incident, reasonRunning, running.Message+": "+err.Error()), 0, err
+		if errors.Is(err, podutil.ErrDisruptionBudget) {
+			logger.V(2).Info("The drain waits: the PodDisruptionBudgets refuse the evictions", "node", name)
+
+			return refused, untilFirst(now, action.NextDeadline, now.Add(budgetRetry)), nil
+		}
+
+		return refused, 0, err
 	}
 
 	requeueAfter := untilFirst(now, action.NextDeadline, deleteAt)

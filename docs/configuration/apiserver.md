@@ -92,7 +92,7 @@ apiserver:
 | `port` | The secure port: the API, the preflight webhook, `/metrics` and the health checks. Some managed clusters let the control plane reach a pod only on the ports 443 and 10250. |
 | `grpcPort` | The port of the incident gRPC API, on the container and on the Service. |
 | `startupSeconds` | The most seconds that the start of a pod can take before `/livez` passes. PostgreSQL adds `postgresql.startTimeoutSeconds`. |
-| `shutdownDelaySeconds` | The seconds that the apiserver continues to serve after SIGTERM, while its `/readyz` fails. |
+| `shutdownDelaySeconds` | The seconds that the generic API continues to serve after SIGTERM, while its `/readyz` fails. The gRPC server refuses new calls from the SIGTERM on. |
 
 With a database, its writes commit during the shutdown delay. After it, each write that waits, and each new write,
 gets `503 Service Unavailable` with `Retry-After: 1`, and the client sends it again.
@@ -157,6 +157,14 @@ apiserver:
     authReviewBurst: 14000
     tokenCacheSize: 65536
     maxCallsInFlight: 500
+    maxConnectionAge: 10m
+    maxConnectionAgeGrace: 30s
+    connectionTimeout: 10s
+    maxConcurrentStreams: 100
+    maxHeaderListBytes: 16384
+    keepalive:
+      minTime: 5m
+      permitWithoutStream: false
 ```
 
 | Value | Flag | Default | Description |
@@ -166,14 +174,39 @@ apiserver:
 | `grpc.authReviewBurst` | `--grpc-auth-review-burst` | `14000` | The burst of that client. |
 | `grpc.tokenCacheSize` | `--grpc-token-cache-size` | `16384` | The number of the accepted tokens that a replica keeps. The chart sets `65536`: 50,000 nodes on 2 replicas, with 2 tokens on each node. |
 | `grpc.maxCallsInFlight` | `--grpc-max-calls-in-flight` | `500` | The most calls that a replica runs at one time. |
+| `grpc.maxConnectionAge` | `--grpc-max-connection-age` | `10m0s` | The longest age of a gRPC connection. |
+| `grpc.maxConnectionAgeGrace` | `--grpc-max-connection-age-grace` | `30s` | The time after the longest age that the calls of a connection have to end. |
+| `grpc.connectionTimeout` | `--grpc-connection-timeout` | `10s` | The longest time of the TLS handshake and the HTTP/2 setup of a new connection. |
+| `grpc.maxConcurrentStreams` | `--grpc-max-concurrent-streams` | `100` | The most calls of one connection at one time. |
+| `grpc.maxHeaderListBytes` | `--grpc-max-header-list-bytes` | `16384` | The most bytes of the headers of a call. |
+| `grpc.keepalive.minTime` | `--grpc-keepalive-min-time` | `5m0s` | The shortest time between two pings of a client. |
+| `grpc.keepalive.permitWithoutStream` | `--grpc-keepalive-permit-without-stream` | `false` | Let a client ping a connection with no call. |
 | The namespace of the release | `--grpc-authorization-namespace` | | The namespace of the `Role`s and the `RoleBinding`s of the callers. |
-| | `--grpc-max-connection-age` | `10m0s` | The longest age of a gRPC connection. |
 | | `--grpc-max-connection-idle` | `30s` | The longest idle time of a gRPC connection. |
 | | `--grpc-read-buffer-bytes` | `0` | The read buffer of each connection. 0 is no read buffer. |
 | | `--grpc-write-buffer-bytes` | `8192` | The write buffer of each connection. |
 | | `--grpc-bind-address` | `0.0.0.0` | The IP address of the gRPC API. |
 
 The apiserver keeps an accepted token and an allowed answer for 2 minutes. It keeps a denial for 30 seconds.
+
+#### Limits of the Connections
+
+A call takes a slot of `grpc.maxCallsInFlight` when its headers arrive, before its authentication. It keeps the slot
+until its stream ends. Thus a client with access to the gRPC port, also with no token, can hold slots with calls that
+do not end. These options bound such a client:
+
+- `grpc.maxConcurrentStreams` bounds the slots of one connection. A client needs 5 connections for the 500 slots of a
+  replica.
+- `grpc.maxConnectionAge` and `grpc.maxConnectionAgeGrace` bound the time that a connection keeps its slots: 10
+  minutes and 30 seconds by default. Then the apiserver closes the connection, also with calls that run.
+- `grpc.connectionTimeout` bounds a connection that does not end its TLS handshake.
+- `grpc.maxHeaderListBytes` bounds the memory of the headers of a call.
+- `grpc.keepalive.minTime` closes the connection of a client that sends pings too often.
+
+The apiserver has no share of the slots for each source address, and no deadline for the body of a call. Thus a client
+with many connections can still hold all the slots of a replica until its connections reach their age. The
+`NetworkPolicy` of the chart lets only the pods of the namespace of the release call the gRPC port. Let in only trusted
+callers with the `NetworkPolicy`s that you add.
 
 ### Rate Limits
 

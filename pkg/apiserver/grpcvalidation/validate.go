@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 
+	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
@@ -26,6 +28,8 @@ const (
 	MaxIncidents = 10
 	// MaxImpacts is the most impacts of an incident.
 	MaxImpacts = 10
+	// MaxEncodedMeasurementBytes is the most bytes of the type URL and the value of a measurement before its conversion.
+	MaxEncodedMeasurementBytes = 4 * incidentvalidation.MaxMeasurementBytes
 )
 
 // deviceIdentifier is the format of the ID and of the name of a device: letters, digits, and the characters . _ : - /.
@@ -114,7 +118,7 @@ func checkCall(caller *grpcauth.Caller, incidents []*incidentv1.Incident) error 
 	return nil
 }
 
-// checkSize refuses with InvalidArgument a call with more than MaxIncidents incidents, or more than MaxImpacts impacts.
+// checkSize refuses with InvalidArgument a call over a count or a size limit, before a conversion of an incident.
 func checkSize(incidents []*incidentv1.Incident) error {
 	if len(incidents) > MaxIncidents {
 		return status.Errorf(
@@ -126,13 +130,56 @@ func checkSize(incidents []*incidentv1.Incident) error {
 	}
 
 	for _, incident := range incidents {
-		if impacts := len(incident.GetImpact()); impacts > MaxImpacts {
-			return status.Errorf(
-				codes.InvalidArgument,
-				"incident %q: the incident has %d impacts, and an incident can have at most %d",
-				incident.GetReason(),
-				impacts,
-				MaxImpacts,
+		if err := checkIncidentSize(incident); err != nil {
+			return status.Errorf(codes.InvalidArgument, "incident %q: %v", incident.GetReason(), err)
+		}
+	}
+
+	return nil
+}
+
+// checkIncidentSize returns the first count of incident over its limit, and the first measurement over its size.
+func checkIncidentSize(incident *incidentv1.Incident) error {
+	counts := []struct {
+		items string
+		count int
+		limit int
+	}{
+		{items: "impacts", count: len(incident.GetImpact()), limit: MaxImpacts},
+		{items: "recovery steps", count: len(incident.GetRemediationLadder()), limit: incidentvalidation.MaxSteps},
+		{items: "validation tests", count: len(incident.GetValidationTests()), limit: incidentvalidation.MaxTests},
+		{items: "measurements", count: len(incident.GetMeasurements()), limit: incidentvalidation.MaxMeasurements},
+	}
+
+	for _, count := range counts {
+		if count.count > count.limit {
+			return fmt.Errorf(
+				"the incident has %d %s, and an incident can have at most %d",
+				count.count,
+				count.items,
+				count.limit,
+			)
+		}
+	}
+
+	measurements := incident.GetMeasurements()
+
+	for _, key := range slices.Sorted(maps.Keys(measurements)) {
+		if len(key) > incidentvalidation.MaxTokenLength {
+			return fmt.Errorf(
+				"the key of a measurement has %d bytes, and a key can have at most %d",
+				len(key),
+				incidentvalidation.MaxTokenLength,
+			)
+		}
+
+		encodedSize := len(measurements[key].GetTypeUrl()) + len(measurements[key].GetValue())
+		if encodedSize > MaxEncodedMeasurementBytes {
+			return fmt.Errorf(
+				"the measurement %q has %d encoded bytes, and a measurement can have at most %d",
+				key,
+				encodedSize,
+				MaxEncodedMeasurementBytes,
 			)
 		}
 	}

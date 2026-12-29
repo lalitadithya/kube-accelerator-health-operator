@@ -22,6 +22,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/resourceclaimutil"
 )
 
+// ErrDisruptionBudget reports that a PodDisruptionBudget refused each eviction that failed: the drain waits for it.
+var ErrDisruptionBudget = errors.New("the PodDisruptionBudgets refuse the evictions, so the drain waits")
+
 // PodFilter selects the pods of the drain mode of an action.
 // NVSentinel: node-drainer/pkg/informers/informers.go: PodFilter
 type PodFilter func(*corev1.Pod) bool
@@ -260,7 +263,28 @@ func evictPods(ctx context.Context, clientset kubernetes.Interface, pods []*core
 
 	wg.Wait()
 
-	return joinInPodOrder(errs)
+	joined := joinInPodOrder(errs)
+	if allBudgetRefusals(errs) {
+		return fmt.Errorf("%w: %w", ErrDisruptionBudget, joined)
+	}
+
+	return joined
+}
+
+// allBudgetRefusals reports whether errs has an error, and a PodDisruptionBudget refused the eviction of each one.
+func allBudgetRefusals(errs []error) bool {
+	for _, err := range errs {
+		if !budgetRefusal(err) {
+			return false
+		}
+	}
+
+	return len(errs) > 0
+}
+
+// budgetRefusal reports whether err is the 429 of an eviction that a PodDisruptionBudget refuses.
+func budgetRefusal(err error) bool {
+	return apierrors.IsTooManyRequests(err) && apierrors.HasStatusCause(err, policyv1.DisruptionBudgetCause)
 }
 
 // joinInPodOrder joins errs in the order of their messages, which start with the namespace and the name of the pod.

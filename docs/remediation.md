@@ -25,7 +25,11 @@ The remediation controller acts on an `Incident` with `LogCollected` `True` at i
 5. The plan also gets the parameters of the remediation section of the rule. It gets the tests of the revalidation
    section of the same rule.
 6. With no rule, or with `enabled: false`, the stage does not write. The node stays quarantined until its failure
-   ends. Then the quarantine stage releases it with no test.
+   ends. Then the quarantine stage releases it with no test. This release holds only for the impacts that their agents
+   resolve. The apiserver refuses a `RESOLVED` of an open impact with validation tests: only a passed test resolves it.
+   For such impacts, turn on the remediation and its validation in the rule. Else check the recovery, and release the
+   node by hand: record the plan, delete the `Incident`, and remove the marks. See
+   [How to Delete](cancelling-breakfix.md#how-to-delete).
 
 ### The Recovery Ladder
 
@@ -51,6 +55,10 @@ reason `Failed`.
 The stage writes `Remediated` and its section when it stores a new plan, and at the end of the ladders. The steps
 between them do not write: `Remediated` stays `InProgress` with the message of the start. A new escalation request, a
 wait for a circuit breaker, and the first step after that wait also write.
+
+When the plan or a step fails, the stage writes the error into the message of `Remediated`, and tries again. For
+example, a rule can fail to evaluate on a `Node`. The stored plan stays. A `Remediated` of the generation keeps its
+status and reason. Else it is `False` with the reason `InProgress`.
 
 ### The Cool-down
 

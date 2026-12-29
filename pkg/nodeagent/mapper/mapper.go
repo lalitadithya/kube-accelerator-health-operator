@@ -41,8 +41,10 @@ type PodDeviceMapper struct {
 	filter deviceFilter
 	// resolver finds the value that identifies each DRA device.
 	resolver *resourceSliceResolver
-	// clientset patches the pods, reads a pod that the kubelet does not find, and lists the ResourceSlices.
+	// clientset patches the pods, and lists the ResourceSlices.
 	clientset kubernetes.Interface
+	// kubelet lists the pods of the node for a pod that the PodResources API does not find: the client of the Source.
+	kubelet *kubeletHTTPSClient
 }
 
 // NewPodDeviceMapper returns the reconciler of the device kinds on the node, with the PodResources API at socket.
@@ -70,6 +72,8 @@ func NewPodDeviceMapper(
 
 // SetupWithManager registers the controller with its only source, the readiness check of source, and the connection.
 func (mapper *PodDeviceMapper) SetupWithManager(mgr ctrl.Manager, source *Source) error {
+	mapper.kubelet = source.kubeletHTTPSClient
+
 	if err := mgr.AddReadyzCheck("kubelet", source.checkReady); err != nil {
 		return fmt.Errorf("failed to add the readiness check: %w", err)
 	}
@@ -126,17 +130,15 @@ func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (r
 
 	podResources, err := mapper.kubeletGRPCClient.GetPodResources(ctx, pod)
 	if err != nil {
-		current, getErr := mapper.clientset.CoreV1().
-			Pods(pod.Namespace).
-			Get(ctx, pod.Name, metav1.GetOptions{})
+		listed, found, listErr := mapper.listedPod(ctx, pod)
 
-		if noLongerRuns(pod, current, getErr) {
+		if listErr == nil && noLongerRuns(pod, listed, found) {
 			logger.V(2).Info("Did not write the device annotation: the pod no longer exists, has ended or terminates")
 
 			return reconcile.Result{}, nil
 		}
 
-		return reconcile.Result{}, fmt.Errorf("failed to get the devices of the pod: %w", errors.Join(err, getErr))
+		return reconcile.Result{}, fmt.Errorf("failed to get the devices of the pod: %w", errors.Join(err, listErr))
 	}
 
 	deviceAnnotation, err := mapper.deviceAnnotation(ctx, podResources)
@@ -147,14 +149,25 @@ func (mapper *PodDeviceMapper) Reconcile(ctx context.Context, pod KubeletPod) (r
 	return reconcile.Result{}, mapper.updateAnnotation(ctx, pod, deviceAnnotation)
 }
 
-// noLongerRuns reports whether current, the pod in the API server, shows that pod is gone, replaced, ended or deleted.
-func noLongerRuns(pod KubeletPod, current *corev1.Pod, getErr error) bool {
-	podGone := apierrors.IsNotFound(getErr)
-	podReplaced := getErr == nil && current.UID != pod.UID
-	podEnded := getErr == nil && hasEnded(current.Status.Phase)
-	podTerminating := getErr == nil && current.DeletionTimestamp != nil
+// listedPod returns the pod with the namespace and the name of pod in a new list of the kubelet, and if it is there.
+func (mapper *PodDeviceMapper) listedPod(ctx context.Context, pod KubeletPod) (KubeletPod, bool, error) {
+	pods, err := mapper.kubelet.ListPods(ctx)
+	if err != nil {
+		return KubeletPod{}, false, fmt.Errorf("failed to list the pods of the kubelet: %w", err)
+	}
 
-	return podGone || podReplaced || podEnded || podTerminating
+	for _, listed := range pods {
+		if listed.Namespace == pod.Namespace && listed.Name == pod.Name {
+			return listed, true, nil
+		}
+	}
+
+	return KubeletPod{}, false, nil
+}
+
+// noLongerRuns reports whether listed, from a new list of the kubelet, shows the pod gone, replaced, ended or deleted.
+func noLongerRuns(pod, listed KubeletPod, found bool) bool {
+	return !found || listed.UID != pod.UID || hasEnded(listed.Phase) || listed.Terminating
 }
 
 // hasEnded reports whether a pod in the phase has ended: it succeeded or failed.

@@ -4234,7 +4234,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions report the state of the request.",
+							Description: "Conditions report the state of the request: Validated, which the validation controller writes.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

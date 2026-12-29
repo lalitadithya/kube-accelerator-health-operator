@@ -16,8 +16,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +29,7 @@ import (
 	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
@@ -333,6 +336,16 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		secureCertificate := servedCertificate(ctx, secure.Host, full.server.CA)
 		Expect(grpcCertificate.Raw).To(Equal(secureCertificate.Raw))
 	})
+
+	It("keeps the headers of a call within --grpc-max-header-list-bytes: a client does not send larger headers",
+		func(ctx SpecContext) {
+			node := newNode(ctx)
+			largeHeaders := metadata.AppendToOutgoingContext(ctx, "x-large", strings.Repeat("x", 20000))
+
+			err := full.reportOnce(largeHeaders, full.agentToken, node.Name, nodeFailure(node.Name))
+			Expect(err).To(MatchError(ContainSubstring("header list size")), "the limit of the server is 16384 bytes")
+			expectNoIncident(ctx, node.Name)
+		})
 
 	It("refuses a call with no token, or with a token that is not a compact JWS of at most 8192 bytes, with "+
 		"Unauthenticated before any TokenReview, and a token for another audience after its TokenReview",
@@ -696,6 +709,76 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			},
 			codes.InvalidArgument,
 			"the incident has 11 impacts, and an incident can have at most 10",
+		),
+		Entry(
+			"seventeen validation tests with no name, which the apiserver counts before the conversion",
+			func(string) *incidentv1.Incident {
+				incident := gpuFailure("GpuXidError", "GPU-1")
+				incident.ValidationTests = make([]string, incidentvalidation.MaxTests+1)
+
+				return incident
+			},
+			codes.InvalidArgument,
+			"the incident has 17 validation tests, and an incident can have at most 16",
+		),
+		Entry(
+			"seventeen recovery steps",
+			func(string) *incidentv1.Incident {
+				incident := gpuFailure("GpuXidError", "GPU-1")
+				for range incidentvalidation.MaxSteps {
+					incident.RemediationLadder = append(incident.RemediationLadder, incident.RemediationLadder[0])
+				}
+
+				return incident
+			},
+			codes.InvalidArgument,
+			"the incident has 17 recovery steps, and an incident can have at most 16",
+		),
+		Entry(
+			"thirty-three measurements",
+			func(string) *incidentv1.Incident {
+				incident := gpuFailure("GpuXidError", "GPU-1")
+				incident.Measurements = map[string]*anypb.Any{}
+
+				for i := range incidentvalidation.MaxMeasurements + 1 {
+					value, err := anypb.New(wrapperspb.Int64(int64(i)))
+					Expect(err).NotTo(HaveOccurred())
+
+					incident.Measurements[fmt.Sprintf("m%d", i)] = value
+				}
+
+				return incident
+			},
+			codes.InvalidArgument,
+			"the incident has 33 measurements, and an incident can have at most 32",
+		),
+		Entry(
+			"a measurement whose encoded value is over its limit, which the apiserver does not convert",
+			func(string) *incidentv1.Incident {
+				value, err := anypb.New(wrapperspb.String(strings.Repeat("x", grpcvalidation.MaxEncodedMeasurementBytes)))
+				Expect(err).NotTo(HaveOccurred())
+
+				incident := gpuFailure("GpuXidError", "GPU-1")
+				incident.Measurements = map[string]*anypb.Any{"log": value}
+
+				return incident
+			},
+			codes.InvalidArgument,
+			`the measurement "log" has`,
+		),
+		Entry(
+			"a key of a measurement over 64 bytes",
+			func(string) *incidentv1.Incident {
+				value, err := anypb.New(wrapperspb.Int64(48))
+				Expect(err).NotTo(HaveOccurred())
+
+				incident := gpuFailure("GpuXidError", "GPU-1")
+				incident.Measurements = map[string]*anypb.Any{strings.Repeat("k", incidentvalidation.MaxTokenLength+1): value}
+
+				return incident
+			},
+			codes.InvalidArgument,
+			"the key of a measurement has 65 bytes, and a key can have at most 64",
 		),
 		Entry(
 			"an entity twice in an incident",

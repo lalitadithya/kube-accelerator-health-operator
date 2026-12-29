@@ -211,7 +211,7 @@ var _ = Describe("The drainer in a manager", func() {
 				Should(Succeed(), "the requeue at the timeout deletes the pod")
 		})
 
-	It("runs the pass of a refused eviction again after its error, and evicts the pod when the budget allows it",
+	It("runs the pass of a refused eviction again after a short wait, and evicts the pod when the budget allows it",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
@@ -241,7 +241,7 @@ var _ = Describe("The drainer in a manager", func() {
 			Eventually(func() bool { return evicted(ctx, namespace, "app") }).
 				WithContext(ctx).
 				WithTimeout(20*time.Second).
-				Should(BeTrue(), "the rate limiter runs the failed pass again")
+				Should(BeTrue(), "the requeue of the wait runs the pass again")
 		})
 
 	It("plans the drain when a label that a drain rule reads comes on the Node, and runs no pass for a change of "+

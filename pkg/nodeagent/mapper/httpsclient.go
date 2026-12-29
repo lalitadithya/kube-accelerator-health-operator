@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/oauth2"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/transport"
 
@@ -43,6 +44,8 @@ type KubeletPod struct {
 	Annotation string
 	// HasAnnotation is true when the pod has the device annotation, also with an empty value.
 	HasAnnotation bool
+	// Terminating is true when the pod has a deletion time.
+	Terminating bool
 }
 
 // kubeletPodJSON is the part of the JSON of a pod that decodePodList reads.
@@ -58,6 +61,8 @@ type kubeletPodJSON struct {
 		UID types.UID `json:"uid"`
 		// Annotations are the annotations of the pod.
 		Annotations map[string]string `json:"annotations"`
+		// DeletionTimestamp is the deletion time of the pod, or nil.
+		DeletionTimestamp *metav1.Time `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	// Status is the status of the pod.
 	Status struct {
@@ -226,7 +231,7 @@ func decodePodItems(decoder *json.Decoder) ([]KubeletPod, error) {
 	return pods, nil
 }
 
-// newKubeletPod returns the pod of item with its phase and only its device annotation, which it keeps also when empty.
+// newKubeletPod returns the pod of item with its phase, its deletion and only its device annotation, also when empty.
 // NVSentinel: pod-device-mapper/pkg/mapper/httpsclient.go: newKubeletPod
 func newKubeletPod(item kubeletPodJSON) KubeletPod {
 	annotation, hasAnnotation := item.Metadata.Annotations[devices.PodDeviceAnnotationName]
@@ -238,6 +243,7 @@ func newKubeletPod(item kubeletPodJSON) KubeletPod {
 		Phase:         item.Status.Phase,
 		Annotation:    annotation,
 		HasAnnotation: hasAnnotation,
+		Terminating:   item.Metadata.DeletionTimestamp != nil,
 	}
 }
 

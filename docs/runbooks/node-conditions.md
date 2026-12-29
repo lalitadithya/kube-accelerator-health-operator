@@ -41,10 +41,18 @@ its entries and requests, also those of the other failures of the node. Thus che
 
 1. Read each entry of the `Incident`, and each impact with `resolved: false`. You must know that each of these faults
    is clear.
-2. List the open requests of the node:
+2. List the open requests of the node, with the state of each. The command leaves out the requests that ended:
 
    ```bash
-   kubectl get remediationrequests,validationrequests,drainrequests -A -o json | jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>")) | "\(.kind)/\(.metadata.name) \(.metadata.namespace // "")"'
+   kubectl get remediationrequests,validationrequests,drainrequests -A -o json | jq -r '
+     def condition($type): ([.status.conditions[]? | select(.type == $type) | .status][0] // "none");
+     .items[]
+     | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>"))
+     | (if .kind == "RemediationRequest" then "Accepted=\(condition("Accepted")) Succeeded=\(condition("Succeeded"))"
+        elif .kind == "ValidationRequest" then "phase=\(.status.phase // "none")"
+        else "DrainComplete=\(condition("DrainComplete"))" end) as $state
+     | select($state | test("Accepted=False|Succeeded=(True|False)|phase=(Succeeded|Failed)|DrainComplete=True") | not)
+     | "\(.kind)/\(.metadata.name) \(.metadata.namespace // "-") \($state)"'
    ```
 
 3. Delete the `Incident`, and release the node, only when each fault is clear and no request runs. See

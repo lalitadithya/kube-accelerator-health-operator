@@ -295,7 +295,11 @@ var _ = Describe("A stage whose informers lag", func() {
 		_, err := testStage.pass(ctx, name)
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "error: %v", err)
 		Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-		Expect(quarantined(ctx, name)).To(BeNil())
+		Expect(quarantined(ctx, name)).To(And(
+			HaveField("Status", metav1.ConditionFalse),
+			HaveField("Reason", incidentv1alpha1.ReasonInProgress),
+			HaveField("Message", And(HavePrefix("Cannot apply the quarantine plan: "), ContainSubstring("modified"))),
+		), "the condition shows the conflict")
 
 		startStage(ctx).mustPass(ctx, name)
 

@@ -2,7 +2,6 @@ package podutil
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
-	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
@@ -64,14 +63,12 @@ func init() {
 
 // evictionResult returns the label of the result of an eviction request with err.
 func evictionResult(err error) string {
-	budgetRefusal := apierrors.IsTooManyRequests(err) && apierrors.HasStatusCause(err, policyv1.DisruptionBudgetCause)
-
 	switch {
 	case err == nil:
 		return evictionEvicted
 	case apierrors.IsNotFound(err):
 		return evictionNotFound
-	case budgetRefusal:
+	case budgetRefusal(err):
 		return evictionPDBBlocked
 	case apierrors.IsTooManyRequests(err):
 		return evictionThrottled

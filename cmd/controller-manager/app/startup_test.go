@@ -459,6 +459,14 @@ var _ = Describe("The start of the controller-manager", func() {
 			},
 		),
 		Entry(
+			"a negative limit of the Normal Events, and a QPS of a controller under the sum of its Event limits",
+			withFlags("--controllers=incident", "--quarantine-normal-event-qps=-1", "--drainer-qps=7"),
+			[]string{
+				"--quarantine-normal-event-qps must not be negative, got -1",
+				"--drainer-qps must be at least the Event limit 10, got 7",
+			},
+		),
+		Entry(
 			"an action twice in --remediation-action-priority",
 			withFlags("--controllers=remediation", "--remediation-action-priority=REBOOT,COMPONENT_RESET,REBOOT"),
 			[]string{"--remediation-action-priority must list each action once, with no empty action"},

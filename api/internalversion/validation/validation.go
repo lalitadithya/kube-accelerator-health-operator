@@ -104,21 +104,28 @@ func validateSpec(spec *incidentv1alpha1.IncidentReportSpec, path *field.Path) f
 	allErrs = append(allErrs, validateReasonName(spec.Reason, path.Child("reason"))...)
 	allErrs = append(allErrs, oneOf(string(spec.Status), statuses, path.Child("status"))...)
 
-	if len(spec.Impacts) > MaxReportImpacts {
-		allErrs = append(allErrs, field.TooMany(path.Child("impacts"), len(spec.Impacts), MaxReportImpacts))
-	}
-
-	impactsPath := path.Child("impacts")
-
-	for i := range spec.Impacts {
-		allErrs = append(allErrs, validateImpact(&spec.Impacts[i], impactsPath.Index(i))...)
-	}
+	allErrs = append(allErrs, validateImpacts(spec.Impacts, path.Child("impacts"))...)
 
 	allErrs = append(allErrs, validateRecoveryLadder(spec.RecoveryLadder, path.Child("recoveryLadder"))...)
 	allErrs = append(allErrs, validateDeviceSteps(spec, path.Child("recoveryLadder"))...)
 	allErrs = append(allErrs, validateMeasurements(spec.Measurements, path.Child("measurements"))...)
 
 	return append(allErrs, validateTests(spec.ValidationTests, path.Child("validationTests"))...)
+}
+
+// validateImpacts checks the impacts of a report, or returns only the error of more than MaxReportImpacts.
+func validateImpacts(impacts []incidentv1alpha1.ReportImpact, path *field.Path) field.ErrorList {
+	if len(impacts) > MaxReportImpacts {
+		return field.ErrorList{field.TooMany(path, len(impacts), MaxReportImpacts)}
+	}
+
+	allErrs := field.ErrorList{}
+
+	for i := range impacts {
+		allErrs = append(allErrs, validateImpact(&impacts[i], path.Index(i))...)
+	}
+
+	return allErrs
 }
 
 // validateImpact checks the impact of a report: the scope, the kind in lowercase, the lengths, one identifier at most.
@@ -220,13 +227,13 @@ func validateReasonName(reason string, path *field.Path) field.ErrorList {
 	return nil
 }
 
-// validateRecoveryLadder checks each step of a recovery ladder: its scope, and an action that names its requests.
+// validateRecoveryLadder checks each step of a ladder, its scope and an action that names its requests, up to MaxSteps.
 func validateRecoveryLadder(ladder []incidentv1alpha1.RecoveryStep, path *field.Path) field.ErrorList {
-	allErrs := field.ErrorList{}
-
 	if len(ladder) > MaxSteps {
-		allErrs = append(allErrs, field.TooMany(path, len(ladder), MaxSteps))
+		return field.ErrorList{field.TooMany(path, len(ladder), MaxSteps)}
 	}
+
+	allErrs := field.ErrorList{}
 
 	for i, step := range ladder {
 		stepPath := path.Index(i)
@@ -276,13 +283,13 @@ func validateDeviceSteps(spec *incidentv1alpha1.IncidentReportSpec, path *field.
 	return allErrs
 }
 
-// validateMeasurements checks the measurements of a report, in the order of their keys.
+// validateMeasurements checks the measurements of a report in the order of their keys, up to MaxMeasurements.
 func validateMeasurements(measurements map[string]runtime.RawExtension, path *field.Path) field.ErrorList {
-	allErrs := field.ErrorList{}
-
 	if len(measurements) > MaxMeasurements {
-		allErrs = append(allErrs, field.TooMany(path, len(measurements), MaxMeasurements))
+		return field.ErrorList{field.TooMany(path, len(measurements), MaxMeasurements)}
 	}
+
+	allErrs := field.ErrorList{}
 
 	for _, key := range slices.Sorted(maps.Keys(measurements)) {
 		if key == "" || len(key) > MaxTokenLength {
@@ -325,13 +332,13 @@ func validateMeasurements(measurements map[string]runtime.RawExtension, path *fi
 	return allErrs
 }
 
-// validateTests checks the names of the validation tests.
+// validateTests checks the names of the validation tests, up to MaxTests.
 func validateTests(tests []string, path *field.Path) field.ErrorList {
-	allErrs := field.ErrorList{}
-
 	if len(tests) > MaxTests {
-		allErrs = append(allErrs, field.TooMany(path, len(tests), MaxTests))
+		return field.ErrorList{field.TooMany(path, len(tests), MaxTests)}
 	}
+
+	allErrs := field.ErrorList{}
 
 	for i, test := range tests {
 		testPath := path.Index(i)

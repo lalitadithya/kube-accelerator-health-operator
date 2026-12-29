@@ -66,7 +66,7 @@ var _ = Describe("A drain that runs", func() {
 		reconciler := newDrainer(ctx, nil)
 
 		startDrain(ctx, reconciler, node.Name)
-		expectRefusedEviction(ctx, reconciler, node.Name)
+		expectBudgetWait(ctx, reconciler, node.Name)
 
 		resolveAll(ctx, node.Name)
 		quarantine(ctx, node)
@@ -103,7 +103,7 @@ var _ = Describe("A drain that runs", func() {
 			reconciler := newDrainer(ctx, nil)
 
 			startDrain(ctx, reconciler, node.Name)
-			expectRefusedEviction(ctx, reconciler, node.Name)
+			expectBudgetWait(ctx, reconciler, node.Name)
 
 			recorded, inProgress := drainSection(ctx, node.Name), drainedOf(ctx, node.Name)
 
@@ -137,11 +137,11 @@ var _ = Describe("A drain that runs", func() {
 		reconciler := newDrainer(ctx, nil)
 
 		startDrain(ctx, reconciler, node.Name)
-		expectRefusedEviction(ctx, reconciler, node.Name)
+		expectBudgetWait(ctx, reconciler, node.Name)
 
 		setCordon(ctx, node.Name, false)
 
-		expectRefusedEviction(ctx, reconciler, node.Name)
+		expectBudgetWait(ctx, reconciler, node.Name)
 		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, ""))
 
 		unblock()
@@ -166,7 +166,7 @@ var _ = Describe("A drain that runs", func() {
 			reconciler := newDrainer(ctx, nil)
 
 			startDrain(ctx, reconciler, node.Name)
-			expectRefusedEviction(ctx, reconciler, node.Name)
+			expectBudgetWait(ctx, reconciler, node.Name)
 			unblock()
 
 			markDeleted(ctx, node.Name)
@@ -198,7 +198,7 @@ var _ = Describe("A drain that runs", func() {
 			reconciler := newDrainer(ctx, nil)
 
 			planned := startDrain(ctx, reconciler, node.Name)
-			expectRefusedEviction(ctx, reconciler, node.Name)
+			expectBudgetWait(ctx, reconciler, node.Name)
 
 			setPaused(ctx, node.Name, true)
 			catchUp(ctx, node.Name)

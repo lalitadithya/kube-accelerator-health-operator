@@ -54,7 +54,17 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
 				"unrelated":                     "discard",
 			},
-			OwnerReferences:   []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "owner"}},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion:         "apps/v1",
+					Kind:               "ReplicaSet",
+					Name:               "owner",
+					UID:                "owner-uid",
+					Controller:         new(true),
+					BlockOwnerDeletion: new(true),
+				},
+				{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid"},
+			},
 			Finalizers:        []string{"example.com/finalizer"},
 			CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour)),
 			DeletionTimestamp: &deletionTimestamp,
@@ -123,7 +133,7 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 	}
 }
 
-// keptRichPod returns what the pod transform keeps of the richPod pod: the fields of the drains.
+// keptRichPod returns what the pod transform keeps of the richPod pod: the fields of the drains and the log collector.
 func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -136,7 +146,10 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 			Annotations: map[string]string{
 				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
 			},
-			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet"}},
+			OwnerReferences: []metav1.OwnerReference{
+				{Kind: "ReplicaSet", Name: "owner", UID: "owner-uid", Controller: new(true)},
+				{Kind: "ConfigMap"},
+			},
 		},
 		Spec: corev1.PodSpec{
 			NodeName: pod.Spec.NodeName,
@@ -188,8 +201,8 @@ func transformPod(pod *corev1.Pod) *corev1.Pod {
 
 var _ = Describe("The transform of the pods, which the drains read", func() {
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestExcludedPodTransformRetainsDrainFieldsOnly
-	It("keeps only the fields that the drains read, also of a test pod, and of the containers only the limits of the "+
-		"device resources",
+	It("keeps only the fields that the drains and the log collector read, also of a test pod, and of the containers "+
+		"only the limits of the device resources",
 		func() {
 			pod := richPod("workload", "eligible", "node-a")
 

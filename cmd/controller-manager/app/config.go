@@ -33,10 +33,10 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/failevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/gang"
 	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
@@ -94,6 +94,8 @@ type controllerSettings struct {
 	concurrentReconciles int
 	// fieldManager is the field manager of the writes of the controller.
 	fieldManager string
+	// normalEventQPS is the most `Normal` Events that the controller writes each second, or 0 for none.
+	normalEventQPS float32
 }
 
 // settingsOf returns the settings of each controller in opts, by the name that --controllers takes.
@@ -103,21 +105,25 @@ func settingsOf(opts options.CompletedOptions) map[string]controllerSettings {
 			client:               opts.Quarantine.Client,
 			concurrentReconciles: opts.Quarantine.ConcurrentReconciles,
 			fieldManager:         quarantinecontroller.Name,
+			normalEventQPS:       opts.Quarantine.NormalEventQPS,
 		},
 		options.Drainer: {
 			client:               opts.Drainer.Client,
 			concurrentReconciles: opts.Drainer.ConcurrentReconciles,
 			fieldManager:         drainercontroller.Name,
+			normalEventQPS:       opts.Drainer.NormalEventQPS,
 		},
 		options.LogCollector: {
 			client:               opts.LogCollector.Client,
 			concurrentReconciles: opts.LogCollector.ConcurrentReconciles,
 			fieldManager:         logcollectorcontroller.Name,
+			normalEventQPS:       opts.LogCollector.NormalEventQPS,
 		},
 		options.Remediation: {
 			client:               opts.Remediation.Client,
 			concurrentReconciles: opts.Remediation.ConcurrentReconciles,
 			fieldManager:         remediationcontroller.Name,
+			normalEventQPS:       opts.Remediation.NormalEventQPS,
 		},
 		options.Validation: {
 			client:               opts.Validation.Client,
@@ -459,11 +465,12 @@ func newControllers(
 		var stopEvents func()
 
 		if slices.Contains(options.EventControllers, name) {
-			controllerMgr.events, stopEvents = failevent.NewRecorder(
+			controllerMgr.events, stopEvents = incidentevent.NewRecorder(
 				controllerCtx,
 				controllerMgr.clientset,
 				shared.scheme,
 				ServiceAccountName(name),
+				settingsByName[name].normalEventQPS,
 			)
 		}
 

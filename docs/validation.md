@@ -37,6 +37,18 @@ fails does not stop this write. The controller keeps the `resourceVersion` of it
 that reads an older request from the cache ends at once, with no call to the API server. The event of the write then
 starts the next pass.
 
+The condition `Validated` shows the state of the request:
+
+| Phase | `Validated` | Message |
+| --- | --- | --- |
+| `Pending` | `False`, `InProgress` | `The tests wait to start` |
+| `Running` | `False`, `InProgress` | `The tests run` |
+| `Succeeded` | `True`, `Succeeded` | `The request succeeded` |
+| `Failed` | `False`, `Failed` | `The request failed` |
+
+When a pass fails, the message also has its error, and the controller tries again. For example, a pass cannot read a
+node, or cannot check an attempt that runs.
+
 A request does not wait for the other requests of its nodes. The controller has 16 workers by default, so the passes of
 16 requests run at the same time. The remediation runs one request of a node at a time. The test groups of one request
 that share a node run one after the other.
@@ -121,7 +133,8 @@ starts the next attempt on the nodes, or it ends.
 
 The controller-manager reads the `ValidationTest`s at its start. After a restart, an attempt can need a test that no
 longer loads, or that now has another kind. Then the controller cannot check the attempt. It keeps the attempt, and
-each pass of the request fails with an error. To end the request, do one of these steps:
+each pass of the request fails with an error, which the message of `Validated` shows. To end the request, do one of
+these steps:
 
 - Restore the test as it was, and restart the controller-manager.
 - Delete the `ValidationRequest`.
@@ -151,6 +164,7 @@ The condition `NewNodeValidated` has these states:
 | --- | --- |
 | `Unknown` | `Request <name>: new node validation requested` |
 | `Unknown` | `Request <name>: the tests passed; waiting for the readiness criterion <name>` |
+| `Unknown` | `Request <name>: failed to apply the removal of the gate taint: <error>`. The controller tries again. |
 | `True` | `Request <name>: the tests passed, and the gate taint is removed` |
 | `True` | `Request <name>: the tests passed, the request skipped the tests <names>, and the gate taint is removed` |
 | `False` | `Request <name>:` and the reason of the failure |

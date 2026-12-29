@@ -182,8 +182,10 @@ Then read the file `<pod name>.log` in the folder of the audit on the node of th
 
 ### Collect and Keep the Logs
 
-Configure your node log shipper to read `/var/log/kube-accelerator-health-operator/audit/*.log`, and to follow the
-live file through each rotation. `maxBackup` and `maxAge` are two separate limits. The rotation removes the oldest
+Configure your node log shipper to read the folder `/var/log/kube-accelerator-health-operator/audit`: the live files
+`*.log` and the rotated files `*.log.gz`, but not the files `*.lock`. The rotation compresses the rotated files by
+default, as `<pod>-<time>.log.gz`. Make the shipper read the compressed files that it finds after a restart, or set
+`apiserver.audit.compress` to `false`. `maxBackup` and `maxAge` are two separate limits. The rotation removes the oldest
 rotated file when a pod has more than `maxBackup` of them, whatever their age. It also removes each rotated file older
 than `maxAge` days. Thus a busy apiserver can remove a rotated file on the day of its rotation. Size `maxSize` and
 `maxBackup` for the peak output of one pod during the longest outage of the shipper.

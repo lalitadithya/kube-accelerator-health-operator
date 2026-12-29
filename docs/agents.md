@@ -199,7 +199,14 @@ Follow these rules, so that the pipeline gets a correct state:
   the failure.
 - **Name a test when you cannot judge**: send `validation_tests`, and do not send the incident again, or a `RESOLVED`.
 - **Use INFO for information**: an incident that needs no remediation has the status `INFO`.
-- **Retry with a backoff**: send a call again after `UNAVAILABLE` or `RESOURCE_EXHAUSTED`, with a backoff.
+- **Retry by the code**: the code of a refused call tells if the same call can pass later:
+  - `UNAVAILABLE`: send the call again with a backoff. A later try can pass, such as after a lost race.
+  - `RESOURCE_EXHAUSTED`: send the call again later, with a longer backoff. A limit of the apiserver refused it.
+  - `CANCELLED` or `DEADLINE_EXCEEDED`: send the call again, with a longer deadline.
+  - `UNAUTHENTICATED`: correct the token, then send the call again.
+  - `INTERNAL`: send the call again with your next periodic report. The apiserver has a fault, such as its rights.
+  - `INVALID_ARGUMENT`, `FAILED_PRECONDITION`, `PERMISSION_DENIED` or `UNIMPLEMENTED`: do not send the same call again.
+    It fails again until you correct it, or until the `Incident` or the rules of the apiserver change.
 - **Send the whole call again**: a call that a check refuses writes nothing. But a call that fails with `UNAVAILABLE`
   and `failed to write the Incident`, or with `CANCELLED` or `DEADLINE_EXCEEDED`, can leave a part of its impacts in
   the `Incident`. The stages can act on that part. Send the whole call again: the apiserver applies only the changes
@@ -207,7 +214,9 @@ Follow these rules, so that the pipeline gets a correct state:
 
 ## Test Your Agent
 
-1. Turn on the history with the chart value `apiserver.history.enabled`.
+1. Turn on the history with the chart values `apiserver.history.enabled` and `apiserver.history.storage`. Use
+   `database` with `apiserver.mongodb` or `apiserver.postgresql` on. For a short test in the CRD mode, `crd` also
+   works: turn the history off after the test, because no component deletes these reports.
 2. Send your incidents with `dry_run` set. The pipeline does not act on them.
 3. Read the reports:
 
@@ -245,6 +254,8 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `INVALID_ARGUMENT` | `the metadata key accelerator-health-node` | Send one node name in this key. |
 | `INVALID_ARGUMENT` | `the call has` | Send at most 10 incidents. Send the other incidents in more calls. |
 | `INVALID_ARGUMENT` | `the incident has` and `impacts` | Send at most 10 impacts. Report the other entities in more calls. |
+| `INVALID_ARGUMENT` | `the incident has` and `recovery steps`, `validation tests` or `measurements` | Send at most 16 recovery steps, 16 validation tests and 32 measurements in an incident. |
+| `INVALID_ARGUMENT` | `the key of a measurement has` or `encoded bytes` | Send a key of at most 64 bytes, and a measurement of at most 4,096 bytes before its conversion. |
 | `INVALID_ARGUMENT` | `the incident has no impact` | Name each entity of the incident in an impact. |
 | `INVALID_ARGUMENT` | `needs a recovery step with an action` | Add a step with an action. Send an incident that needs no remediation as `INFO`. |
 | `INVALID_ARGUMENT` | `gives no valid name to the requests of the step` | Use an action of letters, digits, `_`, `-` and `.`, which starts and ends with a letter or a digit. |
@@ -257,19 +268,23 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `INVALID_ARGUMENT` | `the ID or the name of the` | Use only letters, digits, `.`, `_`, `:`, `-` and `/`, with no `..`. |
 | `INVALID_ARGUMENT` | `twice` or `in two incidents` | Name each entity once for a reason. |
 | `INVALID_ARGUMENT` | `has a second incident with the status` | Send one incident for each status of a reason. |
-| `INVALID_ARGUMENT` | `with another ladder` | Send the stored ladder of the impact. |
 | `UNIMPLEMENTED` | `node groups are not implemented` | Report the nodes of the group in their own calls. |
 | `RESOURCE_EXHAUSTED` | `has no request left` or `has no INFO request left` | Send the call again later. The primary limit counts the requests of each node. |
 | `RESOURCE_EXHAUSTED` | `has no state change left` | Send the call again later. An impact can change its state 2 times in 5 minutes. |
-| `UNAVAILABLE` | `its limit of calls in flight` | Send the call again with a backoff. |
+| `RESOURCE_EXHAUSTED` | `its limit of calls in flight` | Send the call again later, with a backoff. The replica runs its most calls at one time. |
+| `FAILED_PRECONDITION` | `with another ladder` | Send the stored ladder of the impact. |
+| `FAILED_PRECONDITION` | `which has validation tests` | Send no `RESOLVED` for an impact with tests. A passed test resolves it. |
+| `FAILED_PRECONDITION` | `at most 8 impacts` | Send no new impact until the delete of the `Incident`. The `Incident` keeps its 8 impacts until its delete. |
+| `FAILED_PRECONDITION` | `failed to apply the override rules` | Tell the operator to correct the override rule of the message. |
+| `FAILED_PRECONDITION` | `after the override rules` | Tell the operator to correct the override rule. The rule makes the incident invalid. |
 | `UNAVAILABLE` | `unavailable` | Send the call again. The kube-apiserver did not answer a review. |
-| `UNAVAILABLE` | `which has validation tests` | Send no `RESOLVED` for an impact with tests. A passed test resolves it. |
-| `UNAVAILABLE` | `at most 8 impacts` | Send the call again after the delete of the `Incident`. The `Incident` keeps its 8 impacts until its delete. |
 | `UNAVAILABLE` | `the Node does not exist` | Send the call again. The cache of the `Node`s of the apiserver does not have the node yet, or the node is gone. |
 | `UNAVAILABLE` | `belongs to an earlier Node` | Send the call again. The `Incident` belongs to an earlier `Node` with the same name, or the cache has the old UID of a replaced `Node`. |
-| `UNAVAILABLE` | `failed to write the Incident` | Send the whole call again. Another write changed the `Incident`, or the `Incident` waits for its delete. A part of the call can be in the `Incident`. |
-| `UNAVAILABLE` | `failed to apply the override rules` | Fix the override rule of the message. |
+| `UNAVAILABLE` | `failed to write the Incident` | Send the whole call again. Another write changed the `Incident`, the `Incident` waits for its delete, or the kube-apiserver did not answer. A part of the call can be in the `Incident`. |
+| `INTERNAL` | `token validation failed`, `the authorization failed` or `failed to write the Incident` | Tell the operator to check the rights of the apiserver. The kube-apiserver refused a review or a write of the apiserver. |
 | `CANCELLED` or `DEADLINE_EXCEEDED` | `context` | The agent cancelled the call, or its deadline passed before the write. Send the call again, with a longer deadline. |
+
+The [report rules](#report-rules) give the retry of each code.
 
 A message of the validation starts with the reason of the incident, such as `incident "GpuXidError": `.
 

@@ -22,20 +22,40 @@ again on its next pass.
 ### How to Pause
 
 A pause stops the actions of the stages. It does not stop the work of the requests that the stages created before the
-pause. Thus find the open requests of the node first:
+pause. Thus pause first, and then find the open requests.
 
-```bash
-kubectl get remediationrequests,validationrequests,drainrequests -A -o json | jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>")) | "\(.kind)/\(.metadata.name) \(.metadata.namespace // "")"'
-```
+1. Set `spec.responsePaused` of the `Incident` of the node, and check its value. Do not change the other fields of an
+   `Incident`:
 
-The `DrainRequest`s are in the namespace of the release. Thus the command reads each namespace with `-A`, and prints the
-namespace of each `DrainRequest`.
+   ```bash
+   kubectl patch incident <node> --type=merge -p '{"spec":{"responsePaused":true}}'
+   kubectl get incident <node> -o jsonpath='{.spec.responsePaused}'
+   ```
 
-Then set `spec.responsePaused` of the `Incident` of the node. Do not change the other fields of an `Incident`:
+2. List the open requests of the node, with the state of each:
 
-```bash
-kubectl patch incident <node> --type=merge -p '{"spec":{"responsePaused":true}}'
-```
+   ```bash
+   kubectl get remediationrequests,validationrequests,drainrequests -A -o json | jq -r '
+     def condition($type): ([.status.conditions[]? | select(.type == $type) | .status][0] // "none");
+     .items[]
+     | select(any(.metadata.ownerReferences[]?; .kind == "Incident" and .name == "<node>"))
+     | (if .kind == "RemediationRequest" then "Accepted=\(condition("Accepted")) Succeeded=\(condition("Succeeded"))"
+        elif .kind == "ValidationRequest" then "phase=\(.status.phase // "none")"
+        else "DrainComplete=\(condition("DrainComplete"))" end) as $state
+     | select($state | test("Accepted=False|Succeeded=(True|False)|phase=(Succeeded|Failed)|DrainComplete=True") | not)
+     | "\(.kind)/\(.metadata.name) \(.metadata.namespace // "-") \($state)"'
+   ```
+
+   The `DrainRequest`s are in the namespace of the release, so the command reads each namespace with `-A`. The command
+   leaves out the requests that ended:
+
+   - a `RemediationRequest` with `Accepted` `False`, or with `Succeeded`;
+   - a `ValidationRequest` in the phase `Succeeded` or `Failed`;
+   - a `DrainRequest` with `DrainComplete` `True`.
+
+3. Wait for a minute, and list the open requests again. A pass that read the `Incident` before the patch can still
+   create a request.
+4. Before the work, ask the owners of the plugins and the tests: no disruptive action may run or wait.
 
 While the pause holds, the stages do not act:
 
@@ -131,11 +151,14 @@ spec:
       enabled: false
 ```
 
-The apiserver and the controllers read the policies only at their start. Restart them after the change:
+The apiserver and the controllers read the policies only at their start. Restart them after the change, and wait for
+the end of both rollouts. Until then, the old pods decide with the old policies:
 
 ```bash
 kubectl apply -f opt-out.yaml
 kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver deployment/controller-manager
+kubectl -n kube-accelerator-health-operator rollout status deployment/apiserver
+kubectl -n kube-accelerator-health-operator rollout status deployment/controller-manager
 ```
 
 Then label the nodes:
@@ -143,6 +166,9 @@ Then label the nodes:
 ```bash
 kubectl label node <node> example.com/health-response=off
 ```
+
+Before the maintenance, check that the nodes have no open `Incident` and no open request. See
+[How to Pause](#how-to-pause) for the query of the open requests.
 
 The apiserver still writes the failures of these nodes into their `Incident`s. With `--incident-node-conditions`, the
 incident controller still writes their Node conditions. The opt-out does not lift a quarantine that the node already

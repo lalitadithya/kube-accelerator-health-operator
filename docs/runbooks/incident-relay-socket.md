@@ -41,7 +41,8 @@ The relay returns the code and the message of the apiserver:
 | `PERMISSION_DENIED` with `another node` | The metadata of the call names another node. | Remove the metadata key `accelerator-health-node`. |
 | `PERMISSION_DENIED` with `may not report` | The ServiceAccount `node-agent` has no `Role` of the chart. | Upgrade the chart again. |
 | `UNAVAILABLE` | The apiserver did not answer, or its reviews failed. | See [Incident Service](incident-service.md). |
-| `RESOURCE_EXHAUSTED` | A rate limit refused the call. | See [Incident Service](incident-service.md#rate-limits). |
+| `RESOURCE_EXHAUSTED` | A rate limit or the limit of calls in flight refused the call. | See [Incident Service](incident-service.md#rate-limits). |
+| `INVALID_ARGUMENT` or `FAILED_PRECONDITION` | The apiserver refused the incident. The same call fails again. | See [Write an Agent](../agents.md#troubleshoot-a-refused-call). |
 
 The log line `gRPC call` of the apiserver also shows each relayed call.
 

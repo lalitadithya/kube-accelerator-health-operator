@@ -18,7 +18,7 @@ exporter of its own. It keeps its data in Kubernetes objects, and an exporter re
 | `IncidentReport`s | Each incident of each call, as the agent sent it, after the override rules. Turn the history on. | List, then watch from the `resourceVersion` of the list. |
 | `Incident`s | The current failures of each node, and the progress of each stage. | Watch in each mode. |
 | Node conditions | The open failures of each node, such as `NodeFailed`, with `--incident-node-conditions`. | Watch the `Node`s, or use kube-state-metrics. |
-| Events | A `Warning` Event of each failed pass of a stage, on the `Incident`. | Watch the Events of the namespace `default`. |
+| Events | The `Warning` Events of the failed passes, and the Events of the condition changes of the stages. They are on the `Incident`, and a sample at scale. | Watch the Events of the namespace `default`. |
 
 The API group of the `Incident`s and the `IncidentReport`s depends on the storage mode. See
 [Storage Modes](external-datastore.md):

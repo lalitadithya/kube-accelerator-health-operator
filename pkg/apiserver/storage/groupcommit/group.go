@@ -99,6 +99,18 @@ func (g *Group) Keys() []string {
 	return slices.Compact(keys)
 }
 
+// HasDelete reports whether a write of the group with no result deletes its key.
+func (g *Group) HasDelete() bool {
+	for _, write := range g.writes {
+		deletes := !write.answered && write.Value == nil
+		if deletes {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Check checks the writes with no result in queue order, against stored and the earlier writes, and returns the passed.
 func (g *Group) Check(stored map[string]*mvcc.Entry) []*Write {
 	entries := make(map[string]*mvcc.Entry, len(stored))

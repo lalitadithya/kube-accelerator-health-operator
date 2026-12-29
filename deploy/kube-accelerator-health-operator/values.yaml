@@ -131,6 +131,8 @@ controllerManager:
     burst: 600
     # The number of passes that the controller runs at the same time (--quarantine-concurrent-reconciles).
     concurrentReconciles: 64
+    # The most Normal Events that the controller writes each second, apart from its 5 Warning Events (--quarantine-normal-event-qps). 0 writes no Normal Event.
+    normalEventQPS: 5
   # The drainer.
   drainer:
     # The QPS of the client of the controller (--drainer-qps).
@@ -139,6 +141,8 @@ controllerManager:
     burst: 1000
     # The number of passes that the controller runs at the same time (--drainer-concurrent-reconciles).
     concurrentReconciles: 64
+    # The most Normal Events that the controller writes each second, apart from its 5 Warning Events (--drainer-normal-event-qps). 0 writes no Normal Event.
+    normalEventQPS: 5
     # The grace period of an eviction, and the time after it until the drainer force-deletes the pod (--drainer-eviction-timeout).
     evictionTimeout: 60s
     # The time after which a drain of the whole node ignores a pod that is not ready (--drainer-not-ready-timeout).
@@ -151,6 +155,8 @@ controllerManager:
     burst: 600
     # The number of passes that the controller runs at the same time (--logcollector-concurrent-reconciles).
     concurrentReconciles: 64
+    # The most Normal Events that the controller writes each second, apart from its 5 Warning Events (--logcollector-normal-event-qps). 0 writes no Normal Event.
+    normalEventQPS: 5
     # The spec of the pod that collects the logs of a node (--log-collector-pod-file). Over this spec, the controller sets spec.nodeName, and spec.activeDeadlineSeconds to 300 seconds. The default pod prints the system logs of the node, and its ServiceAccount has no API rights.
     podSpec:
       serviceAccountName: log-collector
@@ -212,6 +218,8 @@ controllerManager:
     burst: 1000
     # The number of passes that the controller runs at the same time (--remediation-concurrent-reconciles).
     concurrentReconciles: 64
+    # The most Normal Events that the controller writes each second, apart from its 5 Warning Events (--remediation-normal-event-qps). 0 writes no Normal Event.
+    normalEventQPS: 5
     # The longest wait for the impacts of an entity to resolve after its RemediationRequest (--remediation-cool-down).
     coolDown: 10m
     # The order of the recovery actions of a merged ladder (--remediation-action-priority).
@@ -254,7 +262,7 @@ controllerManager:
     concurrentReconciles: 16
   # The incident controller. It deletes the Incidents of the TTL rules, resolves the impacts with validation tests after a passed validation, and copies the impacts of the escalations.
   incident:
-    # The QPS of the client of the controller (--incident-qps).
+    # The QPS of the client of the controller (--incident-qps). With nodeConditions and nodeStateLabel off, the controller sends about 2 writes for each Incident: the resolve after a passed validation, and the delete after the release.
     qps: 200
     # The burst of the client of the controller (--incident-burst).
     burst: 400
@@ -262,9 +270,9 @@ controllerManager:
     concurrentReconciles: 64
     # The time with no activity before the delete of an Incident whose spec.responsePaused is not true (--incident-ttl). The minimum is 1m.
     incidentTTL: 336h
-    # Write a condition for each entry type of an Incident to its Node, such as NodeFailed (--incident-node-conditions).
+    # Write a condition for each entry type of an Incident to its Node, such as NodeFailed (--incident-node-conditions). It adds up to one write for each change of an Incident: raise qps and burst when it is on.
     nodeConditions: false
-    # Write the state of the pipeline of an Incident to the label accelerator-health.node.x-k8s.io/state of its Node (--incident-node-state-label).
+    # Write the state of the pipeline of an Incident to the label accelerator-health.node.x-k8s.io/state of its Node (--incident-node-state-label). It adds up to one write for each change of an Incident: raise qps and burst when it is on.
     nodeStateLabel: false
 
 # The apiserver: the incident gRPC API, the preflight webhook, and with a database the API of the resources in it.
@@ -293,7 +301,7 @@ apiserver:
     enabled: true
   # The container port of the API. Some managed clusters let the control plane reach a pod only on the ports 443 and 10250.
   port: 10250
-  # The seconds that the apiserver continues to serve after SIGTERM, while its /readyz fails.
+  # The seconds that the generic API continues to serve after SIGTERM, while its /readyz fails. The gRPC server refuses new calls from the SIGTERM on.
   shutdownDelaySeconds: 10
   # The most seconds that the start of a pod can take before /livez passes (the startupProbe). A database adds its startTimeoutSeconds. The liveness probe counts only after the start.
   startupSeconds: 300
@@ -319,8 +327,24 @@ apiserver:
     authReviewBurst: 14000
     # The number of the accepted tokens that each replica keeps for 2 minutes (--grpc-token-cache-size). This size is for 50,000 nodes on 2 replicas, with 2 tokens on each node.
     tokenCacheSize: 65536
-    # The most calls that each replica runs at one time (--grpc-max-calls-in-flight). Over the limit, the reply is Unavailable.
+    # The most calls that each replica runs at one time (--grpc-max-calls-in-flight). Over the limit, the reply is ResourceExhausted.
     maxCallsInFlight: 500
+    # The longest age of a connection (--grpc-max-connection-age).
+    maxConnectionAge: 10m
+    # The time after maxConnectionAge that the calls of a connection have to end (--grpc-max-connection-age-grace). Then the apiserver closes the connection, also with a call that runs.
+    maxConnectionAgeGrace: 30s
+    # The longest time of the TLS handshake and the HTTP/2 setup of a new connection (--grpc-connection-timeout).
+    connectionTimeout: 10s
+    # The most calls of one connection at one time (--grpc-max-concurrent-streams).
+    maxConcurrentStreams: 100
+    # The most bytes of the headers of a call (--grpc-max-header-list-bytes).
+    maxHeaderListBytes: 16384
+    # The pings of the clients.
+    keepalive:
+      # The shortest time between two pings of a client (--grpc-keepalive-min-time). The apiserver closes the connection of a client that pings more often.
+      minTime: 5m
+      # Let a client ping a connection with no call (--grpc-keepalive-permit-without-stream).
+      permitWithoutStream: false
     # The primary rate limit of each replica: the requests of each node in a minute. Over the limit, the reply is ResourceExhausted.
     primaryRateLimit:
       # Turn on the primary rate limit, with both tiers.

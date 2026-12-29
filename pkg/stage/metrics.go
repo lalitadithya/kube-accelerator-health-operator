@@ -64,16 +64,11 @@ func RegisterTransitions(stage, conditionType string, reasons ...string) {
 
 // observeRecord records the metrics of a write of Record, with before the Incident before the write, and now its time.
 func observeRecord(stage string, before *incidentv1alpha1.Incident, condition metav1.Condition, now time.Time) {
-	if condition.Type == "" {
+	if !stateChanged(before, condition) {
 		return
 	}
 
 	current := meta.FindStatusCondition(before.Status.Conditions, condition.Type)
-
-	sameState := current != nil && current.Status == condition.Status && current.Reason == condition.Reason
-	if sameState {
-		return
-	}
 
 	stageTransitions.WithLabelValues(stage, condition.Type, string(condition.Status), condition.Reason).Inc()
 

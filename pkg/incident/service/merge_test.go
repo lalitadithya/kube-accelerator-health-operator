@@ -130,8 +130,8 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(nodeFailed).To(HaveField("Impact", openImpact), "a report of an open impact keeps its count")
 		})
 
-	DescribeTable("refuses with InvalidArgument the whole call that gives a stored impact another ladder, and writes "+
-		"nothing",
+	DescribeTable("refuses with FailedPrecondition the whole call that gives a stored impact another ladder, and "+
+		"writes nothing",
 		func(ctx SpecContext, ended bool) {
 			name := uniqueName("new-ladder")
 			createNode(ctx, name)
@@ -152,7 +152,7 @@ var _ = Describe("The forward merge of a call", func() {
 			}
 
 			err := report(ctx, service, name, failure(name, "NvLinkDown"), otherLadder)
-			Expect(err).To(beStatus(codes.InvalidArgument, ErrLadderChanged.Error()))
+			Expect(err).To(beStatus(codes.FailedPrecondition, ErrLadderChanged.Error()))
 
 			ladderMessage := fmt.Sprintf("the impact %q of Node %s", "DeviceFellOffBus", name)
 			Expect(status.Convert(err).Message()).To(ContainSubstring(ladderMessage))
@@ -338,7 +338,7 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(appliedFields(incident, other)).To(And(ContainSubstring(otherAgent), Not(ContainSubstring(agent))))
 		})
 
-	It("refuses with Unavailable a RESOLVED for an open impact with validation tests, and writes nothing",
+	It("refuses with FailedPrecondition a RESOLVED for an open impact with validation tests, and writes nothing",
 		func(ctx SpecContext) {
 			name := uniqueName("auto-end")
 			createNode(ctx, name)
@@ -350,7 +350,7 @@ var _ = Describe("The forward merge of a call", func() {
 
 			end := resolved(deviceFailure("GpuXidError", "GPU-0"))
 			Expect(report(ctx, service, name, end, failure(name, "NvLinkDown"))).To(
-				beStatus(codes.Unavailable, "which has validation tests"),
+				beStatus(codes.FailedPrecondition, "which has validation tests"),
 			)
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(version))
 			expectReport(ctx, name, end)

@@ -44,6 +44,7 @@ func Record(
 	}
 
 	observeRecord(fieldOwner, incident, condition, time.Now())
+	addChange(ctx, incident, condition)
 
 	span := trace.SpanFromContext(ctx)
 	span.AddEvent("stage.recorded", trace.WithAttributes(

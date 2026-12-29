@@ -189,7 +189,7 @@ func abortTransaction(ctx context.Context, session *mongo.Session) {
 
 // writeGroup is one run of the transaction: a find of the keys, the check, one increment of the counter, a bulk write.
 func (d *Driver) writeGroup(ctx context.Context, group *groupcommit.Group) (written, error) {
-	stored, err := d.storedEntries(ctx, group.Keys())
+	stored, err := d.storedEntries(ctx, group)
 	if err != nil {
 		return written{}, fmt.Errorf("failed to read the keys of the group: %w", err)
 	}
@@ -228,14 +228,21 @@ func (d *Driver) writeGroup(ctx context.Context, group *groupcommit.Group) (writ
 	return result, nil
 }
 
-// storedEntries returns the stored entries of the keys in the snapshot of ctx, by key.
-func (d *Driver) storedEntries(ctx context.Context, keys []string) (map[string]*mvcc.Entry, error) {
+// storedEntries returns the stored entries of the group in the snapshot of ctx, by key, with values only for a delete.
+func (d *Driver) storedEntries(ctx context.Context, group *groupcommit.Group) (map[string]*mvcc.Entry, error) {
+	keys := group.Keys()
+
 	ids := make([]string, 0, len(keys))
 	for _, key := range keys {
 		ids = append(ids, encodeKey(key))
 	}
 
-	entries, err := d.find(ctx, bson.D{{Key: fieldID, Value: bson.D{{Key: "$in", Value: ids}}}}, 0)
+	projection := entryRevisions
+	if group.HasDelete() {
+		projection = allFields
+	}
+
+	entries, err := d.find(ctx, bson.D{{Key: fieldID, Value: bson.D{{Key: "$in", Value: ids}}}}, 0, projection)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the documents of the keys: %w", err)
 	}

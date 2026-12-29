@@ -113,9 +113,10 @@ The controller counts the nodes of each pool from the cache of the Nodes. A chan
 pool or out of it, and the count follows.
 
 A Node rule can fail on a node, such as at a read of a label that the node does not have. Then the count is unknown,
-and each new quarantine of the rule fails with an error. The pass writes no status, so `Quarantined` does not change. A
-`Warning` Event with the reason `QuarantinePassFailed` on the `Incident` gives the error. The log of the
-controller-manager names the node. Use `in` or `has()` for a label that some nodes do not have.
+and each new quarantine of the rule fails with an error. The pass writes the error into the message of `Quarantined`,
+which is `False` with the reason `InProgress`. A `Warning` Event with the reason `QuarantinePassFailed` on the
+`Incident` also gives the error. The log of the controller-manager names the node. Use `in` or `has()` for a label that
+some nodes do not have.
 
 ### One Breaker for Each Rule
 

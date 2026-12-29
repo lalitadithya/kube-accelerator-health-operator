@@ -43,7 +43,7 @@ incidents of the checks of its node from a unix socket to the apiserver.`,
 
 			fs := cmd.Flags()
 
-			logfields.Set("version", productversion.Get())
+			logfields.Set("module", serviceName, "version", productversion.Get())
 
 			if err := logsapi.ValidateAndApply(opts.Logs, opts.FeatureGate); err != nil {
 				return fmt.Errorf("failed to apply the log options: %w", err)
@@ -96,17 +96,14 @@ incidents of the checks of its node from a unix socket to the apiserver.`,
 // Run runs the controller of the node-agent until ctx ends. It returns nil after a clean shutdown.
 // NVSentinel: pod-device-mapper/main.go: main
 func Run(ctx context.Context, opts options.CompletedOptions) error {
-	logger := klog.Background().WithValues("module", serviceName)
+	logger := klog.Background().WithValues(logfields.Unlogged()...)
 	build := componentversion.Get()
 
-	startValues := append(
-		logfields.Unlogged(),
+	logger.Info("Starting "+serviceName,
 		"commit", build.GitCommit,
 		"date", build.BuildDate,
 		"goVersion", build.GoVersion,
-		"node", opts.NodeName,
-	)
-	logger.Info("Starting "+serviceName, startValues...)
+		"node", opts.NodeName)
 
 	logger.Info("Golang settings",
 		"GOGC", os.Getenv("GOGC"),

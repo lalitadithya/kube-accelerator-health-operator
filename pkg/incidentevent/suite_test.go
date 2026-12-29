@@ -1,4 +1,4 @@
-package failevent
+package incidentevent
 
 import (
 	"testing"
@@ -10,10 +10,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
-// TestFailEvent runs the specs of the package on an API server with the CRDs of the chart.
-func TestFailEvent(t *testing.T) {
+// TestIncidentEvent runs the specs of the package on an API server with the CRDs of the chart.
+func TestIncidentEvent(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Fail Event Suite")
+	RunSpecs(t, "Incident Event Suite")
 }
 
 // env is the API server of the suite.

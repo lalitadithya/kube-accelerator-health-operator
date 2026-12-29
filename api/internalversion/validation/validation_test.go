@@ -251,5 +251,42 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 			field.ErrorTypeRequired,
 			"spec.measurements[xid].@type",
 		),
+		Entry(
+			"seventeen validation tests with no name: only the error of the count",
+			func(report *incidentv1alpha1.IncidentReport) {
+				report.Spec.ValidationTests = make([]string, MaxTests+1)
+			},
+			field.ErrorTypeTooMany,
+			"spec.validationTests",
+		),
+		Entry(
+			"seventeen steps with no action: only the error of the count",
+			func(report *incidentv1alpha1.IncidentReport) {
+				report.Spec.RecoveryLadder = make([]incidentv1alpha1.RecoveryStep, MaxSteps+1)
+			},
+			field.ErrorTypeTooMany,
+			"spec.recoveryLadder",
+		),
+		Entry(
+			"thirty-three measurements that are not JSON objects: only the error of the count",
+			func(report *incidentv1alpha1.IncidentReport) {
+				for i := range MaxMeasurements + 1 {
+					report.Spec.Measurements[fmt.Sprintf("m%d", i)] = runtime.RawExtension{Raw: []byte(`48`)}
+				}
+			},
+			field.ErrorTypeTooMany,
+			"spec.measurements",
+		),
+		Entry(
+			"sixty-five impacts with no kind: only the error of the count",
+			func(report *incidentv1alpha1.IncidentReport) {
+				report.Spec.Impacts = make([]incidentv1alpha1.ReportImpact, MaxReportImpacts+1)
+				for i := range report.Spec.Impacts {
+					report.Spec.Impacts[i].Scope = incidentv1alpha1.ScopeDevice
+				}
+			},
+			field.ErrorTypeTooMany,
+			"spec.impacts",
+		),
 	)
 })

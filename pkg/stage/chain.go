@@ -74,6 +74,19 @@ func ConditionChanged(incident *incidentv1alpha1.Incident, condition metav1.Cond
 		current.Message != condition.Message || current.ObservedGeneration != generationOf(incident, condition)
 }
 
+// ErrorCondition returns condition, the error of a pass, with the status and the reason of its type at the generation.
+func ErrorCondition(incident *incidentv1alpha1.Incident, condition metav1.Condition) metav1.Condition {
+	stored := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
+
+	storedAtGeneration := stored != nil && stored.ObservedGeneration == incident.Generation
+	if storedAtGeneration {
+		condition.Status = stored.Status
+		condition.Reason = stored.Reason
+	}
+
+	return condition
+}
+
 // generationOf returns the generation that Record writes for condition: its own, or with none that of incident.
 func generationOf(incident *incidentv1alpha1.Incident, condition metav1.Condition) int64 {
 	if condition.ObservedGeneration != 0 {
