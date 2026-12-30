@@ -235,6 +235,7 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 - With its flags, a Node condition for each entry type, such as `NodeFailed`, and the label
   `accelerator-health.node.x-k8s.io/state`.
 - The resolve of the impacts that a passed validation ends.
+- The delete of an `Incident` with no impact one minute after its creation.
 - The delete of an `Incident` after the release of its node.
 - The delete of an `Incident` with no activity for 14 days, but not of a paused `Incident`.
 

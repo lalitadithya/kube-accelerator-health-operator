@@ -4,7 +4,8 @@
 
 The incident controller ends the `Incident`s. It does these jobs:
 
-- It deletes the `Incident`s that a TTL rule matches.
+- It deletes the `Incident`s with no impact one minute after their creation, and the `Incident`s that a TTL rule
+  matches.
 - It resolves the impacts with validation tests after the remediation and its tests succeed.
 - It copies the impacts of an escalation into the node entry.
 
@@ -28,7 +29,7 @@ Each pass does the first case that applies to one `Incident`. Its one write star
 order:
 
 1. The `Incident` has a deletion timestamp: remove its Node conditions, then its state label, then its finalizer.
-2. A TTL rule matches: delete the `Incident`.
+2. The `Incident` has no impact one minute after its creation, or a TTL rule matches: delete the `Incident`.
 3. `Remediated` is `True`: resolve the open impacts with validation tests.
 4. A copy differs from its `Escalation` requests: apply the copies.
 5. With `--incident-node-conditions`, the Node conditions of the entry types differ: apply the finalizer, then the
@@ -91,13 +92,17 @@ The controller deletes an `Incident` in these cases:
 
 | Rule | When |
 | --- | --- |
+| No impact | No entry has an impact one minute after the creation of the `Incident`, also with a pause. The incident service creates such an `Incident` before the first apply of a call. The call writes its first impact well within that minute. A call that ends first leaves it. |
 | Release | Each impact has `resolved: true`, and the quarantine stage released the node: `Quarantined` has the reason `Unquarantined`. |
 | No activity | No stage condition changed for the TTL, 14 days by default. A paused `Incident` does not expire. |
+
+Each delete has the UID and the `resourceVersion` of the `Incident` that the pass read. Thus it never deletes an
+`Incident` that a call changed after the read. A pass of a younger empty `Incident` waits until the end of its minute.
 
 The garbage collector also deletes the `Incident` of a deleted or a replaced node, because the `Node` owns it. The
 delete of an `Incident` deletes its requests and its log collector pods. It does not lift the quarantine of its node.
 
-The metric `accelerator_health_ttl_incident_deletions_total` counts the deletes of the TTL rules.
+The metric `accelerator_health_ttl_incident_deletions_total` counts the deletes of these rules.
 
 ### Resolve with Tests
 

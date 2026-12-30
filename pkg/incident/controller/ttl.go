@@ -18,15 +18,22 @@ import (
 // NVSentinel: janitor/pkg/ttl/ttl.go: maxRequeueInterval
 const maxRequeueInterval = time.Hour
 
-// expired is the check of case 2: the quarantine released a resolved Incident, or it had no activity for the TTL.
+// emptyIncidentAge is the age at the delete of an Incident with no impact: its call writes an impact well before.
+const emptyIncidentAge = time.Minute
+
+// expired is the check of case 2: no impact at one minute, a released resolved Incident, or no activity for the TTL.
 func (r *Reconciler) expired(ctx context.Context, incident *incidentv1alpha1.Incident) bool {
 	logger := klog.FromContext(ctx).WithValues("node", incidentv1alpha1.NodeName(&incident.Spec))
 
+	empty := !hasImpact(&incident.Spec) && !r.clock.Now().Before(incident.CreationTimestamp.Add(emptyIncidentAge))
 	resolved := incidentv1alpha1.IncidentResolved(&incident.Spec)
 	released := stage.Reports(incident, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonUnquarantined)
 	inactive := !incident.Spec.ResponsePaused && !r.clock.Now().Before(r.expiry(incident))
 
 	switch {
+	case empty:
+		logger.V(2).Info("Decided to delete the Incident: it has no impact one minute after its creation, so the call " +
+			"that created it ended before its first apply")
 	case resolved && released:
 		logger.V(2).Info("Decided to delete the Incident: the impacts are resolved, and the quarantine stage released " +
 			"the node")
@@ -79,8 +86,15 @@ func (r *Reconciler) expiry(incident *incidentv1alpha1.Incident) time.Time {
 	return last.Add(r.ttl)
 }
 
-// ttlWait returns the wait until the TTL rule can match, at most maxRequeueInterval, and 0 after the expiry.
+// ttlWait returns the wait until the rule of no impact or of the TTL can match, at most maxRequeueInterval, else 0.
 // NVSentinel: janitor/pkg/ttl/ttl.go: Process
 func (r *Reconciler) ttlWait(incident *incidentv1alpha1.Incident) time.Duration {
-	return min(max(r.expiry(incident).Sub(r.clock.Now()), 0), maxRequeueInterval)
+	deadline := r.expiry(incident)
+
+	empty := !hasImpact(&incident.Spec)
+	if empty {
+		deadline = incident.CreationTimestamp.Add(emptyIncidentAge)
+	}
+
+	return min(max(deadline.Sub(r.clock.Now()), 0), maxRequeueInterval)
 }

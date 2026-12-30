@@ -17,7 +17,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-// historyRetention is the retention of the history of the specs: four weeks, the default of the apiserver.
+// historyRetention is the retention of the history of the specs: four weeks.
 const historyRetention = 4 * 7 * 24 * time.Hour
 
 // insertedAt is the time of the clock of the history of the specs.

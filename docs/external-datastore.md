@@ -106,7 +106,7 @@ In the database mode, the apiserver is an aggregated API server for the `Inciden
   the metadata of its collection, and PostgreSQL from its statistics.
 - The `IncidentReport`s serve create, get, list and watch, and no update or delete. A watch of the reports is a watch
   of the database, with no watch cache. See [Write an Exporter](event-exporter.md#watch-of-a-database).
-- The storage deletes the `IncidentReport`s after `apiserver.history.retention`, 4 weeks by default. PostgreSQL drops
+- The storage deletes the `IncidentReport`s after `apiserver.history.retention`, one week by default. PostgreSQL drops
   the partition of a week, and MongoDB deletes each report with a TTL index. The next page of a list reads at the
   older `resourceVersion` of the list. It does not have the reports that the retention deleted after that revision.
   See [Retention](apiserver.md#retention).

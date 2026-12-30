@@ -26,7 +26,7 @@ import (
 // historyPrefix is the resource prefix of the history of the specs, as the generic registry gives it.
 const historyPrefix = "/incidentreports"
 
-// historyRetention is the retention of the history of the specs: four weeks, the default of the apiserver.
+// historyRetention is the retention of the history of the specs: four weeks.
 const historyRetention = 4 * 7 * 24 * time.Hour
 
 // thursday is the time of the clock of the specs at their start: in the week that starts on Monday 2026-12-21.

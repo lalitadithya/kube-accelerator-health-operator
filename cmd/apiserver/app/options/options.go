@@ -268,8 +268,8 @@ const (
 	defaultPostgreSQLStartTimeout = 2 * time.Minute
 )
 
-// DefaultHistoryRetention is the default of HistoryRetention: four weeks.
-const DefaultHistoryRetention = 4 * 7 * 24 * time.Hour
+// DefaultHistoryRetention is the default of HistoryRetention: one week.
+const DefaultHistoryRetention = 7 * 24 * time.Hour
 
 // NewServerRunOptions returns the ServerRunOptions with the default values.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: NewWardleServerOptions

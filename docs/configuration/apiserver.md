@@ -30,7 +30,7 @@ apiserver:
       cpu: "1"
       memory: 2G
     limits:
-      cpu: "4"
+      cpu: "6"
       memory: 16G
   audit:
     initContainerResources:
@@ -48,11 +48,12 @@ input of the size only: a rule has no circuit breaker by default, so nothing kee
 [Circuit Breakers](../circuit-breaker.md). The `HorizontalPodAutoscaler` adds replicas at 70% of the CPU request, up to
 4 replicas for 100,000 nodes. With `autoscaling.enabled`, the Deployment has no `replicas` field.
 
-The CPU limit of 4 cores is four times the request. The `HorizontalPodAutoscaler` uses the request, and the limit lets
+The CPU limit of 6 cores is six times the request. The `HorizontalPodAutoscaler` uses the request, and the limit lets
 each replica take more CPU in a burst of writes. A measurement compared the limits of 2 and 4 cores in the MongoDB mode
 with no lock. With 4 cores, the highest steady rate rose from 1,000 to 1,400 `Report` calls a second. At 1,000 calls a
 second, the p99 of a call fell from 1.6 s to 0.34 s. At 1,600 calls a second, each replica used 2.5 to 2.9 cores on
-average.
+average. In the final measurement, the limit of 4 cores bound the MongoDB mode at 2,000 calls a second: the 4 replicas
+used 13.4 to 13.8 of their 16 cores. With 6 cores a pod, 2,000 calls use about 15 of 24 cores, by an estimate.
 
 The limit of 4 replicas comes from the database modes. Each replica writes the same revision counter of the database,
 so more replicas wait for each other. In a measurement, 10 replicas wrote fewer changes a second than 4 replicas.
@@ -274,7 +275,7 @@ apiserver:
     enabled: false
     storage: ""
     maxWatches: 10
-    retention: 672h
+    retention: 168h
 ```
 
 With `history.enabled` (`--history-enabled`), the apiserver creates an `IncidentReport` for each incident of each call.
@@ -290,9 +291,10 @@ In the database, each replica serves at most `history.maxWatches` (`--history-ma
 `IncidentReport`s at one time. Each watch holds a connection to the database. Over the limit, a watch gets
 `429 TooManyRequests` with a `Retry-After` of 1 second.
 
-In the database, the storage deletes an `IncidentReport` after `history.retention` (`--history-retention`), 4 weeks by
+In the database, the storage deletes an `IncidentReport` after `history.retention` (`--history-retention`), one week by
 default. The value must be positive. For custom resources, the flag does nothing. See
-[Retention](../apiserver.md#retention).
+[Retention](../apiserver.md#retention). In one sample of the final measurement, one week of history in MongoDB took
+about 0.21 to 0.23 TB of disk for 3 members. Four weeks took 0.85 to 0.93 TB.
 
 ### Override Rules
 

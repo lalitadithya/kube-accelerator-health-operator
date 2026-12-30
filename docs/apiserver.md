@@ -69,10 +69,11 @@ write of the `Incident` gets `UNAVAILABLE`: send it again. When the kube-apiserv
 the apiserver, the reply is `INTERNAL`.
 
 A refusal writes nothing, but the write is not one step. For a new node, the apiserver first creates an empty
-`Incident`. Then it sends one apply for each entry type and entity whose impacts the call changes. When an apply
-fails, such as after a lost race, the reply is `UNAVAILABLE`, and the `Incident` keeps the earlier applies. The stages
-can act on them. The agent sends the whole call again, and the apiserver applies only the changes that the `Incident`
-still needs.
+`Incident`. Then it sends one apply for each entry type and entity whose impacts the call changes. The incident
+controller deletes an `Incident` with no impact one minute after its creation, such as when a call ends before its first
+apply. A call writes its first impact well within that minute. When an apply fails, such as after a lost race, the reply
+is `UNAVAILABLE`, and the `Incident` keeps the earlier applies. The stages can act on them. The agent sends the whole
+call again, and the apiserver applies only the changes that the `Incident` still needs.
 
 ### The Node of a Call
 
@@ -153,7 +154,7 @@ the steps 3 to 10:
 - `apiserver.history.storage` (`--history-storage`) places the reports: `crd` for custom resources, or `database` for
   the database of the apiserver. See [Storage Modes](external-datastore.md).
 - In the database, the storage deletes the reports after the retention `apiserver.history.retention`
-  (`--history-retention`), 4 weeks by default. See [Retention](#retention).
+  (`--history-retention`), one week by default. See [Retention](#retention).
 - As custom resources, no component deletes the reports, and `--history-retention` does nothing. Keep the history
   off in the CRD mode, or use the history mode. See
   [The Cost of Reports as Custom Resources](#the-cost-of-reports-as-custom-resources).

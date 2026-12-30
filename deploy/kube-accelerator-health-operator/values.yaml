@@ -95,7 +95,7 @@ controllerManager:
   verticalPodAutoscaler:
     # Create the VerticalPodAutoscaler when the cluster serves autoscaling.k8s.io/v1 VerticalPodAutoscaler.
     enabled: true
-    # The highest requests that the VerticalPodAutoscaler sets: the size for 100,000 nodes. The lowest requests are resources.requests. The limits keep their ratio to the requests (controlledValues RequestsAndLimits), so the highest limits are 16 CPU and 8Gi.
+    # The highest requests that the VerticalPodAutoscaler sets: the size for 100,000 nodes. The lowest requests are resources.requests. It changes only the requests (controlledValues RequestsOnly), so the limits stay at resources.limits.
     maxAllowed:
       cpu: "2"
       memory: 4Gi
@@ -115,14 +115,14 @@ controllerManager:
   podLabels: {}
   # More environment variables of the controller-manager container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
   extraEnv: []
-  # The CPU and the memory for 50,000 nodes, with an active Incident on 9% of them. The VerticalPodAutoscaler grows them for 100,000 nodes. With no VerticalPodAutoscaler, set them for the largest fleet, such as requests of 4Gi and limits of 8Gi for 100,000 nodes.
+  # The CPU and the memory for 50,000 nodes, with an active Incident on 9% of them. The VerticalPodAutoscaler grows the requests for 100,000 nodes. The memory limit of 8Gi covers a mass event: the final measurement estimated at most 4.9 GiB. With no VerticalPodAutoscaler, set the requests for the largest fleet, such as a memory request of 4Gi for 100,000 nodes.
   resources:
     requests:
       cpu: 500m
       memory: 1Gi
     limits:
       cpu: "4"
-      memory: 2Gi
+      memory: 8Gi
   # The quarantine controller.
   quarantine:
     # The QPS of the client of the controller (--quarantine-qps).
@@ -379,8 +379,8 @@ apiserver:
     storage: ""
     # The most watches of the IncidentReports of the database that each replica serves at one time (--history-max-watches).
     maxWatches: 10
-    # The age after which the database deletes an IncidentReport (--history-retention). Custom resources have no retention.
-    retention: 672h
+    # The age after which the database deletes an IncidentReport (--history-retention): one week. Custom resources have no retention.
+    retention: 168h
   # The webhook of the custom resources. It checks the writes of the Incidents and the creates of the IncidentReports, as the apiserver checks its database.
   incidentWebhook:
     # Turn on the webhook (--incident-webhook-enabled). With it off, only RBAC guards the Incidents: a user who may patch an Incident can change its impacts. Turn it on in production. With it on, each write of a spec needs a ready apiserver. Incidents in a database refuse the value.
@@ -538,13 +538,13 @@ apiserver:
   podLabels: {}
   # More environment variables of the apiserver container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
   extraEnv: []
-  # The CPU and the memory of each replica for 50,000 nodes, with an active Incident on 9% of them. The HorizontalPodAutoscaler adds replicas for 100,000 nodes, from the CPU request. The CPU limit of 4 cores lets a replica serve a burst of writes. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
+  # The CPU and the memory of each replica for 50,000 nodes, with an active Incident on 9% of them. The HorizontalPodAutoscaler adds replicas for 100,000 nodes, from the CPU request. The CPU limit of 6 cores lets a replica serve a burst of writes: in the final measurement, a limit of 4 cores bound the MongoDB mode at 2,000 Report calls a second. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
   resources:
     requests:
       cpu: "1"
       memory: 2G
     limits:
-      cpu: "4"
+      cpu: "6"
       memory: 16G
 
 # The node-agent: a DaemonSet that writes the devices of each pod of its node to the annotation accelerator-health.node.x-k8s.io/devices of the pod.

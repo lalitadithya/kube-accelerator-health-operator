@@ -188,5 +188,5 @@ of the database mode.
 
 - For the reports of a database, a watch of the `IncidentReport`s needs the `resourceVersion` of a list, and sends no
   initial events. A watch from a `resourceVersion` that the database no longer keeps gets `410 Gone`.
-- For the reports of a database, the storage deletes the reports after `apiserver.history.retention`, 4 weeks by
+- For the reports of a database, the storage deletes the reports after `apiserver.history.retention`, one week by
   default. In the CRD mode, no component deletes the reports: delete the old reports after their export.

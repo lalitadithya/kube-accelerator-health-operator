@@ -36,13 +36,13 @@ database mode, or the webhook of the custom resources, lets a user change only
 `spec.responsePaused`. With the webhook off, the default, a user who can patch
 an `Incident` can change all of its spec.
 
-The incident controller deletes the `Incident` of a released node. It also
-deletes each `Incident` with no activity for 14 days, but not a paused
-`Incident`. The node owns its `Incident`, so the garbage collector deletes the
-`Incident` of a deleted or replaced node. The deletion of an `Incident` leaves
-the quarantine of its node. The incident controller can also write each type
-of failure of an `Incident` as a Node condition, such as `NodeFailed`. A flag
-turns this on.
+The incident controller deletes the `Incident` of a released node, and each
+`Incident` with no impact one minute after its creation. It also deletes each
+`Incident` with no activity for 14 days, but not a paused `Incident`. The node
+owns its `Incident`, so the garbage collector deletes the `Incident` of a
+deleted or replaced node. The deletion of an `Incident` leaves the quarantine of
+its node. The incident controller can also write each type of failure of an
+`Incident` as a Node condition, such as `NodeFailed`. A flag turns this on.
 
 ## Demo
 

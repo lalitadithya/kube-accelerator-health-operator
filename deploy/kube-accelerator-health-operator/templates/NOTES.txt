@@ -145,9 +145,10 @@ The controllers:
   it. It writes no ConfigMap that it does not own. A ClusterRole with the label
   accelerator-health.node.x-k8s.io/aggregate-to-preflight lets it read the
   PodGroups of a scheduler.
-- incident: deletes each resolved Incident after the release of its node, and
-  each Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}. It resolves the faults that a
-  passed validation ends.
+- incident: deletes each Incident with no impact one minute after its
+  creation, each resolved Incident after the release of its node, and each
+  Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}. It resolves the faults that a passed
+  validation ends.
 {{- if .Values.controllerManager.incident.nodeConditions }}
   It applies each type of failure of an Incident to a condition of its Node.
 {{- end }}

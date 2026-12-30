@@ -164,7 +164,7 @@ The watch of the leader counts each end once. An end at a change of the leader c
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_ttl_incident_deletions_total` | Counter | | The `Incident`s that a TTL rule deleted. |
+| `accelerator_health_ttl_incident_deletions_total` | Counter | | The `Incident`s that the incident controller deleted: with no impact one minute after the creation, after the release, or after the TTL. |
 | `accelerator_health_incident_drain_start_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Drained` of the node, while its drain runs: `Drained` is `InProgress` and `Quarantined` is `True` at the generation of the `Incident`, with no pause. |
 | `accelerator_health_incident_remediation_failed_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Remediated` of the node, while `Remediated` has the reason `Failed` and `Quarantined` is `True`: the quarantine stage holds the node. |
 | `accelerator_health_incident_open_failure_start_time_seconds` | Gauge | `node` | The Unix time when the oldest open entry of the `Incident` of the node opened: the last transition of its `Node` condition. It has a value only with `--incident-node-conditions`. |

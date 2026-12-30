@@ -79,6 +79,44 @@ var _ = Describe("The TTL rule of a released node", func() {
 	)
 })
 
+var _ = Describe("The rule of an Incident with no impact", func() {
+	It("keeps an Incident with no impact for one minute after its creation, with a requeue at the end of the minute, "+
+		"then deletes it, and keeps an Incident with an impact",
+		func(ctx SpecContext) {
+			empty := uniqueName("empty")
+			emptyNode := createNode(ctx, empty)
+			createIncident(
+				ctx,
+				empty,
+				emptyNode.UID,
+				deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed),
+				deviceEntry(incidentv1alpha1.IncidentTypeDeviceDegraded),
+				nodeEntry(incidentv1alpha1.IncidentTypeNodeFailed, empty),
+				nodeEntry(incidentv1alpha1.IncidentTypeNodeDegraded, empty),
+			)
+			fakeClock := clockAt(ctx, empty, emptyIncidentAge-time.Second)
+			reconciler := newReconciler(cached, fakeClock)
+
+			Expect(settle(ctx, reconciler, empty)).To(
+				Equal(reconcile.Result{RequeueAfter: time.Second}),
+				"the call that created the Incident can still write its first impact",
+			)
+			Expect(gone(ctx, empty)).To(BeFalse())
+
+			fakeClock.SetTime(fakeClock.Now().Add(time.Second))
+
+			Expect(settle(ctx, reconciler, empty)).To(Equal(reconcile.Result{}))
+			Expect(gone(ctx, empty)).To(BeTrue(), "the Incident with no impact at one minute")
+
+			open := uniqueName("open")
+			openNode := createNode(ctx, open)
+			createIncident(ctx, open, openNode.UID, openNodeEntry(open))
+
+			settle(ctx, newReconciler(cached, clockAt(ctx, open, emptyIncidentAge)), open)
+			Expect(gone(ctx, open)).To(BeFalse(), "the Incident with an impact at one minute")
+		})
+})
+
 var _ = Describe("The TTL rule of an Incident with no activity", func() {
 	// NVSentinel: janitor/pkg/ttl/reconciler_test.go: TestReconciler_DeletesExpiredResource
 	// NVSentinel: janitor/pkg/ttl/ttl_test.go: TestProcess_ExpiredAfterClockAdvance

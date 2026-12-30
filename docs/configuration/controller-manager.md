@@ -157,7 +157,7 @@ controllerManager:
       memory: 1Gi
     limits:
       cpu: "4"
-      memory: 2Gi
+      memory: 8Gi
   verticalPodAutoscaler:
     enabled: true
     maxAllowed:
@@ -176,12 +176,15 @@ cores, it throttled no period.
 
 When the cluster serves the API `autoscaling.k8s.io/v1` `VerticalPodAutoscaler`, the chart creates one for the
 controller-manager. The `VerticalPodAutoscaler` sets the requests from `resources.requests` up to `maxAllowed`: the
-size for 100,000 nodes. It keeps the ratio of the limits to the requests, so the highest limits are 16 CPU and 8Gi. A
-resize in place keeps the process and its lease. A resize by eviction restarts the pod.
+size for 100,000 nodes. It changes only the requests (`controlledValues: RequestsOnly`), so the limits stay at
+`resources.limits`. A resize in place keeps the process and its lease. A resize by eviction restarts the pod.
+
+The memory limit of 8Gi covers a mass event. For 50,000 new `Incident`s at once, the final measurement estimated at
+most 4.9 GiB of memory.
 
 > [!NOTE]
-> With no `VerticalPodAutoscaler`, the resources stay at the default. They cover 50,000 nodes, but not 100,000 nodes
-> or a mass event. For such a fleet, set larger resources, such as a memory request of 4Gi and a memory limit of 8Gi.
+> With no `VerticalPodAutoscaler`, the requests stay at the default. They cover 50,000 nodes, but not 100,000 nodes.
+> For such a fleet, set larger requests, such as a memory request of 4Gi.
 
 The small pods of the pipeline also have CPU limits: the node-agent and the log collector pods. A burst can slow them.
 To give them more CPU, raise the request and the limit together. See [Node-agent Configuration](node-agent.md) and

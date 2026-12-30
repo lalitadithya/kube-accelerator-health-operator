@@ -23,7 +23,8 @@ spec:
         controlledResources:
           - cpu
           - memory
-        controlledValues: RequestsAndLimits
+        # The VerticalPodAutoscaler changes only the requests: the limits stay at controllerManager.resources.limits.
+        controlledValues: RequestsOnly
         minAllowed:
           {{- toYaml (required "controllerManager.resources.requests is necessary with the VerticalPodAutoscaler" $.Values.controllerManager.resources.requests) | nindent 10 }}
         maxAllowed:
