@@ -8,7 +8,7 @@ runs the controllers. This page covers these alerts:
 | Alert | Fires when |
 | --- | --- |
 | `AcceleratorHealthNoLeader` | No replica holds the lease, or no replica runs, for 5 minutes. |
-| `AcceleratorHealthReconcileErrors` | The passes of a controller fail for 15 minutes. |
+| `AcceleratorHealthReconcileErrors` | The reconciles of a controller fail for 15 minutes. |
 | `AcceleratorHealthWorkqueueBacklog` | The queue of a controller holds more than 500 items for 15 minutes. |
 | `AcceleratorHealthClientThrottled` | The client rate limiter of a pod delays 1% of its requests by more than 1 second. |
 
@@ -51,9 +51,9 @@ The field `spec.holderIdentity` names the leader. When it names a pod that is go
 its duration. A pod that cannot renew the lease loses it, and stops. Check the connection of the pods to the
 kube-apiserver.
 
-## Failed Passes
+## Failed Reconciles
 
-The alert names the controller. Find the pods whose passes fail:
+The alert names the controller. Find the pods whose reconciles fail:
 
 ```promql
 sum by (controller, pod) (rate(controller_runtime_reconcile_errors_total{namespace="kube-accelerator-health-operator"}[10m])) > 0
@@ -84,18 +84,19 @@ gives the common causes:
 | `Too Many Requests` or a timeout | The kube-apiserver has too much load. | See [Throttled Clients](#throttled-clients). |
 | `failed to evaluate the rules` | A rule of a `PipelinePolicy` reads a field that the input lacks. | Correct the rule, and restart. |
 
-The page of the stage tells more about its errors: [Quarantined Nodes](quarantined-nodes.md) and
-[Node Condition Update Failures](node-condition-update-failures.md).
+The page of the stage tells more about its errors: [Quarantined Nodes](quarantined-nodes.md). Each controller also
+writes a `Warning` Event on the object of a failed reconcile. See
+[Read the Events of a Stage](../INTEGRATIONS.md#read-the-events-of-a-stage).
 
 ## A Long Queue
 
 A long queue tells that the controller is slower than the changes of the `Incident`s. Check these points:
 
-1. Do the passes fail? A failed pass goes back to the queue. Fix the errors first.
+1. Do the reconciles fail? A failed reconcile goes back to the queue. Fix the errors first.
 2. Does the client of the controller wait? See [Throttled Clients](#throttled-clients).
 3. Does the pod have enough CPU? Check its usage against its limit.
 
-Raise the number of the passes of the controller with the chart value `concurrentReconciles` of its section, such as
+Raise the number of the reconciles of the controller with the chart value `concurrentReconciles` of its section, such as
 `controllerManager.drainer.concurrentReconciles`. In the database mode, also raise
 `apiserver.maxMutatingRequestsInFlight`, so that the apiserver does not answer the writes with `429`. See
 [Requests in Flight](../configuration/apiserver.md#requests-in-flight).
@@ -110,14 +111,14 @@ controller. Thus this query gives the waits of each HTTP verb, not of each contr
 histogram_quantile(0.99, sum by (le, verb) (rate(rest_client_rate_limiter_duration_seconds_bucket{pod="<pod>"}[5m])))
 ```
 
-To find the controller that falls behind, compare the queue and the passes of each controller:
+To find the controller that falls behind, compare the queue and the reconciles of each controller:
 
 ```promql
 max by (controller) (workqueue_depth{pod="<pod>"})
 sum by (controller) (rate(controller_runtime_reconcile_total{pod="<pod>"}[5m]))
 ```
 
-A controller whose queue grows while the rate of its passes stays flat falls behind. Raise the QPS and the burst of
+A controller whose queue grows while the rate of its reconciles stays flat falls behind. Raise the QPS and the burst of
 that controller only. Also check the API Priority and Fairness of the cluster: the chart value
 `controllerManager.flowControl` sets the share of the seats of the pipeline.
 

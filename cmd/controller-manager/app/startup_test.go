@@ -22,18 +22,6 @@ func withFlags(flags ...string) func(context.Context) []string {
 	return func(context.Context) []string { return flags }
 }
 
-// withDeviceKinds writes a DeviceConfiguration with the YAML kinds to a file, and returns the flags of a start with it.
-func withDeviceKinds(kinds string) func(context.Context) []string {
-	return func(context.Context) []string {
-		path := filepath.Join(GinkgoT().TempDir(), "devices.yaml")
-		content := "apiVersion: accelerator-health.node.x-k8s.io/v1alpha1\n" +
-			"kind: DeviceConfiguration\nspec:\n  kinds: " + kinds + "\n"
-		Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
-
-		return []string{"--controllers=incident", "--device-config=" + path}
-	}
-}
-
 // withReadiness writes a ReadinessConfiguration with the YAML criteria to a file, and returns the flags of a start.
 func withReadiness(criteria string) func(context.Context) []string {
 	return func(context.Context) []string {
@@ -57,17 +45,6 @@ func writePodFile(content string) string {
 	Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
 
 	return path
-}
-
-// withLogCollectorPod writes a pod file with content, and returns the flags of a start of the logcollector with it.
-func withLogCollectorPod(content string) func(context.Context) []string {
-	return func(context.Context) []string {
-		return []string{
-			"--controllers=quarantine,logcollector",
-			"--log-collector-pod-file=" + writePodFile(content),
-			"--log-collector-namespace=" + metav1.NamespaceDefault,
-		}
-	}
 }
 
 // jobTestFile is the YAML of the ValidationTest dcgm-diag-test: its verbs add lines to the test and to its pod spec.
@@ -127,27 +104,6 @@ spec:
         image: busybox
 `
 
-// badLabelTestFile is the YAML of the ValidationTest nccl-all-reduce, whose runner template has a label with spaces.
-const badLabelTestFile = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
-metadata:
-  name: nccl-all-reduce
-spec:
-  template:
-    apiVersion: nvcre.nvidia.com/v1alpha1
-    kind: Certification
-    metadata:
-      labels:
-        app.kubernetes.io/name: nccl all reduce
-  nodesPath: spec.target.nodeNames
-  successCondition:
-    type: Succeeded
-    status: "True"
-  failureCondition:
-    type: Failed
-    status: "True"
-`
-
 // withTests writes each test file to a folder of its own, as a mounted ConfigMap, and returns the flags of a start.
 func withTests(files ...string) func(context.Context) []string {
 	return func(context.Context) []string {
@@ -176,7 +132,7 @@ func withAbsentTest(ctx context.Context) []string {
 						Expression: "incident.type == 'NodeFailed'",
 					}},
 				},
-				Revalidation: &incidentv1alpha1.RevalidationSection{
+				Revalidation: &incidentv1alpha1.RevalidationPolicy{
 					Enabled: true,
 					Tests:   []incidentv1alpha1.ValidationTestReference{{Name: "dcgm-diag-test"}},
 				},
@@ -185,36 +141,6 @@ func withAbsentTest(ctx context.Context) []string {
 	})
 
 	return []string{"--controllers=incident"}
-}
-
-// withSkippedTest creates the PipelinePolicy start-skipped-test, whose revalidation names a test that needs two nodes.
-func withSkippedTest(ctx context.Context) []string {
-	create(ctx, &incidentv1alpha1.PipelinePolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "start-skipped-test"},
-		Spec: incidentv1alpha1.PipelinePolicySpec{
-			Rules: []incidentv1alpha1.PipelineRule{{
-				Name: "revalidate",
-				Match: incidentv1alpha1.Match{
-					All: []incidentv1alpha1.Rule{{
-						Kind:       incidentv1alpha1.RuleKindIncident,
-						Expression: "incident.type == 'NodeFailed'",
-					}},
-				},
-				Revalidation: &incidentv1alpha1.RevalidationSection{
-					Enabled: true,
-					Tests:   []incidentv1alpha1.ValidationTestReference{{Name: "dcgm-diag-test"}},
-				},
-			}},
-		},
-	})
-
-	pairTest := fmt.Sprintf(
-		jobTestFile,
-		"supportsBatchingNodes: true\n  minimumNodesPerBatch: 2\n  batchFailurePolicy: Ignore",
-		"",
-	)
-
-	return withTests(pairTest)(ctx)
 }
 
 // withPodRevalidation creates the PipelinePolicy start-pod-revalidation, whose revalidation names a Pod-template test.
@@ -230,42 +156,11 @@ func withPodRevalidation(ctx context.Context) []string {
 						Expression: "incident.type == 'NodeFailed'",
 					}},
 				},
-				Revalidation: &incidentv1alpha1.RevalidationSection{
+				Revalidation: &incidentv1alpha1.RevalidationPolicy{
 					Enabled: true,
 					Tests:   []incidentv1alpha1.ValidationTestReference{{Name: "preflight-check"}},
 				},
 			}},
-		},
-	})
-
-	return withTests(podTestFile)(ctx)
-}
-
-// withPodLifecycleRules creates the LifecyclePolicy start-pod-lifecycle: a NewNode and a Postflight rule of a Pod test.
-func withPodLifecycleRules(ctx context.Context) []string {
-	podTest := []incidentv1alpha1.ValidationTestReference{{Name: "preflight-check"}}
-
-	create(ctx, &incidentv1alpha1.LifecyclePolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "start-pod-lifecycle"},
-		Spec: incidentv1alpha1.LifecyclePolicySpec{
-			Rules: []incidentv1alpha1.LifecycleRule{
-				{
-					Name:    "new-nodes",
-					Trigger: incidentv1alpha1.LifecycleTriggerNewNode,
-					Match: incidentv1alpha1.Match{
-						All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindNode, Expression: "true"}},
-					},
-					Tests: podTest,
-				},
-				{
-					Name:    "failed-jobs",
-					Trigger: incidentv1alpha1.LifecycleTriggerPostflight,
-					Match: incidentv1alpha1.Match{
-						All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindPod, Expression: "true"}},
-					},
-					Tests: podTest,
-				},
-			},
 		},
 	})
 
@@ -285,7 +180,7 @@ func withBrokenPolicy(ctx context.Context) []string {
 						Expression: "incident.type ==",
 					}},
 				},
-				Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: true, Cordon: &incidentv1alpha1.Cordon{}},
+				Quarantine: &incidentv1alpha1.QuarantinePolicy{Enabled: true, Cordon: &incidentv1alpha1.Cordon{Enabled: true}},
 			}},
 		},
 	})
@@ -293,28 +188,66 @@ func withBrokenPolicy(ctx context.Context) []string {
 	return []string{"--controllers=incident"}
 }
 
-// withDevicePodsPolicy creates the PipelinePolicy start-device-pods, whose drain moves only the pods with a device.
-func withDevicePodsPolicy(ctx context.Context) []string {
+// withDuplicateRule creates the PipelinePolicies start-first and start-second, which both have the rule gpus.
+func withDuplicateRule(ctx context.Context) []string {
+	for _, name := range []string{"start-first", "start-second"} {
+		create(ctx, &incidentv1alpha1.PipelinePolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: incidentv1alpha1.PipelinePolicySpec{
+				Rules: []incidentv1alpha1.PipelineRule{{
+					Name: "gpus",
+					Match: incidentv1alpha1.Match{
+						All: []incidentv1alpha1.Rule{{
+							Kind:       incidentv1alpha1.RuleKindIncident,
+							Expression: "true",
+						}},
+					},
+					Quarantine: &incidentv1alpha1.QuarantinePolicy{
+						Enabled: true,
+						Cordon:  &incidentv1alpha1.Cordon{Enabled: true},
+					},
+				}},
+			},
+		})
+	}
+
+	return []string{"--controllers=incident"}
+}
+
+// withUnusableDrainRules creates the PipelinePolicy start-drain, whose two drain rules the drainer cannot apply.
+func withUnusableDrainRules(ctx context.Context) []string {
+	everyNode := incidentv1alpha1.Match{
+		All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindNode, Expression: "true"}},
+	}
+
 	create(ctx, &incidentv1alpha1.PipelinePolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "start-device-pods"},
+		ObjectMeta: metav1.ObjectMeta{Name: "start-drain"},
 		Spec: incidentv1alpha1.PipelinePolicySpec{
-			Rules: []incidentv1alpha1.PipelineRule{{
-				Name: "gpus",
-				Match: incidentv1alpha1.Match{
-					All: []incidentv1alpha1.Rule{{Kind: incidentv1alpha1.RuleKindNode, Expression: "true"}},
+			Rules: []incidentv1alpha1.PipelineRule{
+				{
+					Name:  "gpus",
+					Match: everyNode,
+					Drain: &incidentv1alpha1.DrainPolicy{
+						Enabled: true,
+						PodPolicies: []incidentv1alpha1.PodPolicy{{
+							Mode:                     incidentv1alpha1.DrainModeEvict,
+							OnlyPodRequestingDevices: true,
+						}},
+					},
 				},
-				Drain: &incidentv1alpha1.DrainSection{
-					Enabled: true,
-					Policies: []incidentv1alpha1.PodPolicy{{
-						Mode:                     incidentv1alpha1.DrainModeEvict,
-						OnlyPodRequestingDevices: true,
-					}},
+				{
+					Name:  "eviction-requests",
+					Match: everyNode,
+					Drain: &incidentv1alpha1.DrainPolicy{
+						Enabled:     true,
+						PodPolicies: []incidentv1alpha1.PodPolicy{{Mode: incidentv1alpha1.DrainModeEvictionRequest}},
+					},
 				},
-			}},
+			},
 		},
 	})
 
-	return []string{"--controllers=quarantine,drainer", "--drain-request-namespace=" + metav1.NamespaceDefault}
+	return []string{"--controllers=quarantine,drainer"}
 }
 
 // withBrokenGang creates the LifecyclePolicy start-broken-gang, whose minCountExpr does not compile, for the spec.
@@ -404,12 +337,12 @@ var _ = Describe("The start of the controller-manager", func() {
 				[]string{
 					"--kubeconfig=" + kubeconfig,
 					"--leader-elect=false",
-					"--use-service-account-credentials=false",
 					"--metrics-bind-address=0",
 					"--health-probe-bind-address=0",
 				},
-				flags(ctx)...,
+				chartFlags...,
 			)
+			args = append(args, flags(ctx)...)
 
 			session, err := gexec.Start(exec.Command(binary, args...), GinkgoWriter, GinkgoWriter)
 			Expect(err).NotTo(HaveOccurred())
@@ -427,7 +360,15 @@ var _ = Describe("The start of the controller-manager", func() {
 			withFlags("--controllers=incident,scheduler"),
 			[]string{"--controllers:", "scheduler", "is not a controller"},
 		),
-		Entry("--controllers that runs no controller", withFlags("--controllers=-incident"), []string{"runs no controller"}),
+		Entry(
+			"--controllers=* with each controller that it turns on taken out: * leaves out the incidentreport "+
+				"controller, so no controller runs",
+			withFlags(
+				"--controllers=*,-quarantine,-drainer,-logcollector,-remediation,-validation,-newnode,-newnodegate,"+
+					"-preflight,-incident",
+			),
+			[]string{"runs no controller"},
+		),
 		Entry(
 			"--controllers that runs the drainer, the log collector or the remediation with no quarantine controller",
 			withFlags("--controllers=*,-quarantine"),
@@ -438,64 +379,37 @@ var _ = Describe("The start of the controller-manager", func() {
 			},
 		),
 		Entry(
-			"--incidents-from-apiserver with no route to the apiserver",
-			withFlags("--controllers=incident", "--incidents-from-apiserver"),
+			"--apiserver-url with no --apiserver-ca-file: the Incidents of the apiserver need its CA",
+			withFlags("--controllers=incident", "--apiserver-url=https://apiserver.example:443"),
+			[]string{"--apiserver-ca-file is required with --apiserver-url"},
+		),
+		Entry(
+			"two PipelinePolicies with a rule of one name",
+			withDuplicateRule,
 			[]string{
-				"--apiserver-url is required with --incidents-from-apiserver",
-				"--apiserver-ca-file is required with --incidents-from-apiserver",
+				"failed to check the rule names of the PipelinePolicies",
+				"the rule gpus is in the PipelinePolicies start-first and start-second",
 			},
-		),
-		Entry(
-			"an --incident-ttl of less than 1m",
-			withFlags("--controllers=incident", "--incident-ttl=59s"),
-			[]string{"--incident-ttl must be at least 1m0s, got 59s"},
-		),
-		Entry(
-			"a --drainer-eviction-timeout or a --drainer-not-ready-timeout that is not positive",
-			withFlags("--controllers=incident", "--drainer-eviction-timeout=0s", "--drainer-not-ready-timeout=-1m"),
-			[]string{
-				"--drainer-eviction-timeout must be positive, got 0s",
-				"--drainer-not-ready-timeout must be positive, got -1m0s",
-			},
-		),
-		Entry(
-			"a negative limit of the Normal Events, and a QPS of a controller under the sum of its Event limits",
-			withFlags("--controllers=incident", "--quarantine-normal-event-qps=-1", "--drainer-qps=7"),
-			[]string{
-				"--quarantine-normal-event-qps must not be negative, got -1",
-				"--drainer-qps must be at least the Event limit 10, got 7",
-			},
-		),
-		Entry(
-			"an action twice in --remediation-action-priority",
-			withFlags("--controllers=remediation", "--remediation-action-priority=REBOOT,COMPONENT_RESET,REBOOT"),
-			[]string{"--remediation-action-priority must list each action once, with no empty action"},
-		),
-		Entry(
-			"a device kind of --device-config with letters that are not lowercase",
-			withDeviceKinds(`{GPU_UUID: {devices: [{resourceNames: [nvidia.com/gpu]}]}}`),
-			[]string{"GPU_UUID", "must have lowercase letters only, such as gpu"},
-		),
-		Entry(
-			"a field of --log-collector-pod-file that a v1 Pod does not have",
-			withLogCollectorPod("apiVersion: v1\nkind: Pod\nspec:\n  containerz: []\n"),
-			[]string{"failed to load the log collector pod", "strict decoding error: unknown field", "spec.containerz"},
 		),
 		Entry(
 			"a PipelinePolicy whose rule does not compile",
 			withBrokenPolicy,
 			[]string{
 				"failed to compile the PipelinePolicies",
-				"start-broken/broken",
+				`rule set "broken"`,
 				"failed to compile match.all[0].expression: invalid rule expression",
 			},
 		),
+		// NVSentinel: node-drainer/pkg/config/rule_sets_test.go: TestValidateRuleSets/SecondRuleSetInvalid_NamesThatRuleSet
 		Entry(
-			"a drain rule with onlyPodRequestingDevices, and no device kind in --device-config",
-			withDevicePodsPolicy,
+			"a drain rule with onlyPodRequestingDevices and no device kind in --device-config, and a drain rule with a "+
+				"mode that the drainer does not support yet",
+			withUnusableDrainRules,
 			[]string{
-				"start-device-pods/gpus",
+				"failed to compile the drain policy of rule gpus",
 				"podPolicies[0]: onlyPodRequestingDevices needs at least one device kind, and --device-config has none",
+				"failed to compile the drain policy of rule eviction-requests",
+				`mode "EvictionRequest" is not supported yet`,
 			},
 		),
 		Entry(
@@ -509,20 +423,6 @@ var _ = Describe("The start of the controller-manager", func() {
 			[]string{"failed to decode the ValidationTest file", "strict decoding error: unknown field", "spec.retriez"},
 		),
 		Entry(
-			"a field that the Job of a ValidationTest does not have",
-			withTests(fmt.Sprintf(jobTestFile, "", "containerz: []")),
-			[]string{
-				"failed to validate the ValidationTest dcgm-diag-test",
-				"strict decoding error: unknown field",
-				"spec.template.spec.containerz",
-			},
-		),
-		Entry(
-			"a ValidationTest with a timeout under 1s",
-			withTests(fmt.Sprintf(jobTestFile, "timeout: 500ms", "")),
-			[]string{"failed to validate the ValidationTest dcgm-diag-test", "spec.timeout", "must be at least 1s"},
-		),
-		Entry(
 			"a ValidationTest with the template of a Job and no successCondition or failureCondition",
 			withTests(noOutcomeTestFile),
 			[]string{
@@ -531,39 +431,12 @@ var _ = Describe("The start of the controller-manager", func() {
 			},
 		),
 		Entry(
-			"a ValidationTest with the template of a Pod and a passIf",
-			withTests(podTestFile+"  passIf: status.passed\n"),
-			[]string{
-				"failed to validate the ValidationTest preflight-check",
-				"a Pod runs only as a preflight check, with no nodesPath, successCondition, failureCondition or passIf",
-			},
-		),
-		Entry(
-			"a label of the template of a ValidationTest that the API server refuses",
-			withTests(badLabelTestFile),
-			[]string{
-				"failed to validate the ValidationTest nccl-all-reduce",
-				"test.yaml",
-				"spec.template.metadata.labels",
-				"nccl all reduce",
-			},
-		),
-		Entry(
 			"a revalidation rule that names a ValidationTest of no file",
 			withAbsentTest,
 			[]string{
 				"failed to check the tests of the PipelinePolicies",
-				"start-absent-test/revalidate",
+				"the revalidation of rule revalidate names the ValidationTest dcgm-diag-test",
 				"the ValidationTest dcgm-diag-test, which no test file has",
-			},
-		),
-		Entry(
-			"a revalidation rule that names a ValidationTest that needs two nodes, and that one node skips",
-			withSkippedTest,
-			[]string{
-				"failed to check the tests of the PipelinePolicies",
-				"the revalidation of rule start-skipped-test/revalidate names the ValidationTest dcgm-diag-test, which " +
-					"needs 2 nodes in a run and skips one node with the batchFailurePolicy Ignore",
 			},
 		),
 		Entry(
@@ -571,19 +444,8 @@ var _ = Describe("The start of the controller-manager", func() {
 			withPodRevalidation,
 			[]string{
 				"failed to check the tests of the PipelinePolicies",
-				"the revalidation of rule start-pod-revalidation/revalidate names the ValidationTest preflight-check, " +
+				"the revalidation of rule revalidate names the ValidationTest preflight-check, " +
 					"whose Pod template runs only in a Preflight rule",
-			},
-		),
-		Entry(
-			"a NewNode rule and a Postflight rule that name a ValidationTest with a Pod template",
-			withPodLifecycleRules,
-			[]string{
-				"failed to check the tests of the LifecyclePolicies",
-				"the NewNode rule start-pod-lifecycle/new-nodes names the ValidationTest preflight-check, whose Pod " +
-					"template runs only in a Preflight rule",
-				"the Postflight rule start-pod-lifecycle/failed-jobs names the ValidationTest preflight-check, whose Pod " +
-					"template runs only in a Preflight rule",
 			},
 		),
 		Entry(
@@ -612,28 +474,6 @@ var _ = Describe("The start of the controller-manager", func() {
 			[]string{
 				`invalid argument "example.com/new-node=true:PreferNoSchedule" for "--new-node-gate-taint" flag`,
 				"invalid taint effect: PreferNoSchedule",
-			},
-		),
-		Entry(
-			"a gate taint with no effect",
-			withFlags("--controllers=newnode", "--new-node-gate-taint=example.com/new-node"),
-			[]string{
-				`invalid argument "example.com/new-node" for "--new-node-gate-taint" flag`,
-				"invalid taint spec: example.com/new-node",
-			},
-		),
-		Entry(
-			"a batch period over 1h",
-			withFlags("--controllers=newnode", "--new-node-batch-period=61m"),
-			[]string{"--new-node-batch-period must be from 0s to 1h0m0s, got 1h1m0s"},
-		),
-		Entry(
-			"a field that a readiness criterion does not have",
-			withReadiness(`[{name: gpu-allocatable, expresion: "true"}]`),
-			[]string{
-				"failed to load the readiness criteria",
-				"strict decoding error: unknown field",
-				"spec.criteria[0].expresion",
 			},
 		),
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/syntax error

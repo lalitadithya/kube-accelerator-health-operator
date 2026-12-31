@@ -2,10 +2,8 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -17,7 +15,6 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	componenttracing "k8s.io/component-base/tracing"
 	tracingapi "k8s.io/component-base/tracing/api/v1"
-	"k8s.io/controller-manager/pkg/clientbuilder"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
@@ -32,123 +29,71 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
-	drainercontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/controller"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/gang"
-	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/events"
 	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
-	logcollectorcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/controller"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/newnode"
+	newnodecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/newnode/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
-	quarantinecontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/quarantine/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
-	remediationcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validation"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
-
-// gracefulShutdownTimeout is the longest wait for the reconciles in flight at shutdown.
-const gracefulShutdownTimeout = 20 * time.Second
-
-// serviceName is the name of the process in its logs and its traces.
-const serviceName = "controller-manager"
-
-// Config is the configuration of the controller-manager: its controllers and its manager.
-type Config struct {
-	// Controllers are the controllers that run, in the order of the pipeline.
-	Controllers []*RunningController
-
-	// Manager runs the controllers, the shared cache, the endpoints and the leader election.
-	Manager ctrl.Manager
-
-	// TracerProvider records the spans of the passes, and starts the traces of the batches of new nodes.
-	TracerProvider componenttracing.TracerProvider
-
-	// ClientTracerProvider records the spans of the API calls in a sampled trace.
-	ClientTracerProvider componenttracing.TracerProvider
-}
-
-// RunningController is a controller of the process, with the manager as the controller sees it.
-type RunningController struct {
-	// Name is the name of the controller.
-	Name string
-
-	// Controller is the controller that its constructor returns.
-	Controller *Controller
-
-	// Manager is the manager as the controller sees it: the shared cache, and the clients of the controller.
-	Manager ctrl.Manager
-
-	// StopEvents stops the recorder of the Events of the controller after the manager, or is nil with no Events.
-	StopEvents func()
-}
-
-// controllerSettings are the settings of the client and of the reconcilers of one controller.
-type controllerSettings struct {
-	// client is the rate limit of the client of the controller.
-	client config.ClientConfiguration
-	// concurrentReconciles is the number of passes that each reconciler of the controller runs at the same time.
-	concurrentReconciles int
-	// fieldManager is the field manager of the writes of the controller.
-	fieldManager string
-	// normalEventQPS is the most `Normal` Events that the controller writes each second, or 0 for none.
-	normalEventQPS float32
-}
 
 // settingsOf returns the settings of each controller in opts, by the name that --controllers takes.
 func settingsOf(opts options.CompletedOptions) map[string]controllerSettings {
 	return map[string]controllerSettings{
-		options.Quarantine: {
+		sharedtypes.QuarantineController: {
 			client:               opts.Quarantine.Client,
 			concurrentReconciles: opts.Quarantine.ConcurrentReconciles,
-			fieldManager:         quarantinecontroller.Name,
-			normalEventQPS:       opts.Quarantine.NormalEventQPS,
+			fieldManager:         sharedtypes.QuarantineController,
 		},
-		options.Drainer: {
+		sharedtypes.DrainerController: {
 			client:               opts.Drainer.Client,
 			concurrentReconciles: opts.Drainer.ConcurrentReconciles,
-			fieldManager:         drainercontroller.Name,
-			normalEventQPS:       opts.Drainer.NormalEventQPS,
+			fieldManager:         sharedtypes.DrainerController,
 		},
-		options.LogCollector: {
+		sharedtypes.LogCollectorController: {
 			client:               opts.LogCollector.Client,
 			concurrentReconciles: opts.LogCollector.ConcurrentReconciles,
-			fieldManager:         logcollectorcontroller.Name,
-			normalEventQPS:       opts.LogCollector.NormalEventQPS,
+			fieldManager:         sharedtypes.LogCollectorController,
 		},
-		options.Remediation: {
+		sharedtypes.RemediationController: {
 			client:               opts.Remediation.Client,
 			concurrentReconciles: opts.Remediation.ConcurrentReconciles,
-			fieldManager:         remediationcontroller.Name,
-			normalEventQPS:       opts.Remediation.NormalEventQPS,
+			fieldManager:         sharedtypes.RemediationController,
 		},
-		options.Validation: {
+		sharedtypes.ValidationController: {
 			client:               opts.Validation.Client,
 			concurrentReconciles: opts.Validation.ConcurrentReconciles,
-			fieldManager:         validation.Name,
+			fieldManager:         sharedtypes.ValidationController,
 		},
-		options.NewNode: {
+		sharedtypes.NewNodeController: {
 			client:               opts.NewNode.Client,
 			concurrentReconciles: 1,
-			fieldManager:         newnode.Name,
+			fieldManager:         sharedtypes.NewNodeController,
 		},
-		options.NewNodeGate: {
+		sharedtypes.NewNodeGateController: {
 			client:               opts.NewNodeGate.Client,
 			concurrentReconciles: opts.NewNodeGate.ConcurrentReconciles,
-			fieldManager:         newnode.GateName,
+			fieldManager:         sharedtypes.NewNodeGateController,
 		},
-		options.Preflight: {
+		sharedtypes.PreflightController: {
 			client:               opts.Preflight.Client,
 			concurrentReconciles: opts.Preflight.ConcurrentReconciles,
-			fieldManager:         gang.Name,
+			fieldManager:         sharedtypes.PreflightController,
 		},
-		options.Incident: {
+		sharedtypes.IncidentController: {
 			client:               opts.Incident.Client,
 			concurrentReconciles: opts.Incident.ConcurrentReconciles,
-			fieldManager:         incidentcontroller.Name,
+			fieldManager:         sharedtypes.IncidentController,
+		},
+		sharedtypes.IncidentReportController: {
+			client:               opts.IncidentReport.Client,
+			concurrentReconciles: opts.IncidentReport.ConcurrentReconciles,
+			fieldManager:         sharedtypes.IncidentReportController,
 		},
 	}
 }
@@ -168,7 +113,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 
 	otel.SetTracerProvider(tracerProvider)
 
-	scheme := kubeclient.NewScheme(opts.IncidentsFromAPIServer)
+	scheme := kubeclient.NewScheme(opts.IncidentsFromAPIServer())
 
 	managerClients, err := newManagerClients(baseConfig, opts, scheme, clientTracerProvider)
 	if err != nil {
@@ -185,7 +130,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to load the configuration files: %w", err)
 	}
 
-	validationTests, err := validation.NewTests(ctx, tests, managerClients.mapper)
+	validationTests, err := validationtests.NewTests(ctx, tests, managerClients.mapper)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare the ValidationTests: %w", err)
 	}
@@ -216,7 +161,6 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		Policies:          policies,
 		LifecyclePolicies: lifecyclePolicies,
 		DeviceKinds:       kinds,
-		Tests:             tests,
 		ValidationTests:   validationTests,
 		ReadinessCriteria: criteria,
 	}
@@ -234,7 +178,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 	}, nil
 }
 
-// newTracerProviders returns the tracer providers of the passes and of the API calls, on one exporter of config.
+// newTracerProviders returns the tracer providers of the reconciles and of the API calls, on one exporter of config.
 func newTracerProviders(
 	ctx context.Context,
 	config *tracingapi.TracingConfiguration,
@@ -248,10 +192,10 @@ func newTracerProviders(
 		ctx,
 		exporter,
 		"accelerator-health-"+serviceName,
-		tracing.PassSampler(config, newnode.BatchSpanName),
+		tracing.ReconcileSampler(config, newnodecontroller.BatchSpanName),
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create the tracer provider of the passes: %w", err)
+		return nil, nil, fmt.Errorf("failed to create the tracer provider of the reconciles: %w", err)
 	}
 
 	clientTracerProvider, err := tracing.NewProvider(
@@ -267,7 +211,7 @@ func newTracerProviders(
 	return tracerProvider, clientTracerProvider, nil
 }
 
-// setupCache adds the field indexes, the informers that kinds, the NewNode rules and the criteria need, and the wakes.
+// setupCache adds the field indexes, the informers of kinds, the NewNode rules and the criteria, and the lock cleanup.
 func setupCache(
 	ctx context.Context,
 	cache ctrlcache.Cache,
@@ -283,8 +227,8 @@ func setupCache(
 		return fmt.Errorf("failed to add the index of the ResourceSlices: %w", err)
 	}
 
-	if err := incidentlock.WakeOnCache(ctx, cache); err != nil {
-		return fmt.Errorf("failed to add the wakes of the Incident lock: %w", err)
+	if err := incidentlock.ForgetOnDelete(ctx, cache); err != nil {
+		return fmt.Errorf("failed to add the cleanup of the Incident lock: %w", err)
 	}
 
 	return nil
@@ -348,20 +292,6 @@ func loadFiles(
 	return kinds, tests, criteria, nil
 }
 
-// managerClients are the clients of the manager: the cache, the PipelinePolicies, the leader election and the tokens.
-type managerClients struct {
-	// config is the configuration of the client of the manager.
-	config *rest.Config
-	// route sends the requests of the API group of the apiserver straight to it, or is nil for custom resources.
-	route *kubeclient.APIGroupRoute
-	// mapper is the REST mapper of the manager and of the controllers.
-	mapper meta.RESTMapper
-	// clientset is the typed client of the manager.
-	clientset kubernetes.Interface
-	// apiReader reads the PipelinePolicies from the API server once, when the process starts.
-	apiReader client.Reader
-}
-
 // newManagerClients returns the clients of the manager: the credentials of baseConfig, --kube-api-qps, and the route.
 func newManagerClients(
 	baseConfig *rest.Config,
@@ -375,7 +305,7 @@ func newManagerClients(
 
 	var route *kubeclient.APIGroupRoute
 
-	if opts.IncidentsFromAPIServer {
+	if opts.IncidentsFromAPIServer() {
 		var err error
 
 		route, err = kubeclient.NewAPIGroupRoute(opts.APIServerURL, opts.APIServerCAFile)
@@ -419,20 +349,6 @@ func newManagerClients(
 	}, nil
 }
 
-// sharedClients are what the clients of all the controllers share.
-type sharedClients struct {
-	// builder gives the configuration of the client of each controller.
-	builder clientbuilder.ControllerClientBuilder
-	// tracerProvider records the spans of the API calls.
-	tracerProvider componenttracing.TracerProvider
-	// scheme is the scheme of the clients.
-	scheme *runtime.Scheme
-	// mapper is the REST mapper of the clients.
-	mapper meta.RESTMapper
-	// route sends the requests of the API group of the apiserver straight to it, or is nil for custom resources.
-	route *kubeclient.APIGroupRoute
-}
-
 // newControllers creates each controller of controllerContext.Options, in the order of the pipeline, with its clients.
 func newControllers(
 	ctx context.Context,
@@ -457,26 +373,23 @@ func newControllers(
 
 		controllerContext.Clientset = controllerMgr.clientset
 
-		controller, err := descriptors[name](controllerCtx, controllerContext)
+		setup, err := descriptors[name](controllerCtx, controllerContext)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create controller %s: %w", name, err)
 		}
 
 		var stopEvents func()
 
-		if slices.Contains(options.EventControllers, name) {
-			controllerMgr.events, stopEvents = incidentevent.NewRecorder(
-				controllerCtx,
-				controllerMgr.clientset,
-				shared.scheme,
-				ServiceAccountName(name),
-				settingsByName[name].normalEventQPS,
-			)
-		}
+		controllerMgr.events, stopEvents = events.NewRecorder(
+			controllerCtx,
+			controllerMgr.clientset,
+			shared.scheme,
+			ServiceAccountName(name),
+		)
 
 		running = append(running, &RunningController{
 			Name:       name,
-			Controller: controller,
+			Setup:      setup,
 			Manager:    controllerMgr,
 			StopEvents: stopEvents,
 		})
@@ -553,7 +466,7 @@ func informersSynced(cache ctrlcache.Cache) healthz.Checker {
 		defer cancel()
 
 		if !cache.WaitForCacheSync(ctx) {
-			return errors.New("the informers have not synced")
+			return fmt.Errorf("the informers have not synced: %w", sharederrors.ErrNotReady)
 		}
 
 		return nil

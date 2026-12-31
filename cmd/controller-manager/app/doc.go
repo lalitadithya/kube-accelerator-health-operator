@@ -13,7 +13,7 @@
 // The manager has one informer of each kind, and its cache keeps the fields that any controller reads, also when the
 // controller does not run. Each controller reads this cache through its own client, with its own credentials.
 //
-// The controllers start no trace: a pass continues the trace in the annotation of its object.
+// The controllers start no trace: a reconcile continues the trace in the annotation of its object.
 //
 // The specs build the binary, and run each replica as a process of its own against envtest, as the chart runs it.
 package app

@@ -16,10 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-)
 
-// aggregateToValidation is the label of the ClusterRoles that the chart aggregates for the validation controller.
-const aggregateToValidation = "accelerator-health.node.x-k8s.io/aggregate-to-validation"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
+)
 
 // InstallCRD creates the CRD of a namespaced stand-in kind for the spec, and waits until the API server serves it.
 func (f *Framework) InstallCRD(ctx context.Context, gvk schema.GroupVersionKind) {
@@ -105,13 +105,15 @@ func (f *Framework) AllowValidation(ctx context.Context, gvk schema.GroupVersion
 	resource, _ := meta.UnsafeGuessKindToResource(gvk)
 	plural := resource.Resource
 	rights := map[string][]string{
-		ServiceAccountOf(Validation): {"create", "patch", "delete"},
-		ControllerManager:            {"list", "watch"},
+		ServiceAccountOf(sharedtypes.ValidationController): {"create", "patch", "delete"},
+		ControllerManager: {"list", "watch"},
 	}
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   "e2e-validation-" + plural,
-			Labels: map[string]string{aggregateToValidation: "true"},
+			Name: "e2e-validation-" + plural,
+			Labels: map[string]string{
+				incidentv1alpha1.AggregateToValidationLabel: incidentv1alpha1.AggregateToValidationLabelValue,
+			},
 		},
 		Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{gvk.Group},
@@ -128,7 +130,7 @@ func (f *Framework) AllowValidation(ctx context.Context, gvk schema.GroupVersion
 	})
 
 	for serviceAccount, verbs := range rights {
-		user := fmt.Sprintf("system:serviceaccount:%s:%s", Namespace, serviceAccount)
+		user := fmt.Sprintf("system:serviceaccount:%s:%s", sharedtypes.ReleaseNamespace, serviceAccount)
 
 		for _, verb := range verbs {
 			gomega.Eventually(ctx, func(g gomega.Gomega) {
@@ -136,7 +138,7 @@ func (f *Framework) AllowValidation(ctx context.Context, gvk schema.GroupVersion
 					Spec: authorizationv1.SubjectAccessReviewSpec{
 						User: user,
 						ResourceAttributes: &authorizationv1.ResourceAttributes{
-							Namespace: Namespace,
+							Namespace: sharedtypes.ReleaseNamespace,
 							Verb:      verb,
 							Group:     gvk.Group,
 							Resource:  plural,

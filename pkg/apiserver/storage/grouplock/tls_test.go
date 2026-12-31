@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock/valkeytest"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // issuer is a CA that signs the certificates of the TLS spec.
@@ -88,8 +89,8 @@ func (c *issuer) writeServer(dir string) {
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	Expect(err).NotTo(HaveOccurred())
 
-	writePEM(filepath.Join(dir, valkeytest.TLSCertFile), pemBlock("CERTIFICATE", der))
-	writePEM(filepath.Join(dir, valkeytest.TLSKeyFile), pemBlock("PRIVATE KEY", keyDER))
+	writePEM(filepath.Join(dir, sharedtypes.ContainerTLSCertFile), pemBlock("CERTIFICATE", der))
+	writePEM(filepath.Join(dir, sharedtypes.ContainerTLSKeyFile), pemBlock("PRIVATE KEY", keyDER))
 }
 
 // pemBlock returns der as a PEM block of the type.
@@ -111,14 +112,14 @@ var _ = Describe("The lock of the groups with TLS to Valkey", func() {
 			Expect(os.Chmod(dir, 0o755)).To(Succeed())
 
 			ca := newIssuer()
-			ca.writeCA(filepath.Join(dir, valkeytest.TLSCAFile))
+			ca.writeCA(filepath.Join(dir, sharedtypes.ContainerTLSCAFile))
 			ca.writeServer(dir)
 
 			tlsServer := startServer(ctx, valkeytest.Options{TLSDir: dir})
 			trusted := clientOf(Options{
 				Address:      tlsServer.Address,
 				PasswordFile: passwordFile(tlsServer.Password),
-				CAFile:       filepath.Join(dir, valkeytest.TLSCAFile),
+				CAFile:       filepath.Join(dir, sharedtypes.ContainerTLSCAFile),
 				TTL:          time.Second,
 			}).Lock(newDatabase(), "pods")
 

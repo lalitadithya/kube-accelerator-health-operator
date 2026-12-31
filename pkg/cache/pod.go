@@ -8,12 +8,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
 )
-
-// GangConfigVolumeName is the name of the volume with the ConfigMap of the peers that the webhook adds to a gang pod.
-// NVSentinel: preflight/pkg/gang/types/types.go: GangConfigVolumeName
-const GangConfigVolumeName = "accelerator-health-gang-config"
 
 // gangRecords are the annotations of the records that the webhook writes on a gang pod.
 var gangRecords = []string{
@@ -37,19 +32,7 @@ func IsDaemonSetOwned(ownerReferences []metav1.OwnerReference) bool {
 // IsIncidentOwned reports whether an Incident owns the pod of ownerReferences: a pod of the pipeline.
 func IsIncidentOwned(ownerReferences []metav1.OwnerReference) bool {
 	for _, owner := range ownerReferences {
-		if owner.Kind == "Incident" {
-			return true
-		}
-	}
-
-	return false
-}
-
-// HasGangConfigVolume reports whether the webhook added the gang volume to the pod.
-// NVSentinel: preflight/pkg/controller/gang_controller.go: hasGangConfigVolume
-func HasGangConfigVolume(pod *corev1.Pod) bool {
-	for _, volume := range pod.Spec.Volumes {
-		if volume.Name == GangConfigVolumeName {
+		if owner.Kind == incidentv1alpha1.IncidentKind {
 			return true
 		}
 	}
@@ -155,8 +138,8 @@ func podLabels(labels map[string]string, keys []string) map[string]string {
 // deviceAnnotation returns only the annotation of the devices of the pod, or nil when the pod has none.
 // NVSentinel: node-drainer/pkg/informers/informers.go: drainEligiblePodCacheObject
 func deviceAnnotation(annotations map[string]string) map[string]string {
-	if podDevices, exists := annotations[devices.PodDeviceAnnotationName]; exists {
-		return map[string]string{devices.PodDeviceAnnotationName: podDevices}
+	if podDevices, exists := annotations[incidentv1alpha1.PodDeviceAnnotationName]; exists {
+		return map[string]string{incidentv1alpha1.PodDeviceAnnotationName: podDevices}
 	}
 
 	return nil

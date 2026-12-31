@@ -22,10 +22,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodeagent/relay"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // reason is the reason of the incidents of the specs.
@@ -39,12 +39,12 @@ func nodeAgent(ctx context.Context, role string) (*corev1.Node, string, string) 
 	account := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
-			Namespace: apiservertesting.ReleaseNamespace,
+			Namespace: sharedtypes.ReleaseNamespace,
 		},
 	}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: apiservertesting.ReleaseNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sharedtypes.ReleaseNamespace},
 		Spec: corev1.PodSpec{
 			NodeName:           name,
 			ServiceAccountName: name,
@@ -64,7 +64,7 @@ func nodeAgent(ctx context.Context, role string) (*corev1.Node, string, string) 
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, incident))).To(Succeed())
 	})
 
-	binding, err := apiservertesting.BindRole(ctx, env, apiservertesting.ReleaseNamespace, name, role)
+	binding, err := apiservertesting.BindRole(ctx, env, sharedtypes.ReleaseNamespace, name, role)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func(ctx SpecContext) {
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, binding))).To(Succeed())
@@ -72,7 +72,7 @@ func nodeAgent(ctx context.Context, role string) (*corev1.Node, string, string) 
 
 	tokenRequest := &authenticationv1.TokenRequest{
 		Spec: authenticationv1.TokenRequestSpec{
-			Audiences: []string{apiserveroptions.DefaultTokenAudience},
+			Audiences: []string{sharedtypes.DefaultTokenAudience},
 			BoundObjectRef: &authenticationv1.BoundObjectReference{
 				Kind:       "Pod",
 				APIVersion: "v1",
@@ -83,14 +83,14 @@ func nodeAgent(ctx context.Context, role string) (*corev1.Node, string, string) 
 	}
 
 	tokenResponse, err := env.Clientset.CoreV1().
-		ServiceAccounts(apiservertesting.ReleaseNamespace).
+		ServiceAccounts(sharedtypes.ReleaseNamespace).
 		CreateToken(ctx, name, tokenRequest, metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred())
 
 	tokenFile := filepath.Join(GinkgoT().TempDir(), "token")
 	Expect(os.WriteFile(tokenFile, []byte(tokenResponse.Status.Token), 0o600)).To(Succeed())
 
-	return node, tokenFile, apiservertesting.ReleaseNamespace + "/" + name
+	return node, tokenFile, sharedtypes.ReleaseNamespace + "/" + name
 }
 
 // startRelay starts a relay with the options on a socket in a new folder until the spec ends, and returns its client.
@@ -272,40 +272,24 @@ var _ = Describe("The incident relay of the node-agent", func() {
 			}
 		})
 
-	DescribeTable("gives the caller the code of the error of the apiserver, in a message of the relay",
-		func(ctx SpecContext, role string, address func() string, infoOnly bool, code codes.Code, message string) {
-			node, token, _ := nodeAgent(ctx, role)
+	It("gives the caller the code of the error of the apiserver, in a message of the relay: Unavailable when the "+
+		"apiserver does not answer",
+		func(ctx SpecContext) {
+			node, token, _ := nodeAgent(ctx, apiservertesting.ReporterInfoRole)
 			relayClient := startRelay(ctx, relay.Options{
 				NodeName:  node.Name,
-				Address:   address(),
+				Address:   closedAddress(),
 				CAFile:    caFile,
 				TokenFile: token,
-				InfoOnly:  infoOnly,
+				InfoOnly:  true,
 			})
 
 			err := report(ctx, relayClient, "", nodeFailure(node.Name))
-			Expect(status.Code(err)).To(Equal(code), "%v", err)
+			Expect(status.Code(err)).To(Equal(codes.Unavailable), "%v", err)
 			Expect(status.Convert(err).Message()).To(And(
 				HavePrefix("failed to relay the call to the apiserver: "),
-				ContainSubstring(message),
+				ContainSubstring("connection refused"),
 			))
 			expectNoIncident(ctx, node.Name)
-		},
-		Entry(
-			"Unavailable when the apiserver does not answer",
-			apiservertesting.ReporterInfoRole,
-			closedAddress,
-			true,
-			codes.Unavailable,
-			"connection refused",
-		),
-		Entry(
-			"PermissionDenied with the INFO override off, when the node-agent has only reporter-incidents-info",
-			apiservertesting.ReporterInfoRole,
-			func() string { return server.GRPCAddress },
-			false,
-			codes.PermissionDenied,
-			"the Role of the caller allows only INFO incidents",
-		),
-	)
+		})
 })

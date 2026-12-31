@@ -27,14 +27,6 @@ type buckets struct {
 	lastSweep time.Time
 }
 
-// bucket is the token bucket of a key, and the time of its last use.
-type bucket struct {
-	// limiter is the token bucket.
-	limiter *rate.Limiter
-	// lastUse is the time of the last use of the bucket.
-	lastUse time.Time
-}
-
 // newBuckets returns the buckets of limit tokens a second, with a burst. The gauge size gets their number.
 func newBuckets(limit rate.Limit, burst int, size metrics.GaugeMetric) *buckets {
 	return &buckets{

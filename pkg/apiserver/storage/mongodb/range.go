@@ -11,6 +11,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // Range implements mvcc.Driver in one snapshot, and records the time of the snapshot for the revision of the read.
@@ -28,7 +30,7 @@ func (d *Driver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.Ra
 	}
 
 	response, shared, at, err := d.rangeAt(ctx, request, recorded)
-	if recorded != nil && isSnapshotTooOld(err) {
+	if err != nil && recorded != nil && isSnapshotTooOld(err) {
 		response, shared, at, err = d.rangeAt(ctx, request, nil)
 	}
 
@@ -61,18 +63,14 @@ func (d *Driver) historyRange(ctx context.Context, request mvcc.RangeRequest) (*
 			return fmt.Errorf("failed to read the current revision: %w", err)
 		}
 
-		revision := current
-		if request.Revision != 0 {
-			revision = request.Revision
-		}
-
-		if revision > current {
-			return fmt.Errorf("failed to check the revision %d: %w", revision, mvcc.ErrFutureRevision)
+		revision, err := mvcc.ReadRevision(request.Revision, current, true)
+		if err != nil {
+			return fmt.Errorf("failed to check the revision %d: %w", request.Revision, err)
 		}
 
 		filter := bson.D{
-			{Key: fieldID, Value: idRange(request)},
-			{Key: fieldCreateRev, Value: bson.D{{Key: "$lte", Value: revision}}},
+			{Key: sharedtypes.MongoDBIDField, Value: idRange(request)},
+			{Key: fieldRev, Value: bson.D{{Key: "$lte", Value: revision}}},
 		}
 
 		entries, err := d.find(ctx, filter, pageLimit(request.Limit), allFields)
@@ -149,7 +147,7 @@ func (d *Driver) readRange(
 		return nil, shared, nil
 	}
 
-	filter := bson.D{{Key: fieldID, Value: idRange(request)}}
+	filter := bson.D{{Key: sharedtypes.MongoDBIDField, Value: idRange(request)}}
 
 	entries, err := d.find(ctx, filter, pageLimit(request.Limit), allFields)
 	if err != nil {
@@ -202,7 +200,7 @@ func (d *Driver) readRevision(
 		}
 	}
 
-	revision, err := mvcc.ReadRevision(requested, current)
+	revision, err := mvcc.ReadRevision(requested, current, false)
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to check the revision %d: %w", requested, err)
 	}
@@ -211,7 +209,7 @@ func (d *Driver) readRevision(
 }
 
 // errInsideGroup tells that a read is at a revision inside a group: no snapshot holds the state of such a revision.
-var errInsideGroup = fmt.Errorf("%w: no snapshot holds a revision inside a group", mvcc.ErrTooOld)
+var errInsideGroup = fmt.Errorf("%w: no snapshot holds a revision inside a group", sharederrors.ErrTooOld)
 
 // countTooOld counts a read that is too old, by reason: the snapshot window, a revision in a group, or no slot.
 func (d *Driver) countTooOld(err error) {
@@ -220,7 +218,7 @@ func (d *Driver) countTooOld(err error) {
 		tooOld.WithLabelValues(d.resource, tooOldSnapshotWindow).Inc()
 	case errors.Is(err, errInsideGroup):
 		tooOld.WithLabelValues(d.resource, tooOldInsideGroup).Inc()
-	case errors.Is(err, mvcc.ErrTooOld):
+	case errors.Is(err, sharederrors.ErrTooOld):
 		tooOld.WithLabelValues(d.resource, tooOldNoSlot).Inc()
 	}
 }
@@ -232,10 +230,10 @@ func isSnapshotTooOld(err error) bool {
 	return errors.As(err, &serverErr) && serverErr.HasErrorCode(codeSnapshotTooOld)
 }
 
-// snapshotTooOld wraps mvcc.ErrTooOld around the error SnapshotTooOld of MongoDB. It returns each other error as it is.
+// snapshotTooOld wraps ErrTooOld around the error SnapshotTooOld of MongoDB. It returns each other error as it is.
 func snapshotTooOld(err error) error {
 	if isSnapshotTooOld(err) {
-		return fmt.Errorf("%w: %w", mvcc.ErrTooOld, err)
+		return fmt.Errorf("%w: %w", sharederrors.ErrTooOld, err)
 	}
 
 	return err
@@ -253,7 +251,7 @@ func idRange(request mvcc.RangeRequest) bson.D {
 
 // find returns the entries that filter selects with the fields of projection, in key order: at most limit, all for 0.
 func (d *Driver) find(ctx context.Context, filter bson.D, limit int64, projection bson.D) ([]mvcc.Entry, error) {
-	findOptions := options.Find().SetSort(bson.D{{Key: fieldID, Value: 1}})
+	findOptions := options.Find().SetSort(bson.D{{Key: sharedtypes.MongoDBIDField, Value: 1}})
 	if projection != nil {
 		findOptions.SetProjection(projection)
 	}

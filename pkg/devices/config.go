@@ -12,6 +12,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // kindName is the format of the name of a device kind: lowercase letters only, as the component kind of an incident.
@@ -195,15 +196,15 @@ func validateDevice(device incidentv1alpha1.DeviceSource) error {
 
 	switch {
 	case isDevicePlugin && isDRA:
-		return errors.New("an entry sets both resourceNames and DRA fields")
+		return fmt.Errorf("an entry sets both resourceNames and DRA fields: %w", sharederrors.ErrInvalid)
 	case isDevicePlugin:
 		return validateNames("resourceNames", device.ResourceNames)
 	case isDRA && device.ReplicaSeparator != "":
-		return errors.New("replicaSeparator applies only to an entry with resourceNames")
+		return fmt.Errorf("replicaSeparator applies only to an entry with resourceNames: %w", sharederrors.ErrInvalid)
 	case isDRA:
 		return validateDRA(device)
 	default:
-		return errors.New("an entry sets no resourceNames and no DRA field")
+		return fmt.Errorf("an entry sets no resourceNames and no DRA field: %w", sharederrors.ErrInvalid)
 	}
 }
 
@@ -212,7 +213,7 @@ func validateDevice(device incidentv1alpha1.DeviceSource) error {
 func validateDRA(device incidentv1alpha1.DeviceSource) error {
 	isComplete := device.Driver != "" && len(device.DeviceClasses) > 0 && device.EntityValueAttribute != ""
 	if !isComplete {
-		return errors.New("a DRA entry needs driver, deviceClasses and entityValueAttribute")
+		return fmt.Errorf("a DRA entry needs driver, deviceClasses and entityValueAttribute: %w", sharederrors.ErrInvalid)
 	}
 
 	return validateNames("deviceClasses", device.DeviceClasses)

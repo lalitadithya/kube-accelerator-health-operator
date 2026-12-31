@@ -15,6 +15,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // CoolOff is the CoolOff of a recovery step: it judges whether the impacts resolved after its RemediationRequest.
@@ -63,7 +64,7 @@ func (s *CoolOff) Execute(ctx context.Context) (result Result, err error) {
 	}
 
 	state, succeededCondition := remediationrequests.StateOf(remediationRequest)
-	if state != remediationrequests.StateSucceeded {
+	if state != sharedtypes.RequestStateSucceeded {
 		return Result{}, fmt.Errorf("the RemediationRequest %s did not succeed, so its cool-down has no start", s.Name)
 	}
 
@@ -124,13 +125,13 @@ func (s *CoolOff) record(
 
 	status := &incidentv1alpha1.RemediationRequestStatus{Conditions: []metav1.Condition{condition}}
 
-	_, err := kubeclient.ApplyStatus(ctx, s.Client, remediationRequest, status, fieldManager, true)
+	_, err := kubeclient.ApplyStatus(ctx, s.Client, remediationRequest, status, sharedtypes.RemediationController, true)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to record the CoolOff of the RemediationRequest %s: %w", s.Name, err)
 	}
 
 	logger.V(2).Info("Recorded the CoolOff of the RemediationRequest",
-		"node", incidentv1alpha1.NodeName(&s.Incident.Spec),
+		"node", s.Incident.Spec.NodeMeta.Name,
 		"remediationRequest", s.Name,
 		"reason", condition.Reason)
 

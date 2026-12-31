@@ -73,10 +73,10 @@ linters:
       - linters:
           - lll
         source: "^\\s*// NVSentinel: "
-      # Reconcile writes out the steps of a pass and the lock of the Incident, so it can have more branches than the limit.
+      # Reconcile writes out its steps and the lock of the Incident, so it can have more branches than the limit.
       - linters:
           - cyclop
-        path: "pkg/(quarantine|drainer|logcollector|remediation|incident)/controller/controller\\.go"
+        path: "pkg/(quarantine|drainer|logcollector|remediation)/controller/controller\\.go"
         source: "^func \\(r \\*Reconciler\\) Reconcile\\("
     paths:
       - third_party$

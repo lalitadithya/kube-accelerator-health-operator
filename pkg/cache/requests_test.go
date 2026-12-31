@@ -3,23 +3,32 @@ package cache
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // incidentOwner is the owner reference of a request of the Incident of the node node-a.
 func incidentOwner() []metav1.OwnerReference {
 	return []metav1.OwnerReference{{
 		APIVersion:         incidentv1alpha1.GroupVersion.String(),
-		Kind:               "Incident",
+		Kind:               incidentv1alpha1.IncidentKind,
 		Name:               "node-a",
 		UID:                "incident-uid",
 		Controller:         new(true),
 		BlockOwnerDeletion: new(true),
 	}}
+}
+
+// incidentRef is the reference of a request to the Incident of the node node-a.
+func incidentRef() corev1.TypedObjectReference {
+	return corev1.TypedObjectReference{
+		APIGroup: new(incidentv1alpha1.GroupVersion.Group),
+		Kind:     incidentv1alpha1.IncidentKind,
+		Name:     "node-a",
+	}
 }
 
 // richRemediationRequest returns a RemediationRequest of a reset of a GPU with each field that the transform reads.
@@ -34,11 +43,12 @@ func richRemediationRequest() *incidentv1alpha1.RemediationRequest {
 			CreationTimestamp: created,
 			DeletionTimestamp: &deleted,
 			Labels:            map[string]string{"example.com/pool": "training"},
-			Annotations:       map[string]string{tracing.Annotation: traceparent},
+			Annotations:       map[string]string{incidentv1alpha1.TraceparentAnnotation: traceparent},
 			OwnerReferences:   incidentOwner(),
 			ManagedFields:     []metav1.ManagedFieldsEntry{{Manager: "remediation"}},
 		},
 		Spec: incidentv1alpha1.RemediationRequestSpec{
+			IncidentRef:    incidentRef(),
 			ImpactSelector: incidentv1alpha1.EntitySelector{Kind: "gpu", Match: "GPU-0"},
 			RecoveryAction: "COMPONENT_RESET",
 			Parameters:     map[string]string{"timeout": "10m"},
@@ -75,9 +85,12 @@ func richValidationRequest() *incidentv1alpha1.ValidationRequest {
 			Generation:        2,
 			CreationTimestamp: created,
 			Labels:            map[string]string{"example.com/pool": "training"},
-			Annotations:       map[string]string{tracing.Annotation: traceparent, "example.com/note": "dropped"},
-			OwnerReferences:   incidentOwner(),
-			ManagedFields:     []metav1.ManagedFieldsEntry{{Manager: "validation"}},
+			Annotations: map[string]string{
+				incidentv1alpha1.TraceparentAnnotation: traceparent,
+				"example.com/note":                     "dropped",
+			},
+			OwnerReferences: incidentOwner(),
+			ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: "validation"}},
 		},
 		Spec: incidentv1alpha1.ValidationRequestSpec{
 			Targets: []incidentv1alpha1.ValidationTarget{
@@ -86,6 +99,7 @@ func richValidationRequest() *incidentv1alpha1.ValidationRequest {
 			},
 			Tests:             []string{"dcgm-diag-r2"},
 			Trigger:           incidentv1alpha1.ValidationTriggerRevalidation,
+			IncidentRef:       new(incidentRef()),
 			PriorityClassName: "system-node-critical",
 			PublishIncident:   true,
 			LocalizeFaults:    true,
@@ -141,8 +155,8 @@ func richValidationRequest() *incidentv1alpha1.ValidationRequest {
 }
 
 var _ = Describe("The transforms of the requests, which the stages read", func() {
-	It("keep of a RemediationRequest the fields that the remediation reads, with one copy of each string of a "+
-		"small set for all the requests",
+	It("keep of a RemediationRequest the fields that the remediation reads, with no incidentRef, with one copy of each "+
+		"string of a small set for all the requests",
 		func() {
 			remediationRequest := richRemediationRequest()
 			first, second := decodedTwice(remediationRequest)
@@ -182,8 +196,8 @@ var _ = Describe("The transforms of the requests, which the stages read", func()
 			)
 		})
 
-	It("keep of a ValidationRequest each field but its labels, other annotations and managed fields, with one copy "+
-		"of each string of a small set for all the requests",
+	It("keep of a ValidationRequest each field but its labels, other annotations, managed fields and incidentRef, with "+
+		"one copy of each string of a small set for all the requests",
 		func() {
 			validationRequest := richValidationRequest()
 			first, second := decodedTwice(validationRequest)
@@ -196,8 +210,9 @@ var _ = Describe("The transforms of the requests, which the stages read", func()
 
 			kept := richValidationRequest()
 			kept.Labels = nil
-			kept.Annotations = map[string]string{tracing.Annotation: traceparent}
+			kept.Annotations = map[string]string{incidentv1alpha1.TraceparentAnnotation: traceparent}
 			kept.ManagedFields = nil
+			kept.Spec.IncidentRef = nil
 			Expect(keptFirst).To(Equal(kept))
 
 			expectShared(

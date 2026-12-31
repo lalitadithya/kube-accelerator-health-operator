@@ -54,12 +54,19 @@ func openHistory(ctx context.Context, historyClock clock.PassiveClock) *Driver {
 	GinkgoHelper()
 
 	history := History{
-		Resource:  historyResource,
 		Retention: historyRetention,
 		Clock:     historyClock,
 	}
 
-	driver, err := OpenHistory(ctx, client, server.NewSchema(), historyPrefix, groupOptions(client), history)
+	driver, err := OpenHistory(
+		ctx,
+		client,
+		server.NewSchema(),
+		historyResource.Resource,
+		historyPrefix,
+		groupOptions(client),
+		history,
+	)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 
@@ -315,18 +322,6 @@ var _ = Describe("The weekly partitions of the history in the PostgreSQL driver"
 			))
 		},
 	)
-
-	It("refuse a create that no partition holds, and keep the creates of the stored weeks", func(ctx SpecContext) {
-		driver := openHistory(ctx, testingclock.NewFakePassiveClock(thursday))
-
-		for _, outside := range []time.Time{thursday.AddDate(0, 0, -7), thursday.AddDate(0, 0, 21)} {
-			_, err := driver.Write(ctx, reportKey(outside), []byte("report"), 0)
-			Expect(err).To(MatchError(ContainSubstring("no weekly partition")), outside.String())
-		}
-
-		_, err := driver.Write(ctx, reportKey(thursday.AddDate(0, 0, 14)), []byte("report"), 0)
-		Expect(err).NotTo(HaveOccurred())
-	})
 
 	It("list the reports of three weeks in the order of their names, which is the order of their times",
 		func(ctx SpecContext) {

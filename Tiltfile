@@ -20,6 +20,9 @@ metadata:
 
 k8s_resource(new_name='namespace', objects=['%s:namespace' % namespace])
 
+# The versions of the charts are in .versions.yaml.
+versions = read_yaml('.versions.yaml')
+
 # The example DRA driver of Kubernetes: it publishes simulated GPUs of the driver gpu.example.com on each worker node.
 helm_resource(
     'dra-example-driver',
@@ -27,7 +30,7 @@ helm_resource(
     namespace='dra-example-driver',
     flags=[
         '--create-namespace',
-        '--version=0.5.0',  # The pin keeps the chart on one release.
+        '--version=%s' % versions['cluster']['dra_example_driver_chart'],
     ],
 )
 
@@ -42,17 +45,33 @@ def build_value(name, command):
              % (name, command))
     return value
 
+# E2E=1 deploys the end-to-end environment. With E2E_CI=1 too, it is the lean environment of the CI: one apiserver
+# replica with no autoscaler, no tracing, no VPA and no metrics-server, and one rollout of all node-agent pods. Then
+# the images hold the binaries of "make e2e-binaries" in E2E_BIN_DIR, which the runner builds with its Go cache.
+e2e = os.getenv('E2E', '') == '1'
+e2e_ci = e2e and os.getenv('E2E_CI', '') == '1'
+e2e_binaries = os.getenv('E2E_BIN_DIR', '')
+if e2e_ci and not e2e_binaries:
+    fail('Set E2E_BIN_DIR to the folder of "make e2e-binaries" with E2E_CI=1.')
+
 # The image of the apiserver, the controller-manager and the node-agent, with the version, the commit and the build date of the logs.
-docker_build(
-    'kube-accelerator-health-operator',
-    '.',
-    only=['Dockerfile', 'go.mod', 'go.sum', 'api', 'cmd', 'pkg', 'proto'],
-    build_args={
-        'VERSION': build_value('VERSION', 'git describe --tags --always --dirty'),
-        'GIT_COMMIT': build_value('GIT_COMMIT', 'git rev-parse HEAD'),
-        'BUILD_DATE': str(local('date -u +%Y-%m-%dT%H:%M:%SZ', quiet=True)).strip(),
-    },
-)
+if e2e_ci:
+    docker_build(
+        'kube-accelerator-health-operator',
+        e2e_binaries + '/operator',
+        dockerfile='test/e2e/prebuilt/Dockerfile',
+    )
+else:
+    docker_build(
+        'kube-accelerator-health-operator',
+        '.',
+        only=['Dockerfile', 'go.mod', 'go.sum', 'api', 'cmd', 'pkg', 'proto'],
+        build_args={
+            'VERSION': build_value('VERSION', 'git describe --tags --always --dirty'),
+            'GIT_COMMIT': build_value('GIT_COMMIT', 'git rev-parse HEAD'),
+            'BUILD_DATE': str(local('date -u +%Y-%m-%dT%H:%M:%SZ', quiet=True)).strip(),
+        },
+    )
 
 # INCIDENTS_STORAGE selects the store of the Incidents: crd (the default), mongodb or postgresql. HISTORY_STORAGE
 # selects the store of the IncidentReports, by default the same store. The apiserver serves the resources of a
@@ -97,21 +116,15 @@ chart_values_files = ['test/tls/.secrets/values.yaml']
 
 # The end-to-end tests report as the service account e2e-incident-reporter, with the token of its pause pod. Its
 # RoleBinding to the Role admin-incidents-all of the chart lets it report for each node.
-e2e = os.getenv('E2E', '') == '1'
 e2e_reporter = 'e2e-incident-reporter'
 if e2e:
     # The tests turn off the rate limits, and stop the apiserver when its watch cache does not agree with the
-    # database. A short cool-down of the remediation keeps a test short when an impact stays open after its repair.
-    # The new nodes of the tests have a gate taint that no KWOK node of Tilt has, and a batch lasts 5 seconds. A test of a
-    # new node starts only when the node has the label of the readiness criterion.
+    # database. The new nodes of the tests have a gate taint that no KWOK node of Tilt has, and a batch lasts 5 seconds.
+    # A test of a new node starts only when the node has the label of the readiness criterion.
     chart_values += [
-        # The tests of the Node conditions and of the state label need both Node writes of the incident controller.
-        'controllerManager.incident.nodeConditions=true',
-        'controllerManager.incident.nodeStateLabel=true',
         'apiserver.grpc.primaryRateLimit.enabled=false',
         'apiserver.grpc.secondaryRateLimit.enabled=false',
         'apiserver.panicOnCacheInconsistency=true',
-        'controllerManager.remediation.coolDown=1m',
         'controllerManager.newNode.gateTaint=e2e.accelerator-health.node.x-k8s.io/new-node:NoSchedule',
         'controllerManager.newNode.batchPeriod=5s',
         'controllerManager.newNode.readinessCriteria[0].name=e2e-ready',
@@ -119,14 +132,24 @@ if e2e:
         "'e2e.accelerator-health.node.x-k8s.io/ready' in node.metadata.labels",
     ]
 
-    # The tests read the traces of the reports in Jaeger.
-    chart_values += [
-        'tracing.enabled=true',
-        'tracing.endpoint=jaeger.%s.svc:4317' % namespace,
-        'tracing.samplingRatePerMillion=1000000',
-    ]
-    k8s_yaml('test/e2e/framework/jaeger/jaeger.yaml')
-    k8s_resource('jaeger', resource_deps=['namespace'])
+    # The CI runs one apiserver replica, and rolls out all node-agent pods at one time.
+    if e2e_ci:
+        chart_values += [
+            'apiserver.autoscaling.enabled=false',
+            'apiserver.replicas=1',
+            'nodeAgent.updateStrategy.rollingUpdate.maxUnavailable=100%',
+        ]
+
+    # The local full e2e sends all traces to Jaeger, so the processes run their tracing code. No test reads them.
+    if not e2e_ci:
+        chart_values += [
+            'tracing.enabled=true',
+            'tracing.endpoint=jaeger.%s.svc:4317' % namespace,
+            'tracing.samplingRatePerMillion=1000000',
+        ]
+        k8s_yaml('test/jaeger/jaeger.yaml')
+        k8s_resource('jaeger', resource_deps=['namespace'])
+
     k8s_yaml(blob('''
 apiVersion: v1
 kind: ServiceAccount
@@ -165,7 +188,8 @@ spec:
       effect: NoSchedule
   containers:
     - name: pause
-      image: registry.k8s.io/pause:3.10
+      # renovate: datasource=docker depName=registry.k8s.io/pause
+      image: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
 ''' % (e2e_reporter, namespace, e2e_reporter, namespace, e2e_reporter, namespace, e2e_reporter, namespace,
        e2e_reporter)))
     k8s_resource(
@@ -230,7 +254,7 @@ k8s_yaml(helm(
 ))
 
 # With E2E=1, the chart also renders its VerticalPodAutoscaler: helm() names the API of the Vertical Pod Autoscaler.
-if e2e:
+if e2e and not e2e_ci:
     k8s_yaml(local(['helm', 'template', 'kube-accelerator-health-operator', 'deploy/kube-accelerator-health-operator',
                     '--namespace', namespace, '--api-versions', 'autoscaling.k8s.io/v1/VerticalPodAutoscaler',
                     '--show-only', 'templates/controller-manager/verticalpodautoscaler.yaml'] +
@@ -261,7 +285,9 @@ k8s_resource(
     resource_deps=['namespace'],
 )
 
-# The controller-manager starts after the node-agent and the ConfigMap validation-tests: it mounts both ConfigMaps.
+# The controller-manager mounts the ConfigMaps device-kinds and validation-tests, so it starts after them. Out of the
+# CI, it also starts after the node-agent pods.
+# The chart renders the incidentreport controller only when the history keeps its IncidentReports as custom resources.
 controllers = [
     'quarantine',
     'drainer',
@@ -272,7 +298,7 @@ controllers = [
     'newnodegate',
     'preflight',
     'incident',
-]
+] + (['incidentreport'] if history_storage == 'crd' else [])
 k8s_resource(
     'controller-manager',
     objects=[
@@ -294,6 +320,8 @@ k8s_resource(
         '%s-preflight-pod-groups:clusterrole' % namespace,
         '%s-preflight-native-pod-groups:clusterrole' % namespace,
         '%s-preflight-pod-groups:clusterrolebinding' % namespace,
+        '%s-controller-events:clusterrole' % namespace,
+        '%s-controller-events:clusterrolebinding' % namespace,
         '%s-accelerator-health:prioritylevelconfiguration' % namespace,
         '%s-accelerator-health:flowschema' % namespace,
         '%s-accelerator-health-leader-election:flowschema' % namespace,
@@ -301,7 +329,8 @@ k8s_resource(
     ['%s-controller:serviceaccount' % name for name in controllers] +
     ['%s-%s-controller:clusterrole' % (namespace, name) for name in controllers] +
     ['%s-%s-controller:clusterrolebinding' % (namespace, name) for name in controllers],
-    resource_deps=['namespace', 'crds', 'node-agent', 'validation-tests'] + incidents_deps,
+    resource_deps=['namespace', 'crds', 'device-kinds', 'validation-tests'] + incidents_deps +
+    ([] if e2e_ci else ['node-agent']),
 )
 
 # The apiserver and its objects, with the NetworkPolicy of the namespace. Tilt forwards the incident gRPC API of one
@@ -329,16 +358,19 @@ k8s_resource(
         'apiserver-audit-policy:configmap',
         'apiserver-tls:secret',
         'apiserver-ca:configmap',
-        'apiserver:horizontalpodautoscaler',
         'apiserver:poddisruptionbudget',
-    ] + (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if database != 'crd' else []) +
-    (['tracing:configmap'] if e2e else []) +
+    ] + ([] if e2e_ci else ['apiserver:horizontalpodautoscaler']) +
+    (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if database != 'crd' else []) +
+    (['tracing:configmap'] if e2e and not e2e_ci else []) +
     (['%s-incidents:validatingwebhookconfiguration' % namespace] if incident_webhook else []) +
     (['apiserver-postgresql-statements:configmap'] if database == 'postgresql' else []),
     resource_deps=['namespace', 'crds', 'validation-tests'] + database_deps,
 )
 
-# The node-agent, with its RBAC and the device kinds. It is in the image of the apiserver and the controller-manager.
+# The ConfigMap of the device kinds, which the node-agent and the controller-manager mount.
+k8s_resource(new_name='device-kinds', objects=['device-kinds:configmap'], resource_deps=['namespace'])
+
+# The node-agent, with its RBAC. It is in the image of the apiserver and the controller-manager.
 k8s_resource(
     'node-agent',
     objects=[
@@ -348,18 +380,24 @@ k8s_resource(
         'node-agent:rolebinding',
         '%s-node-agent:validatingadmissionpolicy' % namespace,
         '%s-node-agent:validatingadmissionpolicybinding' % namespace,
-        'device-kinds:configmap',
     ],
-    resource_deps=['namespace', 'dra-example-driver'],
+    resource_deps=['namespace', 'dra-example-driver', 'device-kinds'],
 )
 
 # The health check client: it reports the health-check-client/incident annotation of its node to the apiserver.
-docker_build(
-    'health-check-client',
-    '.',
-    dockerfile='test/health-check-client/Dockerfile',
-    only=['go.mod', 'go.sum', 'pkg/incident/models', 'test/health-check-client'],
-)
+if e2e_ci:
+    docker_build(
+        'health-check-client',
+        e2e_binaries + '/health-check-client',
+        dockerfile='test/e2e/prebuilt/Dockerfile',
+    )
+else:
+    docker_build(
+        'health-check-client',
+        '.',
+        dockerfile='test/health-check-client/Dockerfile',
+        only=['go.mod', 'go.sum', 'pkg/incident/models', 'test/health-check-client'],
+    )
 
 k8s_yaml('test/health-check-client/daemonset.yaml')
 
@@ -377,24 +415,19 @@ k8s_resource(
 # With E2E=1, KWOK simulates the fake nodes of the end-to-end tests. E2E_KWOK_NODES sets their number.
 if e2e:
     kwok_dir = 'test/e2e/framework/kwok'
+    kwok_repository = 'https://kwok.sigs.k8s.io/charts/'
+    kwok_version = versions['testing_tools']['kwok_chart']
 
     # Helm downloads the KWOK chart from GitHub, which can take more than the default timeout of 30 seconds.
     update_settings(k8s_upsert_timeout_secs=600)
 
-    # The fake nodes get an address that no container of kind uses.
-    kwok_node_ip = str(local(kwok_dir + '/node-ip.sh', quiet=True)).strip()
-    helm_resource(
-        'kwok',
-        chart='kwok',
-        namespace='kube-system',
-        flags=[
-            '--repo=https://kwok.sigs.k8s.io/charts/',
-            '--version=0.3.0',  # The pin keeps the chart on one release.
-            '--set=env[0].name=POD_IP',
-            '--set=env[0].value=' + kwok_node_ip,
-            '--set=env[1].name=HOST_IP',
-            '--set=env[1].valueFrom.fieldRef.fieldPath=status.hostIP',
-        ],
+    # The KWOK controller must find its Stages at its start: KWOK v0.8.0 can miss the Stages that come later, and then
+    # it runs no pod. So the CRDs of the chart come first, then the Stages, then the controller, and then the nodes.
+    # The script names the context of Tilt in each kubectl call.
+    local_resource(
+        'kwok-crds',
+        cmd=[kwok_dir + '/crds.sh', k8s_context(), kwok_repository, kwok_version],
+        allow_parallel=True,
     )
 
     # The Stages tell KWOK how the fake nodes and their pods behave.
@@ -405,7 +438,25 @@ if e2e:
             '%s:stage' % name
             for name in ['node-heartbeat-with-lease', 'node-initialize', 'pod-complete', 'pod-ready', 'pod-delete']
         ],
-        resource_deps=['kwok'],
+        resource_deps=['kwok-crds'],
+    )
+
+    # The fake nodes get an address that no container of kind uses. The chart installs no CRDs: kwok-crds has them.
+    kwok_node_ip = str(local(kwok_dir + '/node-ip.sh', quiet=True)).strip()
+    helm_resource(
+        'kwok',
+        chart='kwok',
+        namespace='kube-system',
+        flags=[
+            '--repo=' + kwok_repository,
+            '--version=' + kwok_version,
+            '--skip-crds',
+            '--set=env[0].name=POD_IP',
+            '--set=env[0].value=' + kwok_node_ip,
+            '--set=env[1].name=HOST_IP',
+            '--set=env[1].valueFrom.fieldRef.fieldPath=status.hostIP',
+        ],
+        resource_deps=['kwok-stages'],
     )
 
     kwok_nodes = ['kwok-node-%d' % i for i in range(int(os.getenv('E2E_KWOK_NODES', '10')))]
@@ -416,9 +467,11 @@ if e2e:
     k8s_resource(
         new_name='kwok-nodes',
         objects=['%s:node' % name for name in kwok_nodes],
-        resource_deps=['kwok-stages'],
+        resource_deps=['kwok'],
     )
 
+# The local full e2e keeps the autoscaler of the apiserver and the VPA of the controller-manager, as in production.
+if e2e and not e2e_ci:
     # metrics-server gives the CPU use of the apiserver pods to the autoscaler. A backslash escapes a colon.
     k8s_yaml('test/e2e/framework/metrics-server/components.yaml')
     k8s_resource(

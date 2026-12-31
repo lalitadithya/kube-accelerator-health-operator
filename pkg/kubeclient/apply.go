@@ -9,7 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
 // ApplyStatus applies status to obj with server-side apply as fieldOwner, and returns the object of the reply.
@@ -53,8 +53,8 @@ func ApplySpec(
 		return nil, fmt.Errorf("failed to build the spec apply of %s: %w", obj.GetName(), err)
 	}
 
-	if traceparent, ok := obj.GetAnnotations()[tracing.Annotation]; ok {
-		apply.SetAnnotations(map[string]string{tracing.Annotation: traceparent})
+	if traceparent, ok := obj.GetAnnotations()[incidentv1alpha1.TraceparentAnnotation]; ok {
+		apply.SetAnnotations(map[string]string{incidentv1alpha1.TraceparentAnnotation: traceparent})
 	}
 
 	err = kubeClient.Apply(

@@ -2,22 +2,22 @@ package app_test
 
 import (
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // TestControllerManager runs the specs of the binary of the controller-manager against envtest, as the chart runs it.
@@ -30,9 +30,19 @@ func TestControllerManager(t *testing.T) {
 const (
 	// controllerManagerPackage is the package of the binary.
 	controllerManagerPackage = "github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager"
-	// leaseNamespace is the namespace of the leases.
-	leaseNamespace = "default"
+	// leaseNamespace is the namespace of the leases: the namespace of the release of the chart.
+	leaseNamespace = sharedtypes.ReleaseNamespace
 )
+
+// chartFlags are the flags of each start: the ServiceAccounts and the namespace of the release, as the chart sets them.
+var chartFlags = []string{
+	"--use-service-account-credentials=true",
+	"--service-account-namespace=" + sharedtypes.ReleaseNamespace,
+	"--leader-elect-resource-namespace=" + sharedtypes.ReleaseNamespace,
+	"--test-namespace=" + sharedtypes.ReleaseNamespace,
+	"--log-collector-namespace=" + sharedtypes.ReleaseNamespace,
+	"--drain-request-namespace=" + sharedtypes.ReleaseNamespace,
+}
 
 // The version data that the suite gives to the binary with linker flags, as the Dockerfile does.
 const (
@@ -51,11 +61,11 @@ var (
 	// binary is the built controller-manager.
 	binary string
 
-	// kubeconfig is the kubeconfig file of the user of the suite, in system:masters.
+	// kubeconfig is the kubeconfig file of the ServiceAccount of the controller-manager, with the RBAC of the chart.
 	kubeconfig string
 )
 
-var _ = BeforeSuite(func() {
+var _ = BeforeSuite(func(ctx SpecContext) {
 	SetDefaultEventuallyTimeout(30 * time.Second)
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
 
@@ -64,11 +74,20 @@ var _ = BeforeSuite(func() {
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(env.Stop)
+	Expect(env.InstallRBAC(ctx)).To(Succeed())
 
-	user, err := env.AddUser("controller-manager", "system:masters")
-	Expect(err).NotTo(HaveOccurred())
-
-	kubeconfigData, err := user.KubeConfig()
+	kubeconfigData, err := clientcmd.Write(clientcmdapi.Config{
+		Clusters: map[string]*clientcmdapi.Cluster{
+			"envtest": {Server: env.ManagerConfig.Host, CertificateAuthorityData: env.ManagerConfig.CAData},
+		},
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{
+			"controller-manager": {Token: env.ManagerConfig.BearerToken},
+		},
+		Contexts: map[string]*clientcmdapi.Context{
+			"envtest": {Cluster: "envtest", AuthInfo: "controller-manager"},
+		},
+		CurrentContext: "envtest",
+	})
 	Expect(err).NotTo(HaveOccurred())
 
 	kubeconfig = filepath.Join(GinkgoT().TempDir(), "kubeconfig")
@@ -92,28 +111,21 @@ type replica struct {
 	healthPort int
 }
 
-// startReplica starts a replica with args, plain metrics and the suite credentials, and waits until it is ready.
+// startReplica starts a replica with args, plain metrics and the RBAC of the chart, and waits until it is ready.
 func startReplica(args ...string) *replica {
-	GinkgoHelper()
-
-	return startReplicaAs(kubeconfig, args...)
-}
-
-// startReplicaAs runs the controller-manager as startReplica does, with the credentials of kubeconfigFile.
-func startReplicaAs(kubeconfigFile string, args ...string) *replica {
 	GinkgoHelper()
 
 	started := &replica{metricsPort: freePort(), healthPort: freePort()}
 	flags := append(
 		[]string{
-			"--kubeconfig=" + kubeconfigFile,
+			"--kubeconfig=" + kubeconfig,
 			"--metrics-secure=false",
-			"--use-service-account-credentials=false",
 			fmt.Sprintf("--metrics-bind-address=127.0.0.1:%d", started.metricsPort),
 			fmt.Sprintf("--health-probe-bind-address=127.0.0.1:%d", started.healthPort),
 		},
-		args...,
+		chartFlags...,
 	)
+	flags = append(flags, args...)
 
 	session, err := gexec.Start(exec.Command(binary, flags...), GinkgoWriter, GinkgoWriter)
 	Expect(err).NotTo(HaveOccurred())
@@ -157,43 +169,6 @@ func (r *replica) ready() error {
 	}
 
 	return nil
-}
-
-// metric returns the sum of the samples of the metric name with label, or -1 when the replica has no such sample.
-func (r *replica) metric(name, label string) (float64, error) {
-	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/metrics", r.metricsPort))
-	if err != nil {
-		return 0, fmt.Errorf("failed to get the metrics: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, fmt.Errorf("failed to read the metrics: %w", err)
-	}
-
-	sum, found := 0.0, false
-
-	for line := range strings.SplitSeq(string(body), "\n") {
-		if !strings.HasPrefix(line, name+"{") || !strings.Contains(line, label) {
-			continue
-		}
-
-		fields := strings.Fields(line)
-
-		value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
-		if err != nil {
-			return 0, fmt.Errorf("failed to parse the value of the sample %q: %w", line, err)
-		}
-
-		sum, found = sum+value, true
-	}
-
-	if !found {
-		return -1, nil
-	}
-
-	return sum, nil
 }
 
 // freePort returns a TCP port of the loopback address that no process uses now.

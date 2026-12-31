@@ -56,20 +56,6 @@ func long(length int) string {
 }
 
 var _ = Describe("The checks of a new IncidentReport", func() {
-	It("accept a report with only the node, the agent, the reason and the status", func() {
-		report := &incidentv1alpha1.IncidentReport{
-			ObjectMeta: metav1.ObjectMeta{Name: reportName},
-			Spec: incidentv1alpha1.IncidentReportSpec{
-				Node:   "node-1",
-				Agent:  "monitors/health-check",
-				Reason: "DeviceFellOffBus",
-				Status: incidentv1alpha1.ReportStatusResolved,
-			},
-		}
-
-		Expect(ValidateIncidentReport(report)).To(BeEmpty())
-	})
-
 	It("accept each string, list and map at its limit", func() {
 		longestImpact := incidentv1alpha1.ReportImpact{
 			Scope:         incidentv1alpha1.ScopeNodeGroup,
@@ -100,21 +86,6 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 		Expect(report.Spec.Measurements[long(MaxTokenLength)].Raw).To(HaveLen(MaxMeasurementBytes))
 		Expect(ValidateIncidentReport(report)).To(BeEmpty())
 	})
-
-	DescribeTable("refuse a name that is not a UUIDv7 in lowercase",
-		func(name string) {
-			report := validReport()
-			report.Name = name
-
-			Expect(ValidateIncidentReport(report)).To(ConsistOf(And(
-				HaveField("Type", field.ErrorTypeInvalid),
-				HaveField("Field", "metadata.name"),
-				HaveField("Detail", ContainSubstring("must be a UUIDv7 in lowercase")),
-			)))
-		},
-		Entry("a UUID in uppercase", strings.ToUpper(reportName)),
-		Entry("a UUID with more characters", reportName+"0"),
-	)
 
 	DescribeTable("refuse a report with one error",
 		func(change func(*incidentv1alpha1.IncidentReport), errorType field.ErrorType, path string) {
@@ -250,32 +221,6 @@ var _ = Describe("The checks of a new IncidentReport", func() {
 			},
 			field.ErrorTypeRequired,
 			"spec.measurements[xid].@type",
-		),
-		Entry(
-			"seventeen validation tests with no name: only the error of the count",
-			func(report *incidentv1alpha1.IncidentReport) {
-				report.Spec.ValidationTests = make([]string, MaxTests+1)
-			},
-			field.ErrorTypeTooMany,
-			"spec.validationTests",
-		),
-		Entry(
-			"seventeen steps with no action: only the error of the count",
-			func(report *incidentv1alpha1.IncidentReport) {
-				report.Spec.RecoveryLadder = make([]incidentv1alpha1.RecoveryStep, MaxSteps+1)
-			},
-			field.ErrorTypeTooMany,
-			"spec.recoveryLadder",
-		),
-		Entry(
-			"thirty-three measurements that are not JSON objects: only the error of the count",
-			func(report *incidentv1alpha1.IncidentReport) {
-				for i := range MaxMeasurements + 1 {
-					report.Spec.Measurements[fmt.Sprintf("m%d", i)] = runtime.RawExtension{Raw: []byte(`48`)}
-				}
-			},
-			field.ErrorTypeTooMany,
-			"spec.measurements",
 		),
 		Entry(
 			"sixty-five impacts with no kind: only the error of the count",

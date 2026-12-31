@@ -16,22 +16,22 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan returns the plan of apply, and the policy of the rule of a new plan: nil with no new work, else the stored plan.
+// plan returns the plan of apply, and the rule of a new plan: nil with no new work, else the stored plan.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.decideCandidates
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.getTestsForHealthEvent
 func (r *Reconciler) plan(
 	ctx context.Context,
 	spec *incidentv1alpha1.IncidentSpec,
 	oldPlan *incidentv1alpha1.RemediationPlan,
-	generationChanged bool,
+	planAgain bool,
 	newWork bool,
-) (plan *incidentv1alpha1.RemediationPlan, policy string, enabled bool, err error) {
+) (plan *incidentv1alpha1.RemediationPlan, ruleName string, enabled bool, err error) {
 	logger := klog.FromContext(ctx)
 
 	switch {
 	case !newWork:
 		return nil, "", true, nil
-	case !generationChanged:
+	case !planAgain:
 		return oldPlan, "", true, nil
 	}
 
@@ -40,7 +40,7 @@ func (r *Reconciler) plan(
 		return nil, "", true, nil
 	}
 
-	nodeName := incidentv1alpha1.NodeName(spec)
+	nodeName := spec.NodeMeta.Name
 
 	node := &corev1.Node{}
 	if err = r.client.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
@@ -52,7 +52,7 @@ func (r *Reconciler) plan(
 		return nil, "", false, fmt.Errorf("failed to evaluate the remediation rules: %w", err)
 	}
 
-	if rule.Section == nil || !rule.Section.Enabled {
+	if rule.Policy == nil || !rule.Policy.Enabled {
 		logger.V(2).Info("No rule turns the remediation on", "node", nodeName, "entryType", entry.Type)
 
 		return nil, "", false, nil
@@ -66,30 +66,30 @@ func (r *Reconciler) plan(
 	plan = &incidentv1alpha1.RemediationPlan{
 		Type:       entry.Type,
 		Targets:    r.plannedTargets(spec),
-		Parameters: maps.Clone(rule.Section.Parameters),
-		Tests:      revalidationTests(revalidation.Section),
+		Parameters: maps.Clone(rule.Policy.Parameters),
+		Tests:      revalidationTests(revalidation.Policy),
 	}
 
 	logger.V(2).Info("Planned the remediation",
 		"node", nodeName,
 		"entryType", entry.Type,
-		"policy", rule.Policy,
+		"rule", rule.Name,
 		"targets", len(plan.Targets),
 		"parameters", plan.Parameters,
 		"tests", plan.Tests)
 
-	return plan, rule.Policy, true, nil
+	return plan, rule.Name, true, nil
 }
 
-// revalidationTests returns the names of the tests of the revalidation section of the winner, or none when it is off.
-func revalidationTests(section *incidentv1alpha1.RevalidationSection) []string {
-	if section == nil || !section.Enabled {
+// revalidationTests returns the names of the tests of the revalidation policy of the winner, or none when it is off.
+func revalidationTests(policy *incidentv1alpha1.RevalidationPolicy) []string {
+	if policy == nil || !policy.Enabled {
 		return nil
 	}
 
 	var tests []string
 
-	for _, test := range section.Tests {
+	for _, test := range policy.Tests {
 		tests = append(tests, test.Name)
 	}
 
@@ -115,7 +115,7 @@ func (r *Reconciler) plannedTargets(spec *incidentv1alpha1.IncidentSpec) []incid
 			target := incidentv1alpha1.RemediationTarget{
 				Entity:         entity,
 				RecoveryLadder: r.mergedLadder(entry, entity),
-				Occurrence:     occurrence(spec, entity),
+				Revision:       revision(spec, entity),
 			}
 			targets = append(targets, target)
 			targetIndex = len(targets) - 1
@@ -131,20 +131,20 @@ func (r *Reconciler) plannedTargets(spec *incidentv1alpha1.IncidentSpec) []incid
 	return targets
 }
 
-// occurrence returns how many times the impacts of entity in spec opened: one for each impact and for each reopen.
-func occurrence(spec *incidentv1alpha1.IncidentSpec, entity incidentv1alpha1.EntitySelector) int32 {
-	var opens int32
+// revision returns the revision of the target entity in spec: the sum of the revisions of the impacts of entity.
+func revision(spec *incidentv1alpha1.IncidentSpec, entity incidentv1alpha1.EntitySelector) int32 {
+	var sum int32
 
 	for _, entry := range spec.Incidents {
 		for _, impact := range entry.Impact {
 			impactEntity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
 			if ok && impactEntity == entity {
-				opens += impact.ReopenCount + 1
+				sum += impact.Revision
 			}
 		}
 	}
 
-	return opens
+	return sum
 }
 
 // mergedLadder returns each step of the ladders of entity once: one ladder in its order, several by scope and priority.

@@ -166,6 +166,6 @@ kubectl label namespace team-a pod-security.kubernetes.io/enforce=privileged
 | --- | --- | --- | --- |
 | `--preflight-qps` | `controllerManager.preflight.qps` | `200` | The QPS of the client of the preflight controller. |
 | `--preflight-burst` | `controllerManager.preflight.burst` | `400` | The burst of the client of the preflight controller. |
-| `--preflight-concurrent-reconciles` | `controllerManager.preflight.concurrentReconciles` | `16` | The passes that run at the same time. |
+| `--preflight-concurrent-reconciles` | `controllerManager.preflight.concurrentReconciles` | `16` | The reconciles that run at the same time. |
 
 For the flags of the apiserver, see [Apiserver Configuration](apiserver.md#preflight-webhook).

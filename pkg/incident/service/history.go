@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -12,14 +13,12 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
-// defaultHistoryWait is the longest time that a call waits for its history after the write of its Incident.
-const defaultHistoryWait = time.Second
-
 // errHistoryLate is the cause of the stop of a history that did not end in historyWait.
-var errHistoryLate = errors.New("the history did not end in the wait of the call")
+var errHistoryLate = fmt.Errorf("the history did not end in the wait of the call: %w", sharederrors.ErrTimeout)
 
 // startHistory starts the history of a call before the write, and returns the channel that its end closes.
 func (s *IncidentService) startHistory(
@@ -92,22 +91,26 @@ func (s *IncidentService) createReports(
 // createReport creates an IncidentReport, and counts it as lost when its create fails or the end of ctx stops it.
 func (s *IncidentService) createReport(ctx context.Context, report *incidentv1alpha1.IncidentReport) {
 	logger := klog.FromContext(ctx)
-	err := s.reports.Create(ctx, report)
 
-	switch {
-	case err == nil:
-		logger.V(4).Info("Created IncidentReport", "incidentReport", report.Name)
-	case apierrors.IsAlreadyExists(err):
-		logger.V(4).Info("The IncidentReport exists", "incidentReport", report.Name)
-	case errors.Is(context.Cause(ctx), errHistoryLate):
-		lostReports.WithLabelValues(lostLate).Inc()
-		logger.V(2).Info("The call stopped the IncidentReport: the history did not end in the wait of the call",
-			"incidentReport", report.Name)
-	case ctx.Err() != nil:
-		lostReports.WithLabelValues(lostCancelled).Inc()
-		logger.V(2).Info("The end of the call stopped the IncidentReport", "incidentReport", report.Name)
-	default:
-		lostReports.WithLabelValues(lostFailed).Inc()
-		logger.V(2).Info("Failed to create an IncidentReport", "incidentReport", report.Name, "err", err)
+	err := s.reports.Create(ctx, report)
+	if err != nil {
+		switch {
+		case apierrors.IsAlreadyExists(err):
+			logger.V(4).Info("The IncidentReport exists", "incidentReport", report.Name)
+		case errors.Is(context.Cause(ctx), sharederrors.ErrTimeout):
+			lostReports.WithLabelValues(lostLate).Inc()
+			logger.V(2).Info("The call stopped the IncidentReport: the history did not end in the wait of the call",
+				"incidentReport", report.Name)
+		case ctx.Err() != nil:
+			lostReports.WithLabelValues(lostCancelled).Inc()
+			logger.V(2).Info("The end of the call stopped the IncidentReport", "incidentReport", report.Name)
+		default:
+			lostReports.WithLabelValues(lostFailed).Inc()
+			logger.V(2).Info("Failed to create an IncidentReport", "incidentReport", report.Name, "err", err)
+		}
+
+		return
 	}
+
+	logger.V(4).Info("Created IncidentReport", "incidentReport", report.Name)
 }

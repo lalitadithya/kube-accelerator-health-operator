@@ -16,26 +16,9 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
-
-// NodeIndex is the field index of the pods by the name of their node. The index has no DaemonSet pod.
-// NVSentinel: node-drainer/pkg/informers/informers.go: NodeIndex
-const NodeIndex = "spec.nodeName"
-
-// ValidationRequestNodeField indexes the ValidationRequests by the names of the nodes that they target.
-const ValidationRequestNodeField = ".spec.targets.name"
-
-// IncidentNodeField indexes the Incidents by the name of their Node, from spec.nodeMeta.
-const IncidentNodeField = ".spec.nodeMeta.name"
-
-// GangIndex is the field index of the gang pods by the name of the ConfigMap of their gang volume.
-const GangIndex = ".spec.volumes.gangConfigMap"
-
-// DrainRequestIncidentField indexes the DrainRequests by the UID of the Incident that controls them.
-const DrainRequestIncidentField = ".metadata.ownerReferences.incidentUID"
 
 // noDaemonSetPods selects the pods with no label pod-template-generation, which Kubernetes sets on each DaemonSet pod.
 var noDaemonSetPods = labels.NewSelector().Add(noLabel(extensionsv1beta1.DaemonSetTemplateGenerationKey))
@@ -78,7 +61,7 @@ func Options(
 }
 
 // OptionsFor returns the options of the cache with the Node keys and the pod label keys of the rules, and the kinds.
-func OptionsFor(nodeKeys nodecache.Keys, podLabelKeys []string, kinds incidentv1alpha1.DeviceKinds) ctrlcache.Options {
+func OptionsFor(nodeKeys Keys, podLabelKeys []string, kinds incidentv1alpha1.DeviceKinds) ctrlcache.Options {
 	return ctrlcache.Options{
 		DefaultTransform: ctrlcache.TransformStripManagedFields(),
 		ByObject: map[client.Object]ctrlcache.ByObject{
@@ -150,19 +133,15 @@ func validationRequestNodes(obj client.Object) []string {
 	return obj.(*incidentv1alpha1.ValidationRequest).TargetNodeNames()
 }
 
-// incidentNode returns the name of the Node of an Incident, the value of IncidentNodeField, or none.
+// incidentNode returns the name of the Node of an Incident, the value of IncidentNodeField.
 func incidentNode(obj client.Object) []string {
-	if nodeName := incidentv1alpha1.NodeName(&obj.(*incidentv1alpha1.Incident).Spec); nodeName != "" {
-		return []string{nodeName}
-	}
-
-	return nil
+	return []string{obj.(*incidentv1alpha1.Incident).Spec.NodeMeta.Name}
 }
 
 // drainRequestIncident returns the UID of the Incident that controls a DrainRequest, the index value, or none.
 func drainRequestIncident(obj client.Object) []string {
 	owner := metav1.GetControllerOf(obj)
-	if owner == nil || owner.Kind != "Incident" {
+	if owner == nil || owner.Kind != incidentv1alpha1.IncidentKind {
 		return nil
 	}
 

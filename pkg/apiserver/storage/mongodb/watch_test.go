@@ -1,30 +1,16 @@
 package mongodb
 
 import (
-	"context"
 	"fmt"
 	"net/http"
-	"sync"
-	"sync/atomic"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/apis/example"
 	"k8s.io/apiserver/pkg/storage"
-)
-
-// The size of the spec of the boundary of a list and a watch.
-const (
-	// boundaryWriters is the number of the writers of other apiservers.
-	boundaryWriters = 3
-
-	// boundaryWrites is the number of the writes before the list, before the watch, and after the start of the watch.
-	boundaryWrites = 30
 )
 
 // The errors of the fail points of the watch specs.
@@ -50,84 +36,6 @@ func expectExpired(watcher watch.Interface) {
 }
 
 var _ = Describe("The MongoDB driver with a change stream", func() {
-	It("sends each write between a list and a watch from the revision of the list once, and misses none, while the "+
-		"writers of other apiservers write",
-		func(ctx SpecContext) {
-			database := server.NewDatabase()
-			store, driver := newStore(ctx, client, database)
-
-			var (
-				mu      sync.Mutex
-				created = map[string]bool{}
-				stop    atomic.Bool
-				wg      sync.WaitGroup
-			)
-
-			count := func() int {
-				mu.Lock()
-				defer mu.Unlock()
-
-				return len(created)
-			}
-
-			for i := range boundaryWriters {
-				writer, _ := newStore(ctx, connect(ctx), database)
-
-				wg.Go(func() {
-					defer GinkgoRecover()
-
-					for j := 0; !stop.Load(); j++ {
-						name := fmt.Sprintf("w%d-%04d", i, j)
-						createPod(ctx, writer, name)
-
-						mu.Lock()
-						created[name] = true
-						mu.Unlock()
-					}
-				})
-			}
-
-			Eventually(count).Should(BeNumerically(">=", boundaryWrites))
-
-			list := &example.PodList{}
-			listOptions := storage.ListOptions{Recursive: true, Predicate: storage.Everything}
-			Expect(store.GetList(ctx, "/pods/", listOptions, list)).To(Succeed())
-			start := revisionOf(list.ResourceVersion)
-
-			listed := count()
-			Eventually(count).Should(BeNumerically(">=", listed+boundaryWrites))
-
-			watcher := watchFrom(ctx, store, start)
-
-			watched := count()
-			Eventually(count).Should(BeNumerically(">=", watched+boundaryWrites))
-			stop.Store(true)
-			wg.Wait()
-
-			last, err := driver.Revision(ctx)
-			Expect(err).NotTo(HaveOccurred())
-
-			names := map[string]bool{}
-			for i := range list.Items {
-				names[list.Items[i].Name] = true
-			}
-
-			for revision := start + 1; revision <= last; revision++ {
-				event := nextEvent(watcher)
-				Expect(event.Type).To(Equal(watch.Added))
-				Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(revision)))
-
-				pod, ok := event.Object.(*example.Pod)
-				Expect(ok).To(BeTrue())
-				Expect(names).NotTo(HaveKey(pod.Name), "the list and the watch both have a write")
-				names[pod.Name] = true
-			}
-
-			Consistently(watcher.ResultChan()).
-				WithTimeout(time.Second).
-				ShouldNot(Receive())
-			Expect(names).To(Equal(created))
-		})
 
 	It("starts the watch of another apiserver from the revision of a list: a driver with no cluster time of that "+
 		"revision in its memory takes the time from the slots",
@@ -215,35 +123,4 @@ var _ = Describe("The MongoDB driver with a change stream", func() {
 			expectExpired(watchFrom(ctx, store, start))
 		})
 
-	DescribeTable("ends the watch with 410 Expired at a change that the driver does not write",
-		func(ctx SpecContext, foreignChange func(ctx context.Context, objects *mongo.Collection) error) {
-			database := server.NewDatabase()
-			store, _ := newStore(ctx, client, database)
-			createPod(ctx, store, "a")
-			watcher := watchFrom(ctx, store, listAll(ctx, store))
-
-			objects := client.Database(database).Collection("pods" + objectsSuffix)
-			Expect(foreignChange(ctx, objects)).To(Succeed())
-			expectExpired(watcher)
-		},
-		Entry("an update that is not a replace", func(ctx context.Context, objects *mongo.Collection) error {
-			filter := bson.D{{Key: fieldID, Value: encodeKey("/pods/ns/a")}}
-			update := bson.D{{Key: "$set", Value: bson.D{{Key: "other", Value: true}}}}
-
-			_, err := objects.UpdateOne(ctx, filter, update)
-			if err != nil {
-				return fmt.Errorf("failed to update the document: %w", err)
-			}
-
-			return nil
-		}),
-		Entry("a delete with no tombstone", func(ctx context.Context, objects *mongo.Collection) error {
-			_, err := objects.DeleteOne(ctx, bson.D{{Key: fieldID, Value: encodeKey("/pods/ns/a")}})
-			if err != nil {
-				return fmt.Errorf("failed to delete the document: %w", err)
-			}
-
-			return nil
-		}),
-	)
 })

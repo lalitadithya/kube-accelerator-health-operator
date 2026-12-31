@@ -4,7 +4,7 @@
 
 A `ValidationTest` is an active test: a Job or the custom resource of a test runner that checks a node, or the Pod
 template of a preflight check. It is a YAML file of the API, not a custom resource. The `ValidationRequest`s, the
-revalidation sections and the `LifecyclePolicy`s name the tests.
+revalidation policies and the `LifecyclePolicy`s name the tests.
 
 ## Put the Tests in ConfigMaps
 
@@ -67,7 +67,7 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 | `passIf` | | A CEL expression on the variable `status`: the status of the test object of a run. A false result fails a passed run. Not for a Pod. |
 | `supportsBatchingNodes` | `false` | True: one run tests all the nodes of a request. Only for a runner. |
 | `minimumNodesPerBatch` | `1` | The smallest number of nodes in one run. |
-| `batchFailurePolicy` | `Fail` | `Fail` fails the request when it has too few nodes. `Ignore` skips the test, and records it in `status.skipped.tests`. A revalidation section cannot name a test with `Ignore` and more than one node in a run. |
+| `batchFailurePolicy` | `Fail` | `Fail` fails the request when it has too few nodes. `Ignore` skips the test, and records it in `status.skipped.tests`. A revalidation policy cannot name a test with `Ignore` and more than one node in a run. |
 | `nodesPath` | | The list field under `spec` of a runner that gets the node names. Only for a runner. |
 | `successCondition` | | The condition in `status.conditions` of the test object that tells that the run passed. Needed for a Job and a runner. |
 | `failureCondition` | | The condition in `status.conditions` of the test object that tells that the run failed. Needed for a Job and a runner. |
@@ -125,9 +125,9 @@ The apiserver and the controller-manager check each file at their start. Each er
 - A Pod test with `nodesPath`, `successCondition`, `failureCondition` or `passIf`.
 - Two tests with one name.
 - A timeout under 1 second, more than 10 retries, or a glob pattern that does not parse.
-- A rule that names a test of no file. A revalidation section or a `NewNode` rule stops the controller-manager. A
+- A rule that names a test of no file. A revalidation policy or a `NewNode` rule stops the controller-manager. A
   `Preflight` rule stops the apiserver.
-- A revalidation section, or a `NewNode`, `Periodic` or `Postflight` rule, that names a test with a Pod template. A
-  revalidation section stops both. A `LifecyclePolicy` rule stops the controller-manager.
+- A revalidation policy, or a `NewNode`, `Periodic` or `Postflight` rule, that names a test with a Pod template. A
+  revalidation policy stops both. A `LifecyclePolicy` rule stops the controller-manager.
 
 The loader skips the files whose names start with `..`. The kubelet adds such files to the folder of a ConfigMap.

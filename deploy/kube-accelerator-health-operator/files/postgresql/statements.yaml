@@ -27,16 +27,14 @@ spec:
     CREATE TABLE IF NOT EXISTS {objects} (
       key bytea PRIMARY KEY,
       value bytea NOT NULL,
-      mod_revision bigint NOT NULL,
-      create_revision bigint NOT NULL
+      mod_revision bigint NOT NULL
     )
   # The history has a range partition of its keys for each week, and no default partition.
   createHistoryObjects: |-
     CREATE TABLE IF NOT EXISTS {objects} (
       key bytea PRIMARY KEY,
       value bytea NOT NULL,
-      mod_revision bigint NOT NULL,
-      create_revision bigint NOT NULL
+      mod_revision bigint NOT NULL
     ) PARTITION BY RANGE (key)
   # An event holds the value before and after its write, and its time.
   createEvents: |-
@@ -44,7 +42,6 @@ spec:
       revision bigint PRIMARY KEY,
       key bytea NOT NULL,
       value bytea,
-      create_revision bigint NOT NULL,
       prev_revision bigint NOT NULL,
       prev_value bytea,
       at timestamptz NOT NULL DEFAULT now()
@@ -60,30 +57,30 @@ spec:
     WHERE relid = to_regclass($1) OR relid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = to_regclass($1))
   # One statement reads the counter and the entry of the key $1, in one snapshot.
   readEntry: |-
-    SELECT meta.revision, objects.value, objects.mod_revision, objects.create_revision
+    SELECT meta.revision, objects.value, objects.mod_revision
     FROM {meta} AS meta
     LEFT JOIN {objects} AS objects ON objects.key = $1
   # A group of writes takes the row lock of the counter first: the groups of all the replicas run one after the other.
   lockRevision: SELECT revision FROM {meta} FOR UPDATE
   # The revisions of the entries of the keys $1. Under the row lock of the counter, no other write changes them.
-  readGroupEntries: SELECT key, mod_revision, create_revision FROM {objects} WHERE key = ANY($1::bytea[])
-  # The writes $1 to $6 of a group, in order: the revision, the key, the value, the delete, the create revision, and
-  # the mod revision that the write replaces, or 0. Each write gets its event with the value that it replaces. The
-  # last write of each key sets its entry. Then the counter gets the last revision, and $7 gets one notification.
+  readGroupEntries: SELECT key, mod_revision FROM {objects} WHERE key = ANY($1::bytea[])
+  # The writes $1 to $5 of a group, in order: the revision, the key, the value, the delete, and the mod revision that
+  # the write replaces, or 0. Each write gets its event with the value that it replaces. The last write of each key
+  # sets its entry. Then the counter gets the last revision, and $6 gets one notification.
   writeGroup: |-
     WITH writes AS (
       SELECT *
-      FROM unnest($1::bigint[], $2::bytea[], $3::bytea[], $4::boolean[], $5::bigint[], $6::bigint[])
-        AS writes(revision, key, value, deleted, create_revision, prev_revision)
+      FROM unnest($1::bigint[], $2::bytea[], $3::bytea[], $4::boolean[], $5::bigint[])
+        AS writes(revision, key, value, deleted, prev_revision)
     ), events AS (
-      INSERT INTO {events} (revision, key, value, create_revision, prev_revision, prev_value)
+      INSERT INTO {events} (revision, key, value, prev_revision, prev_value)
       SELECT writes.revision, writes.key, CASE WHEN writes.deleted THEN NULL ELSE writes.value END,
-        writes.create_revision, writes.prev_revision, objects.value
+        writes.prev_revision, objects.value
       FROM writes
       LEFT JOIN {objects} AS objects ON objects.key = writes.key AND writes.prev_revision > 0
       RETURNING revision
     ), last_writes AS (
-      SELECT DISTINCT ON (key) key, value, deleted, revision, create_revision
+      SELECT DISTINCT ON (key) key, value, deleted, revision
       FROM writes
       ORDER BY key, revision DESC
     ), deleted_entries AS (
@@ -91,27 +88,27 @@ spec:
       USING last_writes
       WHERE objects.key = last_writes.key AND last_writes.deleted
     ), stored_entries AS (
-      INSERT INTO {objects} (key, value, mod_revision, create_revision)
-      SELECT key, value, revision, create_revision FROM last_writes WHERE NOT deleted
+      INSERT INTO {objects} (key, value, mod_revision)
+      SELECT key, value, revision FROM last_writes WHERE NOT deleted
       ON CONFLICT (key) DO UPDATE
-      SET value = excluded.value, mod_revision = excluded.mod_revision, create_revision = excluded.create_revision
+      SET value = excluded.value, mod_revision = excluded.mod_revision
     ), counter AS (
       UPDATE {meta} SET revision = (SELECT max(revision) FROM writes)
     )
-    SELECT pg_notify($7, max(revision)::text) FROM events
+    SELECT pg_notify($6, max(revision)::text) FROM events
   # The current revision and the revision of the oldest kept event, in one snapshot.
   readRevisions: SELECT revision, (SELECT min(revision) FROM {events}) FROM {meta}
   # The entries of the keys from $1 to $2 at the revision $3, in key order. With a NULL $2, the range has no end.
   # It reads at most $4 entries, or all for a NULL $4. An entry that changed after $3 comes from its next event.
   readRange: |-
-    SELECT key, value, mod_revision, create_revision FROM (
-        SELECT key, value, mod_revision, create_revision
+    SELECT key, value, mod_revision FROM (
+        SELECT key, value, mod_revision
         FROM {objects}
         WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
       UNION ALL
-        SELECT key, prev_value, prev_revision, create_revision
+        SELECT key, prev_value, prev_revision
         FROM (
-          SELECT DISTINCT ON (key) key, prev_value, prev_revision, create_revision
+          SELECT DISTINCT ON (key) key, prev_value, prev_revision
           FROM {events}
           WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND revision > $3
           ORDER BY key, revision
@@ -121,13 +118,13 @@ spec:
   # The count of the entries of readRange, with no limit.
   countRange: |-
     SELECT count(*) FROM (
-        SELECT key, value, mod_revision, create_revision
+        SELECT key, value, mod_revision
         FROM {objects}
         WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
       UNION ALL
-        SELECT key, prev_value, prev_revision, create_revision
+        SELECT key, prev_value, prev_revision
         FROM (
-          SELECT DISTINCT ON (key) key, prev_value, prev_revision, create_revision
+          SELECT DISTINCT ON (key) key, prev_value, prev_revision
           FROM {events}
           WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND revision > $3
           ORDER BY key, revision
@@ -136,12 +133,10 @@ spec:
     ) AS entries
   # One snapshot gives the current revision and the next $2 events after $1, or one row with no event.
   readEvents: |-
-    SELECT meta.revision, events.revision, events.key, events.deleted, events.value,
-      events.create_revision, events.prev_revision
+    SELECT meta.revision, events.revision, events.key, events.deleted, events.value, events.prev_revision
     FROM {meta} AS meta
     LEFT JOIN LATERAL (
-      SELECT revision, key, value IS NULL AS deleted, coalesce(value, prev_value) AS value, create_revision,
-        prev_revision
+      SELECT revision, key, value IS NULL AS deleted, coalesce(value, prev_value) AS value, prev_revision
       FROM {events}
       WHERE revision > $1
       ORDER BY revision

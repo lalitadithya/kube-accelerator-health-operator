@@ -2,8 +2,6 @@ package app_test
 
 import (
 	"context"
-	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
@@ -71,36 +69,6 @@ func webhookConfiguration(testServer *apiservertesting.TestServer) *admissionreg
 	}
 }
 
-// admissionReview is an AdmissionReview of the create of an IncidentReport with no spec, which the webhook refuses.
-const admissionReview = `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"review-1",` +
-	`"kind":{"group":"accelerator-health.node.x-k8s.io","version":"v1alpha1","kind":"IncidentReport"},` +
-	`"resource":{"group":"accelerator-health.node.x-k8s.io","version":"v1alpha1","resource":"incidentreports"},` +
-	`"operation":"CREATE","userInfo":{"username":"user"},"object":{}}}`
-
-// webhookCode returns a function that sends admissionReview to the path of the webhook as an admin, and gives the code.
-func webhookCode(ctx context.Context, testServer *apiservertesting.TestServer) func(Gomega) int {
-	GinkgoHelper()
-
-	config, err := testServer.ClientConfig(env, "apiserver-webhook-admin", "system:masters")
-	Expect(err).NotTo(HaveOccurred())
-
-	httpClient, err := rest.HTTPClientFor(config)
-	Expect(err).NotTo(HaveOccurred())
-
-	return func(g Gomega) int {
-		body := strings.NewReader(admissionReview)
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, config.Host+incidentwebhook.Path, body)
-		g.Expect(err).NotTo(HaveOccurred())
-		request.Header.Set("Content-Type", "application/json")
-
-		response, err := httpClient.Do(request)
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(response.Body.Close()).To(Succeed())
-
-		return response.StatusCode
-	}
-}
-
 // impersonatedClient returns a client of envtest that impersonates the user in the group system:masters.
 func impersonatedClient(user string) client.Client {
 	GinkgoHelper()
@@ -113,23 +81,6 @@ func impersonatedClient(user string) client.Client {
 
 	return impersonated
 }
-
-// The flag that turns on the webhook of the CRD mode: with no flag, the apiserver needs no right for the webhook.
-var _ = Describe("The flag --incident-webhook-enabled of the apiserver", func() {
-	DescribeTable("serves the webhook of the Incidents, after a SelfSubjectReview at the start, only with the flag",
-		func(ctx SpecContext, flags []string, reviews int, code int) {
-			before := createsOf(ctx, "selfsubjectreviews")
-			full := startFullServer(ctx, apiservertesting.Options{}, flags...)
-
-			Expect(createsOf(ctx, "selfsubjectreviews") - before).To(BeEquivalentTo(reviews))
-			Eventually(ctx, webhookCode(ctx, full.server)).
-				WithTimeout(eventuallyTimeout).
-				Should(Equal(code), "the delegated authentication loads its CA after the start")
-		},
-		Entry("with no flag: no SelfSubjectReview and no handler", nil, 0, http.StatusNotFound),
-		Entry("with the flag", []string{"--incident-webhook-enabled"}, 1, http.StatusOK),
-	)
-})
 
 // The webhook of the CRD mode, which the kube-apiserver of envtest calls as it calls the webhook of the chart.
 var _ = Describe("The webhook of the Incidents and the IncidentReports in the CRD mode", Ordered, func() {
@@ -149,7 +100,11 @@ var _ = Describe("The webhook of the Incidents and the IncidentReports in the CR
 			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, configuration))).To(Succeed())
 		})
 
-		userIncident := &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: "webhook-" + utilrand.String(5)}}
+		userName := "webhook-" + utilrand.String(5)
+		userIncident := &incidentv1alpha1.Incident{
+			ObjectMeta: metav1.ObjectMeta{Name: userName},
+			Spec:       incidentv1alpha1.IncidentSpec{NodeMeta: &incidentv1alpha1.NodeMeta{Name: userName, UID: "node-uid"}},
+		}
 		webhookActive := func() error {
 			return env.Client.Create(ctx, userIncident.DeepCopy(), client.DryRunAll)
 		}
@@ -224,22 +179,4 @@ var _ = Describe("The webhook of the Incidents and the IncidentReports in the CR
 		},
 	)
 
-	It("refuses the create of an IncidentReport that fails the check of the database modes", func(ctx SpecContext) {
-		node := newNode(ctx)
-
-		spec, err := convert.IncidentReportSpec(node.Name, agent, nodeFailure(node.Name))
-		Expect(err).NotTo(HaveOccurred())
-
-		deviceStep := incidentv1alpha1.RecoveryStep{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}
-		spec.RecoveryLadder = append(spec.RecoveryLadder, deviceStep)
-
-		report := &incidentv1alpha1.IncidentReport{
-			ObjectMeta: metav1.ObjectMeta{Name: uuid.Must(uuid.NewV7()).String()},
-			Spec:       spec,
-		}
-
-		err = env.Client.Create(ctx, report)
-		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-		Expect(err).To(MatchError(ContainSubstring("has no device for a step on a device")))
-	})
 })

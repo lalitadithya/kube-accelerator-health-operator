@@ -7,16 +7,6 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The keys of the views that more than one view has.
-const (
-	// reasonKey is the reason of an impact or of a report.
-	reasonKey = "reason"
-	// agentKey is the agent of an impact or of a report.
-	agentKey = "agent"
-	// scopeKey is the scope of a recovery step or of an impact of a report.
-	scopeKey = "scope"
-)
-
 // entryView returns entry as a rule reads it: each field under its JSON name, also a zero value.
 // NVSentinel: commons/pkg/celrule/roundtrip.go: RoundTrip
 func entryView(entry *incidentv1alpha1.IncidentEntry) map[string]any {

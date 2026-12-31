@@ -3,7 +3,6 @@ package grpcauth
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/codes"
@@ -17,39 +16,7 @@ import (
 	"k8s.io/utils/clock"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-)
-
-// Subresource is a subresource of incidents that a Role of the callers allows with the verb report.
-type Subresource string
-
-// The subresources of incidents of the Roles of the callers.
-const (
-	// SubresourceSelfInfo allows the INFO incidents of the node of the token.
-	SubresourceSelfInfo Subresource = "self-info"
-	// SubresourceSelfAll allows the incidents of each status of the node of the token.
-	SubresourceSelfAll Subresource = "self-all"
-	// SubresourceAnyAll allows the incidents of each status of each node.
-	SubresourceAnyAll Subresource = "any-all"
-)
-
-// accessReviewWindow is the longest time of one SubjectAccessReview, as the retry window of a TokenReview.
-const accessReviewWindow = DefaultTokenReviewRetryWindow
-
-// The times that an AccessReviewer keeps an answer.
-const (
-	// allowedAnswerTTL is the time that the cache keeps an allowed answer, as it keeps an accepted token.
-	allowedAnswerTTL = 2 * time.Minute
-	// deniedAnswerTTL is the time that the cache keeps a denied answer.
-	// Kubernetes: pkg/kubeapiserver/options/authorization.go: NewBuiltInAuthorizationOptions
-	deniedAnswerTTL = 30 * time.Second
-)
-
-// The verb and the resource of the SubjectAccessReviews of the callers.
-const (
-	// reportVerb is the verb of a report.
-	reportVerb = "report"
-	// incidentsResource is the resource of the subresources.
-	incidentsResource = "incidents"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // AccessReviewer sends the SubjectAccessReviews of the callers, and keeps their answers. Concurrent use is safe.
@@ -62,16 +29,6 @@ type AccessReviewer struct {
 	answers *cache.LRUExpireCache
 	// reviews shares one SubjectAccessReview among the concurrent misses of one accessKey.
 	reviews singleflight.Group
-}
-
-// accessKey is the key of an answer: the user, the groups and the subresource of its review.
-type accessKey struct {
-	// user is the username of the caller.
-	user string
-	// groups are the groups of the caller as one quoted list, so that two lists never give one key.
-	groups string
-	// subresource is the subresource of the review.
-	subresource Subresource
 }
 
 // NewAccessReviewer returns an AccessReviewer for the Roles of the namespace, with cacheClock for its cache.
@@ -143,9 +100,9 @@ func (r *AccessReviewer) review(ctx context.Context, identity *Identity, key acc
 			Groups: identity.Groups,
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
 				Namespace:   r.namespace,
-				Verb:        reportVerb,
+				Verb:        sharedtypes.ReportVerb,
 				Group:       incidentv1alpha1.GroupVersion.Group,
-				Resource:    incidentsResource,
+				Resource:    sharedtypes.IncidentsResource,
 				Subresource: string(key.subresource),
 			},
 		},

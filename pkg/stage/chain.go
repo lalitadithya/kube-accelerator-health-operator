@@ -33,15 +33,15 @@ func SelectedEntry(spec *incidentv1alpha1.IncidentSpec) *incidentv1alpha1.Incide
 	return nil
 }
 
-// EntryOccurrence returns how many times the impacts of entry opened: one for each impact and for each reopen.
-func EntryOccurrence(entry *incidentv1alpha1.IncidentEntry) int32 {
-	var opens int32
+// EntryRevision returns the revision of a plan of entry: the sum of the revisions of its impacts.
+func EntryRevision(entry *incidentv1alpha1.IncidentEntry) int32 {
+	var revision int32
 
 	for _, impact := range entry.Impact {
-		opens += impact.ReopenCount + 1
+		revision += impact.Revision
 	}
 
-	return opens
+	return revision
 }
 
 // TypeRank returns the place of a type in the precedence order, highest for NodeGroupFailed, and 0 for no type.
@@ -71,38 +71,34 @@ func ConditionChanged(incident *incidentv1alpha1.Incident, condition metav1.Cond
 	current := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
 
 	return current == nil || current.Status != condition.Status || current.Reason != condition.Reason ||
-		current.Message != condition.Message || current.ObservedGeneration != generationOf(incident, condition)
+		current.Message != condition.Message || current.ObservedGeneration != condition.ObservedGeneration
 }
 
-// ErrorCondition returns condition, the error of a pass, with the status and the reason of its type at the generation.
-func ErrorCondition(incident *incidentv1alpha1.Incident, condition metav1.Condition) metav1.Condition {
-	stored := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
-
-	storedAtGeneration := stored != nil && stored.ObservedGeneration == incident.Generation
-	if storedAtGeneration {
-		condition.Status = stored.Status
-		condition.Reason = stored.Reason
-	}
-
-	return condition
-}
-
-// generationOf returns the generation that Record writes for condition: its own, or with none that of incident.
-func generationOf(incident *incidentv1alpha1.Incident, condition metav1.Condition) int64 {
-	if condition.ObservedGeneration != 0 {
+// PlanGeneration returns the generation of the stored plan of a stage: that of its condition conditionType, or 0.
+func PlanGeneration(incident *incidentv1alpha1.Incident, conditionType string) int64 {
+	if condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType); condition != nil {
 		return condition.ObservedGeneration
 	}
 
-	return incident.Generation
+	return 0
 }
 
-// CurrentCondition returns the condition conditionType of incident, or a condition with no type when it has none.
-func CurrentCondition(incident *incidentv1alpha1.Incident, conditionType string) metav1.Condition {
-	if condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType); condition != nil {
-		return *condition
+// PlansAgain reports whether a stage plans again: with no plan stored, or with its condition at another generation.
+func PlansAgain(incident *incidentv1alpha1.Incident, conditionType string, planStored bool) bool {
+	return !planStored || PlanGeneration(incident, conditionType) != incident.Generation
+}
+
+// ErrorCondition returns the stored condition of the type of condition with its message, or condition with none stored.
+func ErrorCondition(incident *incidentv1alpha1.Incident, condition metav1.Condition) metav1.Condition {
+	stored := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
+	if stored == nil {
+		return condition
 	}
 
-	return metav1.Condition{}
+	failed := *stored
+	failed.Message = condition.Message
+
+	return failed
 }
 
 // DrainScope returns the devices that a drain of entry moves the pods of, or nil for the pods of the whole node.

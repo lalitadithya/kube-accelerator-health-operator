@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // audience is the audience of the validators of the specs.
@@ -100,8 +101,8 @@ func allowSelfAll(ctx context.Context, user string) string {
 		Rules: []rbacv1.PolicyRule{
 			{
 				APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
-				Resources: []string{incidentsResource + "/" + string(SubresourceSelfAll)},
-				Verbs:     []string{reportVerb},
+				Resources: []string{sharedtypes.IncidentsResource + "/" + string(SubresourceSelfAll)},
+				Verbs:     []string{sharedtypes.ReportVerb},
 			},
 		},
 	}

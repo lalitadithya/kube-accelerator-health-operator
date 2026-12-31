@@ -1,17 +1,12 @@
 package ruleset
 
 import (
-	"context"
 	"errors"
 	"strings"
 
-	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -114,91 +109,10 @@ func compileRuleSets(ruleSets []testRuleSet) *Evaluator[testRuleSet] {
 
 // expectEvaluationError checks that err is, or wraps, an *EvaluationError of the rule set ruleSet.
 func expectEvaluationError(err error, ruleSet string) {
+	Expect(err).To(HaveOccurred())
+
 	var evalErr *EvaluationError
 
 	Expect(errors.As(err, &evalErr)).To(BeTrue(), "want *EvaluationError, got %v", err)
 	Expect(evalErr.RuleSet).To(Equal(ruleSet))
-}
-
-// createPolicy creates a PipelinePolicy with rules of any shape, as YAML has, and returns the error of the API server.
-func createPolicy(ctx context.Context, policyRules ...map[string]any) (*unstructured.Unstructured, error) {
-	ruleList := make([]any, 0, len(policyRules))
-	for _, rule := range policyRules {
-		ruleList = append(ruleList, rule)
-	}
-
-	policy := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"rules": ruleList}}}
-	policy.SetGroupVersionKind(incidentv1alpha1.GroupVersion.WithKind("PipelinePolicy"))
-	policy.SetName(uniqueName("pipelinepolicy"))
-
-	err := env.Client.Create(ctx, policy)
-	if err == nil {
-		ginkgo.DeferCleanup(func(ctx context.Context) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, policy))).To(Succeed())
-		})
-	}
-
-	return policy, err
-}
-
-// policyRule returns a rule with name, match, and the key and value pairs of outcome, else an enabled remediation.
-func policyRule(name string, match map[string]any, outcome ...any) map[string]any {
-	rule := map[string]any{"name": name}
-	if match != nil {
-		rule["match"] = match
-	}
-
-	if len(outcome) == 0 {
-		outcome = section("remediation", true)
-	}
-
-	for i := 0; i+1 < len(outcome); i += 2 {
-		rule[outcome[i].(string)] = outcome[i+1]
-	}
-
-	return rule
-}
-
-// section returns the key and the value of the section of stage, with enabled and the key and value pairs of fields.
-func section(stage string, enabled bool, fields ...any) []any {
-	value := map[string]any{"enabled": enabled}
-	for i := 0; i+1 < len(fields); i += 2 {
-		value[fields[i].(string)] = fields[i+1]
-	}
-
-	return []any{stage, value}
-}
-
-// allOf returns a match with the all list matchRules.
-func allOf(matchRules ...map[string]any) map[string]any {
-	return map[string]any{"all": anyList(matchRules)}
-}
-
-// anyList returns matchRules as a list of any.
-func anyList(matchRules []map[string]any) []any {
-	list := make([]any, 0, len(matchRules))
-	for _, rule := range matchRules {
-		list = append(list, rule)
-	}
-
-	return list
-}
-
-// nodeRule returns a Node rule with expression.
-func nodeRule(expression string) map[string]any {
-	return map[string]any{"kind": string(incidentv1alpha1.RuleKindNode), "expression": expression}
-}
-
-// podRule returns a Pod rule with expression.
-func podRule(expression string) map[string]any {
-	return map[string]any{"kind": string(incidentv1alpha1.RuleKindPod), "expression": expression}
-}
-
-// expectInvalid checks that the API server rejected a policy as invalid, with each of messages.
-func expectInvalid(err error, messages ...string) {
-	Expect(apierrors.IsInvalid(err)).To(BeTrue(), "want an invalid policy, got %v", err)
-
-	for _, message := range messages {
-		Expect(err).To(MatchError(ContainSubstring(message)))
-	}
 }

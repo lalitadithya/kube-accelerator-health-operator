@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -14,23 +13,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// The limits of the criteria, from the markers of the API.
-const (
-	// maxCriteria is the most criteria of a file.
-	maxCriteria = 16
-	// maxNameLength is the longest name of a criterion.
-	maxNameLength = 63
-	// maxExpressionLength is the longest expression of a criterion.
-	maxExpressionLength = 4096
-)
-
-// RecheckPeriod is the time of the fallback pass of a node that waits for the criteria, such as a criterion on now().
-const RecheckPeriod = 30 * time.Second
 
 // namePattern is the format of the name of a criterion.
 var namePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -42,19 +30,6 @@ var codecs = func() serializer.CodecFactory {
 
 	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
-
-// Criterion is a readiness criterion, compiled.
-// NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: CriteriaSpec
-type Criterion struct {
-	// Name is the name of the criterion.
-	Name string
-	// Expression is the CEL expression of the criterion.
-	Expression string
-	// Uncached is the Node field outside the cache that the criterion reads, or empty.
-	Uncached string
-	// rule is the compiled expression.
-	rule *celrule.NodeRule
-}
 
 // Criteria are the readiness criteria of the new nodes, in the order of the file.
 type Criteria struct {
@@ -150,7 +125,7 @@ func compileCriterion(spec incidentv1alpha1.ReadinessCriterion, before []Criteri
 		return Criterion{}, fmt.Errorf("failed to compile the criterion %s: %w", spec.Name, err)
 	}
 
-	uncached, err := nodecache.UncachedField(spec.Expression)
+	uncached, err := celrule.UncachedField(spec.Expression)
 	if err != nil {
 		return Criterion{}, fmt.Errorf("failed to find the fields that the criterion %s reads: %w", spec.Name, err)
 	}
@@ -201,16 +176,24 @@ func (c *Criteria) Uncached() *Criterion {
 	return nil
 }
 
-// Evaluate returns the first criterion that the node and its ResourceSlices miss, or "": it converts them once.
+// Evaluate returns the first criterion that the node and its ResourceSlices of reader miss, or "".
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteria
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteriaWithSlices
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evalCriterion
-func (c *Criteria) Evaluate(
-	ctx context.Context,
-	node *corev1.Node,
-	resourceSlices []resourcev1.ResourceSlice,
-) (string, error) {
+func (c *Criteria) Evaluate(ctx context.Context, reader client.Reader, node *corev1.Node) (string, error) {
 	if len(c.Items) == 0 {
 		return "", nil
+	}
+
+	var resourceSlices []resourcev1.ResourceSlice
+
+	if c.ResourceSlices.Enabled {
+		var err error
+
+		resourceSlices, err = ResourceSlicesOf(ctx, reader, node.Name)
+		if err != nil {
+			return "", fmt.Errorf("failed to read the ResourceSlices: %w", err)
+		}
 	}
 
 	activation, err := celrule.NodeActivation(node, resourceSlices)
@@ -230,4 +213,17 @@ func (c *Criteria) Evaluate(
 	}
 
 	return "", nil
+}
+
+// ResourceSlicesOf returns the ResourceSlices of the node, from the index of the cache of reader.
+// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: listResourceSlicesForNode
+func ResourceSlicesOf(ctx context.Context, reader client.Reader, nodeName string) ([]resourcev1.ResourceSlice, error) {
+	var resourceSlices resourcev1.ResourceSliceList
+
+	err := reader.List(ctx, &resourceSlices, client.MatchingFields{sharedtypes.ResourceSliceNodeIndex: nodeName})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the ResourceSlices of node %s: %w", nodeName, err)
+	}
+
+	return resourceSlices.Items, nil
 }

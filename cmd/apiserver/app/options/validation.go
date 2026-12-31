@@ -1,7 +1,6 @@
 package options
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -11,6 +10,8 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // Validate checks the options and returns every error that it finds.
@@ -52,8 +53,9 @@ func (s CompletedOptions) Validate() []error {
 	}
 
 	if s.IncidentWebhookEnabled && s.IncidentsInDatabase() {
-		errs = append(errs, errors.New(
-			"--incident-webhook-enabled needs --incidents-storage=crd: the apiserver checks the Incidents of its database",
+		errs = append(errs, fmt.Errorf(
+			"--incident-webhook-enabled needs --incidents-storage=crd: the apiserver checks the Incidents of its database: %w",
+			sharederrors.ErrInvalid,
 		))
 	}
 
@@ -68,7 +70,10 @@ func (s CompletedOptions) validateStorages() []error {
 	errs = append(errs, s.validateDatabaseUse()...)
 
 	if s.MongoDB() && s.PostgreSQL() {
-		errs = append(errs, errors.New("--mongodb-uri-file and --postgresql-uri-file exclude each other"))
+		errs = append(errs, fmt.Errorf(
+			"--mongodb-uri-file and --postgresql-uri-file exclude each other: %w",
+			sharederrors.ErrInvalid,
+		))
 	}
 
 	if s.MongoDB() {
@@ -100,9 +105,10 @@ func (s CompletedOptions) validatePlaces() []error {
 
 	reportsInCRDs := s.HistoryEnabled && !s.ReportsInDatabase()
 	if s.IncidentsInDatabase() && reportsInCRDs {
-		errs = append(errs, errors.New(
-			"--history-enabled with --incidents-storage=database needs --history-storage=database: the history of "+
-				"Incidents in a database does not go into custom resources",
+		errs = append(errs, fmt.Errorf(
+			"--history-enabled with --incidents-storage=database needs --history-storage=database: the history of Incidents in "+
+				"a database does not go into custom resources: %w",
+			sharederrors.ErrInvalid,
 		))
 	}
 
@@ -114,17 +120,24 @@ func (s CompletedOptions) validateDatabaseUse() []error {
 	var errs []error
 
 	if s.IncidentsInDatabase() && !s.Database() {
-		errs = append(errs, errors.New("--incidents-storage=database needs --mongodb-uri-file or --postgresql-uri-file"))
+		errs = append(errs, fmt.Errorf(
+			"--incidents-storage=database needs --mongodb-uri-file or --postgresql-uri-file: %w",
+			sharederrors.ErrInvalid,
+		))
 	}
 
 	if s.ReportsInDatabase() && !s.Database() {
-		errs = append(errs, errors.New("--history-storage=database needs --mongodb-uri-file or --postgresql-uri-file"))
+		errs = append(errs, fmt.Errorf(
+			"--history-storage=database needs --mongodb-uri-file or --postgresql-uri-file: %w",
+			sharederrors.ErrInvalid,
+		))
 	}
 
 	unusedDatabase := s.Database() && !s.IncidentsInDatabase() && !s.ReportsInDatabase()
 	if unusedDatabase {
-		errs = append(errs, errors.New(
-			"--mongodb-uri-file and --postgresql-uri-file need --incidents-storage=database or --history-storage=database",
+		errs = append(errs, fmt.Errorf(
+			"--mongodb-uri-file and --postgresql-uri-file need --incidents-storage=database or --history-storage=database: %w",
+			sharederrors.ErrInvalid,
 		))
 	}
 
@@ -136,18 +149,20 @@ func (s CompletedOptions) unusedMongoDBFlags() []error {
 	var errs []error
 
 	if s.MongoDBDatabase != "" {
-		errs = append(errs, errors.New("--mongodb-database needs --mongodb-uri-file"))
+		errs = append(errs, fmt.Errorf("--mongodb-database needs --mongodb-uri-file: %w", sharederrors.ErrInvalid))
 	}
 
 	if s.MongoDBCAFile != "" || s.MongoDBCertFile != "" || s.MongoDBKeyFile != "" {
-		errs = append(errs, errors.New(
-			"--mongodb-ca-file, --mongodb-cert-file and --mongodb-key-file need --mongodb-uri-file",
+		errs = append(errs, fmt.Errorf(
+			"--mongodb-ca-file, --mongodb-cert-file and --mongodb-key-file need --mongodb-uri-file: %w",
+			sharederrors.ErrInvalid,
 		))
 	}
 
 	if s.ValkeyAddress != "" || s.ValkeyPasswordFile != "" || s.ValkeyCAFile != "" {
-		errs = append(errs, errors.New(
-			"--valkey-address, --valkey-password-file and --valkey-ca-file need --mongodb-uri-file",
+		errs = append(errs, fmt.Errorf(
+			"--valkey-address, --valkey-password-file and --valkey-ca-file need --mongodb-uri-file: %w",
+			sharederrors.ErrInvalid,
 		))
 	}
 
@@ -163,7 +178,10 @@ func (s CompletedOptions) validateMongoDB() []error {
 
 	switch {
 	case s.MongoDBDatabase == "":
-		errs = append(errs, errors.New("--mongodb-database is necessary with --mongodb-uri-file"))
+		errs = append(errs, fmt.Errorf(
+			"--mongodb-database is necessary with --mongodb-uri-file: %w",
+			sharederrors.ErrInvalid,
+		))
 	case forbiddenCharacter || tooLong:
 		errs = append(errs, fmt.Errorf("--mongodb-database %q is not a database name of MongoDB", s.MongoDBDatabase))
 	}
@@ -181,9 +199,9 @@ func (s CompletedOptions) validateMongoDB() []error {
 
 	switch {
 	case s.MongoDBCertFile != "" && s.MongoDBKeyFile == "":
-		errs = append(errs, errors.New("--mongodb-cert-file needs --mongodb-key-file"))
+		errs = append(errs, fmt.Errorf("--mongodb-cert-file needs --mongodb-key-file: %w", sharederrors.ErrInvalid))
 	case s.MongoDBCertFile == "" && s.MongoDBKeyFile != "":
-		errs = append(errs, errors.New("--mongodb-key-file needs --mongodb-cert-file"))
+		errs = append(errs, fmt.Errorf("--mongodb-key-file needs --mongodb-cert-file: %w", sharederrors.ErrInvalid))
 	}
 
 	return errs
@@ -195,9 +213,12 @@ func (s CompletedOptions) validateValkeyLock() []error {
 
 	switch {
 	case s.ValkeyAddress != "" && s.ValkeyPasswordFile == "":
-		errs = append(errs, errors.New("--valkey-address needs --valkey-password-file"))
+		errs = append(errs, fmt.Errorf("--valkey-address needs --valkey-password-file: %w", sharederrors.ErrInvalid))
 	case s.ValkeyAddress == "" && (s.ValkeyPasswordFile != "" || s.ValkeyCAFile != ""):
-		errs = append(errs, errors.New("--valkey-password-file and --valkey-ca-file need --valkey-address"))
+		errs = append(errs, fmt.Errorf(
+			"--valkey-password-file and --valkey-ca-file need --valkey-address: %w",
+			sharederrors.ErrInvalid,
+		))
 	}
 
 	if s.ValkeyLockTTL <= 0 {
@@ -216,14 +237,20 @@ func (s CompletedOptions) validatePostgreSQL() []error {
 
 	switch {
 	case s.PostgreSQLSchema == "":
-		errs = append(errs, errors.New("--postgresql-schema is necessary with --postgresql-uri-file"))
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-schema is necessary with --postgresql-uri-file: %w",
+			sharederrors.ErrInvalid,
+		))
 	case reservedSchema || invalidSchema:
 		errs = append(errs, fmt.Errorf("--postgresql-schema %q is not a schema name of PostgreSQL", s.PostgreSQLSchema))
 	}
 
 	switch {
 	case s.PostgreSQLSSLMode == "":
-		errs = append(errs, errors.New("--postgresql-sslmode is necessary with --postgresql-uri-file"))
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-sslmode is necessary with --postgresql-uri-file: %w",
+			sharederrors.ErrInvalid,
+		))
 	case !slices.Contains(postgresql.SSLModes, s.PostgreSQLSSLMode):
 		errs = append(errs, fmt.Errorf(
 			"--postgresql-sslmode %q is not one of %s",
@@ -237,7 +264,10 @@ func (s CompletedOptions) validatePostgreSQL() []error {
 	}
 
 	if s.PostgreSQLStatementsFile == "" {
-		errs = append(errs, errors.New("--postgresql-statements-file is necessary with --postgresql-uri-file"))
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-statements-file is necessary with --postgresql-uri-file: %w",
+			sharederrors.ErrInvalid,
+		))
 	}
 
 	errs = append(errs, s.validatePostgreSQLPool()...)
@@ -296,15 +326,16 @@ func (s CompletedOptions) validatePostgreSQLTLS() []error {
 
 	switch {
 	case s.PostgreSQLCertFile != "" && s.PostgreSQLKeyFile == "":
-		errs = append(errs, errors.New("--postgresql-cert-file needs --postgresql-key-file"))
+		errs = append(errs, fmt.Errorf("--postgresql-cert-file needs --postgresql-key-file: %w", sharederrors.ErrInvalid))
 	case s.PostgreSQLCertFile == "" && s.PostgreSQLKeyFile != "":
-		errs = append(errs, errors.New("--postgresql-key-file needs --postgresql-cert-file"))
+		errs = append(errs, fmt.Errorf("--postgresql-key-file needs --postgresql-cert-file: %w", sharederrors.ErrInvalid))
 	}
 
 	tlsFiles := s.PostgreSQLCAFile != "" || s.PostgreSQLCertFile != "" || s.PostgreSQLKeyFile != ""
-	if tlsFiles && s.PostgreSQLSSLMode == postgresql.SSLModeDisable {
-		errs = append(errs, errors.New(
-			"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need an sslmode with TLS",
+	if tlsFiles && s.PostgreSQLSSLMode == sharedtypes.PostgreSQLSSLModeDisable {
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need an sslmode with TLS: %w",
+			sharederrors.ErrInvalid,
 		))
 	}
 
@@ -316,21 +347,25 @@ func (s CompletedOptions) unusedPostgreSQLFlags() []error {
 	var errs []error
 
 	if s.PostgreSQLSchema != "" {
-		errs = append(errs, errors.New("--postgresql-schema needs --postgresql-uri-file"))
+		errs = append(errs, fmt.Errorf("--postgresql-schema needs --postgresql-uri-file: %w", sharederrors.ErrInvalid))
 	}
 
 	if s.PostgreSQLSSLMode != "" {
-		errs = append(errs, errors.New("--postgresql-sslmode needs --postgresql-uri-file"))
+		errs = append(errs, fmt.Errorf("--postgresql-sslmode needs --postgresql-uri-file: %w", sharederrors.ErrInvalid))
 	}
 
 	if s.PostgreSQLCAFile != "" || s.PostgreSQLCertFile != "" || s.PostgreSQLKeyFile != "" {
-		errs = append(errs, errors.New(
-			"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need --postgresql-uri-file",
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-ca-file, --postgresql-cert-file and --postgresql-key-file need --postgresql-uri-file: %w",
+			sharederrors.ErrInvalid,
 		))
 	}
 
 	if s.PostgreSQLStatementsFile != "" {
-		errs = append(errs, errors.New("--postgresql-statements-file needs --postgresql-uri-file"))
+		errs = append(errs, fmt.Errorf(
+			"--postgresql-statements-file needs --postgresql-uri-file: %w",
+			sharederrors.ErrInvalid,
+		))
 	}
 
 	return errs
@@ -342,26 +377,20 @@ func (s CompletedOptions) validateAudit() []error {
 
 	switch {
 	case s.Audit.PolicyFile != "" && s.Audit.LogOptions.Path == "":
-		errs = append(errs, errors.New("--audit-policy-file needs --audit-log-path"))
+		errs = append(errs, fmt.Errorf("--audit-policy-file needs --audit-log-path: %w", sharederrors.ErrInvalid))
 	case s.Audit.PolicyFile == "" && s.Audit.LogOptions.Path != "":
-		errs = append(errs, errors.New("--audit-log-path needs --audit-policy-file"))
+		errs = append(errs, fmt.Errorf("--audit-log-path needs --audit-policy-file: %w", sharederrors.ErrInvalid))
 	}
 
 	return errs
 }
-
-// maxDatabaseName is the longest name of a database of MongoDB, in bytes.
-const maxDatabaseName = 63
-
-// maxSchemaName is the longest name of a schema of PostgreSQL, in bytes.
-const maxSchemaName = 63
 
 // validateAuth checks the options of the authentication and of the authorization of the incident gRPC API.
 func (s CompletedOptions) validateAuth() []error {
 	var errs []error
 
 	if s.TokenAudience == "" {
-		errs = append(errs, errors.New("--grpc-token-audience must not be empty"))
+		errs = append(errs, fmt.Errorf("--grpc-token-audience must not be empty: %w", sharederrors.ErrInvalid))
 	}
 
 	if problems := validation.IsDNS1123Label(s.AuthorizationNamespace); len(problems) > 0 {

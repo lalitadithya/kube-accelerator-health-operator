@@ -122,7 +122,11 @@ The logs of all the apiserver pods:
 
   kubectl logs --namespace {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=apiserver -c apiserver --prefix --tail=100 -f{{ if gt $apiserverPods 5 }} --max-log-requests={{ $apiserverPods }}{{ end }}
 
-The controller-manager runs the controllers in one Deployment, with --controllers={{ join "," .Values.controllerManager.controllers }}. Its logs:
+{{- $controllers := .Values.controllerManager.controllers }}
+{{- if include "kube-accelerator-health-operator.reportReaper" . }}
+{{- $controllers = append $controllers "incidentreport" }}
+{{- end }}
+The controller-manager runs the controllers in one Deployment, with --controllers={{ join "," $controllers }}. Its logs:
 
   kubectl logs --namespace {{ .Release.Namespace }} deployment/controller-manager --follow
 
@@ -148,19 +152,18 @@ The controllers:
 - incident: deletes each Incident with no impact one minute after its
   creation, each resolved Incident after the release of its node, and each
   Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}. It resolves the faults that a passed
-  validation ends.
-{{- if .Values.controllerManager.incident.nodeConditions }}
-  It applies each type of failure of an Incident to a condition of its Node.
-{{- end }}
-{{- if .Values.controllerManager.incident.nodeStateLabel }}
-  It writes the state of the pipeline to the label
-  accelerator-health.node.x-k8s.io/state of the Node.
-{{- end }}
+  validation ends. It exports the open entries and the state of each node as
+  the gauges accelerator_health_incident_entry_open and
+  accelerator_health_incident_state.
   The garbage collector deletes the Incident of a gone or replaced Node.
+{{- if include "kube-accelerator-health-operator.reportReaper" . }}
+- incidentreport: deletes each IncidentReport of the history one hour after
+  its creation.
+{{- end }}
 
-The controllers write a Warning Event on the Incident of each failed pass, and
-an Event for each new status or reason of the condition of a stage: Warning
-for the reason Failed, else Normal. An Incident has no namespace, so its Events
+Each controller writes a Warning Event on the object of each failed
+reconcile, and an Event for each new status or reason of a condition that it
+writes: Warning for the reason Failed, else Normal. The Events of an Incident
 are in the namespace default:
 
   kubectl get events --namespace default --field-selector involvedObject.kind=Incident
@@ -197,14 +200,14 @@ The PrometheusRule {{ .Release.Name }} has the alerts of the pipeline.
 {{- end }}
 {{- if .Values.tracing.enabled }}
 
-The traces go to {{ .Values.tracing.endpoint }}. A Report call, and a pass with no
+The traces go to {{ .Values.tracing.endpoint }}. A Report call, and a reconcile with no
 trace context, start a trace at {{ .Values.tracing.samplingRatePerMillion }} per million. A write that changes an
-Incident, and the end of a batch of new nodes, always start one. A pass that
+Incident, and the end of a batch of new nodes, always start one. A reconcile that
 finds no change of its Incident after the end of its stage starts its own trace,
 with a link to the trace of the change. The Incident
 keeps the trace context of its last change in the annotation
 accelerator-health.node.x-k8s.io/traceparent. So does each object that a stage
-creates, for the pass that created it, and the ValidationRequest of each batch
+creates, for the reconcile that created it, and the ValidationRequest of each batch
 of new nodes. The attribute accelerator_health.node.name names the node of a span.
 {{- end }}
 
@@ -232,22 +235,8 @@ quarantine plan of each node that the quarantine stage did not release:
 
   kubectl get incidents -o json | jq '[.items[] | select(.status.quarantine.plan) | select(any(.status.conditions[]?; .type == "Quarantined" and .reason == "Unquarantined") | not) | {node: .metadata.name, plan: .status.quarantine.plan}]' > quarantine-plans.json
 
-{{- $nodeMarks := list }}
-{{- if .Values.controllerManager.incident.nodeConditions }}
-{{- $nodeMarks = append $nodeMarks "Node conditions" }}
-{{- end }}
-{{- if .Values.controllerManager.incident.nodeStateLabel }}
-{{- $nodeMarks = append $nodeMarks "state label" }}
-{{- end }}
-{{- if $nodeMarks }}
-
-Then delete the Incidents while the controller-manager runs. The incident
-controller removes its {{ join " and its " $nodeMarks }} from the Nodes,
-and the finalizers of the Incidents. Then uninstall the release:
-{{- else }}
 
 Then delete the Incidents, and uninstall the release:
-{{- end }}
 
   kubectl delete incidents --all
   helm uninstall {{ .Release.Name }} --namespace {{ .Release.Namespace }}

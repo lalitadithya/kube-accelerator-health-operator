@@ -2,23 +2,9 @@ package grpcauth
 
 import (
 	"crypto/sha256"
-	"time"
 
 	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/utils/clock"
-)
-
-const (
-	// cacheMaxEntries is the default number of the verdicts of the cache, so that its memory has a limit.
-	// NVSentinel: commons/pkg/grpcauth/cache.go: cacheMaxEntries
-	cacheMaxEntries = 4096
-
-	// cacheTTL is the time that the cache keeps a verdict.
-	// NVSentinel: commons/pkg/grpcauth/cache.go: cacheTTL
-	cacheTTL = 2 * time.Minute
-
-	// deniedTokenTTL is the time that the cache keeps the refusal of a token, as it keeps a denied answer.
-	deniedTokenTTL = deniedAnswerTTL
 )
 
 // verdictCache keeps the accepted verdicts and the refusals of the TokenReviews, by the hash of their token.

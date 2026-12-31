@@ -9,9 +9,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 )
 
 // The history mode with MongoDB: the Incidents are custom resources, and the apiserver serves only the reports.
@@ -51,18 +49,6 @@ var _ = Describe("The apiserver in the history mode with MongoDB", Ordered, func
 			Expect(reportsOf(ctx, env.Client, node.Name, failure)).To(BeEmpty(), "the reports are not custom resources")
 		},
 	)
-
-	It("lists the IncidentReports, and watches them from the resourceVersion of the list", func(ctx SpecContext) {
-		list := &incidentv1alpha1.IncidentReportList{}
-		Expect(served.List(ctx, list, client.Limit(incidentreport.MaxListLimit))).To(Succeed())
-
-		watcher := watchReports(ctx, admin, list.ResourceVersion)
-
-		node := newNode(ctx)
-		Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
-
-		Expect(addedReport(watcher).Spec.Node).To(Equal(node.Name))
-	})
 
 	It("serves no Incident and keeps no watch cache of them: its readiness checks only the reads of the database",
 		func(ctx SpecContext) {

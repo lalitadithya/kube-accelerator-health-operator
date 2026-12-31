@@ -3,7 +3,6 @@ package options
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -13,13 +12,15 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	genericoptions "k8s.io/apiserver/pkg/server/options"
 	cliflag "k8s.io/component-base/cli/flag"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
-// SecureServingOptions are the options of the gRPC listener, of its connections and of its TLS.
+// SecureServingOptions are the options of the gRPC listener and of its connections. The TLS is that of the secure port.
 // NVSentinel: platform-connectors/pkg/central/config.go: Options
 // NVSentinel: platform-connectors/pkg/central/config.go: settings
 type SecureServingOptions struct {
@@ -30,15 +31,6 @@ type SecureServingOptions struct {
 	// Listener is a bound listener in place of BindAddress and BindPort, with no flag.
 	// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/options/serving.go: SecureServingOptions.Listener
 	Listener net.Listener
-
-	// CertFile is the certificate file of the secure port.
-	CertFile string
-	// KeyFile is the key file of the certificate.
-	KeyFile string
-	// CipherSuites are the cipher suites of the TLS handshake, as for the secure port.
-	CipherSuites []string
-	// MinTLSVersion is the minimum TLS version, as for the secure port.
-	MinTLSVersion string
 
 	// MaxConnectionAge is the longest age of a connection.
 	MaxConnectionAge time.Duration
@@ -67,7 +59,6 @@ func NewSecureServingOptions() *SecureServingOptions {
 	return &SecureServingOptions{
 		BindAddress:           net.ParseIP("0.0.0.0"),
 		BindPort:              50051,
-		MinTLSVersion:         "VersionTLS12",
 		MaxConnectionAge:      10 * time.Minute,
 		MaxConnectionAgeGrace: 30 * time.Second,
 		MaxConnectionIdle:     30 * time.Second,
@@ -185,11 +176,11 @@ func (s *SecureServingOptions) validateConnections() []error {
 	}
 
 	if s.MaxConcurrentStreams == 0 {
-		errs = append(errs, errors.New("--grpc-max-concurrent-streams must be positive, got 0"))
+		errs = append(errs, fmt.Errorf("--grpc-max-concurrent-streams must be positive, got 0: %w", sharederrors.ErrInvalid))
 	}
 
 	if s.MaxHeaderListBytes == 0 {
-		errs = append(errs, errors.New("--grpc-max-header-list-bytes must be positive, got 0"))
+		errs = append(errs, fmt.Errorf("--grpc-max-header-list-bytes must be positive, got 0: %w", sharederrors.ErrInvalid))
 	}
 
 	if s.ReadBufferBytes < 0 {
@@ -203,10 +194,14 @@ func (s *SecureServingOptions) validateConnections() []error {
 	return errs
 }
 
-// ApplyTo binds the listener, unless Listener is set, and fills in config with the connection options and the TLS.
+// ApplyTo binds the listener, unless Listener is set, and fills in config with the connection options and secure TLS.
 // NVSentinel: platform-connectors/pkg/central/role.go: role.Server
 // NVSentinel: platform-connectors/pkg/central/role.go: role.serverOptions
-func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.SecureServingInfo) error {
+func (s *SecureServingOptions) ApplyTo(
+	ctx context.Context,
+	secure *genericoptions.SecureServingOptions,
+	config **grpcserver.SecureServingInfo,
+) error {
 	info := &grpcserver.SecureServingInfo{
 		ServerOptions: []grpc.ServerOption{
 			grpc.KeepaliveParams(keepalive.ServerParameters{
@@ -226,7 +221,7 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 		},
 	}
 
-	if err := s.applyTLS(info); err != nil {
+	if err := applyTLS(info, secure); err != nil {
 		return fmt.Errorf("failed to configure the TLS of the gRPC API: %w", err)
 	}
 
@@ -249,23 +244,25 @@ func (s *SecureServingOptions) ApplyTo(ctx context.Context, config **grpcserver.
 	return nil
 }
 
-// applyTLS adds the TLS credentials to info, and the task of their certificate watcher to its background tasks.
+// applyTLS adds the TLS credentials of secure to info, and the task of their certificate watcher to its background.
 // NVSentinel: platform-connectors/pkg/central/tls.go: newCertWatcher
 // NVSentinel: platform-connectors/pkg/central/role.go: role.Server
-func (s *SecureServingOptions) applyTLS(info *grpcserver.SecureServingInfo) error {
-	cipherSuites, err := cliflag.TLSCipherSuites(s.CipherSuites)
+func applyTLS(info *grpcserver.SecureServingInfo, secure *genericoptions.SecureServingOptions) error {
+	cipherSuites, err := cliflag.TLSCipherSuites(secure.CipherSuites)
 	if err != nil {
 		return fmt.Errorf("failed to parse --tls-cipher-suites: %w", err)
 	}
 
-	minTLSVersion, err := cliflag.TLSVersion(s.MinTLSVersion)
+	minTLSVersion, err := cliflag.TLSVersion(secure.MinTLSVersion)
 	if err != nil {
 		return fmt.Errorf("failed to parse --tls-min-version: %w", err)
 	}
 
-	certWatcher, err := certwatcher.New(s.CertFile, s.KeyFile)
+	certKey := secure.ServerCert.CertKey
+
+	certWatcher, err := certwatcher.New(certKey.CertFile, certKey.KeyFile)
 	if err != nil {
-		return fmt.Errorf("failed to load TLS certificate %s: %w", s.CertFile, err)
+		return fmt.Errorf("failed to load TLS certificate %s: %w", certKey.CertFile, err)
 	}
 
 	tlsConfig := &tls.Config{

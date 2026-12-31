@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"slices"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
-// resolvable is the check of case 3: Remediated Succeeded at the generation, no pause, and an open impact to resolve.
+// resolvable reports whether to resolve: Remediated Succeeded at the generation, no pause, and an open impact to end.
 func (r *Reconciler) resolvable(incident *incidentv1alpha1.Incident) bool {
 	noSelectedEntry := stage.SelectedEntry(&incident.Spec) == nil
 	remediated := stage.Reports(incident, incidentv1alpha1.ConditionRemediated, incidentv1alpha1.ReasonSucceeded)
@@ -63,7 +63,7 @@ func (r *Reconciler) resolves(
 		Agent:        impact.Agent,
 		Entity:       impact.Entity,
 		Reason:       impact.Reason,
-		ReopenCount:  impact.ReopenCount,
+		Revision:     impact.Revision,
 	}
 
 	return slices.Contains(stageRequests(&incident.Status), escalationRequest)
@@ -74,29 +74,25 @@ func (r *Reconciler) isCopy(impact *incidentv1alpha1.Impact) bool {
 	return r.agent != "" && impact.Agent == r.agent
 }
 
-// resolve is case 3: it applies resolved to the impacts that it ends, on the read version, and returns the reply.
-func (r *Reconciler) resolve(
-	ctx context.Context,
-	incident *incidentv1alpha1.Incident,
-) (*unstructured.Unstructured, error) {
+// resolve applies resolved to the impacts that it ends, on the read version.
+func (r *Reconciler) resolve(ctx context.Context, incident *incidentv1alpha1.Incident) error {
 	logger := klog.FromContext(ctx)
-	nodeName := incidentv1alpha1.NodeName(&incident.Spec)
+	nodeName := incident.Spec.NodeMeta.Name
 	entryType := stage.SelectedEntry(&incident.Spec).Type
 
 	tracing.SetAnnotation(ctx, incident)
 
 	spec := &incidentv1alpha1.IncidentSpec{Incidents: r.resolvedEntries(incident)}
 
-	reply, err := kubeclient.ApplySpec(ctx, r.client, incident, spec, Name, true)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve the impacts of the entry %s of node %s: %w", entryType, nodeName, err)
+	if _, err := kubeclient.ApplySpec(ctx, r.client, incident, spec, sharedtypes.IncidentController, true); err != nil {
+		return fmt.Errorf("failed to resolve the impacts of the entry %s of node %s: %w", entryType, nodeName, err)
 	}
 
 	logger.V(2).Info("Resolved the impacts that the validation ended",
 		"node", nodeName,
 		"entryType", entryType)
 
-	return reply, nil
+	return nil
 }
 
 // resolvedEntries returns the apply of the resolve: each impact that it ends, and each resolved one with tests again.

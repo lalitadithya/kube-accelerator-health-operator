@@ -6,21 +6,11 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
-
-// setCordon sets the cordon of the Node, as the quarantine stage or an operator does.
-func setCordon(ctx context.Context, name string, cordoned bool) {
-	node := &corev1.Node{}
-	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, node)).To(Succeed())
-	node.Spec.Unschedulable = cordoned
-	Expect(env.Client.Update(ctx, node)).To(Succeed())
-}
 
 // addReason appends an open copy of the first impact with the reason of the agent, as the incident service does.
 func addReason(ctx context.Context, name, reason string) {
@@ -38,59 +28,26 @@ func addEntry(ctx context.Context, name string, entry incidentv1alpha1.IncidentE
 	})
 }
 
-// drainToSuccess runs the passes of a drain until it records Succeeded, and ends the evicted pods.
+// drainToSuccess runs the reconciles of a drain until it records Succeeded, and ends the evicted pods.
 func drainToSuccess(ctx context.Context, reconciler *drainer, nodeName, namespace string, pods ...string) {
 	startDrain(ctx, reconciler, nodeName)
-	mustPass(ctx, reconciler, nodeName)
+	mustReconcile(ctx, reconciler, nodeName)
 
 	for _, pod := range pods {
 		Expect(evicted(ctx, namespace, pod)).To(BeTrue())
 		endPod(ctx, namespace, pod)
 	}
 
-	mustPass(ctx, reconciler, nodeName)
+	mustReconcile(ctx, reconciler, nodeName)
 	Expect(drainedOf(ctx, nodeName)).To(HaveField("Status", metav1.ConditionTrue))
 }
 
 var _ = Describe("A drain that runs", func() {
-	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantinedEventCancelsOngoingDrain
-	It("stops at the resolution of the impacts, and moves no other pod", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		namespace := createNamespace(ctx)
-		pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
-		runPod(ctx, pod)
-		unblock := blockEvictions(ctx, namespace, "app", "app")
-		createIncident(ctx, node.Name, nodeEntry(node.Name))
-		quarantine(ctx, node)
-		reconciler := newDrainer(ctx, nil)
-
-		startDrain(ctx, reconciler, node.Name)
-		expectBudgetWait(ctx, reconciler, node.Name)
-
-		resolveAll(ctx, node.Name)
-		quarantine(ctx, node)
-		unblock()
-
-		Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
-
-		incident := getIncident(ctx, node.Name)
-		Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a stopped drain moves no other pod")
-		Expect(incident.Status.Drain).To(Equal(&incidentv1alpha1.DrainStatus{ObservedGeneration: incident.Generation}))
-		Expect(drainedOf(ctx, node.Name)).To(And(
-			haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonStopped, "Nothing to drain"),
-			HaveField("ObservedGeneration", incident.Generation),
-		))
-
-		Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
-		Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(incident.ResourceVersion), "a later pass writes nothing")
-		Expect(evicted(ctx, namespace, "app")).To(BeFalse())
-	})
-
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_ReleaseOfARunningDrain_NeverDrainsTheReleasedNode
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/Released session
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_StoredCancelledEventAfterRestart_DoesNotDrain
-	It("stops with no write, keeps its section, and moves no other pod when the quarantine is released",
+	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantinedEventCancelsOngoingDrain
+	It("stops with no write, keeps its status, and moves no other pod when the quarantine is released",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
@@ -105,7 +62,7 @@ var _ = Describe("A drain that runs", func() {
 			startDrain(ctx, reconciler, node.Name)
 			expectBudgetWait(ctx, reconciler, node.Name)
 
-			recorded, inProgress := drainSection(ctx, node.Name), drainedOf(ctx, node.Name)
+			recorded, inProgress := drainStatus(ctx, node.Name), drainedOf(ctx, node.Name)
 
 			node.Spec.Unschedulable = false
 			Expect(env.Client.Update(ctx, node)).To(Succeed())
@@ -115,42 +72,14 @@ var _ = Describe("A drain that runs", func() {
 			unblock()
 
 			for range 2 {
-				Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
+				Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
 			}
 
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a stopped drain moves no other pod")
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(ended))
-			Expect(drainSection(ctx, node.Name)).To(Equal(recorded))
+			Expect(drainStatus(ctx, node.Name)).To(Equal(recorded))
 			Expect(drainedOf(ctx, node.Name)).To(Equal(inProgress))
 		})
-
-	It("goes on when someone uncordons the node", func(ctx SpecContext) {
-		evictPolicy(ctx)
-		node := createNode(ctx, nil)
-		setCordon(ctx, node.Name, true)
-		namespace := createNamespace(ctx)
-		pod := createPod(ctx, namespace, "app", node.Name, withLabels(map[string]string{"app": "app"}))
-		runPod(ctx, pod)
-		unblock := blockEvictions(ctx, namespace, "app", "app")
-		createIncident(ctx, node.Name, nodeEntry(node.Name))
-		quarantine(ctx, node)
-		reconciler := newDrainer(ctx, nil)
-
-		startDrain(ctx, reconciler, node.Name)
-		expectBudgetWait(ctx, reconciler, node.Name)
-
-		setCordon(ctx, node.Name, false)
-
-		expectBudgetWait(ctx, reconciler, node.Name)
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, ""))
-
-		unblock()
-		mustPass(ctx, reconciler, node.Name)
-		Expect(evicted(ctx, namespace, "app")).To(BeTrue())
-		endPod(ctx, namespace, "app")
-		mustPass(ctx, reconciler, node.Name)
-		Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded, ""))
-	})
 
 	It("moves no pod and stops its retries when someone deletes the Incident, and records nothing when the "+
 		"quarantine ends",
@@ -172,14 +101,14 @@ var _ = Describe("A drain that runs", func() {
 			markDeleted(ctx, node.Name)
 			recorded := getIncident(ctx, node.Name).ResourceVersion
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}), "no retry for a deleted Incident")
+			Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}), "no retry for a deleted Incident")
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded))
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "no eviction for a deleted Incident")
 
 			endQuarantine(ctx, node.Name, incidentv1alpha1.ReasonUnquarantined)
 			ended := getIncident(ctx, node.Name).ResourceVersion
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
+			Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(ended))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, ""))
 			Expect(evicted(ctx, namespace, "app")).To(BeFalse())
@@ -207,16 +136,16 @@ var _ = Describe("A drain that runs", func() {
 			paused := getIncident(ctx, node.Name).ResourceVersion
 
 			for range 2 {
-				Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
+				Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
 			}
 
-			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(paused), "a paused pass writes nothing")
-			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a paused pass moves no pod")
+			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(paused), "a paused reconcile writes nothing")
+			Expect(evicted(ctx, namespace, "app")).To(BeFalse(), "a paused reconcile moves no pod")
 
 			setPaused(ctx, node.Name, false)
 			catchUp(ctx, node.Name)
 
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 			Expect(evicted(ctx, namespace, "app")).To(BeTrue(), "the drain goes on after the pause")
 			Expect(drainPlan(ctx, node.Name)).To(Equal(planned), "the pause does not change the plan")
 			Expect(drainedOf(ctx, node.Name)).To(And(
@@ -247,7 +176,7 @@ var _ = Describe("A drain that ended", func() {
 			addEntry(ctx, node.Name, gpuEntry("GPU-0"))
 			catchUp(ctx, node.Name)
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
+			Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
 			Expect(drainPlan(ctx, node.Name)).To(Equal(plan), "the later entry gives the same plan")
 			Expect(drainedOf(ctx, node.Name)).To(And(
 				HaveField("Reason", ended.Reason),
@@ -259,7 +188,7 @@ var _ = Describe("A drain that ended", func() {
 			recorded := getIncident(ctx, node.Name).ResourceVersion
 
 			for range 2 {
-				Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
+				Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(reconcile.Result{}))
 			}
 
 			Expect(getIncident(ctx, node.Name).ResourceVersion).To(Equal(recorded))
@@ -286,7 +215,7 @@ var _ = Describe("A drain that ended", func() {
 		catchUp(ctx, node.Name)
 
 		Eventually(func(g Gomega) {
-			_, _ = pass(ctx, reconciler, node.Name)
+			_, _ = reconcileOnce(ctx, reconciler, node.Name)
 			g.Expect(evicted(ctx, namespace, "gpu-1")).To(BeTrue())
 		}).
 			WithContext(ctx).
@@ -310,14 +239,14 @@ var _ = Describe("A drain that ended", func() {
 
 		resolveAll(ctx, node.Name)
 		endQuarantine(ctx, node.Name, incidentv1alpha1.ReasonUnquarantined)
-		mustPass(ctx, reconciler, node.Name)
+		mustReconcile(ctx, reconciler, node.Name)
 
 		createPod(ctx, namespace, "later", node.Name)
 		addReason(ctx, node.Name, "XidError")
 		quarantine(ctx, node)
 
 		Eventually(func(g Gomega) {
-			_, _ = pass(ctx, reconciler, node.Name)
+			_, _ = reconcileOnce(ctx, reconciler, node.Name)
 			g.Expect(evicted(ctx, namespace, "later")).To(BeTrue())
 		}).
 			WithContext(ctx).

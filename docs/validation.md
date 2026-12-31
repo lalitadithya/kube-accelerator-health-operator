@@ -27,15 +27,15 @@ The controller does these steps for each `ValidationRequest`:
 2. For a `NewNode` request, it waits for each node to meet the readiness criteria.
 3. It creates the test object of the group: a Job or the custom resource of a runner. The timeout of the attempt
    starts at the creation of the object. When the API server refuses the object of a group, the controller starts no
-   other group in that pass.
+   other group in that reconcile.
 4. It checks a test at each change of the conditions of its test object, at its delete, and at the timeout of the test.
 5. It records the outcome of the test on each node of the group. After a failure, it tries again, up to `retries`.
 6. At the end, it sets the phase of the request to `Succeeded` or `Failed`.
 
-A pass writes the status of the request once, at its end, after it creates and deletes the test objects. A start that
-fails does not stop this write. The controller keeps the `resourceVersion` of its last write of each request. A pass
-that reads an older request from the cache ends at once, with no call to the API server. The event of the write then
-starts the next pass.
+A reconcile writes the status of the request once, at its end, after it creates and deletes the test objects. A start
+that fails does not stop this write. The controller keeps the `resourceVersion` of its last write of each request. A
+reconcile that reads an older request from the cache ends at once, with no call to the API server. The event of the
+write then starts the next reconcile.
 
 The condition `Validated` shows the state of the request:
 
@@ -46,31 +46,31 @@ The condition `Validated` shows the state of the request:
 | `Succeeded` | `True`, `Succeeded` | `The request succeeded` |
 | `Failed` | `False`, `Failed` | `The request failed` |
 
-When a pass fails, the message also has its error, and the controller tries again. For example, a pass cannot read a
-node, or cannot check an attempt that runs.
+When a reconcile fails, the message also has its error, and the controller tries again. For example, a reconcile cannot
+read a node, or cannot check an attempt that runs.
 
-A request does not wait for the other requests of its nodes. The controller has 16 workers by default, so the passes of
-16 requests run at the same time. The remediation runs one request of a node at a time. The test groups of one request
-that share a node run one after the other.
+A request does not wait for the other requests of its nodes. The controller has 16 workers by default, so the reconciles
+of 16 requests run at the same time. The remediation runs one request of a node at a time. The test groups of one
+request that share a node run one after the other.
 
-The controller deletes the test object of each finished attempt, in the pass after the status records the end of the
-attempt. Thus the result is in the request before its test object goes. The request controls its test objects, so the
-garbage collector also deletes them with the request. After the controller finds no test object of an ended request,
+The controller deletes the test object of each finished attempt, in the reconcile after the status records the end of
+the attempt. Thus the result is in the request before its test object goes. The request controls its test objects, so
+the garbage collector also deletes them with the request. After the controller finds no test object of an ended request,
 it reads none again until its restart.
 
 Each test object has the label `accelerator-health.node.x-k8s.io/validation-test`. The controller watches the test
 objects of each kind, and reads them from the cache of the controller-manager, not from the API server: the Jobs and the
-runner objects with this label. A change of the conditions of a test object starts a pass at once, and so does its
-delete. Its create and its other changes, such as the measurements of a runner, start no pass. A new test object that
-the cache does not have yet counts as running for up to one minute.
+runner objects with this label. A change of the conditions of a test object starts a reconcile at once, and so does its
+delete. Its create and its other changes, such as the measurements of a runner, start no reconcile. A new test object
+that the cache does not have yet counts as running for up to one minute.
 
 The controller-manager watches the runner kinds of the `ValidationTest`s that it reads at its start. A runner kind that
 the API server does not serve at the start gets no watch. A request with its test fails it, with the result
 `the API server does not serve <kind>`. Install the custom resource first, or restart the controller-manager after
 the install.
 
-A change of the readiness fields of a node starts a pass only of its `NewNode` requests. So does a change of its
-`ResourceSlice`s. The delete of a node starts a pass of each request of the node that has not ended.
+A change of the readiness fields of a node starts a reconcile only of its `NewNode` requests. So does a change of its
+`ResourceSlice`s. The delete of a node starts a reconcile of each request of the node that has not ended.
 
 ### Test Outcomes
 
@@ -133,7 +133,7 @@ starts the next attempt on the nodes, or it ends.
 
 The controller-manager reads the `ValidationTest`s at its start. After a restart, an attempt can need a test that no
 longer loads, or that now has another kind. Then the controller cannot check the attempt. It keeps the attempt, and
-each pass of the request fails with an error, which the message of `Validated` shows. To end the request, do one of
+each reconcile of the request fails with an error, which the message of `Validated` shows. To end the request, do one of
 these steps:
 
 - Restore the test as it was, and restart the controller-manager.

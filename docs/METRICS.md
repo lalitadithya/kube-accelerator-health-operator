@@ -43,7 +43,6 @@ The storage metrics have values only with a database: in the history mode and in
 | --- | --- | --- | --- |
 | `accelerator_health_storage_request_duration_seconds` | Histogram | `resource`, `operation` | The duration of the requests of the storage: `get`, `range`, `revision` or `write`. |
 | `accelerator_health_storage_request_errors_total` | Counter | `resource`, `operation`, `error` | The failed requests: `conflict`, `too_old`, `future_revision` or `other`. |
-| `accelerator_health_storage_write_lock_wait_seconds` | Histogram | `resource` | The wait of a group of writes for the row lock of the revision counter of its resource. PostgreSQL only. |
 | `accelerator_health_storage_group_queue_wait_seconds` | Histogram | `resource` | The wait of a write in the queue of its resource, from its call to the start of its group. |
 | `accelerator_health_storage_group_writes` | Histogram | `resource` | The number of the writes of each group, which commit in one transaction. |
 | `accelerator_health_storage_groups_total` | Counter | `resource` | The groups of writes that the apiserver wrote, or tried to write. |
@@ -51,7 +50,7 @@ The storage metrics have values only with a database: in the history mode and in
 | `accelerator_health_storage_revision` | Gauge | `resource` | The last revision that the storage wrote or read. |
 | `accelerator_health_storage_watch_ends_total` | Counter | `resource`, `reason` | The watches of the database that ended with an error. The watch cache, or the client of a watch of the reports, then lists again. |
 | `accelerator_health_storage_watch_proof_time_seconds` | Gauge | `resource` | The Unix time of the last proof that a watch was caught up, or 0 before the first proof. For `incidentreports`, the last proof of any watch of a client. |
-| `accelerator_health_storage_lock_wait_seconds` | Histogram | `resource` | The wait of a group of writes for the lock of its resource in Valkey. MongoDB with the lock only. |
+| `accelerator_health_storage_lock_wait_seconds` | Histogram | `resource` | The wait of a group of writes for the lock that orders the groups of all the replicas: the row lock of the revision counter in PostgreSQL, or the lock of its resource in Valkey for MongoDB. |
 | `accelerator_health_storage_lock_hold_seconds` | Histogram | `resource` | The time from the take to the release of the lock: the transaction of the group and its majority commit. |
 | `accelerator_health_storage_lock_fallbacks_total` | Counter | `resource` | The groups that committed with no lock: Valkey did not answer, or the replica sent no command to Valkey for 1 second after an error. |
 | `accelerator_health_storage_lock_release_failures_total` | Counter | `resource` | The releases that Valkey did not answer. Valkey frees the lock at its TTL. |
@@ -122,18 +121,19 @@ controllers, so only the leader has the values of the controller metrics.
 | `accelerator_health_stage_transitions_total` | Counter | `stage`, `condition`, `status`, `reason` | The changes of the condition of a stage, by stage, condition, status and reason. |
 | `accelerator_health_incident_recovery_duration_seconds` | Histogram | | The time from the creation of an `Incident` to the release of the quarantine of its node. A release with no quarantine before it adds no sample. |
 | `accelerator_health_rule_set_matches_total` | Counter | `stage`, `rule_set` | The decisions that a rule won, by stage and rule. |
-| `accelerator_health_rule_set_errors_total` | Counter | `stage`, `rule_set` | The evaluations of a rule that failed, by stage and rule. The stage `circuit-breaker` counts the failed matches of the breakers, by `<policy>/<breaker>`. |
+| `accelerator_health_rule_set_errors_total` | Counter | `stage`, `rule_set` | The evaluations of a rule that failed, by stage and rule. The stage `circuit-breaker` counts the failed matches of the breakers, by the name of the rule of the breaker. |
 
 The `stage` label of `accelerator_health_stage_transitions_total` has the values `quarantine`, `drainer`,
-`logcollector` and `remediation`. The rule metrics also have `revalidation` and `newnode`. The apiserver serves the
-rule metrics with the stages `incident-service` and `preflight`.
+`logcollector` and `remediation`. The rule metrics also have `revalidation`, and the trigger `NewNode` of the
+`LifecyclePolicy` rules. The apiserver serves the rule metrics with the stage `incident-service` and the trigger
+`Preflight`.
 
 ### Quarantine
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_quarantine_part_changes_total` | Counter | `part`, `direction` | The parts of a quarantine that a `Node` patch changed: by part (`cordon`, `taint` or `label`) and direction (`applied` or `removed`). |
-| `accelerator_health_quarantine_repairs_total` | Counter | | The passes that applied a quarantine again after someone removed a part of it. |
+| `accelerator_health_quarantine_repairs_total` | Counter | | The reconciles that applied a quarantine again after someone removed a part of it. |
 | `accelerator_health_quarantine_breaker_state` | Gauge | `policy`, `breaker`, `state` | 1 for the state of a circuit breaker, and 0 for its other state: `CLOSED` or `TRIPPED`. |
 | `accelerator_health_quarantine_breaker_nodes` | Gauge | `policy`, `breaker` | The number of the nodes of the pool of a breaker, which scales its percentages, at the last check. |
 | `accelerator_health_quarantine_breaker_utilization` | Gauge | `policy`, `breaker` | The new quarantines of the window of a breaker divided by the number of the nodes of its pool, after the last check or admission. |
@@ -142,7 +142,7 @@ rule metrics with the stages `incident-service` and `preflight`.
 | `accelerator_health_quarantine_breaker_quarantined_threshold_nodes` | Gauge | `policy`, `breaker` | The most quarantines of the rule of the breaker that can hold, in nodes: `maxQuarantined`, at the last check. |
 | `accelerator_health_quarantine_breaker_check_duration_seconds` | Histogram | `policy`, `breaker` | The duration of a check of a breaker that is not `TRIPPED`. |
 
-The label `breaker` is the name of the rule of the breaker in its policy.
+The label `breaker` is the name of the rule of the breaker, and the label `policy` is the name of its policy.
 
 ### Drain
 
@@ -150,7 +150,7 @@ The label `breaker` is the name of the rule of the breaker in its policy.
 | --- | --- | --- | --- |
 | `accelerator_health_drainer_pod_evictions_total` | Counter | `result` | The eviction requests, by result: `evicted`, `pdb_blocked`, `throttled`, `not_found` or `error`. A `PodDisruptionBudget` refusal is `pdb_blocked`. Another `429` is `throttled`. |
 | `accelerator_health_drainer_pod_force_deletions_total` | Counter | `workload_namespace` | The pods that the drain deleted with force, by the namespace of the pod. |
-| `accelerator_health_drainer_force_delete_timeouts_total` | Counter | | The drain passes of the mode `DeleteAfterTimeout` that reached the timeout, and deleted the pods that were left with force. |
+| `accelerator_health_drainer_force_delete_timeouts_total` | Counter | | The drain reconciles of the mode `DeleteAfterTimeout` that reached the timeout, and deleted the pods that were left with force. |
 
 ### Remediation
 
@@ -167,7 +167,14 @@ The watch of the leader counts each end once. An end at a change of the leader c
 | `accelerator_health_ttl_incident_deletions_total` | Counter | | The `Incident`s that the incident controller deleted: with no impact one minute after the creation, after the release, or after the TTL. |
 | `accelerator_health_incident_drain_start_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Drained` of the node, while its drain runs: `Drained` is `InProgress` and `Quarantined` is `True` at the generation of the `Incident`, with no pause. |
 | `accelerator_health_incident_remediation_failed_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Remediated` of the node, while `Remediated` has the reason `Failed` and `Quarantined` is `True`: the quarantine stage holds the node. |
-| `accelerator_health_incident_open_failure_start_time_seconds` | Gauge | `node` | The Unix time when the oldest open entry of the `Incident` of the node opened: the last transition of its `Node` condition. It has a value only with `--incident-node-conditions`. |
+| `accelerator_health_incident_entry_open` | Gauge | `node`, `type`, `reason` | 1 for each entry type and impact reason of the `Incident` of the node with an open impact. Two open reasons give two series. |
+| `accelerator_health_incident_state` | Gauge | `node`, `state` | 1 for the state of the pipeline on the node: the latest stage condition at the generation of `Quarantined`, while `Quarantined` is `True`. The node has no series with no quarantine. |
+
+The controller sets the gauges of a node at the end of each reconcile, from the `Incident`. It deletes them with the
+`Incident`. They need no kube-state-metrics, and they work in each storage mode. The values of `state` are
+`quarantined`, `draining`, `drain-succeeded`, `drain-failed`, `log-collecting`, `log-collection-succeeded`,
+`remediating`, `remediation-succeeded` and `remediation-failed`. See
+[Gauges of the Node](incident-controller.md#gauges-of-the-node).
 
 ### Lifecycle
 
@@ -185,7 +192,7 @@ The node-agent serves its metrics over HTTP on the port `2112`, named `metrics`.
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_pod_device_mapper_read_failures_total` | Counter | | The failed reads of the kubelet and of the `ResourceSlice`s of the node. |
+| `accelerator_health_pod_device_mapper_read_failures_total` | Counter | | The failed reads of the kubelet. |
 | `accelerator_health_pod_device_mapper_last_read_success_time_seconds` | Gauge | | The Unix time of the last read of the kubelet that succeeded, or 0 before the first one. |
 
 ## Common Metrics
@@ -193,9 +200,9 @@ The node-agent serves its metrics over HTTP on the port `2112`, named `metrics`.
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_build_info` | Gauge | `version`, `commit` | The build of the binary, with the value 1. Each binary serves it. |
-| `accelerator_health_feature_flag_enabled` | Gauge | `service`, `flag` | The boolean options of each binary, by flag: 1 when the option is on, and 0 when it is off. Each binary serves it. The flag `valkey-lock` of the apiserver is 1 when `--valkey-address` names a Valkey. |
-| `controller_runtime_reconcile_total` | Counter | `controller`, `result` | The passes of each controller. |
-| `controller_runtime_reconcile_errors_total` | Counter | `controller` | The failed passes of each controller. |
+| `accelerator_health_feature_flag_enabled` | Gauge | `service`, `flag` | The boolean options of each binary, by flag: 1 when the option is on, and 0 when it is off. Each binary serves it. The flag `valkey-lock` of the apiserver is 1 when `--valkey-address` names a Valkey. The flag `incidents-from-apiserver` of the controller-manager is 1 when `--apiserver-url` names an apiserver. |
+| `controller_runtime_reconcile_total` | Counter | `controller`, `result` | The reconciles of each controller. |
+| `controller_runtime_reconcile_errors_total` | Counter | `controller` | The failed reconciles of each controller. |
 | `workqueue_depth` | Gauge | `name`, `controller`, `priority` | The items in the queue of each controller. |
 | `leader_election_master_status` | Gauge | `name` | 1 on the leader of the controller-manager. |
 | `rest_client_rate_limiter_duration_seconds` | Histogram | `verb`, `host` | The wait of the requests in the client rate limiter. |
@@ -208,14 +215,13 @@ With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with
 
 | Alert | Severity | Fires when |
 | --- | --- | --- |
-| `AcceleratorHealthCircuitBreakerTripped` | `critical` | A circuit breaker of the quarantine stage is `TRIPPED`. The description gives the reset steps. |
+| `AcceleratorHealthCircuitBreakerTripped` | `critical` | A circuit breaker of a rule is `TRIPPED`. The description gives the reset steps. |
 | `AcceleratorHealthDrainTooLong` | `warning` | A drain waits for its pods for more than two hours. A paused `Incident` and a drain of an older generation do not count. |
-| `AcceleratorHealthOpenFailureOld` | `warning` | A failure of a node stays open for more than one day. The chart adds it only with `controllerManager.incident.nodeConditions`. |
 | `AcceleratorHealthCredentialAbuseSuspected` | `warning` | The gRPC API refuses the credentials of callers for 10 minutes. |
 | `AcceleratorHealthAuthReviewsUnavailable` | `critical` | The gRPC API refuses calls with `Unavailable` for 5 minutes: the reviews of the kube-apiserver fail. |
 | `AcceleratorHealthReportsRateLimited` | `warning` | A rate limit of the gRPC API refused reports in 10 minutes. |
 | `AcceleratorHealthNoLeader` | `critical` | No replica of the controller-manager holds the lease, or no replica runs, for 5 minutes. |
-| `AcceleratorHealthReconcileErrors` | `warning` | The passes of a controller fail for 15 minutes. |
+| `AcceleratorHealthReconcileErrors` | `warning` | The reconciles of a controller fail for 15 minutes. |
 | `AcceleratorHealthWorkqueueBacklog` | `warning` | The queue of a controller holds more than 500 items for 15 minutes. |
 | `AcceleratorHealthClientThrottled` | `warning` | The client rate limiter delays 1% of the requests by more than 1 second. |
 | `AcceleratorHealthIncidentWriteFailures` | `warning` | The incident service fails to write `Incident`s. |
@@ -288,8 +294,11 @@ port `metrics` of the node-agent. See [Authentication](configuration/authenticat
 ## Example Queries
 
 ```promql
-# The nodes with an open failure, oldest first, with the Node conditions of the incident controller
-sort(accelerator_health_incident_open_failure_start_time_seconds)
+# The nodes with an open failure
+accelerator_health_incident_entry_open == 1
+
+# The number of the nodes in each state of the pipeline
+sum by (state) (accelerator_health_incident_state)
 
 # The rate of the changes of a stage condition to Failed
 sum by (stage, reason) (rate(accelerator_health_stage_transitions_total{reason="Failed"}[1h]))

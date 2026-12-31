@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -125,7 +124,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 	for _, controller := range config.Controllers {
 		controllerCtx := klog.NewContext(ctx, controllerLogger(baseLogger, controller.Name))
-		if err := controller.Controller.Setup(controllerCtx, controller.Manager); err != nil {
+		if err := controller.Setup(controllerCtx, controller.Manager); err != nil {
 			return fmt.Errorf("failed to set up controller %s: %w", controller.Name, err)
 		}
 	}
@@ -140,9 +139,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	}
 
 	for _, controller := range config.Controllers {
-		if controller.StopEvents != nil {
-			controller.StopEvents()
-		}
+		controller.StopEvents()
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tracerShutdownTimeout)
@@ -160,6 +157,3 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 
 	return utilerrors.NewAggregate([]error{runErr, clientShutdownErr, shutdownErr})
 }
-
-// tracerShutdownTimeout is the longest wait for the export of the last spans at the end of the process.
-const tracerShutdownTimeout = 5 * time.Second

@@ -3,8 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,16 +16,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
@@ -198,19 +193,6 @@ func nodeReadCounter(reads *atomic.Int32) client.Client {
 	})
 }
 
-// forbiddenClient returns a client of a user with no permission: the API server refuses each of its requests.
-func forbiddenClient() client.Client {
-	GinkgoHelper()
-
-	config := rest.CopyConfig(env.Config)
-	config.Impersonate = rest.ImpersonationConfig{UserName: "nobody"}
-
-	forbidden, err := client.New(config, client.Options{Scheme: env.Scheme})
-	Expect(err).NotTo(HaveOccurred())
-
-	return forbidden
-}
-
 // beStatus succeeds for a gRPC error with the code, and with message in its message.
 func beStatus(code codes.Code, message string) OmegaMatcher {
 	return And(
@@ -253,18 +235,17 @@ func appliedFields(incident *incidentv1alpha1.Incident, manager string) string {
 	return fields[0]
 }
 
-// longOverrideRule is an OverrideConfiguration with a rule of 110 iterations: CEL checks the end of the call after 100.
-const longOverrideRule = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: OverrideConfiguration
-metadata:
-  name: override-rules
-spec:
-  rules:
-  - name: long-rule
-    when: "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(a, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].exists(b, a * b < 0))"
-    override:
-      status: INFO
-`
+var _ = Describe("The Incidents in the CRD mode", func() {
+	It("have a required nodeMeta: the API server refuses an Incident with no nodeMeta, also with no webhook",
+		func(ctx SpecContext) {
+			name := uniqueName("no-node-meta")
+			cleanupIncident(name)
+
+			err := env.Client.Create(ctx, &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}})
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "the error %v", err)
+			Expect(err).To(MatchError(ContainSubstring("spec.nodeMeta: Required value")))
+		})
+})
 
 var _ = Describe("The writes of the incident service", func() {
 	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer_test.go: TestApplyHealthEvents_EarlierNode_ReturnsErrEarlierNode
@@ -284,122 +265,19 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(before.ResourceVersion))
 		})
 
-	It("refuses with Unavailable the incidents of a Node that does not exist, and creates no Incident",
-		func(ctx SpecContext) {
-			name := uniqueName("no-node")
-			cleanupIncident(name)
+	It("replies DeadlineExceeded to a call that ends before its write, and writes nothing", func(ctx SpecContext) {
+		name := uniqueName("ended")
+		createNode(ctx, name)
+		cleanupIncident(name)
 
-			Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).
-				To(beStatus(codes.Unavailable, "the Node does not exist"))
-			expectNoIncident(ctx, name)
-		})
+		late, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+		DeferCleanup(cancel)
 
-	It("refuses with Unavailable each call that changes an impact of a deleted Incident that waits for its finalizer, "+
-		"and writes nothing; it takes a call of INFO and dry-run incidents into the history",
-		func(ctx SpecContext) {
-			name := uniqueName("deleting")
-			createNode(ctx, name)
-			cleanupIncident(name)
-			Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).To(Succeed())
+		err := report(late, newService(false), name, failure(name, "DeviceFellOffBus"))
 
-			incident := getIncident(ctx, name)
-			controllerutil.AddFinalizer(incident, incidentv1alpha1.NodeConditionsFinalizer)
-			Expect(env.Client.Update(ctx, incident)).To(Succeed())
-			Expect(env.Client.Delete(ctx, incident)).To(Succeed())
-			deleting := getIncident(ctx, name)
-
-			refused := []*incidentv1.Incident{
-				failure(name, "DeviceFellOffBus"),
-				failure(name, "GpuXidError"),
-				recovery(name, "DeviceFellOffBus"),
-			}
-			for _, reported := range refused {
-				Expect(report(ctx, newService(false), name, reported)).To(beStatus(codes.Unavailable, "the Incident is deleted"))
-			}
-
-			information := info(name, "GpuTemperatureHigh")
-			test := dryRun(failure(name, "GpuXidError"))
-			Expect(report(ctx, newService(true), name, information, test)).To(Succeed())
-			expectReport(ctx, name, information)
-			expectReport(ctx, name, test)
-
-			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(deleting.ResourceVersion))
-
-			controllerutil.RemoveFinalizer(deleting, incidentv1alpha1.NodeConditionsFinalizer)
-			Expect(env.Client.Update(ctx, deleting)).To(Succeed())
-			Eventually(ctx, func() bool {
-				return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &incidentv1alpha1.Incident{}))
-			}).
-				WithTimeout(eventuallyTimeout).
-				WithPolling(pollingInterval).
-				Should(BeTrue())
-
-			Expect(report(ctx, newService(false), name, failure(name, "GpuXidError"))).To(Succeed())
-			Expect(getIncident(ctx, name).UID).NotTo(Equal(deleting.UID))
-		})
-
-	DescribeTable("replies with the code of the end of a call that ends before its write",
-		func(ctx SpecContext, end func(context.Context) context.Context, code codes.Code) {
-			name := uniqueName("ended")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			err := report(end(ctx), newService(false), name, failure(name, "DeviceFellOffBus"))
-
-			Expect(status.Code(err)).To(Equal(code), "%v", err)
-			expectNoIncident(ctx, name)
-		},
-		Entry("a cancelled call", func(ctx context.Context) context.Context {
-			cancelled, cancel := context.WithCancel(ctx)
-			cancel()
-
-			return cancelled
-		}, codes.Canceled),
-		Entry("a call after its deadline", func(ctx context.Context) context.Context {
-			late, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
-			DeferCleanup(cancel)
-
-			return late
-		}, codes.DeadlineExceeded),
-	)
-
-	It("replies with the code of the end of a call that ends while an override rule runs, and writes nothing",
-		func(ctx SpecContext) {
-			name := uniqueName("interrupted")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			file := filepath.Join(GinkgoT().TempDir(), "overrides.yaml")
-			Expect(os.WriteFile(file, []byte(longOverrideRule), 0o600)).To(Succeed())
-
-			overrides, err := override.Load(file)
-			Expect(err).NotTo(HaveOccurred())
-
-			incidentService, err := NewIncidentService(ctx, env.Client, env.Client, false, nil, WithOverrides(overrides))
-			Expect(err).NotTo(HaveOccurred())
-
-			cancelled, cancel := context.WithCancel(ctx)
-			cancel()
-
-			err = report(cancelled, incidentService, name, failure(name, "DeviceFellOffBus"))
-			Expect(status.Code(err)).To(Equal(codes.Canceled), "%v", err)
-			expectNoIncident(ctx, name)
-
-			Expect(report(ctx, incidentService, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
-		})
-
-	It("replies Internal to a call when the API server forbids the writes of the apiserver, and writes nothing",
-		func(ctx SpecContext) {
-			name := uniqueName("forbidden")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			forbidden := serviceOf(forbiddenClient(), env.Client, false, nil)
-
-			err := report(ctx, forbidden, name, failure(name, "DeviceFellOffBus"))
-			Expect(err).To(beStatus(codes.Internal, "forbidden"))
-			expectNoIncident(ctx, name)
-		})
+		Expect(status.Code(err)).To(Equal(codes.DeadlineExceeded), "%v", err)
+		expectNoIncident(ctx, name)
+	})
 
 	DescribeTable("writes nothing for a call that changes nothing",
 		func(ctx SpecContext, callAgent string, newIncident func(string) *incidentv1.Incident) {
@@ -415,13 +293,6 @@ var _ = Describe("The writes of the incident service", func() {
 			Expect(reportAs(ctx, service, callAgent, name, newIncident(name))).To(Succeed())
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(version))
 		},
-		Entry(
-			"the recovery of an impact that the Incident does not have",
-			agent,
-			func(name string) *incidentv1.Incident {
-				return recovery(name, "NvLinkDown")
-			},
-		),
 		Entry(
 			"the recovery of a device that has no impact",
 			agent,

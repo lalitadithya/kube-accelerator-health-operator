@@ -31,8 +31,7 @@ const breakerRuleName = "nodes"
 var _ = Describe("The load of the circuit breakers from the Incidents of the apiserver in the MongoDB mode", func() {
 	It("reads each page up to the last one, which has no continue token, and counts the quarantines of the last page",
 		func(ctx SpecContext) {
-			policy := createBreakerPolicy(ctx)
-			rule := incidentv1alpha1.RuleName(policy.Name, breakerRuleName)
+			createBreakerPolicy(ctx)
 			poolNode := createPoolNode(ctx)
 			label := map[string]string{"example.com/breaker-load": utilrand.String(6)}
 
@@ -45,16 +44,11 @@ var _ = Describe("The load of the circuit breakers from the Incidents of the api
 			quarantined := incidentv1alpha1.StageCondition(
 				lastIncident,
 				incidentv1alpha1.ConditionQuarantined,
-				metav1.ConditionTrue,
 				incidentv1alpha1.ReasonSucceeded,
 				"Quarantined",
 			)
 			quarantineStatus := &incidentv1alpha1.IncidentStatus{
-				Quarantine: &incidentv1alpha1.QuarantineStatus{
-					ObservedGeneration: lastIncident.Generation,
-					Policy:             policy.Name,
-					Rule:               rule,
-				},
+				Quarantine: &incidentv1alpha1.QuarantineStatus{Rule: breakerRuleName},
 				Conditions: []metav1.Condition{quarantined},
 			}
 			applyStatus(ctx, incidentsClient(incidentsAdmin), lastIncident, "quarantine", quarantineStatus)
@@ -75,7 +69,7 @@ var _ = Describe("The load of the circuit breakers from the Incidents of the api
 				Cache:      startNodeCache(),
 			})).To(Succeed())
 
-			admitted, err := breaker.Admit(ctx, rule, poolNode)
+			admitted, err := breaker.Admit(ctx, breakerRuleName, poolNode.Name)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(admitted).To(BeFalse(), "the quarantine of the last page fills the one slot of the breaker")
 		})
@@ -107,7 +101,7 @@ func createPages(ctx context.Context, label map[string]string) {
 }
 
 // createBreakerPolicy creates a PipelinePolicy whose one rule allows one quarantine, and deletes it and its ConfigMap.
-func createBreakerPolicy(ctx context.Context) *incidentv1alpha1.PipelinePolicy {
+func createBreakerPolicy(ctx context.Context) {
 	GinkgoHelper()
 
 	policy := &incidentv1alpha1.PipelinePolicy{
@@ -121,11 +115,11 @@ func createBreakerPolicy(ctx context.Context) *incidentv1alpha1.PipelinePolicy {
 						Expression: "false",
 					}},
 				},
-				Quarantine: &incidentv1alpha1.QuarantineSection{
+				Quarantine: &incidentv1alpha1.QuarantinePolicy{
 					Enabled: true,
-					Cordon:  &incidentv1alpha1.Cordon{},
+					Cordon:  &incidentv1alpha1.Cordon{Enabled: true},
 				},
-				CircuitBreaker: &incidentv1alpha1.CircuitBreaker{
+				CircuitBreaker: &incidentv1alpha1.CircuitBreakerPolicy{
 					Enabled:        true,
 					MaxQuarantined: ptr.To(intstr.FromInt32(1)),
 				},
@@ -136,15 +130,13 @@ func createBreakerPolicy(ctx context.Context) *incidentv1alpha1.PipelinePolicy {
 	DeferCleanup(func(ctx SpecContext) {
 		configMap := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      policy.Name,
+				Name:      breaker.ConfigMapName(breakerRuleName),
 				Namespace: metav1.NamespaceDefault,
 			},
 		}
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, configMap))).To(Succeed())
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, policy))).To(Succeed())
 	})
-
-	return policy
 }
 
 // createPoolNode creates a Node, which each breaker pool of the specs has, and deletes it at the end.

@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -23,39 +22,15 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The defaults of a ValidationTest.
-const (
-	// defaultMinimumNodesPerBatch is the smallest number of nodes in one run of a test that sets none.
-	defaultMinimumNodesPerBatch = 1
-	// defaultTimeout is the longest time of one attempt of a test that sets none.
-	defaultTimeout = 30 * time.Minute
-)
-
-// The limits of the fields of a ValidationTest.
-const (
-	// maxPluginLength is the most characters of plugin: a DNS subdomain.
-	maxPluginLength = 253
-	// maxNodesPathLength is the most characters of nodesPath.
-	maxNodesPathLength = 256
-	// maxConditionTypeLength is the most characters of the type of a condition: a qualified name.
-	maxConditionTypeLength = 316
-	// maxPassIfLength is the most characters of passIf.
-	maxPassIfLength = 4096
-	// maxRetries is the most retries of a failed attempt.
-	maxRetries = 10
-	// minTimeout is the shortest timeout of an attempt, so that each attempt has an end.
-	minTimeout = time.Second
-)
-
 // nodesPathFormat is the format of nodesPath: a field under spec, such as spec.target.nodeNames.
 var nodesPathFormat = regexp.MustCompile(`^spec(\.[A-Za-z0-9_]+)+$`)
 
 // The kinds of the templates that the core runs itself. Each other kind is the custom resource of a test runner.
 var (
-	// jobGVK is the kind of a Job template.
-	jobGVK = batchv1.SchemeGroupVersion.WithKind("Job")
-	// podGVK is the kind of a Pod template.
-	podGVK = corev1.SchemeGroupVersion.WithKind("Pod")
+	// JobGVK is the kind of a Job template.
+	JobGVK = batchv1.SchemeGroupVersion.WithKind("Job")
+	// PodGVK is the kind of a Pod template, which only a Preflight rule runs.
+	PodGVK = corev1.SchemeGroupVersion.WithKind("Pod")
 )
 
 // The values of the enums of a ValidationTest.
@@ -194,9 +169,9 @@ func validateTemplate(
 	}
 
 	switch gvk {
-	case jobGVK:
+	case JobGVK:
 		return validateJob(spec, path)
-	case podGVK:
+	case PodGVK:
 		return validatePod(spec, path)
 	}
 
@@ -217,7 +192,7 @@ func validateJob(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path) fi
 		allErrs = append(allErrs, forbidden)
 	}
 
-	return append(allErrs, decodeTemplate(spec, jobGVK, path)...)
+	return append(allErrs, decodeTemplate(spec, JobGVK, path)...)
 }
 
 // validatePod checks a test with the template of a Pod, which only a Preflight rule runs: no field of an outcome.
@@ -232,7 +207,7 @@ func validatePod(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path) fi
 		allErrs = append(allErrs, forbidden)
 	}
 
-	return append(allErrs, decodeTemplate(spec, podGVK, path)...)
+	return append(allErrs, decodeTemplate(spec, PodGVK, path)...)
 }
 
 // decodeTemplate decodes the template of a Job or a Pod strictly, and returns the error of a field that it lacks.
@@ -272,7 +247,7 @@ func PreflightOnly(test *incidentv1alpha1.ValidationTest) bool {
 		return false
 	}
 
-	return typeMeta.GroupVersionKind() == podGVK
+	return typeMeta.GroupVersionKind() == PodGVK
 }
 
 // templateKind returns the kind of the template raw, and the errors that the API server finds in an embedded resource.

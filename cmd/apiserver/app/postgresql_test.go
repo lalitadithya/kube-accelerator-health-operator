@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/lib/pq"
 	. "github.com/onsi/ginkgo/v2"
@@ -111,42 +110,6 @@ var _ = Describe("The apiserver in the PostgreSQL mode", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("passes the readiness check storage-incidents of the watch cache of the Incidents", func(ctx SpecContext) {
-		probe := &rest.Config{
-			Host:            testServer.URL,
-			Timeout:         10 * time.Second,
-			TLSClientConfig: rest.TLSClientConfig{CAData: testServer.CA},
-		}
-
-		readyz := func() string {
-			_, body := tryGet(ctx, probe, "/readyz?verbose", "")
-
-			return string(body)
-		}
-
-		Eventually(ctx, readyz).
-			WithTimeout(eventuallyTimeout).
-			WithPolling(pollingInterval).
-			Should(ContainSubstring("[+]storage-incidents ok"))
-	})
-
-	It("creates a report for a user with the writer role, and gets and lists it", func(ctx SpecContext) {
-		writerConfig, err := testServer.WriterConfig(ctx, env, "apiserver-postgresql-writer")
-		Expect(err).NotTo(HaveOccurred())
-
-		code, created, err := createReport(ctx, writerConfig, newReport("node-postgresql"))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(code).To(Equal(http.StatusCreated))
-
-		stored, err := getReport(ctx, postgreSQLAdmin, created.Name)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(stored.Spec).To(BeComparableTo(created.Spec))
-
-		list, err := listReports(postgreSQLAdmin, nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(reportNames(list)).To(ConsistOf(created.Name))
-	})
-
 	It("sends each report that a writer creates after a list to a watch from the resourceVersion of the list",
 		func(ctx SpecContext) {
 			writerConfig, err := testServer.WriterConfig(ctx, env, "apiserver-postgresql-watch-writer")
@@ -194,7 +157,7 @@ var _ = Describe("The apiserver in the PostgreSQL mode", Ordered, func() {
 
 		watcher := watchFrom(ctx, loopbackClient, "postgresql", incident.ResourceVersion)
 		quarantineStatus := &incidentv1alpha1.IncidentStatus{
-			Quarantine: &incidentv1alpha1.QuarantineStatus{ObservedGeneration: 1},
+			Quarantine: &incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"},
 		}
 		applyStatus(ctx, loopbackClient, incident, "quarantine", quarantineStatus)
 

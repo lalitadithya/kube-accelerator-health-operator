@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -13,15 +12,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/ruleset"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
-
-// Rule is a rule of the LifecyclePolicies, with the name of its policy.
-type Rule struct {
-	// Name is the name of the policy and of the rule, such as gpu-nodes/new-nodes.
-	Name string
-
-	// LifecycleRule is the rule in its policy.
-	*incidentv1alpha1.LifecycleRule
-}
 
 // policyRule is a rule of the LifecyclePolicies as the package ruleset compiles it.
 // NVSentinel: fault-remediation/pkg/config/rule_sets.go: RemediationRuleSet
@@ -41,12 +31,6 @@ func (r policyRule) Common() ruleset.RuleSet {
 		Match:             r.rule.Match,
 		CriteriaFunctions: r.rule.Trigger == incidentv1alpha1.LifecycleTriggerNewNode,
 	}
-}
-
-// Policies holds the rules of the LifecyclePolicies that Load read.
-type Policies struct {
-	// evaluator holds the compiled rules in the order of evaluation.
-	evaluator *ruleset.Evaluator[policyRule]
 }
 
 // Load reads the LifecyclePolicies with reader, and compiles the match of each rule, or fails on a rule that does not.
@@ -124,12 +108,7 @@ func CheckTests(policies *Policies, tests map[string]*incidentv1alpha1.Validatio
 
 // InitTrigger adds the series of the metrics of the rule sets of trigger at 0, for each rule of trigger.
 func InitTrigger(policies *Policies, trigger incidentv1alpha1.LifecycleTrigger) {
-	policies.evaluator.InitStage(stageOf(trigger), func(item policyRule) bool { return item.rule.Trigger == trigger })
-}
-
-// stageOf returns the name of the stage of trigger in the metrics of the rule sets, such as newnode for NewNode.
-func stageOf(trigger incidentv1alpha1.LifecycleTrigger) string {
-	return strings.ToLower(string(trigger))
+	policies.evaluator.InitStage(string(trigger), func(item policyRule) bool { return item.rule.Trigger == trigger })
 }
 
 // Decide returns the first rule of trigger that matches input, or false when no rule of trigger matches.
@@ -142,7 +121,7 @@ func Decide(
 ) (Rule, bool, error) {
 	hasTrigger := func(item policyRule) bool { return item.rule.Trigger == trigger }
 
-	winner, matched, err := policies.evaluator.First(ctx, stageOf(trigger), input, hasTrigger)
+	winner, matched, err := policies.evaluator.First(ctx, string(trigger), input, hasTrigger)
 	if err != nil {
 		err = fmt.Errorf("failed to evaluate the rules of the trigger %s: %w", trigger, err)
 	}

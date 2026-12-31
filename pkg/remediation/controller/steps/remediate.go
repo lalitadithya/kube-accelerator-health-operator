@@ -12,9 +12,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // Remediate is the Remediate of a recovery step: it creates the RemediationRequest of its action, and follows it.
@@ -41,13 +43,15 @@ func (s *Remediate) Execute(ctx context.Context) (result Result, err error) {
 	defer endSpan(span, &result, &err)
 
 	remediationRequest, err := s.find(ctx)
+	if err != nil {
+		if errors.Is(err, sharederrors.ErrOtherOwner) {
+			return Result{State: Failed, Message: "Cannot remediate " + entityName(s.Entity) + ": " + err.Error()}, nil
+		}
 
-	switch {
-	case errors.Is(err, kubeclient.ErrOtherOwner):
-		return Result{State: Failed, Message: "Cannot remediate " + entityName(s.Entity) + ": " + err.Error()}, nil
-	case err != nil:
 		return Result{}, fmt.Errorf("failed to find the RemediationRequest of %s: %w", s.Action, err)
-	case remediationRequest.DeletionTimestamp != nil:
+	}
+
+	if remediationRequest.DeletionTimestamp != nil {
 		return Result{
 			State:   Running,
 			Message: "Remediate: waiting for the old RemediationRequest " + s.Name + " of " + entityName(s.Entity) + " to go",
@@ -57,11 +61,11 @@ func (s *Remediate) Execute(ctx context.Context) (result Result, err error) {
 	state, condition := remediationrequests.StateOf(remediationRequest)
 
 	switch state {
-	case remediationrequests.StateSucceeded:
+	case sharedtypes.RequestStateSucceeded:
 		return Result{State: Succeeded}, nil
-	case remediationrequests.StateFailed, remediationrequests.StateRefused:
+	case sharedtypes.RequestStateFailed, remediationrequests.StateRefused:
 		return Result{State: Failed, Message: endMessage(s.Name, state, condition)}, nil
-	case remediationrequests.StateInProgress:
+	case sharedtypes.RequestStateInProgress:
 	}
 
 	return Result{
@@ -76,26 +80,28 @@ func (s *Remediate) find(ctx context.Context) (*incidentv1alpha1.RemediationRequ
 	remediationRequest := &incidentv1alpha1.RemediationRequest{}
 
 	err := s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, remediationRequest)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			created, err := remediationrequests.Create(
+				ctx,
+				s.Client,
+				s.Incident,
+				s.Name,
+				s.Entity,
+				s.Action,
+				maps.Clone(s.Parameters),
+			)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create the RemediationRequest %s: %w", s.Name, err)
+			}
 
-	switch {
-	case apierrors.IsNotFound(err):
-		created, err := remediationrequests.Create(
-			ctx,
-			s.Client,
-			s.Incident,
-			s.Name,
-			s.Entity,
-			s.Action,
-			maps.Clone(s.Parameters),
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create the RemediationRequest %s: %w", s.Name, err)
+			return created, nil
 		}
 
-		return created, nil
-	case err != nil:
 		return nil, fmt.Errorf("failed to read the RemediationRequest %s: %w", s.Name, err)
-	case !metav1.IsControlledBy(remediationRequest, s.Incident):
+	}
+
+	if !metav1.IsControlledBy(remediationRequest, s.Incident) {
 		return nil, fmt.Errorf(
 			"failed to adopt the RemediationRequest %s: %w",
 			s.Name,
@@ -121,12 +127,15 @@ func (s *Remediate) IsActive(ctx context.Context) (bool, error) {
 	remediationRequest := &incidentv1alpha1.RemediationRequest{}
 
 	err := s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, remediationRequest)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("failed to read the RemediationRequest %s: %w", s.Name, err)
+	}
 
 	switch {
-	case apierrors.IsNotFound(err):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("failed to read the RemediationRequest %s: %w", s.Name, err)
 	case !metav1.IsControlledBy(remediationRequest, s.Incident):
 		return false, nil
 	case remediationRequest.DeletionTimestamp != nil:
@@ -135,11 +144,11 @@ func (s *Remediate) IsActive(ctx context.Context) (bool, error) {
 
 	state, _ := remediationrequests.StateOf(remediationRequest)
 
-	return state == remediationrequests.StateInProgress, nil
+	return state == sharedtypes.RequestStateInProgress, nil
 }
 
 // endMessage describes a RemediationRequest named name that ended with no success, with the message of its plugin.
-func endMessage(name string, state remediationrequests.State, condition *metav1.Condition) string {
+func endMessage(name string, state sharedtypes.RequestState, condition *metav1.Condition) string {
 	detail := ""
 	if condition != nil {
 		detail = ": " + cmp.Or(condition.Message, condition.Reason)

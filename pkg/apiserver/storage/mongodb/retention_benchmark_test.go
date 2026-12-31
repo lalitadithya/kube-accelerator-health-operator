@@ -153,7 +153,6 @@ var _ = Describe("The MongoDB driver under a load of the creates of the history"
 		func(ctx SpecContext, withTTL bool) {
 			database := server.NewDatabase()
 			history := History{
-				Resource:  historyReports,
 				Retention: 4 * 7 * 24 * time.Hour,
 				Clock:     clock.RealClock{},
 			}
@@ -164,7 +163,7 @@ var _ = Describe("The MongoDB driver under a load of the creates of the history"
 			)
 
 			if withTTL {
-				driver, err = OpenHistory(ctx, client, database, groupOptions, nil, history)
+				driver, err = OpenHistory(ctx, client, database, historyReports.Resource, groupOptions, nil, history)
 			} else {
 				driver, err = Open(ctx, client, database, historyReports.Resource, groupOptions, nil)
 			}
@@ -195,12 +194,11 @@ var _ = Describe("The MongoDB driver under a load of the creates of the history"
 	It("measures the creates while the TTL monitor deletes at about the insert rate, with a retention of one minute",
 		func(ctx SpecContext) {
 			history := History{
-				Resource:  historyReports,
 				Retention: steadyRetention,
 				Clock:     clock.RealClock{},
 			}
 
-			driver, err := OpenHistory(ctx, client, server.NewDatabase(), groupOptions, nil, history)
+			driver, err := OpenHistory(ctx, client, server.NewDatabase(), historyReports.Resource, groupOptions, nil, history)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(driver.Close)
 

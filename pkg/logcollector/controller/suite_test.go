@@ -8,13 +8,13 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/rest"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -24,10 +24,15 @@ func TestController(t *testing.T) {
 	RunSpecs(t, "Log Collector Controller Suite")
 }
 
+// serviceAccount is the ServiceAccount of the controller in the chart.
+const serviceAccount = "logcollector-controller"
+
 var (
 	// env is the API server of the suite.
 	env *testenv.Environment
-	// suiteCache is the cache of the Incidents, the Nodes and the pods of the passes, with the options of production.
+	// controllerConfig is the configuration of the ServiceAccount of the controller, with the RBAC of the chart.
+	controllerConfig *rest.Config
+	// suiteCache is the cache of the Incidents, the Nodes and the pods of the reconciles, with the options of production.
 	suiteCache ctrlcache.Cache
 	// stopCache stops suiteCache.
 	stopCache context.CancelFunc
@@ -43,10 +48,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
+	Expect(env.InstallRBAC(ctx)).To(Succeed())
 
-	options := healthcache.OptionsFor(nodecache.NewPruningKeys(), nil, nil)
+	controllerConfig, err = env.ControllerConfig(serviceAccount)
+	Expect(err).NotTo(HaveOccurred())
+
+	options := healthcache.OptionsFor(healthcache.NewPruningKeys(), nil, nil)
 	options.Scheme = env.Scheme
-	suiteCache, err = ctrlcache.New(env.Config, options)
+	suiteCache, err = ctrlcache.New(env.ManagerConfig, options)
 	Expect(err).NotTo(HaveOccurred())
 
 	informerObjects := []client.Object{&incidentv1alpha1.Incident{}, &corev1.Node{}, &corev1.Pod{}}

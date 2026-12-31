@@ -3,7 +3,7 @@
 ## Overview
 
 A `PipelinePolicy` tells each stage of the pipeline what to do with the failures of a node. It is a cluster-scoped
-custom resource with a list of rules. A rule matches an entry of an `Incident` and the `Node`, and has a section for one
+custom resource with a list of rules. A rule matches an entry of an `Incident` and the `Node`, and has a policy for one
 or more stages. A rule can also have a circuit breaker of its quarantines.
 
 With no `PipelinePolicy`, the stages act on no node, and the apiserver keeps no impact in an `Incident`.
@@ -27,13 +27,14 @@ spec:
         expression: "'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'training'"
     quarantine:
       enabled: true
-      cordon: {}
+      cordon:
+        enabled: true
     circuitBreaker:
       enabled: true
       maxQuarantinedInWindow: 10%
     drain:
       enabled: true
-      policies:
+      podPolicies:
       - namespaces: ["training-*"]
         mode: Evict
     logCollection:
@@ -48,18 +49,23 @@ spec:
 
 | Field | Description |
 | --- | --- |
-| `name` | The name of the rule in the logs and the metrics: at most 63 lowercase letters, digits and dashes. |
+| `name` | The name of the rule in the status, the logs and the metrics: at most 63 lowercase letters, digits and dashes. |
 | `priority` | The priority of the rule. Of the rules that match, the rule with the highest priority decides. |
 | `match` | The condition of the rule: `all` or `any` of a list of CEL expressions. |
-| `quarantine` | The quarantine section. See [Quarantine Configuration](quarantine.md). |
+| `quarantine` | The quarantine policy. See [Quarantine Configuration](quarantine.md). |
 | `circuitBreaker` | The limit of the quarantines of the rule. See [Quarantine Configuration](quarantine.md#circuit-breakers). |
-| `drain` | The drain section. See [Drain Configuration](drainer.md). |
-| `logCollection` | The log collection section. See [Log Collection](../log-collection.md#configuration). |
-| `remediation` | The remediation section. See [Remediation Configuration](remediation.md). |
-| `revalidation` | The revalidation section: the tests after a repair. See [Remediation Configuration](remediation.md). |
+| `drain` | The drain policy. See [Drain Configuration](drainer.md). |
+| `logCollection` | The log collection policy. See [Log Collection](../log-collection.md#configuration). |
+| `remediation` | The remediation policy. See [Remediation Configuration](remediation.md). |
+| `revalidation` | The revalidation policy: the tests after a repair. See [Remediation Configuration](remediation.md). |
 
-A rule needs at least one section. A circuit breaker is no section: an enabled breaker needs an enabled quarantine
-section in its rule. A policy has at most 64 rules.
+A rule needs the policy of at least one stage. The circuit breaker is not a stage: an enabled breaker needs an enabled
+quarantine policy in its rule. A `PipelinePolicy` has at most 64 rules.
+
+The name of a rule is unique in all the `PipelinePolicy`s. The status of an `Incident` keeps the name of the rule of
+each stage. The circuit breaker of a rule also has the name of the rule. The apiserver and the controller-manager read
+the policies at their start. A rule name in two policies stops the start with an error that names the rule and the two
+policies.
 
 ## Match
 
@@ -98,8 +104,8 @@ incident.impact.exists(i, i.entity != null && i.entity.kind == 'gpu')
 incident.impact.all(i, i.agent.startsWith('gpu-health/'))
 ```
 
-A rule with a quarantine section must also match the entry after its impacts resolve, else the stage cannot release the
-node. See [Quarantine](../quarantine.md#rule-based-decisions-with-cel).
+The release evaluates no rule: it lifts the parts of the stored quarantine plan. Thus a rule that does not match a
+resolved entry cannot keep a node quarantined. See [Quarantine](../quarantine.md#rule-based-decisions-with-cel).
 
 ### The Node Variable
 
@@ -123,24 +129,24 @@ The pipeline joins the rules of all the policies in one order:
 2. For an equal priority, the name of the policy.
 3. In one policy, the place of the rule.
 
-For each stage, the first rule that has the section of the stage, and that matches, decides. Each stage reads the
+For each stage, the first rule that has the policy of the stage, and that matches, decides. Each stage reads the
 selected entry of the `Incident`: the open entry of the highest type. When no entry is open, the rules read each
 entry, for the release of the node.
 
-## Sections and the Chain of Stages
+## Stage Policies and the Chain of Stages
 
-Each section has a field `enabled`:
+Each stage policy has a field `enabled`:
 
-| Section | `enabled: true` | `enabled: false` |
+| Policy | `enabled: true` | `enabled: false` |
 | --- | --- | --- |
-| `quarantine` | Quarantine the node with the cordon, the taint and the label of the section. | Keep the node out of quarantine. |
-| `drain` | Drain the node with the pod policies of the section. | Stop the pipeline at the drain. |
+| `quarantine` | Quarantine the node with the cordon, the taint and the label of the policy. | Keep the node out of quarantine. |
+| `drain` | Drain the node with the pod policies in `podPolicies`. | Stop the pipeline at the drain. |
 | `logCollection` | Collect the logs of the node. | Do not collect the logs. |
 | `remediation` | Repair the node with `RemediationRequest`s. | Stop the pipeline at the remediation. |
-| `revalidation` | Test each repaired entity with the tests of the section. | Test each repaired entity only with the tests of its impacts. |
+| `revalidation` | Test each repaired entity with the tests of the policy. | Test each repaired entity only with the tests of its impacts. |
 
-A stage starts only when the stage before it succeeded. A stage does not write when no rule has its section, or when
-the section has `enabled: false`. Then the later stages do not start. The log collection is the exception: with
+A stage starts only when the stage before it succeeded. A stage does not write when no rule has its policy, or when
+the policy has `enabled: false`. Then the later stages do not start. The log collection is the exception: with
 no rule, `LogCollected` becomes `True`, and the remediation goes on.
 
 The release does not wait for a stage that did not start. When the failures end, the quarantine stage releases the
@@ -154,9 +160,9 @@ It drops the new impacts of an entry that no rule selects, and logs the drop. It
 ## A Rule That Fails
 
 A rule that fails to evaluate does not match, and the evaluation goes on. When the failed rule could have won, the stage
-returns an error, and the pass runs again. The metric `accelerator_health_rule_set_errors_total` counts the failures by
-stage and rule, and `accelerator_health_rule_set_matches_total` counts the decisions that each rule won. An evaluation
-stops when its CEL cost goes over 1,000,000.
+returns an error, and the reconcile runs again. The metric `accelerator_health_rule_set_errors_total` counts the
+failures by stage and rule, and `accelerator_health_rule_set_matches_total` counts the decisions that each rule won. An
+evaluation stops when its CEL cost goes over 1,000,000.
 
 A rule that does not compile stops the start of the apiserver and of the controller-manager.
 
@@ -166,11 +172,12 @@ The CRD refuses a policy with these errors:
 
 | Message | Fix |
 | --- | --- |
-| `set at least one of quarantine, drain, logCollection, remediation and revalidation` | Add a section. |
+| `set at least one of quarantine, drain, logCollection, remediation and revalidation` | Add a stage policy. |
 | `match can use only Incident and Node rules` | Remove the `Pod` condition. |
 | `set exactly one of all and any` | Use `all` or `any`. |
-| `an enabled quarantine sets at least one of cordon, taint and label, and a disabled quarantine sets none of them` | Add a mark, or set `enabled: false` with no mark. |
-| `an enabled drain sets policies, and a disabled drain sets no other field` | Add pod policies, or remove them. |
+| `an enabled quarantine sets at least one of an enabled cordon, taint and label, and a disabled quarantine sets none of them` | Add a mark, or set `enabled: false` with no mark. |
+| `cordon.enabled: Required value` | Set `enabled` in the `cordon`. |
+| `an enabled drain sets podPolicies, and a disabled drain sets no other field` | Add pod policies, or remove them. |
 | `a disabled remediation sets no other field` | Remove the parameters of a disabled remediation. |
 | `a disabled revalidation names no test` | Remove the tests of a disabled revalidation. |
 

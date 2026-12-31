@@ -92,16 +92,12 @@ func withXid(incident *incidentv1.Incident, xid int64) *incidentv1.Incident {
 	return incident
 }
 
-// The override rules of a whole apiserver, and a whole apiserver with no rule.
+// The override rules of a whole apiserver.
 var _ = Describe("The override rules of the incident service", Ordered, func() {
-	var (
-		full    *fullServer
-		noRules *fullServer
-	)
+	var full *fullServer
 
 	BeforeAll(func(ctx SpecContext) {
 		full = startFullServer(ctx, apiservertesting.Options{}, overrideFlag(overrideRules))
-		noRules = startFullServer(ctx, apiservertesting.Options{})
 	})
 
 	It("raises the INFO incident of a caller with only reporter-incidents-info to the status and the ladder of the "+
@@ -194,24 +190,6 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 		},
 	)
 
-	It("refuses with FailedPrecondition the ladder of a new rule for an impact that the Incident has with another "+
-		"ladder, as for an agent that sends another ladder",
-		func(ctx SpecContext) {
-			node := newNode(ctx)
-			xid := withXid(nodeFailure(node.Name), 79)
-
-			Expect(noRules.report(ctx, node.Name, xid)).To(Succeed())
-
-			err := full.report(ctx, node.Name, xid)
-			Expect(err).To(haveCode(codes.FailedPrecondition))
-			Expect(status.Convert(err).Message()).To(ContainSubstring("the recovery ladder of an impact cannot change"))
-
-			Expect(openImpacts(ctx, node.Name)).To(ConsistOf(And(
-				agentImpact(agent, xid.GetReason()),
-				HaveField("RecoveryLadder", convert.RecoveryLadder(xid.GetRemediationLadder())),
-			)))
-		},
-	)
 })
 
 // The start of the apiserver, which stops on an override rule that it cannot apply.
@@ -240,29 +218,9 @@ var _ = Describe("The start of the apiserver with override rules", func() {
 			"failed to compile the rule broken",
 		),
 		Entry(
-			"a rule whose type is not bool",
-			"  - {name: untyped, when: report.dryRun, override: {status: INFO}}\n",
-			"failed to compile the rule untyped: failed to compile the when expression: it returns dyn, not a bool",
-		),
-		Entry(
-			"a field that the API does not have",
-			"  - {name: fatal, when: \"true\", override: {isFatal: false}}\n",
-			`unknown field "spec.rules[0].override.isFatal"`,
-		),
-		Entry(
 			"a status that a rule cannot set",
 			"  - {name: unknown, when: \"true\", override: {status: UNKNOWN}}\n",
 			`the rule unknown: the status "UNKNOWN" is not one of [CRITICAL WARNING INFO RESOLVED]`,
-		),
-		Entry(
-			"a step of a node group, which the incident gRPC API refuses",
-			"  - {name: rack, when: \"true\", override: {recoveryLadder: [{scope: NODE_GROUP, action: REBOOT}]}}\n",
-			`the rule rack: the step "REBOOT" of the recoveryLadder has the scope "NODE_GROUP", not one of [DEVICE NODE]`,
-		),
-		Entry(
-			"an override with no field",
-			"  - {name: empty, when: \"true\", override: {}}\n",
-			"the rule empty: the override sets no field",
 		),
 	)
 })

@@ -2,18 +2,17 @@ package breaker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/klog/v2"
+
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
-// errNotLoaded is the error of Tripped, Admit, Release and Forget before a load ends.
-var errNotLoaded = errors.New("the circuit breakers are not loaded")
+// errNotLoaded is the error of Stops, Admit, Release and Forget before a load ends.
+var errNotLoaded = fmt.Errorf("the circuit breakers are not loaded: %w", sharederrors.ErrNotReady)
 
 var (
 	// mu guards the state of the package: loaded and state.
@@ -26,9 +25,26 @@ var (
 	state *breakers
 )
 
-// Tripped reports whether a breaker of policy is TRIPPED, under the read lock; true with an error before a load.
+// Stops reports whether the breaker of rule is TRIPPED, and then logs that the reconcile of node stops.
+// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.breakerStops
+func Stops(ctx context.Context, rule, node string) (bool, error) {
+	tripped, err := ruleTripped(rule)
+	if err != nil {
+		return true, fmt.Errorf("failed to read the state of the breaker of rule %s: %w", rule, err)
+	}
+
+	if tripped {
+		klog.FromContext(ctx).V(2).Info("Skipped the reconcile: the circuit breaker of the rule is TRIPPED",
+			"node", node,
+			"rule", rule)
+	}
+
+	return tripped, nil
+}
+
+// ruleTripped reports whether the breaker of rule is TRIPPED, under the read lock; true with an error before a load.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.CurrentState
-func Tripped(policy string) (bool, error) {
+func ruleTripped(rule string) (bool, error) {
 	mu.RLock()
 	defer mu.RUnlock()
 
@@ -36,13 +52,13 @@ func Tripped(policy string) (bool, error) {
 		return true, errNotLoaded
 	}
 
-	policyBreakers := state.policies[policy]
+	breaker := state.rules[rule]
 
-	return policyBreakers != nil && policyBreakers.tripped(), nil
+	return breaker != nil && breaker.state == StateTripped, nil
 }
 
-// Admit reserves node in the breaker of rule, as policy/rule, under the write lock, or refuses with false at a trip.
-func Admit(ctx context.Context, rule string, node *corev1.Node) (bool, error) {
+// Admit reserves nodeName in the breaker of rule, under the write lock, or refuses with false at a trip of the breaker.
+func Admit(ctx context.Context, rule, nodeName string) (bool, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -50,50 +66,40 @@ func Admit(ctx context.Context, rule string, node *corev1.Node) (bool, error) {
 		return false, errNotLoaded
 	}
 
-	ruleGuard, guarded := state.guards[rule]
-	if !guarded {
-		return true, nil
-	}
-
-	policyBreakers := ruleGuard.policyBreakers
-	if policyBreakers.tripped() {
-		klog.FromContext(ctx).V(2).Info("Refused the quarantine: a circuit breaker of the policy is TRIPPED",
-			"rule", rule,
-			"node", node.Name)
-
-		return false, policyBreakers.storeTrip(ctx, state.configMaps)
-	}
-
-	breaker := ruleGuard.breaker
+	breaker := state.rules[rule]
 	if breaker == nil {
-		klog.FromContext(ctx).V(2).Info("Admitted the quarantine: the rule has no circuit breaker",
-			"rule", rule,
-			"node", node.Name)
-
 		return true, nil
+	}
+
+	if breaker.state == StateTripped {
+		klog.FromContext(ctx).V(2).Info("Refused the quarantine: the circuit breaker of the rule is TRIPPED",
+			"rule", rule,
+			"node", nodeName)
+
+		return false, breaker.storeTrip(ctx, state.configMaps)
 	}
 
 	now := time.Now()
-	if breaker.reserved(node.Name, now) {
+	if breaker.reserved(nodeName, now) {
 		return true, nil
 	}
 
-	tripped, err := policyBreakers.trip(ctx, breaker, node.Name, now)
+	tripped, err := breaker.trip(ctx, nodeName, now)
 	if err != nil {
 		return false, fmt.Errorf("failed to check the bounds of rule %s: %w", rule, err)
 	}
 
 	if tripped {
-		return false, policyBreakers.storeTrip(ctx, state.configMaps)
+		return false, breaker.storeTrip(ctx, state.configMaps)
 	}
 
-	breaker.reserve(ctx, node.Name, now)
+	breaker.reserve(ctx, nodeName, now)
 
 	return true, nil
 }
 
-// Release removes the quarantined slot of nodeName from the breakers of policy, under the write lock.
-func Release(ctx context.Context, policy, nodeName string) error {
+// Release removes the quarantined slot of nodeName from the breaker of rule, under the write lock.
+func Release(ctx context.Context, rule, nodeName string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -101,14 +107,14 @@ func Release(ctx context.Context, policy, nodeName string) error {
 		return errNotLoaded
 	}
 
-	if policyBreakers := state.policies[policy]; policyBreakers != nil {
-		policyBreakers.release(ctx, nodeName)
+	if breaker := state.rules[rule]; breaker != nil {
+		breaker.release(ctx, nodeName)
 	}
 
 	return nil
 }
 
-// Forget removes the quarantined slot of nodeName from the breakers of each policy, for a node whose Incident is gone.
+// Forget removes the quarantined slot of nodeName from each breaker, for a node whose Incident is gone.
 func Forget(ctx context.Context, nodeName string) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -117,8 +123,8 @@ func Forget(ctx context.Context, nodeName string) error {
 		return errNotLoaded
 	}
 
-	for _, policyBreakers := range state.policies {
-		policyBreakers.release(ctx, nodeName)
+	for _, breaker := range state.rules {
+		breaker.release(ctx, nodeName)
 	}
 
 	return nil
@@ -143,142 +149,4 @@ func install(loadedState *breakers) {
 	}
 
 	state = loadedState
-}
-
-// tripped reports whether a breaker of the policy is TRIPPED.
-func (p *policyBreakers) tripped() bool {
-	for _, breaker := range p.breakers {
-		if breaker.state == StateTripped {
-			return true
-		}
-	}
-
-	return false
-}
-
-// breakerOf returns the breaker of the rule of the policy, or nil for a rule with no enabled circuit breaker.
-func (p *policyBreakers) breakerOf(rule string) *slidingWindowBreaker {
-	for _, breaker := range p.breakers {
-		if breaker.rule == rule {
-			return breaker
-		}
-	}
-
-	return nil
-}
-
-// reserved reports whether the breaker counts nodeName already: in its quarantined slots and in its window.
-func (b *slidingWindowBreaker) reserved(nodeName string, now time.Time) bool {
-	if !b.quarantined.Has(nodeName) {
-		return false
-	}
-
-	if !b.windowed() {
-		return true
-	}
-
-	b.slideWindow(now)
-
-	_, counted := b.nodeToIndex[nodeName]
-
-	return counted
-}
-
-// trip checks the bounds of breaker for the admission of nodeName, and trips breaker when the node passes one.
-func (p *policyBreakers) trip(
-	ctx context.Context,
-	breaker *slidingWindowBreaker,
-	nodeName string,
-	now time.Time,
-) (bool, error) {
-	totalNodes, err := breaker.pool.count()
-	if err != nil {
-		return false, fmt.Errorf("failed to count the nodes of breaker %s: %w", breaker.rule, err)
-	}
-
-	if totalNodes == 0 {
-		return false, nil
-	}
-
-	reached, err := breaker.boundReached(ctx, nodeName, totalNodes, now)
-	if err != nil {
-		return false, fmt.Errorf("failed to check breaker %s: %w", breaker.rule, err)
-	}
-
-	if !reached {
-		return false, nil
-	}
-
-	breaker.state = StateTripped
-	breaker.recordState()
-
-	klog.FromContext(ctx).Error(nil, "Circuit breaker TRIPPED: the new quarantines of the policy wait for a reset",
-		"policy", p.policy,
-		"breaker", breaker.rule,
-		"configMap", p.policy,
-		"node", nodeName,
-		"totalNodes", totalNodes)
-
-	return true, nil
-}
-
-// storeTrip writes the states of the breakers when the ConfigMap does not keep a trip yet.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.ForceState
-func (p *policyBreakers) storeTrip(ctx context.Context, configMaps typedcorev1.ConfigMapInterface) error {
-	unwritten := false
-
-	for _, breaker := range p.breakers {
-		if breaker.state != breaker.storedState {
-			unwritten = true
-		}
-	}
-
-	if !unwritten {
-		return nil
-	}
-
-	if err := p.store(ctx, configMaps); err != nil {
-		return fmt.Errorf("failed to write the trip of PipelinePolicy %s: %w", p.policy, err)
-	}
-
-	klog.FromContext(ctx).Info("Wrote the state of the circuit breakers",
-		"policy", p.policy,
-		"configMap", p.policy,
-		"state", StateTripped)
-
-	return nil
-}
-
-// reserve adds nodeName to the window of the breaker at now and to its quarantined slots, and records the window.
-// NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.recordCordonEventInCircuitBreaker
-func (b *slidingWindowBreaker) reserve(ctx context.Context, nodeName string, now time.Time) {
-	b.addCordonEvent(nodeName, now)
-	b.quarantined.Insert(nodeName)
-	b.recordUtilization()
-
-	klog.FromContext(ctx).V(2).Info("Reserved the slots of the node in the circuit breaker",
-		"policy", b.policy,
-		"breaker", b.rule,
-		"node", nodeName)
-}
-
-// release removes nodeName from the quarantined slots of each breaker of the policy; the windows keep its cordon.
-func (p *policyBreakers) release(ctx context.Context, nodeName string) {
-	released := false
-
-	for _, breaker := range p.breakers {
-		if breaker.quarantined.Has(nodeName) {
-			breaker.quarantined.Delete(nodeName)
-
-			released = true
-		}
-	}
-
-	if !released {
-		return
-	}
-
-	klog.FromContext(ctx).V(2).Info("Released the quarantined slots of the node in the circuit breakers",
-		"policy", p.policy,
-		"node", nodeName)
 }

@@ -12,102 +12,29 @@ import (
 	"strings"
 
 	"github.com/google/cel-go/cel"
-	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // ErrRuleKind means that a rule kind is not Incident, Node or Pod.
 // NVSentinel: commons/pkg/ruleset/validate.go: ErrRuleKind
-var ErrRuleKind = errors.New("invalid rule kind")
+var ErrRuleKind = fmt.Errorf("invalid rule kind: %w", sharederrors.ErrInvalid)
 
 // ErrRuleExpression means that a CEL expression does not compile, or does not return a boolean.
 // NVSentinel: commons/pkg/ruleset/validate.go: ErrRuleExpression
-var ErrRuleExpression = errors.New("invalid rule expression")
+var ErrRuleExpression = fmt.Errorf("invalid rule expression: %w", sharederrors.ErrInvalid)
 
 // ErrMissingInput means that a rule needs the entry, the Node or the pod, and the caller did not give it.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: ErrMissingInput
-var ErrMissingInput = errors.New("missing rule input")
-
-// Input is what the rules read: an Incident rule reads Entry, a Node rule reads Node, and a Pod rule reads Pod.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: Input
-type Input struct {
-	// Entry is the entry of an Incident that an Incident rule reads.
-	Entry *incidentv1alpha1.IncidentEntry
-	// Node is the Node that a Node rule reads.
-	Node *corev1.Node
-	// ResourceSlices are the ResourceSlices of Node, which a Node rule with the functions of the criteria reads.
-	ResourceSlices []resourcev1.ResourceSlice
-	// Pod is the pod that a Pod rule reads.
-	Pod *corev1.Pod
-
-	// AnyNode makes each Node rule match when Node is nil.
-	AnyNode bool
-
-	// AnyEntry makes each Incident rule match when Entry is nil.
-	AnyEntry bool
-
-	// TypeOnly makes each Incident rule read only the type of Entry and a set selector, and match when it needs more.
-	TypeOnly bool
-}
-
-// EvaluationError reports the rule set whose evaluation failed, which could have won.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: EvaluationError
-type EvaluationError struct {
-	// RuleSet is the name of the rule set.
-	RuleSet string
-	// Err is the error of the evaluation.
-	Err error
-}
-
-// Error returns the message of Err, with the name of the rule set.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: EvaluationError.Error
-func (e *EvaluationError) Error() string {
-	return fmt.Sprintf("failed to evaluate rule set %q: %v", e.RuleSet, e.Err)
-}
-
-// Unwrap returns Err, for errors.Is and errors.As.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: EvaluationError.Unwrap
-func (e *EvaluationError) Unwrap() error { return e.Err }
+var ErrMissingInput = fmt.Errorf("missing rule input: %w", sharederrors.ErrInvalid)
 
 // Evaluator holds the rule sets of a stage, compiled and in the order of evaluation.
 // NVSentinel: commons/pkg/ruleset/evaluate.go: Evaluator
 type Evaluator[T Item] struct {
 	// ruleSets holds the compiled rule sets in the order of evaluation.
 	ruleSets []compiledRuleSet[T]
-}
-
-// compiledRuleSet is a rule set with its compiled rules.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRuleSet
-type compiledRuleSet[T Item] struct {
-	// item is the rule set as the caller stores it.
-	item T
-	// name is the name of the rule set.
-	name string
-	// all holds the compiled rules of the all list.
-	all []compiledRule
-	// any holds the compiled rules of the any list.
-	any []compiledRule
-
-	// reading is what the rule set reads of an entry.
-	reading celrule.Reading
-}
-
-// compiledRule holds one compiled rule of the kind Incident, Node or Pod.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule
-type compiledRule struct {
-	// path names the rule in the errors, such as match.all[1].
-	path string
-	// incident is the compiled rule of the kind Incident, or nil.
-	incident *celrule.IncidentRule
-	// node is the compiled rule of the kind Node, or nil.
-	node *celrule.NodeRule
-	// pod is the compiled rule of the kind Pod, or nil.
-	pod *celrule.PodRule
-	// namespaces matches the namespaces of the namespace glob of a Pod rule, or is nil for each namespace.
-	namespaces *regexp.Regexp
 }
 
 // Compile compiles the rule sets, and orders them by priority, then by the order of the configuration.
@@ -353,85 +280,4 @@ func (e *Evaluator[T]) Items() []T {
 	}
 
 	return items
-}
-
-// matches gives the result of && in CEL for the all list when it has rules, else of || for the any list.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRuleSet.matches
-// NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAll
-// NVSentinel: commons/pkg/ruleset/evaluate.go: evaluateAny
-// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluate
-func (r compiledRuleSet[T]) matches(ctx context.Context, input Input) (bool, error) {
-	rules, all := r.all, true
-	if len(rules) == 0 {
-		rules, all = r.any, false
-	}
-
-	var firstErr error
-
-	for _, rule := range rules {
-		isMatch, err := rule.evaluate(ctx, input)
-		if err != nil {
-			firstErr = cmp.Or(firstErr, fmt.Errorf("failed to evaluate %s: %w", rule.path, err))
-
-			continue
-		}
-
-		if isMatch != all {
-			return isMatch, nil
-		}
-	}
-
-	if firstErr != nil {
-		return false, firstErr
-	}
-
-	return all, nil
-}
-
-// evaluate evaluates the rule against the entry, the Node or the pod of input.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluateInput
-func (r compiledRule) evaluate(ctx context.Context, input Input) (bool, error) {
-	if r.pod != nil {
-		if input.Pod == nil {
-			return false, fmt.Errorf("%w: a %s rule needs the pod", ErrMissingInput, incidentv1alpha1.RuleKindPod)
-		}
-
-		if r.namespaces != nil && !r.namespaces.MatchString(input.Pod.Namespace) {
-			return false, nil
-		}
-
-		return r.pod.Evaluate(ctx, input.Pod)
-	}
-
-	if r.incident != nil {
-		return r.evaluateIncident(ctx, input)
-	}
-
-	if input.Node == nil {
-		if input.AnyNode {
-			return true, nil
-		}
-
-		return false, fmt.Errorf("%w: a %s rule needs the Node", ErrMissingInput, incidentv1alpha1.RuleKindNode)
-	}
-
-	return r.node.Evaluate(ctx, input.Node, input.ResourceSlices)
-}
-
-// evaluateIncident evaluates the Incident rule against the entry of input, or matches with AnyEntry and no entry.
-// NVSentinel: commons/pkg/ruleset/evaluate.go: compiledRule.evaluateInput
-func (r compiledRule) evaluateIncident(ctx context.Context, input Input) (bool, error) {
-	if input.Entry == nil {
-		if input.AnyEntry {
-			return true, nil
-		}
-
-		return false, fmt.Errorf("%w: an %s rule needs the entry", ErrMissingInput, incidentv1alpha1.RuleKindIncident)
-	}
-
-	if input.TypeOnly {
-		return r.incident.EvaluateType(ctx, input.Entry)
-	}
-
-	return r.incident.Evaluate(ctx, input.Entry)
 }

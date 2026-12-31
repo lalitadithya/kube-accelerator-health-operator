@@ -2,16 +2,16 @@
 
 ## Overview
 
-The drain stage moves the workloads off a quarantined node. This document describes the drain section of a rule, the
+The drain stage moves the workloads off a quarantined node. This document describes the drain policy of a rule, the
 device kinds, and the flags of the drainer controller. See [Drain](../drainer.md) for how the stage
 works.
 
-## The Drain Section
+## The Drain Policy
 
 ```yaml
 drain:
   enabled: true
-  policies:
+  podPolicies:
   - namespaces: ["inference-*"]
     mode: Evict
   - namespaces: ["training-*"]
@@ -29,7 +29,7 @@ drain:
 | Field | Description |
 | --- | --- |
 | `enabled` | `true`: drain the node. `false`: stop the pipeline at the drain. |
-| `policies` | The pod policies, in order: 1 to 32. An enabled section needs them, and a disabled section takes none. |
+| `podPolicies` | The pod policies, in order: 1 to 32. An enabled policy needs them, and a disabled policy takes none. |
 
 ## Pod Policies
 
@@ -45,8 +45,8 @@ The drain ignores a pod that no pod policy selects.
 | `timeout` | The time from the first step of the drain until the drain deletes the pods that are left. Only with `DeleteAfterTimeout`, and at least `1m`. |
 | `onlyPodRequestingDevices` | In a drain of the whole node: move only the pods of the policy that use a device of a device kind. |
 
-The mode `EvictionRequest` is in the API, but the drainer does not support it yet. A section with it stops the start of
-the controller-manager. `onlyPodRequestingDevices` needs at least one device kind.
+The mode `EvictionRequest` is in the API, but the drainer does not support it yet. A drain policy with it stops the
+start of the controller-manager. `onlyPodRequestingDevices` needs at least one device kind.
 
 ### The Order of the Steps
 
@@ -97,8 +97,7 @@ The first error stops the drain with `Drained` `Failed`. The other errors make t
 | `--drain-request-namespace` | The namespace of the release | The namespace of the pod | The namespace of the `DrainRequest`s. |
 | `--drainer-qps` | `controllerManager.drainer.qps` | `500` | The QPS of the client of the controller. |
 | `--drainer-burst` | `controllerManager.drainer.burst` | `1000` | The burst of the client of the controller. |
-| `--drainer-concurrent-reconciles` | `controllerManager.drainer.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
-| `--drainer-normal-event-qps` | `controllerManager.drainer.normalEventQPS` | `5` | The most `Normal` Events that the controller writes each second. `0` writes none. See [Read the Events of a Stage](../INTEGRATIONS.md#read-the-events-of-a-stage). |
+| `--drainer-concurrent-reconciles` | `controllerManager.drainer.concurrentReconciles` | `16` | The reconciles that run at the same time. The chart sets `64`. |
 | `--drainer-eviction-timeout` | `controllerManager.drainer.evictionTimeout` | `60s` | The grace period of an eviction, and the time after it until the drainer force-deletes the pod. |
 | `--drainer-not-ready-timeout` | `controllerManager.drainer.notReadyTimeout` | `5m` | The time after which a drain of the whole node ignores a pod that is not ready. |
 
@@ -112,7 +111,7 @@ time to stop.
 | --- | --- |
 | `accelerator_health_drainer_pod_evictions_total` | The eviction requests, by result. |
 | `accelerator_health_drainer_pod_force_deletions_total` | The pods that the drain deleted with force, by the namespace of the pod. |
-| `accelerator_health_drainer_force_delete_timeouts_total` | The drain passes that reached the timeout of `DeleteAfterTimeout`. |
+| `accelerator_health_drainer_force_delete_timeouts_total` | The drain reconciles that reached the timeout of `DeleteAfterTimeout`. |
 | `accelerator_health_incident_drain_start_time_seconds` | The start of the drain of each node that runs. |
 
 See [Metrics](../METRICS.md#drain).

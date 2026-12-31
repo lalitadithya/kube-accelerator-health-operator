@@ -9,9 +9,6 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/anypb"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,26 +18,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
-
-// The defaults of [NewIncident]: a GPU that fell off the bus, and a reboot.
-const (
-	// DefaultReason is the reason of a GPU that fell off the bus.
-	DefaultReason = "DeviceFellOffBus"
-	// DefaultAction is the reboot of the node.
-	DefaultAction = "REBOOT"
-)
-
-// Agent is the agent of the reports of the tests: namespace/name of AgentServiceAccount.
-const Agent = Namespace + "/" + AgentServiceAccount
-
-// IncidentBuilder builds an incident of the IncidentServiceV1 API, and keeps the node of its call.
-// NVSentinel: tests/helpers/healthevent.go: HealthEventTemplate
-type IncidentBuilder struct {
-	// nodeName is the name of the node of the call of the incident.
-	nodeName string
-	// incident is the incident that the builder builds.
-	incident *incidentv1.Incident
-}
 
 // NewIncident returns a builder of a critical failure of the node, with the defaults and one step: [DefaultAction].
 // NVSentinel: tests/helpers/healthevent.go: NewHealthEvent
@@ -62,84 +39,10 @@ func NewIncident(nodeName string) *IncidentBuilder {
 	}
 }
 
-// WithReason sets the reason of the incident.
-func (b *IncidentBuilder) WithReason(reason string) *IncidentBuilder {
-	b.incident.Reason = reason
-	return b
-}
-
-// Warning makes the incident a degradation, which has the status WARNING.
-func (b *IncidentBuilder) Warning() *IncidentBuilder {
-	b.incident.Status = incidentv1.IncidentStatus_WARNING
-	return b
-}
-
-// Info makes the incident an information with the status INFO, which the apiserver keeps only as a report.
-func (b *IncidentBuilder) Info() *IncidentBuilder {
-	b.incident.Status = incidentv1.IncidentStatus_INFO
-	return b
-}
-
-// DryRun sets the dry-run flag of the incident, which the apiserver then keeps only as a report, also when RESOLVED.
-func (b *IncidentBuilder) DryRun() *IncidentBuilder {
-	b.incident.DryRun = true
-	return b
-}
-
-// Resolved makes the incident the end of a failure: the status RESOLVED, with no recovery ladder.
-func (b *IncidentBuilder) Resolved() *IncidentBuilder {
-	b.incident.Status = incidentv1.IncidentStatus_RESOLVED
-	b.incident.RemediationLadder = nil
-
-	return b
-}
-
-// WithDevice makes the impact a device of the node, such as a GPU with its UUID, and keeps the recovery ladder.
-func (b *IncidentBuilder) WithDevice(kind, id string) *IncidentBuilder {
-	b.incident.Impact = []*incidentv1.Impact{{
-		Scope:         incidentv1.ScopeType_DEVICE,
-		ComponentKind: kind,
-		Identifier:    &incidentv1.Impact_Id{Id: id},
-	}}
-
-	return b
-}
-
-// WithLadder sets the recovery ladder. [Step] gives a step.
-func (b *IncidentBuilder) WithLadder(ladder ...*incidentv1.RemediationStep) *IncidentBuilder {
-	b.incident.RemediationLadder = ladder
-	return b
-}
-
-// WithTests sets the validation tests that the agent suggests.
-func (b *IncidentBuilder) WithTests(tests ...string) *IncidentBuilder {
-	b.incident.ValidationTests = tests
-	return b
-}
-
-// WithMeasurement adds the message to the measurements of the incident under key, as a google.protobuf.Any.
-func (b *IncidentBuilder) WithMeasurement(key string, message proto.Message) *IncidentBuilder {
-	ginkgo.GinkgoHelper()
-
-	value, err := anypb.New(message)
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-
-	if b.incident.Measurements == nil {
-		b.incident.Measurements = map[string]*anypb.Any{}
-	}
-
-	b.incident.Measurements[key] = value
-
-	return b
-}
-
 // Step returns a step of a recovery ladder.
 func Step(scope incidentv1.ScopeType, action string) *incidentv1.RemediationStep {
 	return &incidentv1.RemediationStep{Scope: scope, SuggestedAction: action}
 }
-
-// reportPageSize is the size of a page of a list of the IncidentReports: the apiserver refuses a list with no limit.
-const reportPageSize = 500
 
 // ListReports returns all the IncidentReports of the mode, from the pages of a list.
 func ListReports(ctx context.Context, reader client.Reader) ([]incidentv1alpha1.IncidentReport, error) {
@@ -271,90 +174,6 @@ func callOf(nodeName string, incidents []*IncidentBuilder) []*incidentv1.Inciden
 	}
 
 	return call
-}
-
-// ResolveNode reports the end of each impact of the agent with no validation tests: a RESOLVED for each reason.
-// NVSentinel: tests/helpers/healthevent.go: SendHealthyEvent
-func (f *Framework) ResolveNode(ctx context.Context, nodeName string) error {
-	incident, err := f.GetIncident(ctx, nodeName)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("failed to resolve the impacts of the node %s: %w", nodeName, err)
-	}
-
-	var call []*IncidentBuilder
-
-	for _, entry := range incident.Spec.Incidents {
-		for _, impact := range entry.Impact {
-			call = addResolved(call, nodeName, impact)
-		}
-	}
-
-	if len(call) == 0 {
-		return nil
-	}
-
-	if err := f.TryReport(ctx, call...); err != nil {
-		return fmt.Errorf("failed to resolve the impacts of the node %s: %w", nodeName, err)
-	}
-
-	return nil
-}
-
-// addResolved adds an impact of the agent that validation does not resolve to the RESOLVED incident of its reason.
-func addResolved(call []*IncidentBuilder, nodeName string, impact incidentv1alpha1.Impact) []*IncidentBuilder {
-	if impact.Agent != Agent || len(impact.ValidationTests) > 0 {
-		return call
-	}
-
-	var resolved *IncidentBuilder
-
-	for _, candidate := range call {
-		if candidate.incident.GetReason() == impact.Reason {
-			resolved = candidate
-			break
-		}
-	}
-
-	if resolved == nil {
-		resolved = NewIncident(nodeName).
-			WithReason(impact.Reason).
-			Resolved()
-		resolved.incident.Impact = nil
-		call = append(call, resolved)
-	}
-
-	end := resolvedImpact(nodeName, impact)
-
-	for _, other := range resolved.incident.GetImpact() {
-		if proto.Equal(other, end) {
-			return call
-		}
-	}
-
-	resolved.incident.Impact = append(resolved.incident.Impact, end)
-
-	return call
-}
-
-// resolvedImpact returns the impact of the gRPC API that names the entity of an impact of the Incident of the node.
-func resolvedImpact(nodeName string, impact incidentv1alpha1.Impact) *incidentv1.Impact {
-	if device, ok := incidentv1alpha1.SelectorOf(impact.Entity); ok {
-		return &incidentv1.Impact{
-			Scope:         incidentv1.ScopeType_DEVICE,
-			ComponentKind: device.Kind,
-			Identifier:    &incidentv1.Impact_Id{Id: device.Match},
-		}
-	}
-
-	return &incidentv1.Impact{
-		Scope:         incidentv1.ScopeType_NODE,
-		ComponentKind: incidentv1.ComponentKindNode,
-		Identifier:    &incidentv1.Impact_Name{Name: nodeName},
-	}
 }
 
 // GetIncident reads the Incident of the node.

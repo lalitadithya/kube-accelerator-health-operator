@@ -30,13 +30,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
-	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // The service accounts of the namespace default with the Role admin-incidents-all, and their agents.
@@ -135,7 +135,7 @@ func tokenOf(ctx context.Context, account string) bearer {
 func podTokenRequest(pod *corev1.Pod) *authenticationv1.TokenRequest {
 	return &authenticationv1.TokenRequest{
 		Spec: authenticationv1.TokenRequestSpec{
-			Audiences: []string{apiserveroptions.DefaultTokenAudience},
+			Audiences: []string{sharedtypes.DefaultTokenAudience},
 			BoundObjectRef: &authenticationv1.BoundObjectReference{
 				Kind:       "Pod",
 				APIVersion: "v1",
@@ -278,14 +278,19 @@ func (s *fullServer) reportAs(
 
 	for {
 		err := s.reportOnce(ctx, token, nodeName, incidents...)
+		if err != nil {
+			nodeNotCached := status.Code(err) == codes.Unavailable &&
+				strings.Contains(status.Convert(err).Message(), sharederrors.ErrNoNode.Error())
+			if !nodeNotCached || time.Now().After(deadline) {
+				return err
+			}
 
-		nodeNotCached := status.Code(err) == codes.Unavailable &&
-			strings.Contains(status.Convert(err).Message(), incidentservice.ErrNoNode.Error())
-		if !nodeNotCached || time.Now().After(deadline) {
-			return err
+			time.Sleep(pollingInterval)
+
+			continue
 		}
 
-		time.Sleep(pollingInterval)
+		return nil
 	}
 }
 
@@ -295,11 +300,13 @@ func (s *fullServer) cachedUID(ctx context.Context, nodeName string) func() type
 		nodeMetadata := healthcache.NodeMetadata()
 
 		err := s.server.Nodes.Get(ctx, client.ObjectKey{Name: nodeName}, nodeMetadata)
-		if apierrors.IsNotFound(err) {
-			return ""
-		}
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return ""
+			}
 
-		Expect(err).NotTo(HaveOccurred())
+			Expect(err).NotTo(HaveOccurred())
+		}
 
 		return nodeMetadata.UID
 	}
@@ -357,6 +364,7 @@ func expectIncident(ctx context.Context, kubeClient client.Client, node *corev1.
 	nodeImpact := incidentv1alpha1.Impact{
 		Reason:         failure.GetReason(),
 		Agent:          agent,
+		Revision:       1,
 		RecoveryLadder: convert.RecoveryLadder(failure.GetRemediationLadder()),
 	}
 	Expect(incident.Spec.Incidents).To(ConsistOf(
@@ -383,7 +391,7 @@ func expectIncident(ctx context.Context, kubeClient client.Client, node *corev1.
 	))
 	Expect(incident.ManagedFields).To(ConsistOf(
 		And(
-			HaveField("Manager", incidentservice.FieldManager),
+			HaveField("Manager", sharedtypes.IncidentService),
 			HaveField("Operation", metav1.ManagedFieldsOperationUpdate),
 		),
 		And(
@@ -399,7 +407,7 @@ func expectReport(ctx context.Context, kubeClient client.Client, node *corev1.No
 
 	Expect(reportsOf(ctx, kubeClient, node.Name, failure)).To(ContainElement(And(
 		HaveField("Name", MatchRegexp(uuidV7Name)),
-		HaveField("ManagedFields", ContainElement(HaveField("Manager", incidentservice.FieldManager))),
+		HaveField("ManagedFields", ContainElement(HaveField("Manager", sharedtypes.IncidentService))),
 	)))
 }
 
@@ -431,7 +439,7 @@ func expectTwoAgents(ctx context.Context, full *fullServer, kubeClient client.Cl
 	))
 	Expect(incident.ManagedFields).To(ConsistOf(
 		And(
-			HaveField("Manager", incidentservice.FieldManager),
+			HaveField("Manager", sharedtypes.IncidentService),
 			HaveField("Operation", metav1.ManagedFieldsOperationUpdate),
 		),
 		And(
@@ -561,7 +569,7 @@ var _ = Describe("The apiserver with its incident service in the CRD mode", Orde
 
 			err := full.reportOnce(ctx, full.agentToken, node.Name, nodeFailure(node.Name))
 			Expect(err).To(haveCode(codes.Unavailable))
-			Expect(err).To(MatchError(ContainSubstring(incidentservice.ErrNoNode.Error())))
+			Expect(err).To(MatchError(ContainSubstring(sharederrors.ErrNoNode.Error())))
 			expectNoIncident(ctx, node.Name)
 
 			replaced := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node.Name}}

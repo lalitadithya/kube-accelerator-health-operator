@@ -1,8 +1,8 @@
-// Package evaluator decides the drain of a node and its next step, as the drain sections of the PipelinePolicies say.
+// Package evaluator decides the drain of a node and its next step, as the drain policies of the PipelinePolicies say.
 //
-// A drain section that does not compile, or needs a feature that the drainer does not support yet, stops the start.
+// A drain policy that does not compile, or needs a feature that the drainer does not support yet, stops the start.
 //
-// The top rule that matches the entry of a plan, with a drain section, gives its section. With `enabled: false` or
+// The top rule that matches the entry of a plan, with a drain policy, gives its policy. With `enabled: false` or
 // no rule, there is no drain. A rule that fails to evaluate returns the error: it could have won.
 //
 // The first pod policy that selects a pod gives its mode. A step moves the pods of one mode: Evict, then

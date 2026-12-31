@@ -14,21 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PauseImage is the image of the pods of the tests: the pause image, which stops at once on SIGTERM.
-const PauseImage = "registry.k8s.io/pause:3.10"
-
-// PodOptions change the pods of [Framework.CreatePods].
-type PodOptions struct {
-	// Labels are the labels of each pod.
-	Labels map[string]string
-
-	// Finalizers are the finalizers of each pod, which keep a deleted pod `Terminating`.
-	Finalizers []string
-
-	// Mutate changes each pod before its creation.
-	Mutate func(*corev1.Pod)
-}
-
 // CreateNamespace creates a namespace named prefix-<5 random characters> for the spec, and returns its name.
 // NVSentinel: tests/helpers/kube.go: CreateNamespace
 func (f *Framework) CreateNamespace(ctx context.Context, prefix string) string {

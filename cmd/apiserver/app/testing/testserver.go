@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/clock"
 	netutils "k8s.io/utils/net"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -36,47 +34,11 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	preflightwebhook "github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight/webhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// The names of the RBAC of the chart, as the tests use them.
-const (
-	// ServerUser is the user of the apiserver, which sends the TokenReviews and the SubjectAccessReviews.
-	ServerUser = "apiserver"
-	// ReaderRole is the ClusterRole of the users that read the reports.
-	ReaderRole = "apiserver-reader"
-	// WriterRole is the ClusterRole of the users that write the reports.
-	WriterRole = "apiserver-writer"
-
-	// PreflightConfiguration is the MutatingWebhookConfiguration of the entry of the preflight webhook.
-	PreflightConfiguration = "apiserver-preflight"
-
-	// ReporterInfoRole is the Role of the callers that report the INFO incidents of the node of their token.
-	ReporterInfoRole = "reporter-incidents-info"
-	// ReporterAllRole is the Role of the callers that report the incidents of the node of their token.
-	ReporterAllRole = "reporter-incidents-all"
-	// AdminAllRole is the Role of the callers that report the incidents of each node.
-	AdminAllRole = "admin-incidents-all"
-
-	// incidentServiceRole is the ClusterRole of the incident service, and the name of its binding.
-	incidentServiceRole = "apiserver-incident-service"
-	// preflightRole is the ClusterRole of the preflight webhook, and the name of its binding.
-	preflightRole = "apiserver-preflight"
-	// clusterRoleKind is the kind of the roles of the bindings.
-	clusterRoleKind = "ClusterRole"
-)
-
-// The waits of the helpers.
-const (
-	// pollInterval is the time between two checks.
-	pollInterval = 100 * time.Millisecond
-	// pollTimeout is the longest wait.
-	pollTimeout = 30 * time.Second
-)
-
-// ReleaseNamespace is the namespace of the release of the test servers, with the Roles of the callers.
-const ReleaseNamespace = "kube-accelerator-health-operator"
 
 // CallerRoles are the subresources of incidents of the Roles of the callers in the chart, by the name of the Role.
 var CallerRoles = map[string]grpcauth.Subresource{
@@ -136,7 +98,7 @@ func BindRole(
 	role string,
 ) (*rbacv1.RoleBinding, error) {
 	binding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: namespace + "-" + account + "-" + role, Namespace: ReleaseNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: namespace + "-" + account + "-" + role, Namespace: sharedtypes.ReleaseNamespace},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
 			Kind:     "Role",
@@ -156,7 +118,7 @@ func BindRole(
 		Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: serviceaccount.MakeUsername(namespace, account),
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Namespace:   ReleaseNamespace,
+				Namespace:   sharedtypes.ReleaseNamespace,
 				Verb:        "report",
 				Group:       incidentv1alpha1.GroupVersion.Group,
 				Resource:    "incidents",
@@ -185,14 +147,14 @@ func BindRole(
 
 // addCallerRoles creates ReleaseNamespace with the Roles of the callers of the incident gRPC API, as the chart does.
 func addCallerRoles(ctx context.Context, env *testenv.Environment) error {
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ReleaseNamespace}}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sharedtypes.ReleaseNamespace}}
 	if err := client.IgnoreAlreadyExists(env.Client.Create(ctx, namespace)); err != nil {
-		return fmt.Errorf("failed to create the namespace %s: %w", ReleaseNamespace, err)
+		return fmt.Errorf("failed to create the namespace %s: %w", sharedtypes.ReleaseNamespace, err)
 	}
 
 	for name, subresource := range CallerRoles {
 		role := &rbacv1.Role{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ReleaseNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sharedtypes.ReleaseNamespace},
 			Rules: []rbacv1.PolicyRule{{
 				APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
 				Resources: []string{"incidents/" + string(subresource)},
@@ -231,7 +193,7 @@ func addUser(
 			ObjectMeta: metav1.ObjectMeta{Name: userName + "-auth-delegator"},
 			RoleRef: rbacv1.RoleRef{
 				APIGroup: rbacv1.GroupName,
-				Kind:     clusterRoleKind,
+				Kind:     sharedtypes.ClusterRoleKind,
 				Name:     "system:auth-delegator",
 			},
 			Subjects: subjects,
@@ -252,7 +214,7 @@ func addUser(
 			ObjectMeta: metav1.ObjectMeta{Name: userName + "-incident-service"},
 			RoleRef: rbacv1.RoleRef{
 				APIGroup: rbacv1.GroupName,
-				Kind:     clusterRoleKind,
+				Kind:     sharedtypes.ClusterRoleKind,
 				Name:     incidentServiceRole,
 			},
 			Subjects: subjects,
@@ -261,7 +223,7 @@ func addUser(
 			ObjectMeta: metav1.ObjectMeta{Name: userName + "-preflight"},
 			RoleRef: rbacv1.RoleRef{
 				APIGroup: rbacv1.GroupName,
-				Kind:     clusterRoleKind,
+				Kind:     sharedtypes.ClusterRoleKind,
 				Name:     preflightClusterRole,
 			},
 			Subjects: subjects,
@@ -329,23 +291,6 @@ var preflightRules = []rbacv1.PolicyRule{
 	},
 }
 
-// IncidentRelaySocket is the socket of the incident relay of the checks of a test server, if no flag sets one.
-const IncidentRelaySocket = "/var/run/accelerator-health/incident-service.sock"
-
-// The verbs of the rules of the chart.
-const (
-	// verbGet is the verb of the reads of one object.
-	verbGet = "get"
-	// verbList is the verb of the reads of a list.
-	verbList = "list"
-	// verbWatch is the verb of the watches.
-	verbWatch = "watch"
-	// verbCreate is the verb of the creates.
-	verbCreate = "create"
-	// verbPatch is the verb of the patches.
-	verbPatch = "patch"
-)
-
 // TestServer is an apiserver that runs in process.
 type TestServer struct {
 	// URL is the URL of the apiserver, on 127.0.0.1.
@@ -374,39 +319,6 @@ type TestServer struct {
 	dir string
 }
 
-// Options are the options of a TestServer that are not flags of the command.
-type Options struct {
-	// Clock gives the creation time of a report and its age in the table of kubectl, or nil for the real clock.
-	Clock clock.PassiveClock
-
-	// MongoDB is the replica set of the database, or nil. With no flag of the storages, the resources live in it.
-	MongoDB *mongodbtest.Server
-
-	// PostgreSQL is the server of the database, or nil. With no MongoDB and no PostgreSQL, the resources are CRDs.
-	PostgreSQL *postgresqltest.Server
-
-	// Full runs the whole apiserver as its command does, with the gRPC server of the incident service.
-	Full bool
-
-	// PreflightTemplate returns the entry template of the preflight webhook at url, or is nil for no template.
-	PreflightTemplate func(url string) *admissionregistrationv1.MutatingWebhookConfiguration
-
-	// DatabaseProbePeriod is the time between two reads of the database for /readyz, or zero for the default.
-	DatabaseProbePeriod time.Duration
-
-	// Reviews counts the SubjectAccessReviews of the authorization of the requests of the API, or is nil.
-	Reviews *atomic.Int32
-}
-
-// reviewCounter counts the SubjectAccessReviews that its client sends.
-type reviewCounter struct {
-	// next sends each request.
-	next http.RoundTripper
-
-	// reviews counts the creates of a SubjectAccessReview.
-	reviews *atomic.Int32
-}
-
 // useDatabase puts the Incidents and the IncidentReports in the database of the test when the flags give no storage.
 func useDatabase(opts *apiserveroptions.ServerRunOptions, fs *pflag.FlagSet, testOptions Options) {
 	databaseOption := testOptions.MongoDB != nil || testOptions.PostgreSQL != nil
@@ -433,16 +345,6 @@ func countReviews(opts *apiserveroptions.ServerRunOptions, reviews *atomic.Int32
 	}
 }
 
-// RoundTrip counts a create of a SubjectAccessReview, and sends the request.
-func (c *reviewCounter) RoundTrip(request *http.Request) (*http.Response, error) {
-	createsReview := request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/subjectaccessreviews")
-	if createsReview {
-		c.reviews.Add(1)
-	}
-
-	return c.next.RoundTrip(request)
-}
-
 // StartTestServer starts an apiserver on free ports of 127.0.0.1, with the options of the command and customFlags.
 // Kubernetes: cmd/kube-apiserver/app/testing/testserver.go: StartTestServer
 func StartTestServer(
@@ -454,7 +356,7 @@ func StartTestServer(
 ) (*TestServer, error) {
 	opts := apiserveroptions.NewServerRunOptions()
 	opts.IncidentRelaySocket = IncidentRelaySocket
-	opts.AuthorizationNamespace = ReleaseNamespace
+	opts.AuthorizationNamespace = sharedtypes.ReleaseNamespace
 
 	fs := pflag.NewFlagSet("apiserver", pflag.ContinueOnError)
 	for _, f := range opts.Flags().FlagSets {
@@ -589,7 +491,7 @@ func removeDir(dir string) error {
 // useFiles writes to dir the entry template of the webhook at url, and the connection string of the database.
 func useFiles(opts *apiserveroptions.ServerRunOptions, dir, url string, testOptions Options) error {
 	if testOptions.PreflightTemplate != nil {
-		if err := writeTemplate(opts, dir, testOptions.PreflightTemplate(url+preflight.Path)); err != nil {
+		if err := writeTemplate(opts, dir, testOptions.PreflightTemplate(url+preflightwebhook.Path)); err != nil {
 			return fmt.Errorf("failed to write the entry template: %w", err)
 		}
 	}
@@ -774,7 +676,7 @@ func (s *TestServer) Stop() error {
 		case err := <-s.done:
 			s.stopErr = errors.Join(err, removeDir(s.dir))
 		case <-time.After(time.Minute):
-			s.stopErr = errors.New("the apiserver did not stop within one minute")
+			s.stopErr = fmt.Errorf("the apiserver did not stop within one minute: %w", sharederrors.ErrTimeout)
 		}
 	})
 

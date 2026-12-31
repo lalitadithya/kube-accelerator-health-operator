@@ -2,16 +2,17 @@
 
 ## Overview
 
-The quarantine stage keeps new workloads off a failed node. This document describes the quarantine section and the
+The quarantine stage keeps new workloads off a failed node. This document describes the quarantine policy and the
 circuit breaker of a rule, and the flags of the quarantine controller. See [Quarantine](../quarantine.md)
 for how the stage works.
 
-## The Quarantine Section
+## The Quarantine Policy
 
 ```yaml
 quarantine:
   enabled: true
-  cordon: {}
+  cordon:
+    enabled: true
   taint:
     key: example.com/accelerator-failed
     value: "true"
@@ -24,12 +25,12 @@ quarantine:
 | Field | Description |
 | --- | --- |
 | `enabled` | `true`: quarantine the node. `false`: keep the node out of quarantine, and stop the later stages. |
-| `cordon` | Mark the node unschedulable. It is an empty object: `cordon: {}`. |
+| `cordon.enabled` | `true`: mark the node unschedulable. `false`: do not mark it. A `cordon` with no `enabled` is an error. |
 | `taint` | The taint of the quarantine, with a `key`, a `value` and an `effect`. The effect is `NoSchedule` or `PreferNoSchedule`. |
 | `label` | The label of the quarantine, with a `key` and a `value`. |
 
-An enabled section sets at least one of `cordon`, `taint` and `label`. A disabled section sets none of them. A taint
-takes no `timeAdded`.
+An enabled policy sets at least one of an enabled `cordon`, `taint` and `label`. A disabled policy sets none of
+them. A taint takes no `timeAdded`.
 
 ### Add or Change a Rule
 
@@ -77,11 +78,11 @@ circuitBreaker:
 | `maxQuarantinedInWindow` | | The limit of the cordons in the window: a number from 1, or a percentage from `1%` to `100%`. |
 | `maxQuarantined` | | The limit of the nodes in quarantine at the same time, in the same form. |
 
-The breaker of a rule counts the quarantines that the quarantine section of the rule decides. Its pool is the nodes
+The breaker of a rule counts the quarantines that the quarantine policy of the rule decides. Its pool is the nodes
 that the Node rules of the match of the rule select. An enabled breaker needs at least one of `maxQuarantinedInWindow`
-and `maxQuarantined`, and an enabled quarantine section in its rule. A disabled breaker sets neither bound. The
-ConfigMap of the policy keeps the state of the breaker of each rule, by the name of the rule. The ConfigMap has the
-name of the policy, in the namespace of the release. See [Circuit Breakers](../circuit-breaker.md).
+and `maxQuarantined`, and an enabled quarantine policy in its rule. A disabled breaker sets neither bound. The
+ConfigMap `circuit-breaker-<rule>`, in the namespace of the release, keeps the state of the breaker of the rule. A trip
+pauses only the work of its rule. See [Circuit Breakers](../circuit-breaker.md).
 
 ## Flags
 
@@ -89,18 +90,17 @@ name of the policy, in the namespace of the release. See [Circuit Breakers](../c
 | --- | --- | --- | --- |
 | `--quarantine-qps` | `controllerManager.quarantine.qps` | `300` | The QPS of the client of the controller. |
 | `--quarantine-burst` | `controllerManager.quarantine.burst` | `600` | The burst of the client of the controller. |
-| `--quarantine-concurrent-reconciles` | `controllerManager.quarantine.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
-| `--quarantine-normal-event-qps` | `controllerManager.quarantine.normalEventQPS` | `5` | The most `Normal` Events that the controller writes each second. `0` writes none. See [Read the Events of a Stage](../INTEGRATIONS.md#read-the-events-of-a-stage). |
+| `--quarantine-concurrent-reconciles` | `controllerManager.quarantine.concurrentReconciles` | `16` | The reconciles that run at the same time. The chart sets `64`. |
 
-The circuit breakers admit the new quarantines one at a time, so the passes are safe at the same time. Near a limit of
-a breaker, the order of the passes decides which nodes it admits. The order of the reports does not.
+The circuit breakers admit the new quarantines one at a time, so the reconciles are safe at the same time. Near a limit
+of a breaker, the order of the reconciles decides which nodes it admits. The order of the reports does not.
 
 ## Metrics
 
 | Metric | Description |
 | --- | --- |
 | `accelerator_health_quarantine_part_changes_total` | The parts of a quarantine that a `Node` patch added or lifted, by part and direction. |
-| `accelerator_health_quarantine_repairs_total` | The passes that applied a quarantine again after someone removed a part of it. |
+| `accelerator_health_quarantine_repairs_total` | The reconciles that applied a quarantine again after someone removed a part of it. |
 | `accelerator_health_quarantine_breaker_state` | The state of each breaker. |
 
 See [Metrics](../METRICS.md#quarantine).

@@ -11,9 +11,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // Validate is the Validate of a recovery step: it creates the ValidationRequest of the step, and follows it to its end.
@@ -46,38 +48,39 @@ func (s *Validate) Execute(ctx context.Context) (result Result, err error) {
 	validationRequest := &incidentv1alpha1.ValidationRequest{}
 
 	err = s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, validationRequest)
-
-	switch {
-	case apierrors.IsNotFound(err) && len(s.Tests) == 0:
-		return s.passed(), nil
-	case apierrors.IsNotFound(err) && len(s.Tests) > MaxTests:
-		return Result{
-			State: Failed,
-			Message: fmt.Sprintf(
-				"%s has %d validation tests from its rule and its impacts: a ValidationRequest runs at most %d",
-				entityName(s.Entity),
-				len(s.Tests),
-				MaxTests,
-			),
-		}, nil
-	case apierrors.IsNotFound(err):
-		validationRequest, err = validationrequests.Create(
-			ctx,
-			s.Client,
-			s.Incident,
-			s.Name,
-			validationTarget(incidentv1alpha1.NodeName(&s.Incident.Spec), s.Entity),
-			s.Tests,
-		)
-	case err == nil && !metav1.IsControlledBy(validationRequest, s.Incident):
+	if err != nil {
+		switch {
+		case apierrors.IsNotFound(err) && len(s.Tests) == 0:
+			return s.passed(), nil
+		case apierrors.IsNotFound(err) && len(s.Tests) > MaxTests:
+			return Result{
+				State: Failed,
+				Message: fmt.Sprintf(
+					"%s has %d validation tests from its rule and its impacts: a ValidationRequest runs at most %d",
+					entityName(s.Entity),
+					len(s.Tests),
+					MaxTests,
+				),
+			}, nil
+		case apierrors.IsNotFound(err):
+			validationRequest, err = validationrequests.Create(
+				ctx,
+				s.Client,
+				s.Incident,
+				s.Name,
+				validationTarget(s.Incident.Spec.NodeMeta.Name, s.Entity),
+				s.Tests,
+			)
+		}
+	} else if !metav1.IsControlledBy(validationRequest, s.Incident) {
 		err = kubeclient.OwnerError(validationRequest, s.Incident)
 	}
 
-	if errors.Is(err, kubeclient.ErrOtherOwner) {
-		return Result{State: Failed, Message: "Cannot validate " + entityName(s.Entity) + ": " + err.Error()}, nil
-	}
-
 	if err != nil {
+		if errors.Is(err, sharederrors.ErrOtherOwner) {
+			return Result{State: Failed, Message: "Cannot validate " + entityName(s.Entity) + ": " + err.Error()}, nil
+		}
+
 		return Result{}, fmt.Errorf("failed to find the ValidationRequest %s: %w", s.Name, err)
 	}
 
@@ -97,11 +100,11 @@ func (s *Validate) follow(validationRequest *incidentv1alpha1.ValidationRequest)
 	state, message := validationrequests.StateOf(validationRequest)
 
 	switch state {
-	case validationrequests.StateSucceeded:
+	case sharedtypes.RequestStateSucceeded:
 		return s.passed()
-	case validationrequests.StateFailed:
+	case sharedtypes.RequestStateFailed:
 		return Result{State: Failed, Message: message}
-	case validationrequests.StateInProgress:
+	case sharedtypes.RequestStateInProgress:
 	}
 
 	return Result{
@@ -141,12 +144,15 @@ func (s *Validate) IsActive(ctx context.Context) (bool, error) {
 	validationRequest := &incidentv1alpha1.ValidationRequest{}
 
 	err := s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, validationRequest)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("failed to read the ValidationRequest %s: %w", s.Name, err)
+	}
 
 	switch {
-	case apierrors.IsNotFound(err):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("failed to read the ValidationRequest %s: %w", s.Name, err)
 	case !metav1.IsControlledBy(validationRequest, s.Incident):
 		return false, nil
 	case validationRequest.DeletionTimestamp != nil:
@@ -155,7 +161,7 @@ func (s *Validate) IsActive(ctx context.Context) (bool, error) {
 
 	state, _ := validationrequests.StateOf(validationRequest)
 
-	return state == validationrequests.StateInProgress, nil
+	return state == sharedtypes.RequestStateInProgress, nil
 }
 
 // validationTarget returns the target of the ValidationRequest of entity: node, or the device of node.

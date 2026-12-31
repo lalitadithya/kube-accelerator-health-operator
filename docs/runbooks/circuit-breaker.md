@@ -2,12 +2,13 @@
 
 ## Overview
 
-The alert `AcceleratorHealthCircuitBreakerTripped` fires when a circuit breaker of a `PipelinePolicy` trips. The
-breaker trips when the quarantine stage would quarantine too many nodes. Then all the work of the policy pauses:
+The alert `AcceleratorHealthCircuitBreakerTripped` fires when the circuit breaker of a rule of a `PipelinePolicy`
+trips. The breaker trips when the quarantine stage would quarantine too many nodes. Then all the work of the rule
+pauses. The other rules go on, also the other rules of its policy:
 
-- Each new quarantine of the policy waits.
-- A quarantine that holds stays as it is. The stage does not release it, also when its failure ended.
-- The drain, the log collection and the remediation of the policy wait.
+- Each new quarantine of the rule waits.
+- A quarantine of the rule that holds stays as it is. The stage does not release it, also when its failure ended.
+- The drain, the log collection and the remediation of the rule wait.
 
 The breaker does not reset by itself. Reset it only after you find and correct the cause. See
 [Circuit Breakers](../circuit-breaker.md) for the concepts.
@@ -16,26 +17,48 @@ The breaker does not reset by itself. Reset it only after you find and correct t
 
 ### 1. Confirm the State
 
-The labels of the alert name the policy, and the rule of the breaker in the label `breaker`. Read the ConfigMap of the
-policy:
+The label `breaker` of the alert names the rule of the breaker, and the label `policy` names its policy. Read the
+ConfigMap of the breaker:
 
 ```bash
-kubectl -n kube-accelerator-health-operator get configmap <policy> -o yaml
+kubectl -n kube-accelerator-health-operator get configmap circuit-breaker-<rule> -o yaml
 ```
 
-The key `<rule>.state` is `TRIPPED`. The log of the controller-manager has the line `Circuit breaker TRIPPED`.
-The line names the node of the trip and the number of the nodes.
+The key `state` is `TRIPPED`. The log of the controller-manager has the line `Circuit breaker TRIPPED`. The line
+names the node of the trip and the number of the nodes.
 
-### 2. Find the Quarantined Nodes
+### 2. Find the Nodes of the Rule
 
 ```bash
-kubectl get nodes -L accelerator-health.node.x-k8s.io/state
 kubectl get incidents
 ```
 
-The column of the state label needs the flag `--incident-node-state-label` of the incident controller.
+The column `Quarantined` shows the reason of the condition of the quarantine stage.
 
-The `Incident`s whose condition `Quarantined` has the message `Waiting for a circuit breaker` wait for the reset.
+The status of an `Incident` keeps the rule of each stage: `status.quarantine.rule`, `status.drain.rule`,
+`status.logCollection.rule` and `status.remediation.rule`. This command lists the `Incident`s whose work waits for the
+reset of the rule:
+
+```bash
+kubectl get incidents -o json | jq -r --arg rule <rule> '.items[]
+  | select(any(.status.quarantine.rule, .status.drain.rule, .status.logCollection.rule, .status.remediation.rule;
+      . == $rule))
+  | .metadata.name'
+```
+
+A refused quarantine writes no status. Thus the `Incident`s of a new quarantine that waits have an open entry and no
+condition `Quarantined`. This command lists them:
+
+```bash
+kubectl get incidents -o json | jq -r '.items[]
+  | select(.spec.responsePaused != true)
+  | select(any(.spec.incidents[]?.impact[]?; .resolved | not))
+  | select(all(.status.conditions[]?; .type != "Quarantined"))
+  | .metadata.name'
+```
+
+The list also has the `Incident`s of other rules that wait, and the `Incident`s that no rule quarantines. Compare the
+entries of each `Incident` with the match of the rule.
 
 `maxQuarantined` counts the `Incident`s whose quarantine holds, not the cordoned nodes. Thus a node can be cordoned
 and not count:
@@ -48,11 +71,10 @@ until you release the node yourself.
 
 ### 3. Find the Cause
 
-Read the `Incident` and the conditions of each quarantined node:
+Read the `Incident` of each quarantined node:
 
 ```bash
 kubectl get incident <node> -o yaml
-kubectl describe node <node>
 ```
 
 Ask these questions:
@@ -61,10 +83,10 @@ Ask these questions:
 - Do the nodes share a rack, a zone or a node pool? A shared part can be the cause.
 - Did the failures end by themselves? A short problem of the infrastructure can be the cause.
 
-With kube-state-metrics, this query finds the conditions that change often:
+This query counts the nodes with an open failure, by entry type and reason:
 
 ```promql
-changes(kube_node_status_condition{condition=~"Device.*|Node.*", status="true"}[1h]) > 2
+sum by (type, reason) (accelerator_health_incident_entry_open)
 ```
 
 ### 4. Correct the Cause
@@ -76,25 +98,25 @@ changes(kube_node_status_condition{condition=~"Device.*|Node.*", status="true"}[
 
 ### 5. Reset the Breaker
 
-Set the state of the breaker to `CLOSED`, and restart the controller-manager:
+Set the state of the breaker of the rule to `CLOSED`, and restart the controller-manager:
 
 ```bash
-kubectl -n kube-accelerator-health-operator patch configmap <policy> \
-  --type=merge -p '{"data":{"<rule>.state":"CLOSED"}}'
+kubectl -n kube-accelerator-health-operator patch configmap circuit-breaker-<rule> \
+  --type=merge -p '{"data":{"state":"CLOSED"}}'
 kubectl -n kube-accelerator-health-operator rollout restart deployment/controller-manager
 ```
 
 ### 6. Check the Result
 
-After the restart, the paused work of the policy goes on. The quarantine stage releases each node whose failures
-ended. Each window starts empty, so the nodes that wait get their quarantine up to `maxQuarantinedInWindow`.
+After the restart, the paused work of the rule goes on. The quarantine stage releases each node whose failures ended.
+Each window starts empty, so the nodes that wait get their quarantine up to `maxQuarantinedInWindow`.
 
 ```bash
-kubectl -n kube-accelerator-health-operator get configmap <policy> -o yaml
-kubectl get nodes -L accelerator-health.node.x-k8s.io/state
+kubectl -n kube-accelerator-health-operator get configmap circuit-breaker-<rule> -o yaml
+kubectl get incidents
 ```
 
 If the breaker trips again at once, the cause is still there. Go back to step 3.
 
 > [!WARNING]
-> The reset does not uncordon a node. It only lets the stages work on the policy again.
+> The reset does not uncordon a node. It only lets the stages work on the rule again.

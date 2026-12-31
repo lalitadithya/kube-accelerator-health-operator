@@ -13,9 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	drainerpods "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/pods"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/podutil"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/resourceclaimutil"
 )
 
 // NewNodeDrainEvaluator returns an evaluator of policies that reads the pods with reader, and deletes with clientset.
@@ -40,14 +39,14 @@ func NewNodeDrainEvaluator(
 	}
 }
 
-// PlanSection returns the drain section and the policy of the rule that decides the drain of entry on node, or nil.
+// PlanPolicy returns the drain policy and the name of the rule that decides the drain of entry on node, or nil.
 // NVSentinel: node-drainer/pkg/evaluator/nodestore.go: NodeDrainEvaluator.EvaluateFault
 // NVSentinel: node-drainer/pkg/evaluator/evaluator.go: NodeDrainEvaluator.evaluateStop
-func (e *NodeDrainEvaluator) PlanSection(
+func (e *NodeDrainEvaluator) PlanPolicy(
 	ctx context.Context,
 	entry *incidentv1alpha1.IncidentEntry,
 	node *corev1.Node,
-) (*incidentv1alpha1.DrainSection, string, error) {
+) (*incidentv1alpha1.DrainPolicy, string, error) {
 	logger := klog.FromContext(ctx)
 
 	winner, err := pipelinepolicy.Decide(ctx, e.policies, pipelinepolicy.Drain, entry, node)
@@ -56,16 +55,16 @@ func (e *NodeDrainEvaluator) PlanSection(
 	}
 
 	switch {
-	case winner.Section == nil:
+	case winner.Policy == nil:
 		logger.V(2).Info("No rule matched, drain will not run", "node", node.Name, "entryType", entry.Type)
 
 		return nil, "", nil
-	case !winner.Section.Enabled:
+	case !winner.Policy.Enabled:
 		logger.V(2).Info("Stop rule matched, drain will not run", "node", node.Name, "rule", winner.Name)
 
 		return nil, "", nil
 	default:
-		return winner.Section, winner.Policy, nil
+		return winner.Policy, winner.Name, nil
 	}
 }
 
@@ -82,7 +81,7 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(
 ) (*DrainActionResult, error) {
 	logger := klog.FromContext(ctx)
 
-	allNamespaces, err := podutil.Namespaces(ctx, e.reader, nodeName)
+	allNamespaces, err := drainerpods.Namespaces(ctx, e.reader, nodeName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the namespaces of the pods of the node: %w", err)
 	}
@@ -103,7 +102,7 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(
 
 		var overduePods []*corev1.Pod
 		if candidate.mode.mode == incidentv1alpha1.DrainModeEvict {
-			overduePods = podutil.OverduePods(pods, candidate.timeout, now)
+			overduePods = drainerpods.OverduePods(pods, candidate.timeout, now)
 		}
 
 		if len(overduePods) > 0 {
@@ -111,7 +110,7 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(
 				"node", nodeName,
 				"pods", len(overduePods))
 
-			if err := podutil.ForceDeletePods(ctx, e.clientset, overduePods); err != nil {
+			if err := drainerpods.ForceDeletePods(ctx, e.clientset, overduePods); err != nil {
 				return nil, fmt.Errorf("failed to force-delete the overdue pods of the mode Evict: %w", err)
 			}
 		}
@@ -120,12 +119,12 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(
 			Action:       candidate.action,
 			Timeout:      candidate.timeout,
 			NextDeadline: deadline,
-			Pods:         pods,
-			PodsToDrain:  external,
+			StepPods:     pods,
+			Pods:         external,
 		}, nil
 	}
 
-	return &DrainActionResult{Action: ActionUpdateStatus, PodsToDrain: external}, nil
+	return &DrainActionResult{Action: ActionUpdateStatus, Pods: external}, nil
 }
 
 // podsToDrain returns the names of the pods by namespace, as the DrainRequest of a drain plugin lists them.
@@ -147,7 +146,7 @@ func (e *NodeDrainEvaluator) nextDeadline(
 	now time.Time,
 ) time.Time {
 	evictPods := podsByMode[podMode{mode: incidentv1alpha1.DrainModeEvict}]
-	next, _ := podutil.NextOverdueTime(evictPods, e.evictionTimeout, now)
+	next, _ := drainerpods.NextOverdueTime(evictPods, e.evictionTimeout, now)
 
 	if !fullDrain {
 		return next
@@ -155,7 +154,7 @@ func (e *NodeDrainEvaluator) nextDeadline(
 
 	for _, pods := range podsByMode {
 		for _, pod := range pods {
-			limit, ok := podutil.NextTimeLimit(pod, e.notReadyTimeout, now)
+			limit, ok := drainerpods.NextTimeLimit(pod, e.notReadyTimeout, now)
 
 			comesFirst := ok && (next.IsZero() || limit.Before(next))
 			if comesFirst {
@@ -165,17 +164,6 @@ func (e *NodeDrainEvaluator) nextDeadline(
 	}
 
 	return next
-}
-
-// candidate is the mode of a group of pods, with its action and the timeout of the action.
-// NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.evaluatePodPolicyActions
-type candidate struct {
-	// mode is the mode of the pods.
-	mode podMode
-	// action is the step of the mode.
-	action DrainAction
-	// timeout is the eviction timeout for the mode Evict, and the timeout of the pod policy for DeleteAfterTimeout.
-	timeout time.Duration
 }
 
 // candidates returns the modes in the order of the steps: Evict, DeleteAfterTimeout by timeout, WaitForCompletion.
@@ -224,7 +212,7 @@ func (e *NodeDrainEvaluator) listPodsByMode(
 	podsByMode := make(map[podMode][]*corev1.Pod)
 
 	for _, namespace := range namespaces {
-		pods, err := podutil.FindEvictablePodsInNamespaceAndNode(
+		pods, err := drainerpods.FindEvictablePodsInNamespaceAndNode(
 			ctx,
 			e.reader,
 			e.kinds,
@@ -275,7 +263,7 @@ func (e *NodeDrainEvaluator) moves(
 		return true, nil
 	}
 
-	usesDevice, err := resourceclaimutil.UsesDevice(ctx, e.reader, e.kinds, pod)
+	usesDevice, err := drainerpods.UsesDevice(ctx, e.reader, e.kinds, pod)
 	if err != nil {
 		return false, fmt.Errorf("failed to check the devices of pod %s: %w", pod.Name, err)
 	}
@@ -299,7 +287,7 @@ func (e *NodeDrainEvaluator) moves(
 
 // podPolicyFilter selects the pods of the drain scope: the pods that a pod policy selects.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.podModeFilter
-func podPolicyFilter(podPolicies *PodPolicyMatcher) podutil.PodFilter {
+func podPolicyFilter(podPolicies *PodPolicyMatcher) drainerpods.PodFilter {
 	return func(pod *corev1.Pod) bool {
 		_, matches := podPolicies.Match(pod)
 

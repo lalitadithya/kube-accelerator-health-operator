@@ -23,18 +23,6 @@ import (
 	"k8s.io/utils/clock"
 )
 
-// authorizationHeader is the key of the gRPC metadata with the token.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: authorizationHeader
-const authorizationHeader = "authorization"
-
-// bearerScheme is the scheme of the authorization header. RFC 7235 makes the scheme case-insensitive.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: bearerScheme
-const bearerScheme = "bearer"
-
-// DefaultTokenReviewRetryWindow is the longest time of one TokenReview with its retries, longer than a short outage.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: DefaultTokenReviewRetryWindow
-const DefaultTokenReviewRetryWindow = 8 * time.Second
-
 // DefaultTokenReviewBackoff is the time between the attempts of a TokenReview in the retry window.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: DefaultTokenReviewBackoff
 var DefaultTokenReviewBackoff = wait.Backoff{
@@ -42,28 +30,6 @@ var DefaultTokenReviewBackoff = wait.Backoff{
 	Factor:   2,
 	Jitter:   0.1,
 	Steps:    8,
-}
-
-// The keys of the extra fields of a TokenReview for the token of a pod: the node field exists since Kubernetes 1.32.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: extraPodUIDKey
-const (
-	// extraPodUIDKey is the key of the UID of the pod.
-	extraPodUIDKey = "authentication.kubernetes.io/pod-uid"
-	// extraNodeNameKey is the key of the name of the node of the pod.
-	extraNodeNameKey = "authentication.kubernetes.io/node-name"
-)
-
-// Identity is the authenticated caller, as the TokenReview tells it.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: Identity
-type Identity struct {
-	// Username is the name of the user, such as system:serviceaccount:<namespace>:<name>.
-	Username string
-	// Groups are the groups of the user.
-	Groups []string
-	// PodUID is the UID of the pod of the token.
-	PodUID string
-	// NodeName is the name of the node of the pod, when the pod had a node at the time of the token.
-	NodeName string
 }
 
 // Validator authenticates tokens with the TokenReview API. Concurrent use is safe.
@@ -88,10 +54,6 @@ type Validator struct {
 	// cacheSize is the number of the verdicts that the cache keeps.
 	cacheSize int
 }
-
-// ValidatorOption changes a Validator when NewValidator creates it.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: ValidatorOption
-type ValidatorOption func(*Validator)
 
 // WithCacheSize sets the number of the verdicts that the cache keeps: more than the tokens of all the callers.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: WithCacheSize
@@ -192,13 +154,12 @@ func (v *Validator) review(ctx context.Context, token string) (Identity, error) 
 	}
 
 	identity, err := v.authenticateUncached(ctx, token)
-
-	denied := status.Code(err) == codes.Unauthenticated
-	if denied {
-		v.cache.deny(token, err)
-	}
-
 	if err != nil {
+		denied := status.Code(err) == codes.Unauthenticated
+		if denied {
+			v.cache.deny(token, err)
+		}
+
 		return Identity{}, err
 	}
 
@@ -284,15 +245,15 @@ func CreateTokenReview(
 		result, err = clientset.AuthenticationV1().
 			TokenReviews().
 			Create(attemptCtx, review, metav1.CreateOptions{})
+		if err != nil {
+			if isRetryableAPIError(err) {
+				return false, nil
+			}
 
-		switch {
-		case err == nil:
-			return true, nil
-		case !isRetryableAPIError(err):
 			return false, err
-		default:
-			return false, nil
 		}
+
+		return true, nil
 	})
 
 	if err == nil && waitErr != nil {
@@ -349,14 +310,6 @@ func BearerTokenFromContext(ctx context.Context) (string, bool, error) {
 
 	return token, true, nil
 }
-
-// AuthBackendUnavailableReason marks an Unavailable error of the authentication, before the handler ran.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: AuthBackendUnavailableReason
-const AuthBackendUnavailableReason = "AUTH_BACKEND_UNAVAILABLE"
-
-// authErrorDomain is the domain of AuthBackendUnavailableReason.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: authErrorDomain
-const authErrorDomain = "accelerator-health.node.x-k8s.io"
 
 // withAuthUnavailableDetail adds the detail AuthBackendUnavailableReason to st, when it can, and returns its error.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: withAuthUnavailableDetail
@@ -420,15 +373,6 @@ func isRetryableAPIError(err error) bool {
 var canonicalUsername = regexp.MustCompile(
 	`^system:serviceaccount:([a-z0-9]([-a-z0-9]*[a-z0-9])?):` +
 		`([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$`,
-)
-
-// The longest names of the parts of the username of a service account.
-// NVSentinel: commons/pkg/grpcauth/tokenreview.go: maxNamespaceLen
-const (
-	// maxNamespaceLen is the longest name of a namespace: a DNS-1123 label.
-	maxNamespaceLen = 63
-	// maxServiceAccountLen is the longest name of a ServiceAccount: a DNS-1123 subdomain.
-	maxServiceAccountLen = 253
 )
 
 // ValidateServiceAccountUsername checks that username is a username of a service account that the kube-apiserver gives.

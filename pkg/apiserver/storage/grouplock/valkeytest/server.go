@@ -18,53 +18,9 @@ import (
 
 	"github.com/valkey-io/valkey-go"
 	"k8s.io/apimachinery/pkg/util/uuid"
+
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-const (
-	// Image is the image of the containers.
-	Image = "docker.io/valkey/valkey:9.0.9"
-
-	// Label marks the containers of the tests.
-	Label = "kube-accelerator-health-operator.test=valkey"
-)
-
-// The files of Options.TLSDir, which the user of the server in the container can read.
-const (
-	// TLSCAFile is the CA certificate of the server.
-	TLSCAFile = "ca.crt"
-
-	// TLSCertFile is the certificate of the server, for 127.0.0.1.
-	TLSCertFile = "server.crt"
-
-	// TLSKeyFile is the key of the certificate of the server.
-	TLSKeyFile = "server.key"
-)
-
-const (
-	// containerPort is the port of Valkey in the container.
-	containerPort = "6379"
-
-	// tlsMount is the folder of Options.TLSDir in the container.
-	tlsMount = "/tls"
-
-	// startTimeout is the longest wait for an answer of the server.
-	startTimeout = time.Minute
-
-	// stopTimeout is the longest wait for the end of the server or of the container.
-	stopTimeout = time.Minute
-
-	// pollInterval is the time between two checks of a wait.
-	pollInterval = 100 * time.Millisecond
-
-	// dockerCLI is the name of the docker CLI in the PATH.
-	dockerCLI = "docker"
-)
-
-// Options select the Valkey of a Server.
-type Options struct {
-	// TLSDir holds TLSCAFile, TLSCertFile and TLSKeyFile for a server of TLS only, or is empty for no TLS.
-	TLSDir string
-}
 
 // Server is a Valkey server in a container.
 type Server struct {
@@ -83,7 +39,7 @@ type Server struct {
 
 // Start starts a container of Image with Label and a new password, and waits until the server answers.
 func Start(ctx context.Context, opts Options) (*Server, error) {
-	if _, err := exec.LookPath(dockerCLI); err != nil {
+	if _, err := exec.LookPath(sharedtypes.DockerCLI); err != nil {
 		return nil, fmt.Errorf("failed to find docker to run the image %s: %w", Image, err)
 	}
 
@@ -152,7 +108,7 @@ func runArgs(server *Server, opts Options) []string {
 		return append(append(args, Image), serverArgs...)
 	}
 
-	args = append(args, "-v", opts.TLSDir+":"+tlsMount+":ro")
+	args = append(args, "-v", opts.TLSDir+":"+sharedtypes.ContainerTLSMount+":ro")
 	serverArgs = append(
 		serverArgs,
 		"--port",
@@ -160,11 +116,11 @@ func runArgs(server *Server, opts Options) []string {
 		"--tls-port",
 		containerPort,
 		"--tls-cert-file",
-		tlsMount+"/"+TLSCertFile,
+		sharedtypes.ContainerTLSMount+"/"+sharedtypes.ContainerTLSCertFile,
 		"--tls-key-file",
-		tlsMount+"/"+TLSKeyFile,
+		sharedtypes.ContainerTLSMount+"/"+sharedtypes.ContainerTLSKeyFile,
 		"--tls-ca-cert-file",
-		tlsMount+"/"+TLSCAFile,
+		sharedtypes.ContainerTLSMount+"/"+sharedtypes.ContainerTLSCAFile,
 		"--tls-auth-clients",
 		"no",
 	)
@@ -178,14 +134,14 @@ func clientTLS(dir string) (*tls.Config, error) {
 		return nil, nil
 	}
 
-	data, err := os.ReadFile(filepath.Join(dir, TLSCAFile))
+	data, err := os.ReadFile(filepath.Join(dir, sharedtypes.ContainerTLSCAFile))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the CA certificate: %w", err)
 	}
 
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(data) {
-		return nil, fmt.Errorf("the file %s has no PEM certificate", TLSCAFile)
+		return nil, fmt.Errorf("the file %s has no PEM certificate", sharedtypes.ContainerTLSCAFile)
 	}
 
 	config := &tls.Config{
@@ -216,7 +172,8 @@ func freePort(ctx context.Context) (int, error) {
 func docker(ctx context.Context, args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 
-	cmd := exec.CommandContext(ctx, dockerCLI, args...)
+	//nolint:gosec // The command is the constant sharedtypes.DockerCLI, and the arguments come from the test helper.
+	cmd := exec.CommandContext(ctx, sharedtypes.DockerCLI, args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -229,12 +186,12 @@ func docker(ctx context.Context, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-// waitAnswer pings the server until it answers, or until startTimeout ends.
+// waitAnswer pings the server until it answers, or until sharedtypes.ContainerStartTimeout ends.
 func (s *Server) waitAnswer(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sharedtypes.ContainerStartTimeout)
 	defer cancel()
 
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(sharedtypes.ContainerPollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -294,7 +251,7 @@ func (s *Server) Unpause(ctx context.Context) error {
 
 // Stop closes the client of the tests, and removes the container.
 func (s *Server) Stop() error {
-	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), sharedtypes.ContainerStopTimeout)
 	defer cancel()
 
 	if s.client != nil {

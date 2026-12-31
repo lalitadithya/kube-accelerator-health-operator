@@ -48,11 +48,11 @@ spec:
                 description: Rules are the rules of the stages of the pipeline.
                 items:
                   description: 'PipelineRule is a rule of the stages of the pipeline:
-                    a match, a section for each stage that it decides, and a limit.'
+                    a match, a policy for each stage that it decides, and a limit.'
                   properties:
                     circuitBreaker:
                       description: 'CircuitBreaker is the circuit breaker of the rule:
-                        the limit of the quarantines of its quarantine section.'
+                        the limit of the quarantines of its quarantine policy.'
                       properties:
                         enabled:
                           description: Enabled is true when the breaker limits the
@@ -103,15 +103,15 @@ spec:
                         rule: self.enabled == (has(self.maxQuarantinedInWindow) ||
                           has(self.maxQuarantined))
                     drain:
-                      description: 'Drain is the drain section: how the workloads
-                        leave the quarantined node.'
+                      description: 'Drain is the drain policy: how the workloads leave
+                        the quarantined node.'
                       properties:
                         enabled:
                           description: Enabled is true when the stage drains the node,
                             and false when the rule stops the pipeline at the drain.
                           type: boolean
-                        policies:
-                          description: Policies are the pod policies of the drain,
+                        podPolicies:
+                          description: PodPolicies are the pod policies of the drain,
                             in order.
                           items:
                             description: PodPolicy is how the pods that match all
@@ -225,11 +225,11 @@ spec:
                       - enabled
                       type: object
                       x-kubernetes-validations:
-                      - message: an enabled drain sets policies, and a disabled drain
-                          sets no other field
-                        rule: 'self.enabled ? has(self.policies) : !has(self.policies)'
+                      - message: an enabled drain sets podPolicies, and a disabled
+                          drain sets no other field
+                        rule: 'self.enabled ? has(self.podPolicies) : !has(self.podPolicies)'
                     logCollection:
-                      description: 'LogCollection is the log collection section: whether
+                      description: 'LogCollection is the log collection policy: whether
                         the core collects the logs of the drained node.'
                       properties:
                         enabled:
@@ -331,16 +331,23 @@ spec:
                       type: string
                     priority:
                       description: 'Priority orders the rules: for each stage, of
-                        the rules that match and have its section, the highest wins.'
+                        the rules that match and have its policy, the highest wins.'
                       format: int32
                       type: integer
                     quarantine:
-                      description: 'Quarantine is the quarantine section: how the
-                        quarantine stage keeps new workloads off the node.'
+                      description: 'Quarantine is the quarantine policy: how the quarantine
+                        stage keeps new workloads off the node.'
                       properties:
                         cordon:
-                          description: 'Cordon marks the node unschedulable: an empty
-                            object, `cordon: {}`.'
+                          description: 'Cordon marks the node unschedulable when its
+                            enabled is true: `cordon: {enabled: true}`.'
+                          properties:
+                            enabled:
+                              description: Enabled is true when the quarantine marks
+                                the node unschedulable.
+                              type: boolean
+                          required:
+                          - enabled
                           type: object
                         enabled:
                           description: Enabled is true when the stage quarantines
@@ -401,13 +408,13 @@ spec:
                       - enabled
                       type: object
                       x-kubernetes-validations:
-                      - message: an enabled quarantine sets at least one of cordon,
-                          taint and label, and a disabled quarantine sets none of
-                          them
-                        rule: self.enabled == (has(self.cordon) || has(self.taint)
-                          || has(self.label))
+                      - message: an enabled quarantine sets at least one of an enabled
+                          cordon, taint and label, and a disabled quarantine sets
+                          none of them
+                        rule: self.enabled == ((has(self.cordon) && self.cordon.enabled)
+                          || has(self.taint) || has(self.label))
                     remediation:
-                      description: 'Remediation is the remediation section: whether
+                      description: 'Remediation is the remediation policy: whether
                         the core remediates the drained node.'
                       properties:
                         enabled:
@@ -428,12 +435,12 @@ spec:
                       - message: a disabled remediation sets no other field
                         rule: self.enabled || !has(self.parameters)
                     revalidation:
-                      description: 'Revalidation is the revalidation section: the
-                        tests that the node passes before it returns to service.'
+                      description: 'Revalidation is the revalidation policy: the tests
+                        that the node passes before it returns to service.'
                       properties:
                         enabled:
                           description: Enabled is true when the remediation stage
-                            adds the tests of this section, and false when it adds
+                            adds the tests of this policy, and false when it adds
                             none.
                           type: boolean
                         tests:

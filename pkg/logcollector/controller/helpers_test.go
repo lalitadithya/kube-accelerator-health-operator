@@ -18,7 +18,6 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	testingclock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -26,23 +25,14 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	logcollectorpod "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/pod"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
-// namespace is the namespace of the pods of the specs.
-const namespace = metav1.NamespaceDefault
-
-// The field managers of the other stages, with which the specs record their conditions.
-const (
-	// drainStage is the field manager of the drain stage.
-	drainStage = "drainer"
-	// remediationStage is the field manager of the remediation stage.
-	remediationStage = "remediation"
-)
-
-// holdFinalizer is a finalizer of another owner, which keeps a deleted Incident.
-const holdFinalizer = "example.com/hold"
+// namespace is the namespace of the pods of the specs, where the chart lets the controller create pods.
+const namespace = sharedtypes.ReleaseNamespace
 
 // agent is the agent of the impacts of the specs: the namespace/name of its service account.
 const agent = "monitors/health-monitor"
@@ -87,12 +77,12 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// collectRule returns a rule for every entry, whose log collection section turns the collection on when enabled.
+// collectRule returns a rule for every entry, whose log collection policy turns the collection on when enabled.
 func collectRule(enabled bool) incidentv1alpha1.PipelineRule {
 	return incidentv1alpha1.PipelineRule{
 		Name:          "logs",
 		Match:         matchAll(),
-		LogCollection: &incidentv1alpha1.LogCollectionSection{Enabled: enabled},
+		LogCollection: &incidentv1alpha1.LogCollectionPolicy{Enabled: enabled},
 	}
 }
 
@@ -138,33 +128,48 @@ func breakerConfig(policies *pipelinepolicy.Policies, cache ctrlcache.Cache) bre
 	}
 }
 
-// createBreakerPolicy creates a PipelinePolicy with rules and the rule nodes, deleted with its ConfigMap at the end.
+// createBreakerPolicy creates a PipelinePolicy with rules, deleted with the ConfigMaps of their breakers at the end.
 func createBreakerPolicy(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) *incidentv1alpha1.PipelinePolicy {
 	policy := &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: uniqueName("breaker-policy")},
-		Spec: incidentv1alpha1.PipelinePolicySpec{
-			Rules: append(rules, breakerRule()),
-		},
+		Spec:       incidentv1alpha1.PipelinePolicySpec{Rules: rules},
 	}
 	Expect(env.Client.Create(ctx, policy)).To(Succeed())
 
 	DeferCleanup(func(ctx context.Context) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      policy.Name,
-				Namespace: namespace,
-			},
+		for _, rule := range rules {
+			configMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      breaker.ConfigMapName(rule.Name),
+					Namespace: namespace,
+				},
+			}
+			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, configMap))).To(Succeed())
 		}
-		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, configMap))).To(Succeed())
+
 		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, policy))).To(Succeed())
 	})
 
 	return policy
 }
 
-// breakerRule is the rule nodes of a breaker policy: it matches no entry, and its breaker allows one quarantine.
+// withBreaker returns rule with a quarantine that cordons, and a circuit breaker that allows one quarantine.
+func withBreaker(rule incidentv1alpha1.PipelineRule) incidentv1alpha1.PipelineRule {
+	rule.Quarantine = &incidentv1alpha1.QuarantinePolicy{
+		Enabled: true,
+		Cordon:  &incidentv1alpha1.Cordon{Enabled: true},
+	}
+	rule.CircuitBreaker = &incidentv1alpha1.CircuitBreakerPolicy{
+		Enabled:        true,
+		MaxQuarantined: ptr.To(intstr.FromInt32(1)),
+	}
+
+	return rule
+}
+
+// breakerRule is the rule nodes: it matches no entry, and its circuit breaker allows one quarantine.
 func breakerRule() incidentv1alpha1.PipelineRule {
-	return incidentv1alpha1.PipelineRule{
+	return withBreaker(incidentv1alpha1.PipelineRule{
 		Name: "nodes",
 		Match: incidentv1alpha1.Match{
 			All: []incidentv1alpha1.Rule{{
@@ -172,24 +177,16 @@ func breakerRule() incidentv1alpha1.PipelineRule {
 				Expression: "false",
 			}},
 		},
-		Quarantine: &incidentv1alpha1.QuarantineSection{
-			Enabled: true,
-			Cordon:  &incidentv1alpha1.Cordon{},
-		},
-		CircuitBreaker: &incidentv1alpha1.CircuitBreaker{
-			Enabled:        true,
-			MaxQuarantined: ptr.To(intstr.FromInt32(1)),
-		},
-	}
+	})
 }
 
-// tripBreaker creates the ConfigMap of the policy with the breaker of the rule nodes TRIPPED, as a trip left it.
-func tripBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) {
+// tripBreaker creates the ConfigMap of the breaker of the rule of policy, TRIPPED, as a trip left it.
+func tripBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy, rule string) {
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      policy.Name,
+			Name:      breaker.ConfigMapName(rule),
 			Namespace: namespace,
-			Labels:    map[string]string{breaker.ConfigMapLabel: breaker.ConfigMapLabelValue},
+			Labels:    map[string]string{incidentv1alpha1.CircuitBreakerLabel: incidentv1alpha1.CircuitBreakerLabelValue},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: incidentv1alpha1.GroupVersion.String(),
 				Kind:       "PipelinePolicy",
@@ -197,18 +194,18 @@ func tripBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) {
 				UID:        policy.UID,
 			}},
 		},
-		Data: map[string]string{breaker.StateKey("nodes"): string(breaker.StateTripped)},
+		Data: map[string]string{breaker.StateKey: string(breaker.StateTripped)},
 	}
 	Expect(env.Client.Create(ctx, configMap)).To(Succeed())
 }
 
-// setBreakerState sets the breaker of the rule nodes to state in the ConfigMap, as an operator does before a restart.
-func setBreakerState(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy, state breaker.State) {
+// setBreakerState sets the breaker of the rule to state in its ConfigMap, as an operator does before a restart.
+func setBreakerState(ctx context.Context, rule string, state breaker.State) {
 	configMap := &corev1.ConfigMap{}
-	key := client.ObjectKey{Namespace: namespace, Name: policy.Name}
+	key := client.ObjectKey{Namespace: namespace, Name: breaker.ConfigMapName(rule)}
 	Expect(env.Client.Get(ctx, key, configMap)).To(Succeed())
 
-	configMap.Data[breaker.StateKey("nodes")] = string(state)
+	configMap.Data[breaker.StateKey] = string(state)
 	Expect(env.Client.Update(ctx, configMap)).To(Succeed())
 }
 
@@ -219,7 +216,7 @@ func loadPodFile(file string) *corev1.Pod {
 	path := filepath.Join(GinkgoT().TempDir(), "pod.yaml")
 	Expect(os.WriteFile(path, []byte(file), 0o600)).To(Succeed())
 
-	pod, err := LoadPod(path)
+	pod, err := logcollectorpod.Load(path)
 	Expect(err).NotTo(HaveOccurred())
 
 	return pod
@@ -229,7 +226,7 @@ func loadPodFile(file string) *corev1.Pod {
 func newCollector(policies *pipelinepolicy.Policies, file string) (*Reconciler, *testingclock.FakePassiveClock) {
 	GinkgoHelper()
 
-	kubeClient, err := client.New(env.Config, client.Options{
+	kubeClient, err := client.New(controllerConfig, client.Options{
 		Scheme: env.Scheme,
 		Cache:  &client.CacheOptions{Reader: suiteCache},
 	})
@@ -240,12 +237,12 @@ func newCollector(policies *pipelinepolicy.Policies, file string) (*Reconciler, 
 	return NewReconciler(kubeClient, policies, loadPodFile(file), namespace, fakeClock), fakeClock
 }
 
-// startManager runs the logcollector controller with policies in a manager until the end of the spec.
+// startManager runs the logcollector controller with policies in a manager with the chart RBAC until the spec ends.
 func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
 	options.Cache = healthcache.Options(policies, nil, nil, nil)
 
-	mgr, err := ctrl.NewManager(env.Config, options)
+	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
@@ -296,6 +293,16 @@ func createNode(ctx context.Context, name string) {
 	})
 }
 
+// deleteNode deletes the Node named name, and waits until the suite cache has no such Node.
+func deleteNode(ctx context.Context, name string) {
+	GinkgoHelper()
+
+	Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+	Eventually(func() bool {
+		return apierrors.IsNotFound(suiteCache.Get(ctx, client.ObjectKey{Name: name}, &corev1.Node{}))
+	}).Should(BeTrue())
+}
+
 // createIncident creates the Incident of the Node named name with entries, and deletes it and its pods at the end.
 func createIncident(ctx context.Context, name string, entries ...incidentv1alpha1.IncidentEntry) {
 	node := &corev1.Node{}
@@ -331,6 +338,7 @@ func nodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
 		Impact: []incidentv1alpha1.Impact{{
 			Reason:         xidError,
 			Agent:          agent,
+			Revision:       1,
 			RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
 		}},
 	}
@@ -344,6 +352,7 @@ func gpuEntry(ids ...string) incidentv1alpha1.IncidentEntry {
 			Entity:         "gpu/" + id,
 			Reason:         xidError,
 			Agent:          agent,
+			Revision:       1,
 			RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
 		})
 	}
@@ -362,26 +371,19 @@ func setEntries(ctx context.Context, name string, entries ...incidentv1alpha1.In
 func recordDrain(ctx context.Context, name, reason string) {
 	incident := getIncident(ctx, name)
 
-	status := metav1.ConditionFalse
-	if reason == incidentv1alpha1.ReasonSucceeded {
-		status = metav1.ConditionTrue
-	}
-
 	drainStatus := &incidentv1alpha1.IncidentStatus{
 		Drain: &incidentv1alpha1.DrainStatus{
-			Plan:               &incidentv1alpha1.DrainPlan{},
-			ObservedGeneration: incident.Generation,
+			Plan: &incidentv1alpha1.DrainPlan{},
 		},
 	}
 	condition := incidentv1alpha1.StageCondition(
 		incident,
 		incidentv1alpha1.ConditionDrained,
-		status,
 		reason,
 		"set by the spec",
 	)
 
-	_, err := stage.Record(ctx, env.Client, incident, drainStage, drainStatus, condition)
+	_, err := stage.Record(ctx, env.Client, incident, sharedtypes.DrainerController, drainStatus, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -423,7 +425,7 @@ func podsOf(ctx context.Context, nodeName string) []corev1.Pod {
 		ctx,
 		listed,
 		client.InNamespace(namespace),
-		client.MatchingLabels{incidentv1alpha1.LogCollectorLabel: podLabelValue},
+		client.MatchingLabels{incidentv1alpha1.LogCollectorLabel: incidentv1alpha1.LogCollectorLabelValue},
 	)).To(Succeed())
 
 	var pods []corev1.Pod
@@ -462,20 +464,21 @@ func syncPod(ctx context.Context, name string) {
 		live, cached := &corev1.Pod{}, &corev1.Pod{}
 		liveErr, cachedErr := env.Client.Get(ctx, key, live), suiteCache.Get(ctx, key, cached)
 
-		if apierrors.IsNotFound(liveErr) {
-			g.Expect(apierrors.IsNotFound(cachedErr)).To(BeTrue(), "the cache still has the pod %s", name)
+		if liveErr != nil {
+			g.Expect(apierrors.IsNotFound(liveErr)).To(BeTrue(), "%v", liveErr)
+			g.Expect(cachedErr).To(HaveOccurred(), "the cache still has the pod %s", name)
+			g.Expect(apierrors.IsNotFound(cachedErr)).To(BeTrue(), "%v", cachedErr)
 
 			return
 		}
 
-		g.Expect(liveErr).NotTo(HaveOccurred())
 		g.Expect(cachedErr).NotTo(HaveOccurred())
 		g.Expect(cached.ResourceVersion).To(Equal(live.ResourceVersion))
 	}).Should(Succeed())
 }
 
-// pass runs one pass of reconciler for the Incident named name, after the cache has the Incident of the API server.
-func pass(ctx context.Context, reconciler *Reconciler, name string) (reconcile.Result, error) {
+// reconcileOnce runs reconciler once for the Incident named name, after the cache has the Incident of the API server.
+func reconcileOnce(ctx context.Context, reconciler *Reconciler, name string) (reconcile.Result, error) {
 	live := getIncident(ctx, name)
 
 	Eventually(func(g Gomega) {
@@ -487,11 +490,11 @@ func pass(ctx context.Context, reconciler *Reconciler, name string) (reconcile.R
 	return reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 }
 
-// mustPass runs one pass that must not fail, and returns its result.
-func mustPass(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
+// mustReconcile runs one reconcile that must not fail, and returns its result.
+func mustReconcile(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
 
-	result, err := pass(ctx, reconciler, name)
+	result, err := reconcileOnce(ctx, reconciler, name)
 	Expect(err).NotTo(HaveOccurred())
 
 	return result

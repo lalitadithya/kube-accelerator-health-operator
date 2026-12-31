@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,39 +26,9 @@ import (
 	"k8s.io/client-go/transport/spdy"
 	"k8s.io/streaming/pkg/httpstream"
 
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
-)
-
-// apiserverSelector selects the pods of the apiserver, which serve the incident gRPC API.
-const apiserverSelector = "app.kubernetes.io/component=apiserver"
-
-const (
-	// TokenAudience is the audience of the incident gRPC API tokens: the default of apiserver.grpc.tokenAudience.
-	TokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
-
-	// AgentServiceAccount is the service account of the reports of the tests in Namespace, with admin-incidents-all.
-	AgentServiceAccount = "e2e-incident-reporter"
-
-	// AgentPod is the pause pod of AgentServiceAccount in Namespace: the token of the reports binds to it.
-	AgentPod = "e2e-incident-reporter"
-
-	// caConfigMap is the ConfigMap of the chart with the CA bundle of the certificate of the apiserver.
-	caConfigMap = "apiserver-ca"
-
-	// serverName is the DNS name of the certificate of the apiserver, which the address of a port forward lacks.
-	serverName = "apiserver." + Namespace + ".svc"
-
-	// tokenLifetime is the lifetime of the token of the reports.
-	tokenLifetime = time.Hour
-
-	// tokenMargin is the time before the expiry of the token when the client gets a new token.
-	tokenMargin = 5 * time.Minute
-
-	// reportTries is the number of the tries of a call that gets Unavailable: a lost race, or a pod that went.
-	reportTries = 5
-
-	// reportBackoff is the wait before the second try of a call; each next wait is two times longer.
-	reportBackoff = 100 * time.Millisecond
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // getOptions are the options of the reads of the framework.
@@ -114,34 +83,36 @@ func (r *IncidentClient) ReportAs(
 		}
 
 		_, err = serviceClient.Report(ctx, call, auth)
-		if err == nil {
-			return nil
+		if err != nil {
+			if status.Code(err) != codes.Unavailable {
+				return fmt.Errorf("failed to call Report: %w", err)
+			}
+
+			r.Close()
+
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("failed to wait for the next try: %w", ctx.Err())
+			case <-time.After(wait):
+			}
+
+			wait *= 2
+
+			continue
 		}
 
-		if status.Code(err) != codes.Unavailable {
-			return fmt.Errorf("failed to call Report: %w", err)
-		}
-
-		r.Close()
-
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("failed to wait for the next try: %w", ctx.Err())
-		case <-time.After(wait):
-		}
-
-		wait *= 2
+		return nil
 	}
 
 	return fmt.Errorf("failed to call Report %d times: %w", reportTries, err)
 }
 
-// PodToken returns a token of the service account of the pod for TokenAudience, bound to the pod, and its expiry.
+// PodToken returns a token of the pod service account for DefaultTokenAudience, bound to the pod, and its expiry.
 func (r *IncidentClient) PodToken(ctx context.Context, pod *corev1.Pod) (string, time.Time, error) {
 	expirationSeconds := int64(tokenLifetime.Seconds())
 	tokenRequest := &authenticationv1.TokenRequest{
 		Spec: authenticationv1.TokenRequestSpec{
-			Audiences:         []string{TokenAudience},
+			Audiences:         []string{sharedtypes.DefaultTokenAudience},
 			ExpirationSeconds: &expirationSeconds,
 			BoundObjectRef: &authenticationv1.BoundObjectReference{
 				Kind:       "Pod",
@@ -172,19 +143,24 @@ func (r *IncidentClient) agentToken(ctx context.Context) (string, error) {
 	}
 
 	pod, err := r.clientset.CoreV1().
-		Pods(Namespace).
+		Pods(sharedtypes.ReleaseNamespace).
 		Get(ctx, AgentPod, getOptions)
 	if err != nil {
-		return "", fmt.Errorf("failed to read the pod %s/%s of the reports: %w", Namespace, AgentPod, err)
+		return "", fmt.Errorf("failed to read the pod %s/%s of the reports: %w", sharedtypes.ReleaseNamespace, AgentPod, err)
 	}
 
 	if pod.Spec.NodeName == "" {
-		return "", fmt.Errorf("the pod %s/%s of the reports has no node", Namespace, AgentPod)
+		return "", fmt.Errorf("the pod %s/%s of the reports has no node", sharedtypes.ReleaseNamespace, AgentPod)
 	}
 
 	token, expires, err := r.PodToken(ctx, pod)
 	if err != nil {
-		return "", fmt.Errorf("failed to get the token of the pod %s/%s of the reports: %w", Namespace, AgentPod, err)
+		return "", fmt.Errorf(
+			"failed to get the token of the pod %s/%s of the reports: %w",
+			sharedtypes.ReleaseNamespace,
+			AgentPod,
+			err,
+		)
 	}
 
 	r.token, r.expires = token, expires
@@ -192,31 +168,22 @@ func (r *IncidentClient) agentToken(ctx context.Context) (string, error) {
 	return r.token, nil
 }
 
-// bearer is a token, as gRPC credentials of one call. gRPC sends it only over TLS.
-type bearer string
-
-// GetRequestMetadata returns the authorization header of the token.
-func (b bearer) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	return map[string]string{"authorization": "Bearer " + string(b)}, nil
-}
-
-// RequireTransportSecurity tells gRPC to send the token only over TLS.
-func (bearer) RequireTransportSecurity() bool {
-	return true
-}
-
 // transportCredentials returns the TLS credentials that check the certificate of the apiserver with the CA bundle.
 func (r *IncidentClient) transportCredentials(ctx context.Context) (credentials.TransportCredentials, error) {
 	configMap, err := r.clientset.CoreV1().
-		ConfigMaps(Namespace).
+		ConfigMaps(sharedtypes.ReleaseNamespace).
 		Get(ctx, caConfigMap, getOptions)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the ConfigMap %s/%s: %w", Namespace, caConfigMap, err)
+		return nil, fmt.Errorf("failed to read the ConfigMap %s/%s: %w", sharedtypes.ReleaseNamespace, caConfigMap, err)
 	}
 
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(configMap.Data["ca.crt"])) {
-		return nil, fmt.Errorf("the ConfigMap %s/%s has no PEM certificate in ca.crt", Namespace, caConfigMap)
+		return nil, fmt.Errorf(
+			"the ConfigMap %s/%s has no PEM certificate in ca.crt",
+			sharedtypes.ReleaseNamespace,
+			caConfigMap,
+		)
 	}
 
 	tlsConfig := &tls.Config{
@@ -292,7 +259,7 @@ func (r *IncidentClient) connect(ctx context.Context) (incidentv1.IncidentServic
 // NVSentinel: tests/helpers/node_drainer.go: podPortByName
 func (r *IncidentClient) readyPod(ctx context.Context) (string, int32, error) {
 	pods, err := r.clientset.CoreV1().
-		Pods(Namespace).
+		Pods(sharedtypes.ReleaseNamespace).
 		List(ctx, metav1.ListOptions{LabelSelector: apiserverSelector})
 	if err != nil {
 		return "", 0, fmt.Errorf("failed to list the pods: %w", err)
@@ -313,17 +280,17 @@ func (r *IncidentClient) readyPod(ctx context.Context) (string, int32, error) {
 		}
 	}
 
-	return "", 0, errors.New("no pod is ready")
+	return "", 0, fmt.Errorf("no pod is ready: %w", sharederrors.ErrNotReady)
 }
 
-// forward starts a port forward to port of the pod in Namespace until stop closes, and returns the local port.
+// forward starts a port forward to port of a pod in the release namespace until stop closes, and returns a local port.
 // NVSentinel: tests/helpers/kube.go: PortForwardPod
 func (r *IncidentClient) forward(podName string, port int32, stop chan struct{}) (uint16, error) {
 	portForwardURL := r.clientset.CoreV1().
 		RESTClient().
 		Post().
 		Resource("pods").
-		Namespace(Namespace).
+		Namespace(sharedtypes.ReleaseNamespace).
 		Name(podName).
 		SubResource("portforward").
 		URL()
@@ -372,7 +339,7 @@ func (r *IncidentClient) forward(podName string, port int32, stop chan struct{})
 	}
 
 	if len(forwardedPorts) == 0 {
-		return 0, errors.New("the forwarder has no local port")
+		return 0, fmt.Errorf("the forwarder has no local port: %w", sharederrors.ErrUnavailable)
 	}
 
 	return forwardedPorts[0].Local, nil

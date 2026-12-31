@@ -64,7 +64,11 @@ spec:
           command:
             - /controller-manager
           args:
-            - --controllers={{ join "," .controllers }}
+            {{- $controllers := .controllers }}
+            {{- if include "kube-accelerator-health-operator.reportReaper" $ }}
+            {{- $controllers = append $controllers "incidentreport" }}
+            {{- end }}
+            - --controllers={{ join "," $controllers }}
             - --metrics-bind-address=:{{ .metricsPort }}
             - --health-probe-bind-address=:{{ .healthPort }}
             - --leader-elect-resource-namespace={{ $.Release.Namespace }}
@@ -76,7 +80,6 @@ spec:
             {{- if include "kube-accelerator-health-operator.incidentsInDatabase" $ }}
             # The Incidents of the apiserver, in place of the CRD. Their requests go straight to the Service of the
             # apiserver, whose certificate the CA of the ConfigMap apiserver-ca signs.
-            - --incidents-from-apiserver
             - --apiserver-url=https://apiserver.{{ $.Release.Namespace }}.svc:443
             - --apiserver-ca-file=/etc/apiserver-ca/ca.crt
             {{- end }}
@@ -90,11 +93,9 @@ spec:
             - --quarantine-qps={{ .quarantine.qps }}
             - --quarantine-burst={{ .quarantine.burst | int }}
             - --quarantine-concurrent-reconciles={{ .quarantine.concurrentReconciles | int }}
-            - --quarantine-normal-event-qps={{ .quarantine.normalEventQPS }}
             - --drainer-qps={{ .drainer.qps }}
             - --drainer-burst={{ .drainer.burst | int }}
             - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}
-            - --drainer-normal-event-qps={{ .drainer.normalEventQPS }}
             - --drainer-eviction-timeout={{ .drainer.evictionTimeout }}
             - --drainer-not-ready-timeout={{ .drainer.notReadyTimeout }}
             # The DeviceConfiguration of the node-agent: a drain moves only the pods of a failed device.
@@ -104,14 +105,12 @@ spec:
             - --logcollector-qps={{ .logCollector.qps }}
             - --logcollector-burst={{ .logCollector.burst | int }}
             - --logcollector-concurrent-reconciles={{ .logCollector.concurrentReconciles | int }}
-            - --logcollector-normal-event-qps={{ .logCollector.normalEventQPS }}
             # The pod that collects the logs of a node, in the namespace of the release.
             - --log-collector-pod-file=/etc/log-collector/pod.yaml
             - --log-collector-namespace={{ $.Release.Namespace }}
             - --remediation-qps={{ .remediation.qps }}
             - --remediation-burst={{ .remediation.burst | int }}
             - --remediation-concurrent-reconciles={{ .remediation.concurrentReconciles | int }}
-            - --remediation-normal-event-qps={{ .remediation.normalEventQPS }}
             - --remediation-cool-down={{ .remediation.coolDown }}
             {{- with .remediation.actionPriority }}
             - --remediation-action-priority={{ join "," . }}
@@ -141,8 +140,6 @@ spec:
             - --incident-burst={{ .incident.burst | int }}
             - --incident-concurrent-reconciles={{ .incident.concurrentReconciles | int }}
             - --incident-ttl={{ .incident.incidentTTL }}
-            - --incident-node-conditions={{ .incident.nodeConditions }}
-            - --incident-node-state-label={{ .incident.nodeStateLabel }}
           env:
             # A garbage collection starts when the heap grows by 50%, not 100%: a lower memory peak for more CPU.
             - name: GOGC

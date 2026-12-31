@@ -12,27 +12,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 )
 
-// serviceAccountPrefix starts the username of a service account: system:serviceaccount:<namespace>:<name>.
-const serviceAccountPrefix = "system:serviceaccount:"
-
-// Caller is the authenticated caller of a request: its identity, and the node, agent and subresource of the call.
-type Caller struct {
-	Identity
-
-	// Node is the node of the call, which the authorization sets: the node of the token, or of the metadata key.
-	Node string
-
-	// Agent is the agent of the call, which the authorization sets: namespace/name of the service account.
-	Agent string
-
-	// Subresource is the subresource of incidents that allows the call, which the authorization sets.
-	Subresource Subresource
-}
-
-// callerKey is the key of the caller in the context of a request.
-// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: callerKey
-type callerKey struct{}
-
 // ContextWithCaller returns ctx with the caller.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: ContextWithCaller
 func ContextWithCaller(ctx context.Context, caller *Caller) context.Context {
@@ -45,13 +24,6 @@ func CallerFromContext(ctx context.Context) *Caller {
 	caller, _ := ctx.Value(callerKey{}).(*Caller)
 
 	return caller
-}
-
-// Authenticator authenticates a token, and returns the identity of its caller.
-// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: TokenValidator
-type Authenticator interface {
-	// Authenticate returns the identity of the caller of the token with a nil error, or an error.
-	Authenticate(ctx context.Context, token string) (*Identity, error)
 }
 
 // ServiceAccountUsername returns the username of the service account <namespace>:<name>, or an error for a bad one.
@@ -72,11 +44,11 @@ func ServiceAccountUsername(account string) (string, error) {
 
 // NewUnaryServerInterceptor returns an interceptor that authenticates each request and puts its caller in the context.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: NewNodeBindingInterceptor
-func NewUnaryServerInterceptor(authenticator Authenticator) grpc.UnaryServerInterceptor {
+func NewUnaryServerInterceptor(validator *Validator) grpc.UnaryServerInterceptor {
 	RegisterMetrics()
 
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		caller, err := authenticate(ctx, authenticator)
+		caller, err := authenticate(ctx, validator)
 		if err != nil {
 			authRefusals.WithLabelValues(status.Code(err).String()).Inc()
 
@@ -94,7 +66,7 @@ func NewUnaryServerInterceptor(authenticator Authenticator) grpc.UnaryServerInte
 
 // authenticate returns the caller of the bearer token of the request, or the gRPC refusal.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.resolveScope
-func authenticate(ctx context.Context, authenticator Authenticator) (*Caller, error) {
+func authenticate(ctx context.Context, validator *Validator) (*Caller, error) {
 	token, present, err := BearerTokenFromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -104,7 +76,7 @@ func authenticate(ctx context.Context, authenticator Authenticator) (*Caller, er
 		return nil, err
 	}
 
-	identity, err := authenticator.Authenticate(ctx, token)
+	identity, err := validator.Authenticate(ctx, token)
 	if err != nil {
 		return nil, err
 	}

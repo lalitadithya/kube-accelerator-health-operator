@@ -25,6 +25,16 @@ rules:
     verbs:
       - list
       - watch
+  {{- if include "kube-accelerator-health-operator.reportReaper" . }}
+  # The metadata of the IncidentReports of the history in custom resources, which the incidentreport controller reads.
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidentreports
+    verbs:
+      - list
+      - watch
+  {{- end }}
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
@@ -597,9 +607,6 @@ subjects:
 ---
 # The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved and the copies
 # of the escalations to them with server-side apply. At its start, a SelfSubjectReview gives the agent of its copies.
-# With a Node write on, it also applies its finalizer, and reads the field managers of the Nodes. It applies its
-# conditions to nodes/status, and its state label to nodes.
-{{- $incident := .Values.controllerManager.incident }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -617,27 +624,6 @@ rules:
       - watch
       - patch
       - delete
-  {{- if or $incident.nodeConditions $incident.nodeStateLabel }}
-  - apiGroups:
-      - ""
-    resources:
-      - nodes
-    verbs:
-      - get
-      - list
-      - watch
-      {{- if $incident.nodeStateLabel }}
-      - patch
-      {{- end }}
-  {{- end }}
-  {{- if $incident.nodeConditions }}
-  - apiGroups:
-      - ""
-    resources:
-      - nodes/status
-    verbs:
-      - patch
-  {{- end }}
   - apiGroups:
       - authentication.k8s.io
     resources:
@@ -660,7 +646,7 @@ subjects:
     name: {{ ternary "incident-controller" "controller-manager" $credentials }}
     namespace: {{ .Release.Namespace }}
 ---
-# The ConfigMaps of the circuit breakers: one with the name of each PipelinePolicy with circuit breakers. The quarantine
+# The ConfigMaps of the circuit breakers: circuit-breaker-<rule> for each rule with a circuit breaker. The quarantine
 # controller reads them and creates the absent ones when it becomes the leader, and writes each trip.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -797,12 +783,13 @@ subjects:
     namespace: {{ .Release.Namespace }}
   {{- end }}
 ---
-# The `Warning` Event of each failed pass of the five controllers that reconcile Incidents. An Incident has no
-# namespace, so its Events go to the namespace default: a ClusterRole, and no Role outside the namespace of the release.
+# The Events of each controller: a `Warning` Event for each failed reconcile, and an Event for each condition change.
+# An Incident, a Node and an IncidentReport have no namespace, so their Events go to the namespace default: a
+# ClusterRole, and no Role outside the namespace of the release.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ .Release.Namespace }}-incident-events
+  name: {{ .Release.Namespace }}-controller-events
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 rules:
@@ -817,16 +804,16 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ .Release.Namespace }}-incident-events
+  name: {{ .Release.Namespace }}-controller-events
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ .Release.Namespace }}-incident-events
+  name: {{ .Release.Namespace }}-controller-events
 subjects:
   {{- if $credentials }}
-  {{- range list "quarantine" "drainer" "logcollector" "remediation" "incident" }}
+  {{- range splitList " " (include "kube-accelerator-health-operator.controllers" .) }}
   - kind: ServiceAccount
     name: {{ . }}-controller
     namespace: {{ $.Release.Namespace }}
@@ -836,3 +823,36 @@ subjects:
     name: controller-manager
     namespace: {{ .Release.Namespace }}
   {{- end }}
+{{- if include "kube-accelerator-health-operator.reportReaper" . }}
+---
+# The rights of the incidentreport controller. It deletes each IncidentReport of the history in custom resources one
+# hour after its creation. It reads the metadata of the reports from the shared informers of the manager.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-incidentreport-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - accelerator-health.node.x-k8s.io
+    resources:
+      - incidentreports
+    verbs:
+      - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-incidentreport-controller
+  labels:
+    {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-incidentreport-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ ternary "incidentreport-controller" "controller-manager" $credentials }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

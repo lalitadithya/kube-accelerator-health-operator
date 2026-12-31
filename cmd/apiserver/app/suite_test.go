@@ -130,6 +130,31 @@ var gpuReport = &incidentv1alpha1.IncidentReport{
 	},
 }
 
+// rackReport is a resolved report of a group of nodes and of a GPU with no identifier, with no recovery ladder.
+var rackReport = &incidentv1alpha1.IncidentReport{
+	ObjectMeta: metav1.ObjectMeta{
+		Name:              "report-rack",
+		CreationTimestamp: metav1.NewTime(now.Add(-30 * time.Minute)),
+	},
+	Spec: incidentv1alpha1.IncidentReportSpec{
+		Node: "node-3",
+		Impacts: []incidentv1alpha1.ReportImpact{
+			{
+				Scope:         incidentv1alpha1.ScopeNodeGroup,
+				ComponentKind: "nodegroup",
+				Label:         "rack=rack-10",
+			},
+			{
+				Scope:         incidentv1alpha1.ScopeDevice,
+				ComponentKind: "gpu",
+			},
+		},
+		Agent:  "monitors/rack-monitor",
+		Reason: "RackPowerLost",
+		Status: incidentv1alpha1.ReportStatusResolved,
+	},
+}
+
 var _ = BeforeSuite(func(ctx SpecContext) {
 	SetDefaultEventuallyTimeout(eventuallyTimeout)
 	SetDefaultEventuallyPollingInterval(pollingInterval)
@@ -160,7 +185,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 						Expression: "incident.type == 'NodeFailed'",
 					}},
 				},
-				Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: false},
+				Quarantine: &incidentv1alpha1.QuarantinePolicy{Enabled: false},
 			}},
 		},
 	}
@@ -177,7 +202,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	readWriteOptions.MongoDB = replicaSet
 
 	readDatabase := replicaSet.NewDatabase()
-	Expect(apiservertesting.SeedReports(ctx, replicaSet, readDatabase, nodeReport, gpuReport)).To(Succeed())
+	Expect(apiservertesting.SeedReports(ctx, replicaSet, readDatabase, nodeReport, gpuReport, rackReport)).To(Succeed())
 
 	readServer, err := apiservertesting.StartTestServer(
 		ctx,

@@ -10,40 +10,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/klog/v2"
-	"k8s.io/utils/clock"
 )
-
-// The TTL index of the history.
-const (
-	// ttlIndex is the name of the TTL index of the history on fieldCreatedAt.
-	ttlIndex = "createdAt_ttl"
-
-	// agePeriod is the time between two reads of the age of the oldest entry of the history.
-	agePeriod = time.Minute
-
-	// codeIndexOptionsConflict tells that an index of the same name has other options, such as another TTL.
-	codeIndexOptionsConflict = 85
-)
-
-// History is the resource of the history, whose entries a TTL index of MongoDB deletes after the retention.
-type History struct {
-	// Resource is the resource of the history.
-	Resource schema.GroupResource
-
-	// Retention is the age after which MongoDB deletes an entry of the history, from the time of its insert.
-	Retention time.Duration
-
-	// Clock gives the time of the insert of each entry of the history.
-	Clock clock.PassiveClock
-}
-
-// insertTime is the projection of the time of the insert of an entry of the history.
-type insertTime struct {
-	// CreatedAt is the time of the insert.
-	CreatedAt time.Time `bson:"createdAt"`
-}
 
 // noExpiries is the stage of the change stream of the history that drops the deletes of the TTL index.
 var noExpiries = bson.D{{
@@ -67,31 +35,28 @@ func (d *Driver) createTTLIndex(ctx context.Context) error {
 	}
 
 	_, err := d.objects.Indexes().CreateOne(ctx, index)
+	if err != nil {
+		var commandErr mongo.CommandError
 
-	var commandErr mongo.CommandError
+		otherRetention := errors.As(err, &commandErr) && commandErr.Code == codeIndexOptionsConflict
+		if !otherRetention {
+			return fmt.Errorf("failed to create the TTL index of %s: %w", d.objects.Name(), err)
+		}
 
-	otherRetention := errors.As(err, &commandErr) && commandErr.Code == codeIndexOptionsConflict
+		setRetention := bson.D{
+			{Key: "collMod", Value: d.objects.Name()},
+			{Key: "index", Value: bson.D{{Key: "name", Value: ttlIndex}, {Key: "expireAfterSeconds", Value: expireAfter}}},
+		}
 
-	switch {
-	case err == nil:
-		return nil
-	case !otherRetention:
-		return fmt.Errorf("failed to create the TTL index of %s: %w", d.objects.Name(), err)
-	}
-
-	setRetention := bson.D{
-		{Key: "collMod", Value: d.objects.Name()},
-		{Key: "index", Value: bson.D{{Key: "name", Value: ttlIndex}, {Key: "expireAfterSeconds", Value: expireAfter}}},
-	}
-
-	if err := d.objects.Database().RunCommand(ctx, setRetention).Err(); err != nil {
-		return fmt.Errorf(
-			"failed to run collMod to set the retention %s in the TTL index %s of %s: %w",
-			d.history.Retention,
-			ttlIndex,
-			d.objects.Name(),
-			err,
-		)
+		if err := d.objects.Database().RunCommand(ctx, setRetention).Err(); err != nil {
+			return fmt.Errorf(
+				"failed to run collMod to set the retention %s in the TTL index %s of %s: %w",
+				d.history.Retention,
+				ttlIndex,
+				d.objects.Name(),
+				err,
+			)
+		}
 	}
 
 	return nil
@@ -124,13 +89,13 @@ func (d *Driver) readOldestAge(ctx context.Context) error {
 	var oldest insertTime
 
 	err := d.objects.FindOne(ctx, bson.D{}, findOldest).Decode(&oldest)
+	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			oldestEntryAge.WithLabelValues(d.resource).Set(0)
 
-	switch {
-	case errors.Is(err, mongo.ErrNoDocuments):
-		oldestEntryAge.WithLabelValues(d.resource).Set(0)
+			return nil
+		}
 
-		return nil
-	case err != nil:
 		return fmt.Errorf("failed to find the oldest entry of %s: %w", d.objects.Name(), err)
 	}
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -21,16 +20,15 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
+	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
-// managerPrefix starts the field manager of the impacts of an agent on one entity in one entry type.
-const managerPrefix = "agent-"
-
 // errLostRace means that another write changed the Incident after the read: the caller sends the call again.
-var errLostRace = errors.New("another write changed the Incident")
+var errLostRace = fmt.Errorf("another write changed the Incident: %w", sharederrors.ErrConflict)
 
 // entryTypes are the entries of the empty Incident, in order: the API server writes no node group.
 var entryTypes = []incidentv1alpha1.IncidentType{
@@ -56,17 +54,19 @@ func (s *IncidentService) processIncidents(
 	}
 
 	liveIncident := &incidentv1alpha1.Incident{}
+
 	err := s.client.Get(ctx, client.ObjectKey{Name: nodeName}, liveIncident)
+	if err != nil {
+		switch {
+		case apierrors.IsNotFound(err) && !opensImpacts(opened):
+			incidentWrites.WithLabelValues(writeUnchanged).Inc()
 
-	switch {
-	case apierrors.IsNotFound(err) && !opensImpacts(opened):
-		incidentWrites.WithLabelValues(writeUnchanged).Inc()
-
-		return nil
-	case apierrors.IsNotFound(err):
-		liveIncident = s.emptyIncident(nodeName)
-	case err != nil:
-		return fmt.Errorf("failed to read the Incident: %w", err)
+			return nil
+		case apierrors.IsNotFound(err):
+			liveIncident = s.emptyIncident(nodeName)
+		default:
+			return fmt.Errorf("failed to read the Incident: %w", err)
+		}
 	}
 
 	original := liveIncident.DeepCopy()
@@ -192,6 +192,7 @@ func (s *IncidentService) impactOf(
 		Reason:          incident.GetReason(),
 		Agent:           agent,
 		RecoveryLadder:  ladder,
+		Revision:        1,
 		ValidationTests: slices.Clone(incident.GetValidationTests()),
 	}
 }
@@ -234,7 +235,7 @@ func (s *IncidentService) fieldManager(agent string, entryType incidentv1alpha1.
 	return managerPrefix + hex.EncodeToString(sum[:])[:16]
 }
 
-// put returns the impacts with the open impact of its key: in the old place with its count, plus one after an end.
+// put returns the impacts with the open impact of its key: in the old place with its revision, plus one after an end.
 func (s *IncidentService) put(
 	impacts []incidentv1alpha1.Impact,
 	impact incidentv1alpha1.Impact,
@@ -245,9 +246,9 @@ func (s *IncidentService) put(
 			continue
 		}
 
-		impact.ReopenCount = stored.ReopenCount
+		impact.Revision = stored.Revision
 		if stored.Resolved {
-			impact.ReopenCount++
+			impact.Revision++
 		}
 
 		impacts[i] = impact
@@ -374,26 +375,14 @@ func (s *IncidentService) shouldSkipEntry(
 	return true
 }
 
-// checkWrite refuses the merged Incident: deleted, a changed ladder, a RESOLVED for an impact with tests, or the cap.
+// checkWrite refuses the merged Incident: deleted, a RESOLVED for an impact with tests, or a failed check of the spec.
 func (s *IncidentService) checkWrite(original, merged *incidentv1alpha1.Incident) error {
 	if original.DeletionTimestamp != nil {
-		return ErrDeleted
+		return sharederrors.ErrDeleted
 	}
 
 	for _, entry := range merged.Spec.Incidents {
 		for _, impact := range entry.Impact {
-			if s.ladderChanged(original, entry.Type, impact) {
-				entity, _ := incidentv1alpha1.ImpactEntity(&entry, &impact)
-
-				return fmt.Errorf(
-					"%w: the Incident has the impact %q of %s %s with another ladder",
-					ErrLadderChanged,
-					impact.Reason,
-					entity.Kind,
-					entity.Match,
-				)
-			}
-
 			resolvedWithTests := len(impact.ValidationTests) > 0 && impact.Resolved
 			if resolvedWithTests && s.openIn(original, impact, entry.Type) {
 				return fmt.Errorf(
@@ -433,28 +422,6 @@ func (s *IncidentService) openIn(
 		for _, stored := range entry.Impact {
 			sameKey := stored.Entity == impact.Entity && stored.Reason == impact.Reason && stored.Agent == impact.Agent
 			if sameKey && !stored.Resolved {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-// ladderChanged reports whether the entry of the type of the Incident has the impact, open or not, with another ladder.
-func (s *IncidentService) ladderChanged(
-	incident *incidentv1alpha1.Incident,
-	entryType incidentv1alpha1.IncidentType,
-	impact incidentv1alpha1.Impact,
-) bool {
-	for _, entry := range incident.Spec.Incidents {
-		if entry.Type != entryType {
-			continue
-		}
-
-		for _, stored := range entry.Impact {
-			sameKey := stored.Entity == impact.Entity && stored.Reason == impact.Reason && stored.Agent == impact.Agent
-			if sameKey && !slices.Equal(stored.RecoveryLadder, impact.RecoveryLadder) {
 				return true
 			}
 		}
@@ -619,11 +586,11 @@ func (s *IncidentService) createIncident(ctx context.Context, nodeName string) (
 	}
 
 	err = s.client.Create(ctx, created)
-	if apierrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("failed to send the create: %w: %w", errLostRace, err)
-	}
-
 	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("failed to send the create: %w: %w", errLostRace, err)
+		}
+
 		return nil, fmt.Errorf("failed to send the create: %w", err)
 	}
 
@@ -633,14 +600,10 @@ func (s *IncidentService) createIncident(ctx context.Context, nodeName string) (
 	return created, nil
 }
 
-// checkNode returns ErrEarlierNode when the Node of the Incident has another UID, or ErrRefused with no nodeMeta.
+// checkNode returns ErrEarlierNode when the Node of the Incident has another UID.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.checkNode
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ownerError
 func (s *IncidentService) checkNode(ctx context.Context, incident *incidentv1alpha1.Incident) error {
-	if incident.Spec.NodeMeta == nil {
-		return fmt.Errorf("%w: the Incident has no nodeMeta", ErrRefused)
-	}
-
 	uid, err := s.nodeUID(ctx, incident.Name)
 	if err != nil {
 		return fmt.Errorf("failed to get the UID of the Node: %w", err)
@@ -651,7 +614,7 @@ func (s *IncidentService) checkNode(ctx context.Context, incident *incidentv1alp
 			"the Incident has the UID %s, and the Node has the UID %s: %w",
 			incident.Spec.NodeMeta.UID,
 			uid,
-			ErrEarlierNode,
+			sharederrors.ErrEarlierNode,
 		)
 	}
 
@@ -661,15 +624,14 @@ func (s *IncidentService) checkNode(ctx context.Context, incident *incidentv1alp
 // nodeUID returns the UID of the Node from the metadata that nodes reads, or ErrNoNode when nodes has no such Node.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.nodeUID
 func (s *IncidentService) nodeUID(ctx context.Context, nodeName string) (types.UID, error) {
-	metadata := &metav1.PartialObjectMetadata{}
-	metadata.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
+	metadata := healthcache.NodeMetadata()
 
 	err := s.nodes.Get(ctx, client.ObjectKey{Name: nodeName}, metadata)
-	if apierrors.IsNotFound(err) {
-		return "", ErrNoNode
-	}
-
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", sharederrors.ErrNoNode
+		}
+
 		return "", fmt.Errorf("failed to read the Node: %w", err)
 	}
 
@@ -688,11 +650,11 @@ func (s *IncidentService) applyManagers(
 		spec := &incidentv1alpha1.IncidentSpec{Incidents: []incidentv1alpha1.IncidentEntry{entry}}
 
 		reply, err := kubeclient.ApplySpec(ctx, s.client, incident, spec, manager, true)
-		if apierrors.IsConflict(err) {
-			return fmt.Errorf("failed to send the apply of the field manager %s: %w: %w", manager, errLostRace, err)
-		}
-
 		if err != nil {
+			if apierrors.IsConflict(err) {
+				return fmt.Errorf("failed to send the apply of the field manager %s: %w: %w", manager, errLostRace, err)
+			}
+
 			return fmt.Errorf("failed to send the apply of the field manager %s: %w", manager, err)
 		}
 

@@ -2,23 +2,22 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// escalationManager is the field manager of the copies of the controller.
-const escalationManager = "escalation"
-
 // errNoAgent means that the controller has no agent for its copies: its identity is not a service account.
-var errNoAgent = errors.New("the incident controller has no agent: it does not run as a service account")
+var errNoAgent = fmt.Errorf(
+	"the incident controller has no agent: it does not run as a service account: %w",
+	sharederrors.ErrInvalid,
+)
 
 // wantedCopies returns the apply of the copies of the Escalation requests of the stages, as entries of the copies.
 func (r *Reconciler) wantedCopies(incident *incidentv1alpha1.Incident) ([]incidentv1alpha1.IncidentEntry, error) {
@@ -62,7 +61,7 @@ func (r *Reconciler) wantedCopies(incident *incidentv1alpha1.Incident) ([]incide
 			)
 		}
 
-		current := request.ReopenCount == source.ReopenCount
+		current := request.Revision == source.Revision
 		entries = r.withCopy(&incident.Spec, entries, next, source, current)
 	}
 
@@ -93,9 +92,9 @@ func (r *Reconciler) withCopy(
 
 	copied.Resolved = copied.Resolved && source.Resolved
 
-	sourcesCount := incidentv1alpha1.CopyReopenCount(spec, next, source.Entity, source.Reason)
-	if sourcesCount > copied.ReopenCount {
-		copied.ReopenCount = sourcesCount
+	copyRevision := incidentv1alpha1.CopyRevision(spec, next, source.Entity, source.Reason)
+	if copyRevision > copied.Revision {
+		copied.Revision = copyRevision
 		copied.ValidationTests = slices.Clone(source.ValidationTests)
 	}
 
@@ -124,6 +123,7 @@ func (r *Reconciler) firstCopy(stored, source *incidentv1alpha1.Impact) incident
 		Reason:          source.Reason,
 		Agent:           r.agent,
 		Resolved:        true,
+		Revision:        1,
 		ValidationTests: slices.Clone(source.ValidationTests),
 		RecoveryLadder:  ladder,
 	}
@@ -146,13 +146,13 @@ func withImpact(
 	return entries, &entry.Impact[len(entry.Impact)-1]
 }
 
-// copiesChanged reports whether spec does not have a copy of copies, or has it with another resolved or count.
+// copiesChanged reports whether spec does not have a copy of copies, or has it with another resolved or revision.
 func copiesChanged(spec *incidentv1alpha1.IncidentSpec, copies []incidentv1alpha1.IncidentEntry) bool {
 	for _, entry := range copies {
 		for _, copied := range entry.Impact {
 			stored := findImpact(spec.Incidents, entry.Type, copied.Entity, copied.Reason, copied.Agent)
 
-			changed := stored == nil || stored.Resolved != copied.Resolved || stored.ReopenCount != copied.ReopenCount
+			changed := stored == nil || stored.Resolved != copied.Resolved || stored.Revision != copied.Revision
 			if changed {
 				return true
 			}
@@ -162,31 +162,30 @@ func copiesChanged(spec *incidentv1alpha1.IncidentSpec, copies []incidentv1alpha
 	return false
 }
 
-// escalate is case 4: it applies the copies as field manager escalation, on the read version, and returns the reply.
+// escalate applies the copies as field manager escalation, on the read version.
 func (r *Reconciler) escalate(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	copies []incidentv1alpha1.IncidentEntry,
-) (*unstructured.Unstructured, error) {
+) error {
 	logger := klog.FromContext(ctx)
-	nodeName := incidentv1alpha1.NodeName(&incident.Spec)
+	nodeName := incident.Spec.NodeMeta.Name
 
 	tracing.SetAnnotation(ctx, incident)
 
 	spec := &incidentv1alpha1.IncidentSpec{Incidents: copies}
 
-	reply, err := kubeclient.ApplySpec(ctx, r.client, incident, spec, escalationManager, true)
-	if err != nil {
-		return nil, fmt.Errorf("failed to apply the copies of node %s: %w", nodeName, err)
+	if _, err := kubeclient.ApplySpec(ctx, r.client, incident, spec, escalationManager, true); err != nil {
+		return fmt.Errorf("failed to apply the copies of node %s: %w", nodeName, err)
 	}
 
 	logger.V(2).Info("Applied the copies of the escalations",
 		"node", nodeName)
 
-	return reply, nil
+	return nil
 }
 
-// stageRequests returns the requests of the sections of the stages, in the order of the pipeline.
+// stageRequests returns the requests of the statuses of the stages, in the order of the pipeline.
 func stageRequests(status *incidentv1alpha1.IncidentStatus) []incidentv1alpha1.StageRequest {
 	var requests []incidentv1alpha1.StageRequest
 

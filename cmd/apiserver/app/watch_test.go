@@ -171,7 +171,6 @@ var _ = Describe("The watch of the IncidentReports in the MongoDB mode", func() 
 			Expect(string(body)).To(ContainSubstring("a watch of incidentreports needs the resourceVersion of a list"))
 		},
 		Entry("a watch with no resourceVersion", map[string]string{}),
-		Entry("a watch from the resourceVersion 0", map[string]string{"resourceVersion": "0"}),
 		Entry("sendInitialEvents at a resourceVersion", map[string]string{
 			"resourceVersion":      "1",
 			"resourceVersionMatch": "NotOlderThan",

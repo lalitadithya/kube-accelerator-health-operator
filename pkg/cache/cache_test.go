@@ -15,9 +15,6 @@ import (
 	"sigs.k8s.io/randfill"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // The label and annotation keys of the Nodes and of the Pods that the rules of the specs read.
@@ -35,8 +32,8 @@ const (
 )
 
 // pruningKeys returns the Node keys of the label keys, the annotation keys and the Node rule expressions.
-func pruningKeys(labels, annotations, expressions []string) *nodecache.Keys {
-	keys := nodecache.NewPruningKeys()
+func pruningKeys(labels, annotations, expressions []string) *Keys {
+	keys := NewPruningKeys()
 
 	for _, label := range labels {
 		keys.AddLabel(label)
@@ -104,7 +101,7 @@ func randomPod() *corev1.Pod {
 	filler.Fill(pod)
 
 	pod.Labels = map[string]string{podLabel: "trainer", "other": "x"}
-	pod.Annotations = map[string]string{devices.PodDeviceAnnotationName: "{}", "other": "y"}
+	pod.Annotations = map[string]string{incidentv1alpha1.PodDeviceAnnotationName: "{}", "other": "y"}
 
 	return pod
 }
@@ -114,8 +111,8 @@ func randomIncident() *incidentv1alpha1.Incident {
 	incident := &incidentv1alpha1.Incident{}
 	filler.Fill(incident)
 
-	incident.Finalizers = append(incident.Finalizers, "example.com/hold", incidentv1alpha1.NodeConditionsFinalizer)
-	incident.Annotations = map[string]string{tracing.Annotation: "00-0123-4567-01", "other": "z"}
+	incident.Finalizers = append(incident.Finalizers, "example.com/hold")
+	incident.Annotations = map[string]string{incidentv1alpha1.TraceparentAnnotation: "00-0123-4567-01", "other": "z"}
 
 	return incident
 }
@@ -125,7 +122,10 @@ func randomValidationRequest() *incidentv1alpha1.ValidationRequest {
 	validationRequest := &incidentv1alpha1.ValidationRequest{}
 	filler.Fill(validationRequest)
 
-	validationRequest.Annotations = map[string]string{tracing.Annotation: "00-0123-4567-01", "other": "z"}
+	validationRequest.Annotations = map[string]string{
+		incidentv1alpha1.TraceparentAnnotation: "00-0123-4567-01",
+		"other":                                "z",
+	}
 
 	return validationRequest
 }

@@ -7,6 +7,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
@@ -17,8 +19,17 @@ func TestController(t *testing.T) {
 	RunSpecs(t, "Drainer Controller Suite")
 }
 
-// env is the API server that the specs share.
-var env *testenv.Environment
+// serviceAccount is the ServiceAccount of the controller in the chart.
+const serviceAccount = "drainer-controller"
+
+var (
+	// env is the API server that the specs share.
+	env *testenv.Environment
+	// controllerConfig is the configuration of the ServiceAccount of the controller, with the RBAC of the chart.
+	controllerConfig *rest.Config
+	// controllerClientset is the clientset of the ServiceAccount of the controller.
+	controllerClientset kubernetes.Interface
+)
 
 // The waits of an Eventually of the specs.
 const (
@@ -37,6 +48,13 @@ var _ = BeforeSuite(func() {
 	var err error
 
 	env, err = testenv.Start()
+	Expect(err).NotTo(HaveOccurred())
+	Expect(env.InstallRBAC(context.Background())).To(Succeed())
+
+	controllerConfig, err = env.ControllerConfig(serviceAccount)
+	Expect(err).NotTo(HaveOccurred())
+
+	controllerClientset, err = kubernetes.NewForConfig(controllerConfig)
 	Expect(err).NotTo(HaveOccurred())
 
 	createNamedNamespace(context.Background(), requestNamespace)

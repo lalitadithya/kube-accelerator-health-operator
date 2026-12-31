@@ -56,6 +56,10 @@ metadata:
     name: gpu-node-17
     controller: true
 spec:
+  incidentRef:
+    apiGroup: accelerator-health.node.x-k8s.io
+    kind: Incident
+    name: gpu-node-17
   impactSelector:
     kind: Node
     match: gpu-node-17
@@ -66,15 +70,19 @@ spec:
 
 | Field | Description |
 | --- | --- |
+| `spec.incidentRef` | The `Incident` of the request: its API group, the kind `Incident`, and its name, which is the name of the node. |
 | `spec.impactSelector.kind` | `Node` for the node, or the device kind, such as `gpu`. |
 | `spec.impactSelector.match` | The name of the node, or the ID of the device. |
 | `spec.recoveryAction` | The action of a recovery step of the impacts, such as `REBOOT` or `COMPONENT_RESET`. |
-| `spec.parameters` | The parameters of the remediation section of the rule that decided the remediation. |
+| `spec.parameters` | The parameters of the remediation policy of the rule that decided the remediation. |
 | `metadata.ownerReferences` | The `Incident` that controls the request. Its name is the name of the node. |
-| `metadata.annotations` | The W3C trace context of the pass that created the request, in `accelerator-health.node.x-k8s.io/traceparent`, when the traces are on. |
+| `metadata.annotations` | The W3C trace context of the reconcile that created the request, in `accelerator-health.node.x-k8s.io/traceparent`, when the traces are on. |
 
-The spec does not change after the create. For a device, the node is the name of the `Incident` of the owner
-reference.
+The spec does not change after the create. For a device, the node is the name of the `Incident` of
+`spec.incidentRef`. Get that `Incident` to read the failure, such as the reason and the recovery ladder of each impact.
+The API group of the reference is the group that serves the Incidents: `accelerator-health.node.x-k8s.io` when the
+Incidents are custom resources, and `api.accelerator-health.node.x-k8s.io` when the apiserver keeps them in its
+database.
 
 ## Report the Progress
 
@@ -147,6 +155,9 @@ rules:
 - apiGroups: ["accelerator-health.node.x-k8s.io"]
   resources: ["remediationrequests/status"]
   verbs: ["get", "patch", "update"]
+- apiGroups: ["accelerator-health.node.x-k8s.io", "api.accelerator-health.node.x-k8s.io"]
+  resources: ["incidents"]
+  verbs: ["get"]
 ```
 
 ## Example
@@ -331,8 +342,8 @@ func main() {
 }
 ```
 
-The write of `Accepted` starts the next pass, which looks for the reboot. A real plugin also handles the delete of a
-request while its reboot runs.
+The write of `Accepted` starts the next reconcile, which looks for the reboot. A real plugin also handles the delete of
+a request while its reboot runs.
 
 ## Related Documentation
 

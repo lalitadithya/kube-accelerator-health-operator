@@ -55,7 +55,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 						Expression: "incident.type == 'NodeFailed'",
 					}},
 				},
-				Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: false},
+				Quarantine: &incidentv1alpha1.QuarantinePolicy{Enabled: false},
 			}},
 		},
 	}

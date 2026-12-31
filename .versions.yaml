@@ -1,0 +1,78 @@
+# The versions of the tools of the repository. The Makefile, the Tiltfile and the CI workflows read them from this
+# file. go.mod sets the version of Go.
+#
+# Renovate keeps the values current. The "# renovate:" comment on the line above a value names the source of the
+# value. A value without this comment does not change automatically.
+#
+# A key that ends in _sha256 is the sha256 checksum of the linux/amd64 download of the tool above it. CI stops when a
+# download has a different checksum. After Renovate changes the version of such a tool, it runs
+# "hack/tools.sh checksums" to write the new checksum.
+#
+# hack/tools.sh reads this file with sed: each key must be unique, and each value must be on one line in single quotes.
+
+# The Go tools of the Makefile. "go run" builds each one at its version.
+go_tools:
+  # renovate: datasource=github-releases depName=kubernetes-sigs/controller-tools depType=go_tools
+  controller_gen: 'v0.23.0'
+  # renovate: datasource=go depName=sigs.k8s.io/controller-runtime/tools/setup-envtest depType=go_tools
+  setup_envtest: 'v0.25.3'
+  # The Kubernetes version of the API server and the etcd of envtest. Change it together with setup_envtest.
+  envtest_kubernetes: '1.37.0'
+  # renovate: datasource=github-releases depName=golangci/golangci-lint depType=go_tools
+  golangci_lint: 'v2.15.0'
+  # renovate: datasource=github-releases depName=google/go-licenses depType=go_tools
+  go_licenses: 'v2.0.1'
+  # renovate: datasource=github-releases depName=mikefarah/yq depType=go_tools
+  yq: 'v4.55.1'
+  # renovate: datasource=go depName=golang.org/x/tools depType=go_tools
+  deadcode: 'v0.54.0'
+  # renovate: datasource=go depName=golang.org/x/vuln depType=go_tools
+  govulncheck: 'v1.11.0'
+
+# The protoc compiler and its Go plugins of "make gen". The code in pkg/incident/models comes from these versions.
+protobuf:
+  # renovate: datasource=github-releases depName=protocolbuffers/protobuf depType=protobuf
+  protoc: 'v33.4'
+  # renovate: datasource=go depName=google.golang.org/protobuf depType=protobuf
+  protoc_gen_go: 'v1.36.10'
+  # renovate: datasource=go depName=google.golang.org/grpc/cmd/protoc-gen-go-grpc depType=protobuf
+  protoc_gen_go_grpc: 'v1.5.1'
+
+# The tools of the lint and security jobs of CI, and the image of the Renovate workflow.
+ci_tools:
+  # renovate: datasource=github-releases depName=rhysd/actionlint depType=ci_tools
+  actionlint: 'v1.7.12'
+  actionlint_sha256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+  # renovate: datasource=github-releases depName=zizmorcore/zizmor depType=ci_tools
+  zizmor: 'v1.33.1'
+  zizmor_sha256: '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43'
+  # renovate: datasource=github-releases depName=gitleaks/gitleaks depType=ci_tools
+  gitleaks: 'v8.30.1'
+  gitleaks_sha256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+  # renovate: datasource=github-releases depName=anchore/grype depType=ci_tools
+  grype: 'v0.124.0'
+  grype_sha256: 'eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe'
+  # renovate: datasource=docker depName=ghcr.io/renovatebot/renovate depType=ci_tools
+  renovate: '45.56.0@sha256:0190da03e9fd33a6140ff2f0dd4ce404a41bd06092b071b03996ce634b6e130b'
+
+# The tools of the end-to-end tests: the cluster of .ctlptl.yaml, Tilt, and the KWOK chart of the Tiltfile.
+testing_tools:
+  # renovate: datasource=github-releases depName=kubernetes-sigs/kind depType=testing_tools
+  kind: 'v0.33.0'
+  kind_sha256: 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d'
+  # renovate: datasource=github-releases depName=tilt-dev/ctlptl depType=testing_tools
+  ctlptl: 'v0.9.6'
+  ctlptl_sha256: 'a83ad620d04a526fd4186adfab9e757e8d59b9becf9b1244a9416dfaabec610f'
+  # renovate: datasource=github-releases depName=tilt-dev/tilt depType=testing_tools
+  tilt: 'v0.38.0'
+  tilt_sha256: '678bb3fbe9fe4ce6a62f67fd7c560cdc661b324a72e82cfd57e2e9b20ff03261'
+  # renovate: datasource=github-releases depName=helm/helm depType=testing_tools
+  helm: 'v4.3.3'
+  helm_sha256: '6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656'
+  # renovate: datasource=helm depName=kwok depType=testing_tools
+  kwok_chart: '0.3.0'
+
+# The charts that the Tiltfile installs in the development cluster.
+cluster:
+  # renovate: datasource=docker depName=registry.k8s.io/dra-example-driver/charts/dra-example-driver depType=cluster
+  dra_example_driver_chart: '0.5.0'

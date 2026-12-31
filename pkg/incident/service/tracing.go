@@ -12,17 +12,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// WriteSpanName is the name of the span of a write of an Incident, which the root sampler always samples.
-const WriteSpanName = "incidentservice.write"
-
-// tracerName is the name of the tracer of the service.
-const tracerName = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
-
 // noTracer starts spans that record nothing, and that keep the span context of their parent.
 var noTracer = tracenoop.NewTracerProvider().Tracer(tracerName)
-
-// Option sets an option of an IncidentService.
-type Option func(*IncidentService)
 
 // WithTracerProvider sets the tracer provider of the spans of the writes.
 func WithTracerProvider(provider trace.TracerProvider) Option {
@@ -38,7 +29,7 @@ func (s *IncidentService) startWrite(
 	created bool,
 ) (context.Context, trace.Span) {
 	attributes := trace.WithAttributes(
-		tracing.NodeKey.String(incidentv1alpha1.NodeName(&incident.Spec)),
+		tracing.NodeKey.String(incident.Spec.NodeMeta.Name),
 		attribute.Bool("incident.created", created),
 	)
 	options := []trace.SpanStartOption{attributes}

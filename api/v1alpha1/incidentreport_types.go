@@ -21,8 +21,19 @@ const (
 	ReportStatusInfo ReportStatus = "INFO"
 )
 
+// IncidentReportKind is the kind of the IncidentReports, in each API group that serves them.
+const IncidentReportKind = "IncidentReport"
+
 // OverrideRuleAnnotation is the annotation of an IncidentReport whose incident an override rule changed: the rule name.
 const OverrideRuleAnnotation = "accelerator-health.node.x-k8s.io/override-rule"
+
+// The annotations of an audit event of a call of the incident gRPC API, which the authorization logs.
+const (
+	// AuditAgentAnnotation is the agent of the call: namespace/name of the service account of the caller.
+	AuditAgentAnnotation = "accelerator-health.node.x-k8s.io/agent"
+	// AuditSubresourceAnnotation is the subresource of incidents that allows the call.
+	AuditSubresourceAnnotation = "accelerator-health.node.x-k8s.io/subresource"
+)
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=ir

@@ -60,7 +60,7 @@ func (s *Escalate) Execute(ctx context.Context) (result Result, err error) {
 	}, nil
 }
 
-// Escalated reports whether the remediation section records an escalation of an impact of the entity, at its count.
+// Escalated reports whether the remediation status records an escalation of an impact of the entity, at its count.
 func (s *Escalate) Escalated() bool {
 	remediation := s.Incident.Status.Remediation
 	if remediation == nil {
@@ -85,7 +85,7 @@ func (s *Escalate) Escalated() bool {
 	return false
 }
 
-// escalationOf returns the Escalation request of impact in entry, with the reopen count of the impact.
+// escalationOf returns the Escalation request of impact in entry, with the revision of the impact.
 func escalationOf(
 	entry *incidentv1alpha1.IncidentEntry,
 	impact *incidentv1alpha1.Impact,
@@ -96,7 +96,7 @@ func escalationOf(
 		Agent:        impact.Agent,
 		Entity:       impact.Entity,
 		Reason:       impact.Reason,
-		ReopenCount:  impact.ReopenCount,
+		Revision:     impact.Revision,
 	}
 }
 

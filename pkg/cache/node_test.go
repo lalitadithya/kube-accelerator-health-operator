@@ -11,7 +11,6 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
 var _ = Describe("The Node transform", func() {
@@ -123,7 +122,7 @@ var _ = Describe("The Node transform", func() {
 						},
 					},
 					Spec:   node.Spec,
-					Status: corev1.NodeStatus{Allocatable: gpus, Conditions: conditions[1:]},
+					Status: corev1.NodeStatus{Allocatable: gpus, Conditions: conditions[1:2]},
 				}),
 				"with a rule that reads a label and the allocatable resources",
 			)
@@ -138,8 +137,8 @@ var _ = Describe("The Node transform", func() {
 })
 
 // newNodeKeys returns the Node keys of a NewNode rule with the Node rule expression, grouped by example.com/rack.
-func newNodeKeys(expression string) nodecache.Keys {
-	keys := nodecache.NewPruningKeys()
+func newNodeKeys(expression string) Keys {
+	keys := NewPruningKeys()
 	addNewNodeKeys(
 		&keys,
 		[]lifecyclepolicy.Rule{{

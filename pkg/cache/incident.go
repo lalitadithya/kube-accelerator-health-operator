@@ -29,9 +29,7 @@ func incidentTransform(obj any) (any, error) {
 			CreationTimestamp: incident.CreationTimestamp,
 			// needed by quarantine, drainer, logcollector, remediation and incident: a deleted Incident
 			DeletionTimestamp: incident.DeletionTimestamp,
-			// needed by incident: its own finalizer
-			Finalizers: ownFinalizer(incident.Finalizers, incidentv1alpha1.NodeConditionsFinalizer),
-			// needed by quarantine, drainer, logcollector, remediation and incident: the trace of a pass
+			// needed by quarantine, drainer, logcollector, remediation and incident: the trace of a reconcile
 			Annotations: tracing.OnlyAnnotation(incident.Annotations),
 		},
 		Spec: incidentv1alpha1.IncidentSpec{
@@ -59,15 +57,4 @@ func incidentTransform(obj any) (any, error) {
 	shareIncident(kept)
 
 	return kept, nil
-}
-
-// ownFinalizer returns a list with only finalizer when finalizers has it, else nil.
-func ownFinalizer(finalizers []string, finalizer string) []string {
-	for _, f := range finalizers {
-		if f == finalizer {
-			return []string{finalizer}
-		}
-	}
-
-	return nil
 }

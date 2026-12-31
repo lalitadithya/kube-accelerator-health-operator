@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -21,34 +20,23 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/events"
 	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
-)
-
-// Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
-const Name = "remediation"
-
-// eventReason is the reason of the `Warning` Event of a failed pass of the controller.
-const eventReason = "RemediationPassFailed"
-
-// The condition of the stage, and the reasons of its states: the terminal states and the work.
-const (
-	// conditionType is the condition of the stage.
-	conditionType = incidentv1alpha1.ConditionRemediated
-	// reasonSucceeded is the terminal state of success: each ladder ended at a passed Validate or at an Escalate.
-	reasonSucceeded = incidentv1alpha1.ReasonSucceeded
-	// reasonFailed is the terminal state of failure: a ladder failed at its end, or at an Escalate after a failed test.
-	reasonFailed = incidentv1alpha1.ReasonFailed
-	// reasonRunning is the state while a request, a cool-down, a validation or an escalation runs.
-	reasonRunning = incidentv1alpha1.ReasonInProgress
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // init adds 0 for each reason of the stage to the counter of the transitions of the stages.
 func init() {
-	stage.RegisterTransitions(Name, conditionType, reasonSucceeded, reasonFailed, reasonRunning)
+	stage.RegisterTransitions(
+		sharedtypes.RemediationController,
+		conditionType,
+		incidentv1alpha1.ReasonSucceeded,
+		incidentv1alpha1.ReasonFailed,
+		incidentv1alpha1.ReasonInProgress,
+	)
 }
 
 // Reconciler reconciles the Incidents for the remediation stage, which also validates the remediated entities.
@@ -89,11 +77,17 @@ func NewReconciler(
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	registerRequestEnds(r.priority)
 
-	withEvents := incidentevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
-	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
+	withEvents := events.Wrap(
+		eventReason,
+		&incidentv1alpha1.Incident{},
+		mgr.GetCache(),
+		mgr.GetEventRecorder(sharedtypes.RemediationController),
+		r,
+	)
+	traced := stage.TracedStage(sharedtypes.RemediationController, conditionType, mgr.GetCache(), withEvents)
 
 	err := ctrl.NewControllerManagedBy(mgr).
-		Named(Name).
+		Named(sharedtypes.RemediationController).
 		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(remediationInputsDiffer))).
 		Watches(
 			&incidentv1alpha1.RemediationRequest{},
@@ -102,7 +96,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		).
 		Watches(&incidentv1alpha1.ValidationRequest{}, handler.EnqueueRequestsFromMapFunc(incidentOfRequest)).
 		WatchesRawSource(breaker.WaitForLoad()).
-		WatchesRawSource(incidentlock.Wakes(Name)).
+		WatchesRawSource(incidentlock.Wakes(sharedtypes.RemediationController)).
 		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
@@ -111,7 +105,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return nil
 }
 
-// Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
+// Reconcile reconciles the cached Incident: the preconditions, a plan when stage.PlansAgain, apply, and one write.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.remediateNode
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &incidentv1alpha1.Incident{}
@@ -119,8 +113,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
-	if !incidentlock.TryLock(ctx, Name, incident) {
-		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
+	locked, refusal, err := incidentlock.TryLock(ctx, sharedtypes.RemediationController, incident)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to lock the Incident: %w", err)
+	}
+
+	if !locked {
+		return refusal, nil
 	}
 
 	defer incidentlock.Unlock(incident)
@@ -132,16 +131,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	oldPlan, observedGeneration := storedPlan(incident)
-	generationChanged := observedGeneration != incident.Generation
+	oldPlan := storedPlan(incident)
+	planAgain := stage.PlansAgain(incident, conditionType, oldPlan != nil)
 
 	ctx = tracing.Step(ctx, tracing.StepDecide)
 
-	newPlan, newPolicy, enabled, err := r.plan(ctx, &incident.Spec, oldPlan, generationChanged, newWork)
+	newPlan, newRule, enabled, err := r.plan(ctx, &incident.Spec, oldPlan, planAgain, newWork)
 	if err != nil {
 		planErr := fmt.Errorf("failed to plan the remediation: %w", err)
 
-		return r.failPass(ctx, incident, "Cannot plan the remediation: "+err.Error(), planErr)
+		return r.failReconcile(ctx, incident, "Cannot plan the remediation: "+err.Error(), planErr)
 	}
 
 	noPlan := newPlan == nil && oldPlan == nil
@@ -149,53 +148,39 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	planPolicy := storedPolicy(incident)
-	if newPolicy != "" {
-		planPolicy = newPolicy
+	planRule := storedRule(incident)
+	if newRule != "" {
+		planRule = newRule
 	}
 
-	tripped, err := breaker.Tripped(planPolicy)
+	stopped, err := breaker.Stops(ctx, planRule, incident.Spec.NodeMeta.Name)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to check the circuit breakers: %w", err)
+		return reconcile.Result{}, fmt.Errorf("failed to check the circuit breaker of the rule: %w", err)
 	}
 
-	endedWhileTripped := tripped && stage.Reports(incident, conditionType, reasonSucceeded, reasonFailed)
-	if endedWhileTripped {
-		klog.FromContext(ctx).V(2).Info(
-			"Paused the pass: the remediation ended, and a circuit breaker of the policy is TRIPPED",
-			"node", incidentv1alpha1.NodeName(&incident.Spec),
-			"policy", planPolicy)
-
+	if stopped {
 		return reconcile.Result{}, nil
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
-	condition := remediatedCondition(incident, reasonRunning, breaker.WaitMessage)
-	previous := oldPlan != nil
+	condition, requests, previous, requeueAfter, err := r.apply(ctx, incident, newPlan)
+	if err != nil {
+		applyErr := fmt.Errorf("failed to apply the remediation plan: %w", err)
 
-	var (
-		requests     []incidentv1alpha1.StageRequest
-		requeueAfter time.Duration
-	)
-
-	if !tripped {
-		condition, requests, previous, requeueAfter, err = r.apply(ctx, incident, newPlan)
-		if err != nil {
-			applyErr := fmt.Errorf("failed to apply the remediation plan: %w", err)
-
-			return r.failPass(ctx, incident, "Cannot apply the remediation plan: "+err.Error(), applyErr)
-		}
+		return r.failReconcile(ctx, incident, "Cannot apply the remediation plan: "+err.Error(), applyErr)
 	}
 
 	plan, generation := newPlan, incident.Generation
 	if previous {
-		plan, generation, generationChanged, planPolicy = oldPlan, observedGeneration, false, storedPolicy(incident)
+		plan, generation, planRule = oldPlan, stage.PlanGeneration(incident, conditionType), storedRule(incident)
 	}
+
+	condition.ObservedGeneration = generation
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	reply, err := r.persist(ctx, incident, plan, planPolicy, generation, condition, requests, generationChanged)
+	reply, err := r.persist(ctx, incident, plan, planRule, condition, requests)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to persist the remediation: %w", err)
 	}
@@ -205,103 +190,93 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// failPass writes the error of a pass into Remediated with the stored section, and returns the error for a retry.
-func (r *Reconciler) failPass(
+// failReconcile writes the error of a reconcile into Remediated with the stored status, at the generation of its plan.
+func (r *Reconciler) failReconcile(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	message string,
-	passErr error,
+	reconcileErr error,
 ) (reconcile.Result, error) {
-	tracing.EndStep(ctx, passErr)
+	tracing.EndStep(ctx, reconcileErr)
 
-	failed := stage.ErrorCondition(incident, remediatedCondition(incident, reasonRunning, message))
+	failed := stage.ErrorCondition(
+		incident,
+		incidentv1alpha1.StageCondition(incident, conditionType, incidentv1alpha1.ReasonInProgress, message),
+	)
+
 	if !stage.ConditionChanged(incident, failed) {
-		return reconcile.Result{}, passErr
+		return reconcile.Result{}, reconcileErr
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	section := &incidentv1alpha1.IncidentStatus{Remediation: incident.Status.Remediation.DeepCopy()}
+	status := &incidentv1alpha1.IncidentStatus{Remediation: incident.Status.Remediation.DeepCopy()}
 
-	reply, err := stage.Record(ctx, r.client, incident, Name, section, failed)
+	reply, err := stage.Record(ctx, r.client, incident, sharedtypes.RemediationController, status, failed)
 	if err != nil {
-		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to record the error of the pass: %w", err), passErr)
+		return reconcile.Result{}, errors.Join(
+			fmt.Errorf("failed to record the error of the reconcile: %w", err),
+			reconcileErr,
+		)
 	}
 
 	incidentlock.Record(reply)
 
-	return reconcile.Result{}, passErr
+	return reconcile.Result{}, reconcileErr
 }
 
-// storedPlan returns the plan in the remediation section of incident and the generation of the section, or nil and 0.
-func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.RemediationPlan, int64) {
+// storedPlan returns the plan in the remediation status of incident, or nil.
+func storedPlan(incident *incidentv1alpha1.Incident) *incidentv1alpha1.RemediationPlan {
 	if remediation := incident.Status.Remediation; remediation != nil {
-		return remediation.Plan, remediation.ObservedGeneration
+		return remediation.Plan
 	}
 
-	return nil, 0
+	return nil
 }
 
-// storedPolicy returns the policy in the remediation section of incident, or "".
-func storedPolicy(incident *incidentv1alpha1.Incident) string {
+// storedRule returns the rule in the remediation status of incident, or "".
+func storedRule(incident *incidentv1alpha1.Incident) string {
 	if remediation := incident.Status.Remediation; remediation != nil {
-		return remediation.Policy
+		return remediation.Rule
 	}
 
 	return ""
 }
 
-// remediatedCondition returns the condition Remediated with reason and message: True for success, else False.
-func remediatedCondition(incident *incidentv1alpha1.Incident, reason, message string) metav1.Condition {
-	status := metav1.ConditionFalse
-	if reason == reasonSucceeded {
-		status = metav1.ConditionTrue
-	}
-
-	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
-}
-
-// persist writes the section and the condition on a change, except a step of a running ladder, and returns the reply.
+// persist writes the status and the condition on a change, except a step of a running ladder, and returns the reply.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordRemediation
 func (r *Reconciler) persist(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.RemediationPlan,
-	policy string,
-	generation int64,
+	rule string,
 	condition metav1.Condition,
 	requests []incidentv1alpha1.StageRequest,
-	generationChanged bool,
 ) (*unstructured.Unstructured, error) {
 	var stored []incidentv1alpha1.StageRequest
 	if incident.Status.Remediation != nil {
 		stored = incident.Status.Remediation.Requests
 	}
 
-	allRequests := stage.AddRequests(stored, requests)
+	status := &incidentv1alpha1.RemediationStatus{
+		Plan:     plan,
+		Rule:     rule,
+		Requests: stage.AddRequests(stored, requests),
+	}
 
-	condition.ObservedGeneration = generation
+	sameStatus := apiequality.Semantic.DeepEqual(status, incident.Status.Remediation)
+	unchanged := sameStatus && !stage.ConditionChanged(incident, condition)
 
-	sameSection := !generationChanged && slices.Equal(allRequests, stored)
-	unchanged := sameSection && !stage.ConditionChanged(incident, condition)
-
-	foldedStep := sameSection && stepOfRunningLadder(incident, condition)
+	foldedStep := sameStatus && stepOfRunningLadder(incident, condition)
 	if unchanged || foldedStep {
 		return nil, nil
 	}
 
-	section := &incidentv1alpha1.IncidentStatus{
-		Remediation: &incidentv1alpha1.RemediationStatus{
-			Plan:               plan,
-			ObservedGeneration: generation,
-			Policy:             policy,
-			Requests:           allRequests,
-		},
-	}
+	incidentStatus := &incidentv1alpha1.IncidentStatus{Remediation: status}
 
-	reply, err := stage.Record(ctx, r.client, incident, Name, section, condition)
+	reply, err := stage.Record(ctx, r.client, incident, sharedtypes.RemediationController, incidentStatus, condition)
 	if err != nil {
-		return nil, fmt.Errorf("failed to apply the remediation section: %w", err)
+		return nil, fmt.Errorf("failed to apply the remediation status: %w", err)
 	}
 
 	return reply, nil
@@ -314,8 +289,7 @@ func stepOfRunningLadder(incident *incidentv1alpha1.Incident, condition metav1.C
 		return false
 	}
 
-	bothRun := condition.Reason == reasonRunning && current.Reason == reasonRunning
-	noBreakerWait := condition.Message != breaker.WaitMessage && current.Message != breaker.WaitMessage
+	bothRun := condition.Reason == incidentv1alpha1.ReasonInProgress && current.Reason == incidentv1alpha1.ReasonInProgress
 
-	return bothRun && noBreakerWait && current.ObservedGeneration == condition.ObservedGeneration
+	return bothRun && current.ObservedGeneration == condition.ObservedGeneration
 }

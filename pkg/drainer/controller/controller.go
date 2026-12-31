@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -23,37 +21,23 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/events"
 	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incidentevent"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
-)
-
-// Name is the name of the controller in the logs and the metrics, and the field manager of its writes.
-const Name = "drainer"
-
-// eventReason is the reason of the `Warning` Event of a failed pass of the controller.
-const eventReason = "DrainerPassFailed"
-
-// The condition of the stage, and the reasons of its states: the terminal states, the stop state and the work.
-const (
-	// conditionType is the condition of the stage.
-	conditionType = incidentv1alpha1.ConditionDrained
-	// reasonSucceeded is the terminal state of success: no selected pod of the plan is on the node.
-	reasonSucceeded = incidentv1alpha1.ReasonSucceeded
-	// reasonFailed is the terminal state of failure: the drain of the plan cannot run.
-	reasonFailed = incidentv1alpha1.ReasonFailed
-	// reasonStopped is the stop state: no entry is open after an older plan.
-	reasonStopped = incidentv1alpha1.ReasonStopped
-	// reasonRunning is the state while the drain moves pods.
-	reasonRunning = incidentv1alpha1.ReasonInProgress
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // init adds 0 for each reason of the stage to the counter of the transitions of the stages.
 func init() {
-	stage.RegisterTransitions(Name, conditionType, reasonSucceeded, reasonFailed, reasonStopped, reasonRunning)
+	stage.RegisterTransitions(
+		sharedtypes.DrainerController,
+		conditionType,
+		incidentv1alpha1.ReasonSucceeded,
+		incidentv1alpha1.ReasonFailed,
+		incidentv1alpha1.ReasonInProgress,
+	)
 }
 
 // Reconciler reconciles the Incidents for the drain stage.
@@ -65,12 +49,12 @@ type Reconciler struct {
 	clientset kubernetes.Interface
 	// kinds are the device kinds of the node-agent, which a partial drain reads.
 	kinds incidentv1alpha1.DeviceKinds
-	// evaluator gives the drain section of a plan and the next steps of a drain.
+	// evaluator gives the drain policy of a plan and the next steps of a drain.
 	evaluator *evaluator.NodeDrainEvaluator
 	// podLabelKeys are the pod label keys that the cache of the manager keeps, for the selectors of the plans.
 	podLabelKeys []string
 	// nodeKeys are the Node keys that the Node rules of the drain rules read, for the watch of the Node labels.
-	nodeKeys nodecache.Keys
+	nodeKeys healthcache.Keys
 	// namespace is the namespace of the DrainRequests.
 	namespace string
 }
@@ -99,11 +83,17 @@ func NewReconciler(
 // SetupWithManager registers the controller: it watches Incidents, pods, DrainRequests, Node labels and lock wakes.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.RunNodeStore
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	withEvents := incidentevent.Wrap(eventReason, mgr.GetCache(), mgr.GetEventRecorder(Name), r)
-	traced := stage.TracedStage(Name, conditionType, mgr.GetCache(), withEvents)
+	withEvents := events.Wrap(
+		eventReason,
+		&incidentv1alpha1.Incident{},
+		mgr.GetCache(),
+		mgr.GetEventRecorder(sharedtypes.DrainerController),
+		r,
+	)
+	traced := stage.TracedStage(sharedtypes.DrainerController, conditionType, mgr.GetCache(), withEvents)
 
 	err := ctrl.NewControllerManagedBy(mgr).
-		Named(Name).
+		Named(sharedtypes.DrainerController).
 		For(&incidentv1alpha1.Incident{}, builder.WithPredicates(stage.InputsChanged(drainInputsDiffer))).
 		Watches(
 			&corev1.Pod{},
@@ -117,7 +107,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(drainLabelsChanged(r.nodeKeys)),
 		).
 		WatchesRawSource(breaker.WaitForLoad()).
-		WatchesRawSource(incidentlock.Wakes(Name)).
+		WatchesRawSource(incidentlock.Wakes(sharedtypes.DrainerController)).
 		Complete(traced)
 	if err != nil {
 		return fmt.Errorf("failed to build the controller: %w", err)
@@ -126,7 +116,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return nil
 }
 
-// Reconcile runs a pass on the cached Incident: the preconditions, a plan for a changed generation, apply, one write.
+// Reconcile reconciles the cached Incident: the preconditions, a plan when stage.PlansAgain, apply, and one write.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.drainNode
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	incident := &incidentv1alpha1.Incident{}
@@ -134,8 +124,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("failed to read the Incident: %w", err))
 	}
 
-	if !incidentlock.TryLock(ctx, Name, incident) {
-		return reconcile.Result{RequeueAfter: incidentlock.RequeueDelay}, nil
+	locked, refusal, err := incidentlock.TryLock(ctx, sharedtypes.DrainerController, incident)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("failed to lock the Incident: %w", err)
+	}
+
+	if !locked {
+		return refusal, nil
 	}
 
 	defer incidentlock.Unlock(incident)
@@ -146,75 +141,45 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	oldPlan, observedGeneration := storedPlan(incident)
-	newPlan, planPolicy := oldPlan, storedPolicy(incident)
+	oldPlan := storedPlan(incident)
+	newPlan, planRule := oldPlan, storedRule(incident)
 
-	if observedGeneration != incident.Generation {
+	if stage.PlansAgain(incident, conditionType, oldPlan != nil) {
 		ctx = tracing.Step(ctx, tracing.StepDecide)
 
-		plan, policy, enabled, planErr := r.plan(ctx, &incident.Spec)
-		if planErr != nil {
-			failed := drainedCondition(incident, reasonFailed, "Cannot plan the drain: "+planErr.Error())
-			planErr = fmt.Errorf("failed to plan the drain: %w", planErr)
+		plan, ruleName, enabled, err := r.plan(ctx, &incident.Spec)
+		if err != nil {
+			planErr := fmt.Errorf("failed to plan the drain: %w", err)
 
-			tracing.EndStep(ctx, planErr)
-
-			ctx = tracing.Step(ctx, tracing.StepPersistCondition)
-
-			reply, err := r.persist(ctx, incident, oldPlan, planPolicy, storedStart(incident), observedGeneration, failed)
-			if err != nil {
-				return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), planErr)
-			}
-
-			incidentlock.Record(reply)
-
-			return reconcile.Result{}, planErr
+			return r.failReconcile(ctx, incident, "Cannot plan the drain: "+err.Error(), planErr)
 		}
 
 		if !enabled {
 			return reconcile.Result{}, nil
 		}
 
-		newPlan, planPolicy = plan, policy
+		newPlan, planRule = plan, ruleName
 	}
 
-	if newPlan == nil && oldPlan == nil {
-		return reconcile.Result{}, nil
-	}
-
-	tripped, err := breaker.Tripped(planPolicy)
+	stopped, err := breaker.Stops(ctx, planRule, incident.Spec.NodeMeta.Name)
 	if err != nil {
-		return reconcile.Result{}, fmt.Errorf("failed to check the circuit breakers: %w", err)
+		return reconcile.Result{}, fmt.Errorf("failed to check the circuit breaker of the rule: %w", err)
 	}
 
-	endedWhileTripped := tripped && stage.Reports(incident, conditionType, reasonSucceeded, reasonFailed, reasonStopped)
-	if endedWhileTripped {
-		klog.FromContext(ctx).V(2).Info("Paused the pass: the drain ended, and a circuit breaker of the policy is TRIPPED",
-			"node", incidentv1alpha1.NodeName(&incident.Spec),
-			"policy", planPolicy)
-
+	if stopped {
 		return reconcile.Result{}, nil
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
-	condition := drainedCondition(incident, reasonRunning, breaker.WaitMessage)
 	startedAt := drainStart(incident, newPlan)
 
-	var (
-		requeueAfter time.Duration
-		applyErr     error
-	)
-
-	if !tripped {
-		firstStep := newPlan != nil && startedAt == nil
-		if firstStep {
-			startedAt = ptr.To(metav1.Now().Rfc3339Copy())
-		}
-
-		condition, requeueAfter, applyErr = r.apply(ctx, incident, newPlan, startedAt)
+	firstStep := startedAt == nil
+	if firstStep {
+		startedAt = ptr.To(metav1.Now().Rfc3339Copy())
 	}
 
+	condition, requeueAfter, applyErr := r.apply(ctx, incident, newPlan, startedAt)
 	if applyErr != nil {
 		applyErr = fmt.Errorf("failed to apply the drain plan: %w", applyErr)
 	}
@@ -223,7 +188,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
 
-	reply, err := r.persist(ctx, incident, newPlan, planPolicy, startedAt, incident.Generation, condition)
+	status := &incidentv1alpha1.DrainStatus{
+		Plan:      newPlan,
+		Rule:      planRule,
+		StartedAt: startedAt,
+	}
+
+	reply, err := r.persist(ctx, incident, status, condition)
 	if err != nil {
 		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), applyErr)
 	}
@@ -233,16 +204,42 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{RequeueAfter: requeueAfter}, applyErr
 }
 
-// storedPlan returns the plan in the drain section of incident and the generation of the section, or nil and zero.
-func storedPlan(incident *incidentv1alpha1.Incident) (*incidentv1alpha1.DrainPlan, int64) {
-	if drain := incident.Status.Drain; drain != nil {
-		return drain.Plan, drain.ObservedGeneration
+// failReconcile writes a plan error into Drained with the stored status, at the generation of its plan, and returns it.
+func (r *Reconciler) failReconcile(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	message string,
+	reconcileErr error,
+) (reconcile.Result, error) {
+	tracing.EndStep(ctx, reconcileErr)
+
+	ctx = tracing.Step(ctx, tracing.StepPersistCondition)
+
+	failed := stage.ErrorCondition(
+		incident,
+		incidentv1alpha1.StageCondition(incident, conditionType, incidentv1alpha1.ReasonFailed, message),
+	)
+
+	reply, err := r.persist(ctx, incident, incident.Status.Drain.DeepCopy(), failed)
+	if err != nil {
+		return reconcile.Result{}, errors.Join(fmt.Errorf("failed to persist the drain: %w", err), reconcileErr)
 	}
 
-	return nil, 0
+	incidentlock.Record(reply)
+
+	return reconcile.Result{}, reconcileErr
 }
 
-// storedStart returns the start of the drain in the drain section of incident, or nil.
+// storedPlan returns the plan in the drain status of incident, or nil.
+func storedPlan(incident *incidentv1alpha1.Incident) *incidentv1alpha1.DrainPlan {
+	if drain := incident.Status.Drain; drain != nil {
+		return drain.Plan
+	}
+
+	return nil
+}
+
+// storedStart returns the start of the drain in the drain status of incident, or nil.
 func storedStart(incident *incidentv1alpha1.Incident) *metav1.Time {
 	if drain := incident.Status.Drain; drain != nil {
 		return drain.StartedAt
@@ -254,70 +251,46 @@ func storedStart(incident *incidentv1alpha1.Incident) *metav1.Time {
 // drainStart returns the stored start of the drain when the stored plan is plan: a new plan starts again, at nil.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: joinOrStart
 func drainStart(incident *incidentv1alpha1.Incident, plan *incidentv1alpha1.DrainPlan) *metav1.Time {
-	oldPlan, _ := storedPlan(incident)
-	if !apiequality.Semantic.DeepEqual(oldPlan, plan) {
+	if !apiequality.Semantic.DeepEqual(storedPlan(incident), plan) {
 		return nil
 	}
 
 	return storedStart(incident)
 }
 
-// storedPolicy returns the policy in the drain section of incident, or "".
-func storedPolicy(incident *incidentv1alpha1.Incident) string {
+// storedRule returns the rule in the drain status of incident, or "".
+func storedRule(incident *incidentv1alpha1.Incident) string {
 	if drain := incident.Status.Drain; drain != nil {
-		return drain.Policy
+		return drain.Rule
 	}
 
 	return ""
 }
 
-// drainedCondition returns the condition Drained with reason and message: True for success, else False.
-func drainedCondition(incident *incidentv1alpha1.Incident, reason, message string) metav1.Condition {
-	status := metav1.ConditionFalse
-	if reason == reasonSucceeded {
-		status = metav1.ConditionTrue
-	}
-
-	return incidentv1alpha1.StageCondition(incident, conditionType, status, reason, message)
-}
-
-// persist writes plan, its policy and its start at generation, or no section at 0, and the condition, when one changed.
+// persist writes status, or none for nil, and the condition at the generation of its plan, when one changed.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.RecordDrain
 func (r *Reconciler) persist(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
-	plan *incidentv1alpha1.DrainPlan,
-	policy string,
-	startedAt *metav1.Time,
-	generation int64,
+	status *incidentv1alpha1.DrainStatus,
 	condition metav1.Condition,
 ) (*unstructured.Unstructured, error) {
-	_, observedGeneration := storedPlan(incident)
-
-	condition.ObservedGeneration = incident.Generation
-
-	unchanged := observedGeneration == generation &&
-		storedStart(incident).Equal(startedAt) &&
+	unchanged := apiequality.Semantic.DeepEqual(status, incident.Status.Drain) &&
 		!stage.ConditionChanged(incident, condition)
 	if unchanged {
 		return nil, nil
 	}
 
-	status := &incidentv1alpha1.IncidentStatus{}
-
-	planStored := generation != 0
-	if planStored {
-		status.Drain = &incidentv1alpha1.DrainStatus{
-			Plan:               plan,
-			ObservedGeneration: generation,
-			Policy:             policy,
-			StartedAt:          startedAt,
-		}
-	}
-
-	reply, err := stage.Record(ctx, r.client, incident, Name, status, condition)
+	reply, err := stage.Record(
+		ctx,
+		r.client,
+		incident,
+		sharedtypes.DrainerController,
+		&incidentv1alpha1.IncidentStatus{Drain: status},
+		condition,
+	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to apply the drain section: %w", err)
+		return nil, fmt.Errorf("failed to apply the drain status: %w", err)
 	}
 
 	return reply, nil

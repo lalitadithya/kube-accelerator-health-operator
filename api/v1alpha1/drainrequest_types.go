@@ -3,6 +3,7 @@ package v1alpha1
 // NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -35,56 +36,19 @@ type DrainRequest struct {
 
 // NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequestSpec
 
-// DrainRequestSpec is the drain that the core asks for, and the failure that causes it.
+// DrainRequestSpec is the drain that the core asks for, and the Incident that causes it.
 type DrainRequestSpec struct {
+	// IncidentRef is the Incident of the drain: the group that serves the Incidents, the kind Incident, and the name.
+	// +required
+	IncidentRef corev1.TypedObjectReference `json:"incidentRef"`
+
 	// NodeName is the node to drain.
 	// +kubebuilder:validation:Required
 	NodeName string `json:"nodeName"`
 
-	// CheckName is the check that found the failure: the reason of the failure in the Incident.
+	// Pods are the pods that the plugin drains, by namespace: the pods with the mode External.
 	// +optional
-	CheckName string `json:"checkName,omitempty"`
-
-	// RecommendedAction is the remediation after the drain: the first step of the recovery ladder of the Incident.
-	// +optional
-	RecommendedAction string `json:"recommendedAction,omitempty"`
-
-	// ErrorCode are the error codes of the failure.
-	// +optional
-	ErrorCode []string `json:"errorCode,omitempty"`
-
-	// HealthEventID identifies the failure: the name of the Incident.
-	// +optional
-	HealthEventID string `json:"healthEventID,omitempty"`
-
-	// EntitiesImpacted are the entities that the failure impacts: the selectors of the impacts of the Incident.
-	// +optional
-	EntitiesImpacted []EntityImpacted `json:"entitiesImpacted,omitempty"`
-
-	// Metadata is more data about the failure, as key and value pairs.
-	// +optional
-	Metadata map[string]string `json:"metadata,omitempty"`
-
-	// Reason describes the failure.
-	// +optional
-	Reason string `json:"reason,omitempty"`
-
-	// PodsToDrain are the pods that the plugin drains, by namespace: the pods with the mode External.
-	// +optional
-	PodsToDrain map[string][]string `json:"podsToDrain,omitempty"`
-}
-
-// NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: EntityImpacted
-
-// EntityImpacted is one entity that a failure impacts.
-type EntityImpacted struct {
-	// Type is the kind of the entity, such as GPU or Node.
-	// +optional
-	Type string `json:"type,omitempty"`
-
-	// Value identifies the entity of its kind, such as the PCI address of a GPU or the name of a node.
-	// +optional
-	Value string `json:"value,omitempty"`
+	Pods map[string][]string `json:"pods,omitempty"`
 }
 
 // NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequestStatus

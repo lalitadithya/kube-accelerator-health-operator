@@ -17,13 +17,9 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
-
-// incidentKind is the kind of the Incidents in the owner references, in each API group that serves them.
-const incidentKind = "Incident"
 
 // incidentOfPod returns the requests of the Incidents of the node of a pod, from the index of their nodeMeta.
 func (r *Reconciler) incidentOfPod(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -35,7 +31,7 @@ func (r *Reconciler) incidentOfPod(ctx context.Context, obj client.Object) []rec
 	return stage.IncidentRequests(ctx, r.client, pod.Spec.NodeName)
 }
 
-// incidentsToPlan returns the requests of the quarantined Incidents of a Node with no drain plan at their generation.
+// incidentsToPlan returns the requests of the quarantined Incidents of a Node whose drain plans again.
 func (r *Reconciler) incidentsToPlan(ctx context.Context, node client.Object) []reconcile.Request {
 	list := &incidentv1alpha1.IncidentList{}
 
@@ -55,10 +51,9 @@ func (r *Reconciler) incidentsToPlan(ctx context.Context, node client.Object) []
 
 	for i := range list.Items {
 		incident := &list.Items[i]
-		_, observedGeneration := storedPlan(incident)
 
 		quarantined := stage.Reports(incident, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonSucceeded)
-		if quarantined && observedGeneration != incident.Generation {
+		if quarantined && stage.PlansAgain(incident, conditionType, storedPlan(incident) != nil) {
 			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: incident.Name}})
 		}
 	}
@@ -66,9 +61,9 @@ func (r *Reconciler) incidentsToPlan(ctx context.Context, node client.Object) []
 	return requests
 }
 
-// drainNodeKeys returns the Node keys that the Node rules of the rules with a drain section read.
-func drainNodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
-	keys := nodecache.NewPruningKeys()
+// drainNodeKeys returns the Node keys that the Node rules of the rules with a drain policy read.
+func drainNodeKeys(policies *pipelinepolicy.Policies) healthcache.Keys {
+	keys := healthcache.NewPruningKeys()
 
 	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Drain) {
 		for _, nodeRule := range slices.Concat(rule.Match.All, rule.Match.Any) {
@@ -82,7 +77,7 @@ func drainNodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 }
 
 // drainLabelsChanged passes only the Node updates that change a label that keys keep: a label of the drain rules.
-func drainLabelsChanged(keys nodecache.Keys) predicate.Funcs {
+func drainLabelsChanged(keys healthcache.Keys) predicate.Funcs {
 	return predicate.Funcs{
 		CreateFunc:  func(event.CreateEvent) bool { return false },
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
@@ -104,15 +99,15 @@ func drainInputsDiffer(oldIncident, newIncident *incidentv1alpha1.Incident) bool
 		incidentv1alpha1.ConditionQuarantined,
 		conditionType,
 	)
-	sectionChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.Drain, newIncident.Status.Drain)
+	statusChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.Drain, newIncident.Status.Drain)
 
-	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || sectionChanged
+	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || statusChanged
 }
 
 // incidentOfDrainRequest returns the request of the Incident that controls a DrainRequest.
 func incidentOfDrainRequest(_ context.Context, obj client.Object) []reconcile.Request {
 	owner := metav1.GetControllerOf(obj)
-	if owner == nil || owner.Kind != incidentKind {
+	if owner == nil || owner.Kind != incidentv1alpha1.IncidentKind {
 		return nil
 	}
 

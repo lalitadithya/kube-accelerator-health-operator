@@ -25,49 +25,8 @@ import (
 	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// The annotations of an event, which the authorization logs.
-const (
-	// AgentAnnotation is the agent of the call: namespace/name of the service account of the caller.
-	AgentAnnotation = "accelerator-health.node.x-k8s.io/agent"
-	// SubresourceAnnotation is the subresource of incidents that allows the call.
-	SubresourceAnnotation = "accelerator-health.node.x-k8s.io/subresource"
-	// DecisionAnnotation is the decision of the authorization: DecisionAllow or DecisionForbid.
-	// Kubernetes: staging/src/k8s.io/apiserver/pkg/endpoints/filters/authorization.go: decisionAnnotationKey
-	DecisionAnnotation = "authorization.k8s.io/decision"
-)
-
-// The values of DecisionAnnotation.
-const (
-	// DecisionAllow is the decision of a call that the authorization allows.
-	// Kubernetes: staging/src/k8s.io/apiserver/pkg/endpoints/filters/authorization.go: decisionAllow
-	DecisionAllow = "allow"
-	// DecisionForbid is the decision of a call that the authorization refuses.
-	// Kubernetes: staging/src/k8s.io/apiserver/pkg/endpoints/filters/authorization.go: decisionForbid
-	DecisionForbid = "forbid"
-)
-
-// The fixed fields of each event.
-const (
-	// verb is the verb of a call, as in the SubjectAccessReviews of its authorization.
-	verb = "report"
-	// resource is the resource of the Incident of a call.
-	resource = "incidents"
-)
-
-// The user agent of an event.
-const (
-	// maxUserAgentLength is the longest user agent of an event. A longer one ends with userAgentTruncateSuffix.
-	// Kubernetes: staging/src/k8s.io/apiserver/pkg/audit/request.go: maxUserAgentLength
-	maxUserAgentLength = 1024
-	// userAgentTruncateSuffix ends a truncated user agent.
-	// Kubernetes: staging/src/k8s.io/apiserver/pkg/audit/request.go: userAgentTruncateSuffix
-	userAgentTruncateSuffix = "...TRUNCATED"
-)
-
-// statusClientClosedRequest is the HTTP status code of a cancelled call, as google/rpc/code.proto maps it.
-const statusClientClosedRequest = 499
 
 // httpCodes are the HTTP status codes of the gRPC codes, as google/rpc/code.proto maps them.
 var httpCodes = map[codes.Code]int32{
@@ -89,9 +48,6 @@ var httpCodes = map[codes.Code]int32{
 	codes.DataLoss:           http.StatusInternalServerError,
 	codes.Unauthenticated:    http.StatusUnauthorized,
 }
-
-// eventKey is the key of the event of a call in the context of the call.
-type eventKey struct{}
 
 // auditor writes the event of each call to its sink, at the level of its policy.
 type auditor struct {
@@ -119,11 +75,11 @@ func (a *auditor) intercept(
 	event := &auditinternal.Event{
 		AuditID:    uuid.NewUUID(),
 		RequestURI: info.FullMethod,
-		Verb:       verb,
+		Verb:       sharedtypes.ReportVerb,
 		SourceIPs:  sourceIPs(ctx),
 		UserAgent:  userAgent(ctx),
 		ObjectRef: &auditinternal.ObjectReference{
-			Resource:   resource,
+			Resource:   sharedtypes.IncidentsResource,
 			APIGroup:   incidentv1alpha1.GroupVersion.Group,
 			APIVersion: incidentv1alpha1.GroupVersion.Version,
 		},

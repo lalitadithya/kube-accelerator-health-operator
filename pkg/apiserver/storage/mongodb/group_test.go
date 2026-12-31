@@ -16,7 +16,8 @@ import (
 	"k8s.io/apiserver/pkg/apis/example"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // The waits of the specs of the groups.
@@ -129,14 +130,14 @@ func holdInTransaction(ctx context.Context, database, collection string, filter 
 func holdCounter(ctx context.Context, database string) (release func()) {
 	GinkgoHelper()
 
-	return holdInTransaction(ctx, database, "pods"+metaSuffix, counterFilter)
+	return holdInTransaction(ctx, database, "pods"+sharedtypes.MetaSuffix, counterFilter)
 }
 
 // objectEvents opens a change stream of the documents of the Pods of database, until the spec ends.
 func objectEvents(ctx context.Context, database string) *mongo.ChangeStream {
 	GinkgoHelper()
 
-	stream, err := client.Database(database).Collection("pods"+objectsSuffix).Watch(ctx, mongo.Pipeline{})
+	stream, err := client.Database(database).Collection("pods"+sharedtypes.ObjectsSuffix).Watch(ctx, mongo.Pipeline{})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(stream.Close, context.Background())
 
@@ -184,7 +185,7 @@ var _ = Describe("The groups of writes of the MongoDB driver", func() {
 			blocked := receive(blocker)
 			Expect(blocked.err).NotTo(HaveOccurred())
 			Expect(receive(first).revision).To(Equal(blocked.revision + 1))
-			Expect(receive(refused).err).To(MatchError(mvcc.ErrConflict))
+			Expect(receive(refused).err).To(MatchError(sharederrors.ErrConflict))
 			Expect(receive(second).revision).To(Equal(blocked.revision + 2))
 
 			times := commitTimes(ctx, events, 3)
@@ -215,13 +216,13 @@ var _ = Describe("The groups of writes of the MongoDB driver", func() {
 			Expect(receive(deleted).revision).To(Equal(blocked.revision + 1))
 			Expect(receive(created).revision).To(Equal(blocked.revision + 2))
 			Expect(receive(firstUpdate).revision).To(Equal(blocked.revision + 3))
-			Expect(receive(secondUpdate).err).To(MatchError(mvcc.ErrConflict))
+			Expect(receive(secondUpdate).err).To(MatchError(sharederrors.ErrConflict))
 
 			entry, _, err := driver.Get(ctx, "/pods/ns/recreated")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry).To(And(
 				HaveField("Value", []byte("new")),
-				HaveField("CreateRevision", blocked.revision+2),
+				HaveField("ModRevision", blocked.revision+2),
 			))
 
 			times := commitTimes(ctx, events, 4)
@@ -295,7 +296,7 @@ var _ = Describe("The groups of writes of the MongoDB driver", func() {
 
 			for _, lost := range []writeResult{lostFirst, lostSecond} {
 				Expect(lost.err).To(HaveOccurred())
-				Expect(errors.Is(lost.err, mvcc.ErrConflict)).To(BeFalse())
+				Expect(errors.Is(lost.err, sharederrors.ErrConflict)).To(BeFalse())
 			}
 
 			Expect(lostSecond.ended.Sub(lostFirst.ended)).To(BeNumerically("<", time.Second), "one group ends both")
@@ -400,8 +401,8 @@ var _ = Describe("The groups of writes of the MongoDB driver", func() {
 			driver := open(ctx, client, database)
 			stored := write(ctx, driver, "/pods/ns/held", []byte("old"), 0)
 
-			releaseDocument := holdInTransaction(ctx, database, "pods"+objectsSuffix, bson.D{
-				{Key: fieldID, Value: encodeKey("/pods/ns/held")},
+			releaseDocument := holdInTransaction(ctx, database, "pods"+sharedtypes.ObjectsSuffix, bson.D{
+				{Key: sharedtypes.MongoDBIDField, Value: encodeKey("/pods/ns/held")},
 			})
 			releaseCounter := holdCounter(ctx, database)
 			blocker := startWrite(ctx, driver, "/pods/ns/blocker", []byte("blocker"), 0)

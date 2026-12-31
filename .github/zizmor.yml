@@ -1,0 +1,11 @@
+# The configuration of zizmor, which audits the workflows in the lint job of CI.
+rules:
+  # actionlint does not accept the self-repository syntax "uses: $/..." yet, so these workflows use "uses: ./...".
+  self-repository:
+    ignore:
+      - ci.yaml
+      - security.yaml
+  # Dependabot waits three days after a release, as Renovate does (minimumReleaseAge).
+  dependabot-cooldown:
+    config:
+      days: 3

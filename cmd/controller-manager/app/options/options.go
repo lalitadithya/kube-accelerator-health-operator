@@ -1,8 +1,8 @@
 package options
 
 import (
+	"slices"
 	"strings"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -12,48 +12,27 @@ import (
 	componentbaseoptions "k8s.io/component-base/config/options"
 	"k8s.io/component-base/featuregate"
 	logsapi "k8s.io/component-base/logs/api/v1"
-)
 
-// The names of the controllers, which --controllers takes.
-const (
-	// Quarantine is the name of the quarantine controller.
-	Quarantine = "quarantine"
-	// Drainer is the name of the drainer.
-	Drainer = "drainer"
-	// LogCollector is the name of the logcollector controller.
-	LogCollector = "logcollector"
-	// Remediation is the name of the remediation controller.
-	Remediation = "remediation"
-	// Validation is the name of the validation controller.
-	Validation = "validation"
-	// NewNode is the name of the newnode controller.
-	NewNode = "newnode"
-	// NewNodeGate is the name of the newnodegate controller.
-	NewNodeGate = "newnodegate"
-	// Preflight is the name of the preflight controller.
-	Preflight = "preflight"
-	// Incident is the name of the incident controller.
-	Incident = "incident"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // ControllerNames are the names of the controllers, in the order of the pipeline.
 var ControllerNames = []string{
-	Quarantine,
-	Drainer,
-	LogCollector,
-	Remediation,
-	Validation,
-	NewNode,
-	NewNodeGate,
-	Preflight,
-	Incident,
+	sharedtypes.QuarantineController,
+	sharedtypes.DrainerController,
+	sharedtypes.LogCollectorController,
+	sharedtypes.RemediationController,
+	sharedtypes.ValidationController,
+	sharedtypes.NewNodeController,
+	sharedtypes.NewNodeGateController,
+	sharedtypes.PreflightController,
+	sharedtypes.IncidentController,
+	sharedtypes.IncidentReportController,
 }
 
-// EventControllers are the controllers that reconcile Incidents: each writes the Events of its passes on the Incident.
-var EventControllers = []string{Quarantine, Drainer, LogCollector, Remediation, Incident}
-
-// LeaseName is the default name of the lease of the leader election.
-const LeaseName = "controller-manager"
+// disabledByDefault are the controllers that * does not turn on.
+// Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: ControllersDisabledByDefault
+var disabledByDefault = []string{sharedtypes.IncidentReportController}
 
 // Options holds the options of the controller-manager.
 // Kubernetes: cmd/kube-controller-manager/app/options/options.go: KubeControllerManagerOptions
@@ -77,8 +56,6 @@ type Options struct {
 	UseServiceAccountCredentials bool
 	// ServiceAccountNamespace is the namespace of the ServiceAccounts of the controllers.
 	ServiceAccountNamespace string
-	// IncidentsFromAPIServer reads and writes the Incidents in the group of the apiserver, in place of the CRD.
-	IncidentsFromAPIServer bool
 	// APIServerURL is the URL of the apiserver, which gets the requests of its API group straight from the controllers.
 	APIServerURL string
 	// APIServerCAFile is the file of the CA bundle of the certificate of the apiserver.
@@ -118,17 +95,9 @@ type Options struct {
 	Preflight *PreflightControllerOptions
 	// Incident holds the options of the incident controller.
 	Incident *IncidentControllerOptions
+	// IncidentReport holds the options of the incidentreport controller.
+	IncidentReport *IncidentReportControllerOptions
 }
-
-// The default times of the leader election: two renewals of a Lease read and write of 7.5 seconds each fit in 40s.
-const (
-	// defaultLeaseDuration is the time that a candidate waits after the last renewal of the leader.
-	defaultLeaseDuration = 60 * time.Second
-	// defaultRenewDeadline is the time in which the leader must renew its lease.
-	defaultRenewDeadline = 40 * time.Second
-	// defaultRetryPeriod is the time between two tries to get or renew the lease.
-	defaultRetryPeriod = 5 * time.Second
-)
 
 // NewOptions returns the Options with the default values.
 // Kubernetes: cmd/kube-controller-manager/app/options/options.go: NewKubeControllerManagerOptions
@@ -153,15 +122,16 @@ func NewOptions() *Options {
 			RetryPeriod:   metav1.Duration{Duration: defaultRetryPeriod},
 			ResourceLock:  resourcelock.LeasesResourceLock,
 		},
-		Quarantine:   newQuarantineControllerOptions(),
-		Drainer:      newDrainerControllerOptions(),
-		LogCollector: newLogCollectorControllerOptions(),
-		Remediation:  newRemediationControllerOptions(),
-		Validation:   newValidationControllerOptions(),
-		NewNode:      newNewNodeControllerOptions(),
-		NewNodeGate:  newNewNodeGateControllerOptions(),
-		Preflight:    newPreflightControllerOptions(),
-		Incident:     newIncidentControllerOptions(),
+		Quarantine:     newQuarantineControllerOptions(),
+		Drainer:        newDrainerControllerOptions(),
+		LogCollector:   newLogCollectorControllerOptions(),
+		Remediation:    newRemediationControllerOptions(),
+		Validation:     newValidationControllerOptions(),
+		NewNode:        newNewNodeControllerOptions(),
+		NewNodeGate:    newNewNodeGateControllerOptions(),
+		Preflight:      newPreflightControllerOptions(),
+		Incident:       newIncidentControllerOptions(),
+		IncidentReport: newIncidentReportControllerOptions(),
 	}
 }
 
@@ -207,18 +177,12 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		o.ServiceAccountNamespace,
 		"Set the namespace of the controller ServiceAccounts; in a pod, the default is the namespace of the pod.",
 	)
-	fs.BoolVar(
-		&o.IncidentsFromAPIServer,
-		"incidents-from-apiserver",
-		o.IncidentsFromAPIServer,
-		"Read and write the Incidents in the API group of the apiserver, not as custom resources.",
-	)
 	fs.StringVar(
 		&o.APIServerURL,
 		"apiserver-url",
 		o.APIServerURL,
-		"Set the URL of the apiserver, such as https://apiserver.<namespace>.svc: the requests of its API group go "+
-			"straight to it.",
+		"Set the URL of the apiserver, such as https://apiserver.<namespace>.svc, to read and write the Incidents in "+
+			"its API group: the requests of the group go straight to it.",
 	)
 	fs.StringVar(
 		&o.APIServerCAFile,
@@ -273,8 +237,14 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	o.NewNodeGate.AddFlags(fss.FlagSet("newnodegate controller"))
 	o.Preflight.AddFlags(fss.FlagSet("preflight controller"))
 	o.Incident.AddFlags(fss.FlagSet("incident controller"))
+	o.IncidentReport.AddFlags(fss.FlagSet("incidentreport controller"))
 
 	return fss
+}
+
+// IncidentsFromAPIServer reports whether the controllers read and write the Incidents in the apiserver of the URL.
+func (o *Options) IncidentsFromAPIServer() bool {
+	return o.APIServerURL != ""
 }
 
 // IsControllerEnabled reports whether --controllers turns on the controller name.
@@ -289,7 +259,7 @@ func (o *Options) IsControllerEnabled(name string) bool {
 		case "-" + name:
 			return false
 		case "*":
-			hasStar = true
+			hasStar = !slices.Contains(disabledByDefault, name)
 		}
 	}
 

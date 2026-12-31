@@ -20,6 +20,7 @@ import (
 	"k8s.io/apiserver/pkg/storage"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // open opens the driver of the resource pods in database on mongoClient, and closes it at the end of the spec.
@@ -66,9 +67,7 @@ func heldWrite(ctx context.Context, mongoClient *mongo.Client, database, key str
 
 // holdCreate increments the counter of driver and inserts the document of id in the transaction of ctx, as a create.
 func holdCreate(ctx context.Context, driver *Driver, id string, data []byte) (int64, error) {
-	incrementedValue := options.FindOneAndUpdate().
-		SetReturnDocument(options.After).
-		SetProjection(counterValue)
+	incrementedValue := options.FindOneAndUpdate().SetReturnDocument(options.After)
 
 	var counter counterDocument
 
@@ -77,7 +76,7 @@ func holdCreate(ctx context.Context, driver *Driver, id string, data []byte) (in
 		return 0, fmt.Errorf("failed to increment the counter: %w", err)
 	}
 
-	if _, err := driver.objects.InsertOne(ctx, document(id, data, counter.Value, counter.Value, false)); err != nil {
+	if _, err := driver.objects.InsertOne(ctx, document(id, data, counter.Value, false)); err != nil {
 		return 0, fmt.Errorf("failed to insert the document: %w", err)
 	}
 
@@ -247,7 +246,7 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 			Eventually(ctx, func() bool {
 				_, _, _, err := driver.rangeAt(ctx, podsAt(current), &recorded)
 
-				return isSnapshotTooOld(err)
+				return err != nil && isSnapshotTooOld(err)
 			}).
 				WithTimeout(eventuallyTimeout).
 				WithPolling(pollingInterval).
@@ -333,7 +332,7 @@ var _ = Describe("The MongoDB driver in the traps of MongoDB", func() {
 
 			err = client.Database(database).
 				Collection("pods_objects").
-				FindOne(ctx, bson.D{{Key: fieldID, Value: "2f706f64732f6e732f636f7272757074"}}).
+				FindOne(ctx, bson.D{{Key: sharedtypes.MongoDBIDField, Value: "2f706f64732f6e732f636f7272757074"}}).
 				Decode(&stored)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(stored.Value).To(Equal([]byte("corrupt")))

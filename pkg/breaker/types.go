@@ -5,13 +5,10 @@ package breaker
 import (
 	"time"
 
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
 
@@ -22,34 +19,26 @@ type State string
 // The states of a breaker.
 // NVSentinel: fault-quarantine/pkg/breaker/types.go: StateClosed
 const (
-	// StateClosed is the state of a breaker that lets the quarantines of its policy start.
+	// StateClosed is the state of a breaker that lets the quarantines of its rule start.
 	StateClosed State = "CLOSED"
-	// StateTripped is the state of a breaker that stops the new quarantines of its policy until a reset.
+	// StateTripped is the state of a breaker that pauses the work of its rule until a reset.
 	StateTripped State = "TRIPPED"
 )
 
-// The label of the ConfigMap of the breakers of a policy, which has the name of the policy.
+// The ConfigMap of the breaker of a rule.
 const (
-	// ConfigMapLabel is the label of each ConfigMap of the breakers, with ConfigMapLabelValue.
-	ConfigMapLabel = "accelerator-health.node.x-k8s.io/circuit-breaker"
-	// ConfigMapLabelValue is the value of ConfigMapLabel.
-	ConfigMapLabelValue = "true"
+	// configMapPrefix starts the name of the ConfigMap of the breaker of a rule: circuit-breaker-<rule>.
+	configMapPrefix = "circuit-breaker-"
+	// StateKey is the key of the state of the breaker in its ConfigMap.
+	StateKey = "state"
 )
-
-// WaitMessage is the message of the condition of a stage that waits for a circuit breaker of its policy.
-const WaitMessage = "Waiting for a circuit breaker"
-
-// StateKey returns <rule>.state, the key of the state of the breaker of the rule in the ConfigMap of its policy.
-func StateKey(rule string) string {
-	return rule + ".state"
-}
 
 // Config is the input of a load: the policies, and the clients of their ConfigMaps, of the Incidents and of the Nodes.
 type Config struct {
 	// Policies are the PipelinePolicies that the process read at its start.
 	Policies *pipelinepolicy.Policies
 
-	// ConfigMaps reads and writes the ConfigMaps of the policies, in the namespace of the release.
+	// ConfigMaps reads and writes the ConfigMaps of the breakers, in the namespace of the release.
 	ConfigMaps typedcorev1.ConfigMapInterface
 
 	// APIReader lists the Incidents from the API server.
@@ -59,75 +48,55 @@ type Config struct {
 	Cache ctrlcache.Cache
 }
 
-// breakers is the state of the package: the circuit breakers of each policy, and the clients of the admissions.
+// breakers is the state of the package: the circuit breaker of each rule, and the client of their ConfigMaps.
 type breakers struct {
-	// policies are the breakers of each policy with a circuit breaker, by the name of the policy.
-	policies map[string]*policyBreakers
+	// rules are the breakers of the rules with an enabled circuit breaker, by the name of the rule.
+	rules map[string]*slidingWindowBreaker
 
-	// guards are the guards of the rules of these policies, by the name of the rule as policy/rule.
-	guards map[string]guard
-
-	// configMaps reads and writes the ConfigMaps of the policies.
+	// configMaps reads and writes the ConfigMaps of the breakers.
 	configMaps typedcorev1.ConfigMapInterface
 }
 
-// guard is a rule of a policy with circuit breakers: the breakers of the policy, and the breaker of the rule or nil.
-type guard struct {
-	// policyBreakers are the breakers of the policy of the rule: a trip of one of them pauses the policy.
-	policyBreakers *policyBreakers
+// The bounds of the window limit of a breaker, in the label bound of its metric.
+// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: boundFleetSize
+const (
+	// boundWindow is the bound maxQuarantinedInWindow.
+	boundWindow = "maxQuarantinedInWindow"
+	// boundFleetSize is the number of the nodes, when maxQuarantinedInWindow is more.
+	boundFleetSize = "fleetSize"
+)
 
-	// breaker is the breaker of the rule, or nil for a rule with no enabled circuit breaker.
-	breaker *slidingWindowBreaker
-}
+// fieldManager is the field manager of the writes of the ConfigMaps.
+const fieldManager = "circuit-breaker"
 
-// policyBreakers are the circuit breakers of the rules of one PipelinePolicy.
-type policyBreakers struct {
-	// policy is the name of the policy and of its ConfigMap.
-	policy string
+// storeTimeout is the longest time of the read and the write of a ConfigMap under the write lock.
+const storeTimeout = 10 * time.Second
 
-	// uid is the UID of the ConfigMap that the load read.
-	uid types.UID
+// listPageSize is the number of Incidents of each page of the list of a load.
+const listPageSize = 500
 
-	// breakers are the breakers of the rules of the policy, in the order of the rules.
-	breakers []*slidingWindowBreaker
-}
+// The labels of a breaker: the PipelinePolicy, and the rule of the breaker.
+const (
+	// labelPolicy is the label of the PipelinePolicy of the rule of a breaker.
+	labelPolicy = "policy"
+	// labelBreaker is the label of the name of the rule of a breaker.
+	labelBreaker = "breaker"
+)
 
-// slidingWindowBreaker is the circuit breaker of a rule: its bounds, its window of 1-second buckets, and its state.
-// NVSentinel: fault-quarantine/pkg/breaker/types.go: slidingWindowBreaker
-type slidingWindowBreaker struct {
-	// policy is the name of the policy of the rule, for the metric labels.
-	policy string
+// matchStage names the matches of the breakers in the metrics of the rule sets.
+const matchStage = "circuit-breaker"
 
-	// rule is the name of the rule in its policy, which names the breaker in its ConfigMap, the logs and the metrics.
-	rule string
+// place is the place of a Node in the pool of a breaker.
+type place int
 
-	// circuitBreaker is the circuit breaker of the rule: its window and its bounds.
-	circuitBreaker incidentv1alpha1.CircuitBreaker
-
-	// pool counts the Nodes that the rule can quarantine. The handler of the Node informer changes it with no lock.
-	pool *pool
-
-	// quarantined are the quarantined slots: the nodes of the pool whose quarantine holds or has a reservation.
-	quarantined sets.Set[string]
-
-	// bucketSize is the duration of a bucket: one second.
-	bucketSize time.Duration
-
-	// buckets counts the cordons of each bucket, from the oldest to the newest; empty with no maxQuarantinedInWindow.
-	buckets []int
-
-	// startTime is the start of the newest bucket after the last slide, in whole seconds.
-	startTime time.Time
-
-	// nodeToIndex gives the bucket of the last cordon of each node, so the window counts each node once.
-	nodeToIndex map[string]int
-
-	// indexToNodes gives the nodes of each bucket.
-	indexToNodes map[int]map[string]bool
-
-	// state is CLOSED or TRIPPED.
-	state State
-
-	// storedState is the state that the ConfigMap had at the last read or write of the package, or empty for none.
-	storedState State
-}
+// The places of a Node in a pool.
+const (
+	// absent is the place of no Node: before its add and after its delete.
+	absent place = iota
+	// outside is the place of a Node that the match of the pool does not select.
+	outside
+	// inside is the place of a Node of the pool.
+	inside
+	// unknown is the place of a Node on which the match of the pool fails.
+	unknown
+)

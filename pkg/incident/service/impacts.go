@@ -63,7 +63,7 @@ func (s *IncidentService) changedImpacts(
 	agent string,
 	incidents []*incidentv1.Incident,
 ) []string {
-	nodeName := incidentv1alpha1.NodeName(&original.Spec)
+	nodeName := original.Spec.NodeMeta.Name
 
 	var keys []string
 

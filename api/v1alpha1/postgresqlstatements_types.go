@@ -74,7 +74,7 @@ type PostgreSQLStatementsSpec struct {
 	// +required
 	LockRevision string `json:"lockRevision"`
 
-	// ReadGroupEntries reads the mod revision and the create revision of the entries of the keys $1.
+	// ReadGroupEntries reads the mod revisions of the entries of the keys $1.
 	// +required
 	ReadGroupEntries string `json:"readGroupEntries"`
 

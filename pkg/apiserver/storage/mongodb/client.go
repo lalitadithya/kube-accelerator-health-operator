@@ -19,27 +19,10 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
 	"k8s.io/klog/v2"
+
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// appName is the name of the client in the logs and the metrics of MongoDB.
-const appName = "kube-accelerator-health-apiserver"
-
-// pingRetryInterval is the wait between two pings of the primary at the start of Connect.
-const pingRetryInterval = time.Second
-
-// ConnectOption sets an option of Connect.
-type ConnectOption func(*connectOptions)
-
-// connectOptions are the options of Connect.
-type connectOptions struct {
-	// tracerProvider gives each command a span, or nil for no spans.
-	tracerProvider trace.TracerProvider
-	// tls is the TLS of the connections, or nil for the TLS of the connection string.
-	tls *tls.Config
-
-	// startTimeout is the longest time of the pings of the primary at the start, or 0 for one ping.
-	startTimeout time.Duration
-}
 
 // WithStartTimeout pings the primary again each second until it answers, for at most startTimeout.
 func WithStartTimeout(startTimeout time.Duration) ConnectOption {
@@ -80,7 +63,7 @@ func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...Con
 
 	clientOptions := options.Client().
 		ApplyURI(uri).
-		SetAppName(appName).
+		SetAppName(sharedtypes.DatabaseClientName).
 		SetTimeout(timeout).
 		SetReadPreference(readpref.Primary()).
 		SetReadConcern(readconcern.Majority()).
@@ -142,7 +125,10 @@ func setTLS(clientOptions *options.ClientOptions, config *tls.Config) error {
 	}
 
 	if clientOptions.Auth != nil && clientOptions.Auth.Username != "" {
-		return errors.New("the connection string has a user, and the client certificate sets the X.509 authentication")
+		return fmt.Errorf(
+			"the connection string has a user, and the client certificate sets the X.509 authentication: %w",
+			sharederrors.ErrInvalid,
+		)
 	}
 
 	clientOptions.SetAuth(options.Credential{AuthMechanism: authMechanismX509, AuthSource: authSourceX509})
@@ -227,9 +213,6 @@ func sessionKey(lsid bson.RawValue) (string, bool) {
 
 	return string(data), ok
 }
-
-// disconnectTimeout is the longest time of a disconnect.
-const disconnectTimeout = 10 * time.Second
 
 // Disconnect closes the connections of a client of Connect.
 func Disconnect(client *mongo.Client) error {

@@ -3,14 +3,12 @@ package incident
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/registry/customresource/tableconvertor"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -23,32 +21,34 @@ import (
 // Resource is the group and the resource of the Incidents of the apiserver.
 var Resource = schema.GroupResource{Group: incidentv1alpha1.APIGroupName, Resource: "incidents"}
 
-// NewREST returns the storage of the incidents and of incidents/status, with the agent of the incident controller.
+// Columns are the columns of the table of the Incidents: the printer columns of the CustomResourceDefinition.
+var Columns = []apiextensionsv1.CustomResourceColumnDefinition{
+	{Name: "Paused", Type: "boolean", JSONPath: ".spec.responsePaused"},
+	{Name: "Quarantined", Type: stringColumn, JSONPath: `.status.conditions[?(@.type=="Quarantined")].reason`},
+	{Name: "Drained", Type: stringColumn, JSONPath: `.status.conditions[?(@.type=="Drained")].reason`},
+	{Name: "LogCollected", Type: stringColumn, JSONPath: `.status.conditions[?(@.type=="LogCollected")].reason`},
+	{Name: "Remediated", Type: stringColumn, JSONPath: `.status.conditions[?(@.type=="Remediated")].reason`},
+	{Name: "Age", Type: "date", JSONPath: ".metadata.creationTimestamp"},
+}
+
+// NewREST returns the storage of the incidents and of incidents/status, with the agent and user of the controller.
 // Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go: NewStorage
 func NewREST(
 	typer runtime.ObjectTyper,
 	optsGetter generic.RESTOptionsGetter,
 	incidentController string,
+	incidentControllerUser string,
 ) (*genericregistry.Store, *StatusREST, error) {
-	table, err := tableconvertor.New([]apiextensionsv1.CustomResourceColumnDefinition{
-		{
-			Name:     "Age",
-			Type:     "date",
-			JSONPath: ".metadata.creationTimestamp",
-		},
-	})
+	table, err := tableconvertor.New(Columns)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the table convertor: %w", err)
 	}
 
 	incidentStrategy := strategy{
-		ObjectTyper:        typer,
-		NameGenerator:      names.SimpleNameGenerator,
-		incidentController: incidentController,
-	}
-
-	if namespace, name, found := strings.Cut(incidentController, "/"); found {
-		incidentStrategy.username = serviceaccount.MakeUsername(namespace, name)
+		ObjectTyper:            typer,
+		NameGenerator:          names.SimpleNameGenerator,
+		incidentController:     incidentController,
+		incidentControllerUser: incidentControllerUser,
 	}
 
 	store := &genericregistry.Store{

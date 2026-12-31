@@ -5,15 +5,13 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-var _ = Describe("The escalation of a pass", func() {
+var _ = Describe("The escalation of a reconcile", func() {
 	DescribeTable("copies the impact of an Escalation request to the node entry of the same severity, with its "+
-		"entity, reason and tests, the agent of the controller and the ladder with no device step, before the "+
-		"conditions of the Node, whose condition names the node",
+		"entity, reason and tests, the agent of the controller and the ladder with no device step",
 		func(ctx SpecContext, source, copied incidentv1alpha1.IncidentType) {
 			name := uniqueName("copy")
 			node := createNode(ctx, name)
@@ -25,18 +23,13 @@ var _ = Describe("The escalation of a pass", func() {
 
 			reconciler := newReconciler(countWrites(cached, &counted), newClock())
 
-			pass(ctx, reconciler, name)
+			reconcileOnce(ctx, reconciler, name)
 
 			Expect(counted.copies.Load()).To(BeEquivalentTo(1))
-			Expect(counted.finalizers.Load() + counted.nodes.Load()).To(BeZero())
 			Expect(impactOf(ctx, name, copied, copyOf(impact))).To(Equal(copyOf(impact)))
 
 			settle(ctx, reconciler, name)
 
-			Expect(conditionOf(ctx, name, copied)).To(And(
-				HaveField("Status", corev1.ConditionTrue),
-				HaveField("Message", fmt.Sprintf("Node %s: %s (recovery: %s)", name, xidError, reboot)),
-			))
 			Expect(counted.copies.Load()).To(BeEquivalentTo(1), "the copy is in sync")
 		},
 		Entry(
@@ -79,7 +72,7 @@ var _ = Describe("The escalation of a pass", func() {
 
 			By("the source opens again with other tests, and the request of the earlier failure stays")
 			repeated := withTests(impact)
-			repeated.ReopenCount = 1
+			repeated.Revision = 2
 			Expect(report(ctx, name, deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed, repeated))).To(Succeed())
 			settle(ctx, reconciler, name)
 
@@ -143,7 +136,7 @@ var _ = Describe("The escalation of a pass", func() {
 		})
 
 	It("resolves the sources of an open copy with validation tests after the validation of the node plan, then the "+
-		"copy in the next pass, and writes no more",
+		"copy in the next reconcile, and writes no more",
 		func(ctx SpecContext) {
 			name := uniqueName("tested")
 			node := createNode(ctx, name)
@@ -181,7 +174,7 @@ var _ = Describe("The escalation of a pass", func() {
 			Expect(counted.resolves.Load()).To(BeEquivalentTo(1))
 			Expect(counted.copies.Load()).To(BeEquivalentTo(2))
 
-			pass(ctx, reconciler, name)
+			reconcileOnce(ctx, reconciler, name)
 			Expect(getIncident(ctx, name).Generation).To(Equal(incident.Generation), "no resolve and reopen loop")
 		})
 

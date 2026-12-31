@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/clock"
@@ -17,9 +16,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
 )
-
-// seedTimeout is the timeout of the client of SeedReports.
-const seedTimeout = 10 * time.Second
 
 // SeedReports writes reports to the database of MongoDB with no check, as the apiserver with the default retention.
 func SeedReports(
@@ -46,12 +42,11 @@ func SeedReports(
 	}
 
 	history := mongodb.History{
-		Resource:  incidentreport.Resource,
 		Retention: apiserveroptions.DefaultHistoryRetention,
 		Clock:     clock.RealClock{},
 	}
 
-	decorator := mongodb.NewDecorator(client, database, groupOptions, nil, history)
+	decorator := mongodb.NewHistoryDecorator(client, database, groupOptions, nil, history)
 	opts := server.RESTOptions(incidentreport.Resource, decorator)
 
 	storage, destroy, err := opts.Decorator(

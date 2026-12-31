@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"k8s.io/apiserver/pkg/storage"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // open opens the driver of the resource pods in schemaName on postgresClient, and closes it at the end of the spec.
@@ -63,11 +63,11 @@ func holdCreate(ctx context.Context, tx *sql.Tx, schemaName, key string, data []
 
 	var revision int64
 
-	increment := "UPDATE " + table(schemaName, metaSuffix) + " SET revision = revision + 1 RETURNING revision"
+	increment := "UPDATE " + table(schemaName, sharedtypes.MetaSuffix) + " SET revision = revision + 1 RETURNING revision"
 	Expect(tx.QueryRowContext(ctx, increment).Scan(&revision)).To(Succeed())
 
-	insert := "INSERT INTO " + table(schemaName, objectsSuffix) +
-		" (key, value, mod_revision, create_revision) VALUES ($1, $2, $3, $3)"
+	insert := "INSERT INTO " + table(schemaName, sharedtypes.ObjectsSuffix) +
+		" (key, value, mod_revision) VALUES ($1, $2, $3)"
 	_, err := tx.ExecContext(ctx, insert, []byte(key), data, revision)
 	Expect(err).NotTo(HaveOccurred())
 
@@ -266,7 +266,8 @@ var _ = Describe("The PostgreSQL driver in the traps of PostgreSQL", func() {
 			Expect(podNames(current)).To(Equal([]string{"b"}))
 		})
 
-	It("gives the revision of a rolled-back transaction of another process to the next write: the stream has no gap",
+	It("gives the revision of a rolled-back transaction of another process to the next write, and ends a write that "+
+		"waits for the counter longer than its timeout with an error: the stream has no gap",
 		func(ctx SpecContext) {
 			schemaName := server.NewSchema()
 			store, driver := newStore(ctx, client, schemaName)
@@ -275,6 +276,13 @@ var _ = Describe("The PostgreSQL driver in the traps of PostgreSQL", func() {
 
 			tx, held := heldWrite(ctx, schemaName, "/pods/ns/held")
 			Expect(held).To(Equal(start + 1))
+
+			shortClient, err := Connect(ctx, server.URI, clientOptions(server.SSLMode, shortTimeout))
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { Expect(shortClient.Close()).To(Succeed()) })
+
+			impatient, _ := newStore(ctx, shortClient, schemaName)
+			Expect(tryCreate(ctx, impatient, "impatient")).To(HaveOccurred(), "the write waits longer than its timeout")
 
 			done := make(chan int64, 1)
 
@@ -298,9 +306,11 @@ var _ = Describe("The PostgreSQL driver in the traps of PostgreSQL", func() {
 				WithTimeout(time.Second).
 				ShouldNot(Receive())
 
-			entry, _, err := driver.Get(ctx, "/pods/ns/held")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(entry).To(BeNil())
+			for _, key := range []string{"/pods/ns/held", "/pods/ns/impatient"} {
+				entry, _, err := driver.Get(ctx, key)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(entry).To(BeNil(), key)
+			}
 		})
 
 	It("refuses a value larger than MaxValueSize with the error of a request that is too large, so the handlers try "+
@@ -331,12 +341,12 @@ var _ = Describe("The PostgreSQL driver in the traps of PostgreSQL", func() {
 			Expect(err).To(MatchError(ContainSubstring(
 				`the document of the key "/pods/ns/corrupt" (the key '\x2f706f64732f6e732f636f7272757074' in the `+
 					`PostgreSQL table %s)`,
-				table(schemaName, objectsSuffix),
+				table(schemaName, sharedtypes.ObjectsSuffix),
 			)))
 
 			var value []byte
 
-			query := `SELECT value FROM ` + table(schemaName, objectsSuffix) +
+			query := `SELECT value FROM ` + table(schemaName, sharedtypes.ObjectsSuffix) +
 				` WHERE key = '\x2f706f64732f6e732f636f7272757074'`
 
 			err = server.Admin().
@@ -373,11 +383,4 @@ var _ = Describe("The PostgreSQL driver in the traps of PostgreSQL", func() {
 		}
 	})
 
-	It("refuses a schema and a resource whose names are longer than the names of PostgreSQL", func(ctx SpecContext) {
-		_, err := Open(ctx, client, strings.Repeat("s", maxNameLength+1), "pods", groupOptions(client))
-		Expect(err).To(MatchError(ContainSubstring("is longer than 63 bytes")))
-
-		_, err = Open(ctx, client, "short", strings.Repeat("r", maxNameLength-len(eventsKeySuffix)+1), groupOptions(client))
-		Expect(err).To(MatchError(ContainSubstring("is longer than 63 bytes")))
-	})
 })

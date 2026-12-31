@@ -1,0 +1,101 @@
+{
+  // Renovate updates only what Dependabot does not read: the versions of .versions.yaml, and the images that the
+  // chart, the Tiltfile and the tests pin by digest. Dependabot updates go.mod, the actions and the Dockerfiles.
+  // .github/workflows/renovate.yaml runs Renovate each week.
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  enabledManagers: ["custom.regex"],
+  // config:recommended ignores each test folder, but the images of test/ need updates too.
+  ignorePaths: [],
+  dependencyDashboard: {
+    enabled: false,
+  },
+  minimumReleaseAge: "3 days",
+  internalChecksFilter: "strict",
+  commitMessagePrefix: "chore(deps):",
+  // The default limit of two pull requests in an hour holds back most groups of a weekly run.
+  prConcurrentLimit: 10,
+  prHourlyLimit: 10,
+
+  customManagers: [
+    {
+      // The comment on the line above a version names its source:
+      //   # renovate: datasource=<datasource> depName=<name> depType=<section of .versions.yaml>
+      customType: "regex",
+      managerFilePatterns: ["/^\\.versions\\.yaml$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+) depType=(?<depType>\\S+)\\s*\\n\\s*\\S+:\\s*'(?<currentValue>[^'@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?'",
+      ],
+    },
+    {
+      // An image with a tag and a digest. The comment on the line above the image names it:
+      //   # renovate: datasource=docker depName=<image>
+      // A Go file has the directive //renovate:datasource=docker depName=<image>, which is not part of a doc comment.
+      customType: "regex",
+      managerFilePatterns: [
+        "/^Tiltfile$/",
+        "/^deploy/kube-accelerator-health-operator/values\\.yaml$/",
+        "/^test/.+\\.(?:go|yaml)$/",
+        "/^pkg/apiserver/storage/.+test/types\\.go$/",
+      ],
+      matchStrings: [
+        "(?:# renovate: |//renovate:)datasource=(?<datasource>docker) depName=(?<depName>\\S+)\\s*\\n[^\\n]*?(?:image: |= \")\\S+?:(?<currentValue>[^\\s\"'@]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      depTypeTemplate: "images",
+    },
+  ],
+
+  packageRules: [
+    // One pull request for each section of .versions.yaml, and one for the images.
+    {
+      matchManagers: ["custom.regex"],
+      matchDepTypes: ["go_tools"],
+      groupName: "go tools",
+    },
+    {
+      // protoc and its plugins make the code of pkg/incident/models together, so they change in one pull request.
+      matchManagers: ["custom.regex"],
+      matchDepTypes: ["protobuf"],
+      groupName: "protobuf tools",
+      separateMajorMinor: false,
+    },
+    {
+      matchManagers: ["custom.regex"],
+      matchDepTypes: ["ci_tools"],
+      groupName: "ci tools",
+    },
+    {
+      matchManagers: ["custom.regex"],
+      matchDepTypes: ["testing_tools"],
+      groupName: "testing tools",
+    },
+    {
+      matchManagers: ["custom.regex"],
+      matchDepTypes: ["cluster"],
+      groupName: "cluster charts",
+    },
+    {
+      matchManagers: ["custom.regex"],
+      matchDepTypes: ["images"],
+      groupName: "images",
+    },
+    {
+      matchDepNames: ["kwok"],
+      registryUrls: ["https://kwok.sigs.k8s.io/charts/"],
+    },
+    {
+      // registry.k8s.io and ghcr.io give no release time. Without this rule, the age check holds their updates forever.
+      matchDatasources: ["docker"],
+      minimumReleaseAgeBehaviour: "timestamp-optional",
+    },
+    {
+      // A new version of a tool needs a new checksum in .versions.yaml. The command ignores a tool without a checksum.
+      matchFileNames: [".versions.yaml"],
+      postUpgradeTasks: {
+        commands: ["hack/tools.sh checksums {{{depName}}}"],
+        fileFilters: [".versions.yaml"],
+        executionMode: "update",
+      },
+    },
+  ],
+}

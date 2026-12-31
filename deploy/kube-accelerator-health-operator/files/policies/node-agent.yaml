@@ -1,6 +1,6 @@
 # The spec of the ValidatingAdmissionPolicy <namespace>-node-agent, with no match condition. The template
 # templates/node-agent/validatingadmissionpolicy.yaml adds the condition that selects the user of the node-agent. The
-# specs of pkg/nodeagent/mapper read this file.
+# specs of pkg/nodeagent/controller read this file.
 failurePolicy: Fail
 matchConstraints:
   resourceRules:

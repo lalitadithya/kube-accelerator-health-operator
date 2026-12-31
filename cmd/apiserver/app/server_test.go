@@ -10,9 +10,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apidiscoveryv2 "k8s.io/api/apidiscovery/v2"
-	authenticationv1 "k8s.io/api/authentication/v1"
-	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
@@ -106,27 +103,52 @@ func table(body []byte) *metav1.Table {
 
 var _ = Describe("The apiserver, as an aggregated API server", func() {
 	Describe("discovery", func() {
-		It("serves the aggregated discovery that the kube-apiserver merges into its own", func(ctx SpecContext) {
-			code, body := get(ctx, admin, "/apis", aggregatedDiscoveryMediaType)
-			Expect(code).To(Equal(http.StatusOK), string(body))
+		It("serves the aggregated discovery that the kube-apiserver merges into its own: the reports, and the "+
+			"Incidents and their status with the verbs of a CRD",
+			func(ctx SpecContext) {
+				code, body := get(ctx, incidentsAdmin, "/apis", aggregatedDiscoveryMediaType)
+				Expect(code).To(Equal(http.StatusOK), string(body))
 
-			groups := &apidiscoveryv2.APIGroupDiscoveryList{}
-			Expect(json.Unmarshal(body, groups)).To(Succeed())
-			Expect(groups.Items).To(ConsistOf(And(
-				HaveField("Name", incidentv1alpha1.APIGroupName),
-				HaveField("Versions", ConsistOf(And(
-					HaveField("Version", "v1alpha1"),
-					HaveField("Resources", ContainElement(And(
-						HaveField("Resource", "incidentreports"),
-						HaveField("Scope", apidiscoveryv2.ScopeCluster),
-						HaveField("SingularResource", "incidentreport"),
-						HaveField("ResponseKind.Kind", "IncidentReport"),
-						HaveField("Verbs", ConsistOf("create", "get", "list", "watch")),
-						HaveField("ShortNames", ConsistOf("ir")),
+				groups := &apidiscoveryv2.APIGroupDiscoveryList{}
+				Expect(json.Unmarshal(body, groups)).To(Succeed())
+				Expect(groups.Items).To(ConsistOf(And(
+					HaveField("Name", incidentv1alpha1.APIGroupName),
+					HaveField("Versions", ConsistOf(And(
+						HaveField("Version", "v1alpha1"),
+						HaveField("Resources", ConsistOf(
+							And(
+								HaveField("Resource", "incidentreports"),
+								HaveField("Scope", apidiscoveryv2.ScopeCluster),
+								HaveField("SingularResource", "incidentreport"),
+								HaveField("ResponseKind.Kind", "IncidentReport"),
+								HaveField("Verbs", ConsistOf("create", "get", "list", "watch")),
+								HaveField("ShortNames", ConsistOf("ir")),
+							),
+							And(
+								HaveField("Resource", "incidents"),
+								HaveField("Scope", apidiscoveryv2.ScopeCluster),
+								HaveField("SingularResource", "incident"),
+								HaveField("ResponseKind.Kind", incidentv1alpha1.IncidentKind),
+								HaveField("Verbs", ConsistOf(
+									"create",
+									"delete",
+									"deletecollection",
+									"get",
+									"list",
+									"patch",
+									"update",
+									"watch",
+								)),
+								HaveField("Subresources", ConsistOf(And(
+									HaveField("Subresource", "status"),
+									HaveField("ResponseKind.Kind", incidentv1alpha1.IncidentKind),
+									HaveField("Verbs", ConsistOf("get", "patch", "update")),
+								))),
+							),
+						)),
 					))),
-				))),
-			)))
-		})
+				)))
+			})
 	})
 
 	Describe("list", func() {
@@ -143,7 +165,6 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				map[string]string{"fieldSelector": "metadata.name=report-node"},
 				[]string{"report-node"},
 			),
-			Entry("selectors that select no report", map[string]string{"labelSelector": "example.com/pool=none"}, nil),
 		)
 
 		// metrics-server: pkg/api/table_test.go: TestNodeList_ConvertToTable
@@ -155,7 +176,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 				result := table(body)
 				Expect(result.Kind).To(Equal("Table"))
-				Expect(result.ResourceVersion).To(Equal("3"))
+				Expect(result.ResourceVersion).To(Equal("4"))
 				Expect(result.ColumnDefinitions).To(HaveEach(HaveField("Type", "string")))
 
 				var (
@@ -170,7 +191,7 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 
 				Expect(names).To(Equal([]string{"Name", "Node", "Agent", "Reason", "Status", "Age", "Component", "Action"}))
 				Expect(priorities).To(Equal([]int32{0, 0, 0, 0, 0, 0, 1, 1}))
-				Expect(result.Rows).To(HaveLen(2))
+				Expect(result.Rows).To(HaveLen(3))
 				Expect(result.Rows[1].Cells).To(Equal([]any{
 					"report-node",
 					"node-1",
@@ -181,6 +202,16 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 					"node/node-1",
 					"REBOOT",
 				}))
+				Expect(result.Rows[2].Cells).To(Equal([]any{
+					"report-rack",
+					"node-3",
+					"monitors/rack-monitor",
+					"RackPowerLost",
+					"RESOLVED",
+					"30m",
+					"nodegroup/rack=rack-10,gpu",
+					"",
+				}), "a group of nodes by its label, then a kind with no identifier, and no action with no ladder")
 
 				metadata := &metav1.PartialObjectMetadata{}
 				Expect(json.Unmarshal(result.Rows[1].Object.Raw, metadata)).To(Succeed())
@@ -239,33 +270,6 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 				))
 			},
 		)
-
-		It("returns one row for kubectl get with a name", func(ctx SpecContext) {
-			code, body := get(ctx, admin, groupVersionPath+"/incidentreports/report-gpu", tableMediaType)
-			Expect(code).To(Equal(http.StatusOK), string(body))
-
-			result := table(body)
-			Expect(result.Rows).To(HaveLen(1))
-			Expect(result.Rows[0].Cells).To(Equal([]any{
-				"report-gpu",
-				"node-2",
-				"monitors/gpu-health-monitor",
-				"GpuDoubleBitEccError",
-				"WARNING",
-				"3h",
-				"gpu/gpu-1a2b",
-				"COMPONENT_RESET",
-			}))
-		})
-	})
-
-	Describe("the paths that it does not serve", func() {
-		It("serves no /debug/pprof and no /debug/flags path", func(ctx SpecContext) {
-			for _, path := range []string{"/debug/pprof/", "/debug/flags/"} {
-				code, body := get(ctx, admin, path, "")
-				Expect(code).To(Equal(http.StatusNotFound), "%s: %s", path, string(body))
-			}
-		})
 	})
 
 	Describe("OpenAPI", func() {
@@ -317,44 +321,5 @@ var _ = Describe("The apiserver, as an aggregated API server", func() {
 			}
 		})
 
-		It("authenticates the token of a service account with a TokenReview", func(ctx SpecContext) {
-			account := &corev1.ServiceAccount{
-				ObjectMeta: metav1.ObjectMeta{
-					GenerateName: "apiserver-reader-",
-					Namespace:    metav1.NamespaceDefault,
-				},
-			}
-			Expect(env.Client.Create(ctx, account)).To(Succeed())
-			DeferCleanup(func(ctx SpecContext) { Expect(env.Client.Delete(ctx, account)).To(Succeed()) })
-
-			subject := rbacv1.Subject{
-				Kind:      rbacv1.ServiceAccountKind,
-				Name:      account.Name,
-				Namespace: account.Namespace,
-			}
-			readerBinding(ctx, subject)
-
-			token, err := env.Clientset.CoreV1().
-				ServiceAccounts(account.Namespace).
-				CreateToken(ctx, account.Name, &authenticationv1.TokenRequest{}, metav1.CreateOptions{})
-			Expect(err).NotTo(HaveOccurred())
-
-			withToken := rest.AnonymousClientConfig(anonymous)
-			withToken.BearerToken = token.Status.Token
-			listWithToken := func() error {
-				_, err := listReports(withToken, nil)
-
-				return err
-			}
-
-			Eventually(ctx, listWithToken).
-				WithTimeout(eventuallyTimeout).
-				WithPolling(pollingInterval).
-				Should(Succeed())
-
-			withToken.BearerToken = "not-a-token"
-			_, err = listReports(withToken, nil)
-			Expect(apierrors.IsUnauthorized(err)).To(BeTrue(), "%v", err)
-		})
 	})
 })

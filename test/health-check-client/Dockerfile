@@ -11,7 +11,7 @@ COPY . .
 
 RUN CGO_ENABLED=0 go build -o health-check-client ./test/health-check-client
 
-FROM gcr.io/distroless/static-debian13
+FROM gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 WORKDIR /
 COPY --from=builder /workspace/health-check-client .
 USER 65532:65532

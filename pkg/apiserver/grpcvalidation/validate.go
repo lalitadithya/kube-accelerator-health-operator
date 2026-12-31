@@ -19,17 +19,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
-)
-
-// The limits of a call.
-const (
-	// MaxIncidents is the most incidents of a call.
-	MaxIncidents = 10
-	// MaxImpacts is the most impacts of an incident.
-	MaxImpacts = 10
-	// MaxEncodedMeasurementBytes is the most bytes of the type URL and the value of a measurement before its conversion.
-	MaxEncodedMeasurementBytes = 4 * incidentvalidation.MaxMeasurementBytes
 )
 
 // deviceIdentifier is the format of the ID and of the name of a device: letters, digits, and the characters . _ : - /.
@@ -38,16 +29,19 @@ var deviceIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
 // The errors of an incident that the validation refuses.
 var (
 	// errNodeGroup is the error of a node group, as the scope of an impact or of a step: the reply is Unimplemented.
-	errNodeGroup = errors.New("node groups are not implemented")
+	errNodeGroup = fmt.Errorf("node groups are not implemented: %w", sharederrors.ErrUnsupported)
 
 	// errNoImpact is the error of an incident with no impact.
-	errNoImpact = errors.New("the incident has no impact")
+	errNoImpact = fmt.Errorf("the incident has no impact: %w", sharederrors.ErrInvalid)
 
 	// errNoAction is the error of a CRITICAL or WARNING incident with no step that has an action.
-	errNoAction = errors.New("a CRITICAL or WARNING incident needs a recovery step with an action")
+	errNoAction = fmt.Errorf(
+		"a CRITICAL or WARNING incident needs a recovery step with an action: %w",
+		sharederrors.ErrInvalid,
+	)
 
 	// errInfoOnly is the error of an incident that is not INFO, from a caller whose Role allows only INFO incidents.
-	errInfoOnly = errors.New("the Role of the caller allows only INFO incidents")
+	errInfoOnly = fmt.Errorf("the Role of the caller allows only INFO incidents: %w", sharederrors.ErrForbidden)
 )
 
 // NewInterceptor returns the interceptor that checks each incident of a call.
@@ -103,9 +97,9 @@ func checkCall(caller *grpcauth.Caller, incidents []*incidentv1.Incident) error 
 			code := codes.InvalidArgument
 
 			switch {
-			case errors.Is(err, errNodeGroup):
+			case errors.Is(err, sharederrors.ErrUnsupported):
 				code = codes.Unimplemented
-			case errors.Is(err, errInfoOnly):
+			case errors.Is(err, sharederrors.ErrForbidden):
 				code = codes.PermissionDenied
 			}
 
@@ -264,7 +258,7 @@ func checkImpact(nodeName string, impact *incidentv1.Impact) error {
 
 	switch {
 	case impact.GetLabel() != "":
-		return errors.New("a label names a group of nodes")
+		return fmt.Errorf("a label names a group of nodes: %w", sharederrors.ErrInvalid)
 	case impact.GetScope() != incidentv1.ScopeType_NODE:
 		return checkDevice(kind, id)
 	case kind != incidentv1.ComponentKindNode:

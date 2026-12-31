@@ -17,27 +17,28 @@ read the `Incident` of each node in the result:
 time() - accelerator_health_incident_drain_start_time_seconds{namespace="<release namespace>"} > 7200
 ```
 
-With the flag `--incident-node-state-label` of the incident controller, the label
-`accelerator-health.node.x-k8s.io/state` shows the stage of each node. The conditions of the `Incident` tell the stage
-in each case, and why it waits.
+The gauge `accelerator_health_incident_state` of the incident controller shows the state of each quarantined node. The
+conditions of the `Incident` tell the stage in each case, and why it waits.
 
 ## Procedure
 
 ### 1. Find the Nodes and Their State
 
-```bash
-kubectl get nodes -L accelerator-health.node.x-k8s.io/state
-```
-
-With the label off, list the cordoned nodes and the `Incident`s. Then read the state of each node from the conditions
-of its `Incident` in step 2:
+List the cordoned nodes and the `Incident`s. The columns of `kubectl get incidents` show the reason of the condition of
+each stage:
 
 ```bash
 kubectl get nodes --field-selector spec.unschedulable=true
 kubectl get incidents
 ```
 
-With the label on, a node with no label has no current state in the pipeline: no `Incident` of the node holds a
+This query gives the state of each quarantined node:
+
+```promql
+accelerator_health_incident_state == 1
+```
+
+A cordoned node with no series of the state has no current state in the pipeline: no `Incident` of the node holds a
 quarantine. It can still have the marks of an old quarantine, because the delete of an `Incident` leaves them. Before
 you release such a node, find the cause of its cordon:
 
@@ -58,23 +59,23 @@ why it waits. The field `spec.responsePaused` tells whether an operator paused t
 
 ### 3. Act on the State
 
-With the label off, the state comes from the latest stage condition of the `Incident` at the generation of
-`Quarantined`. See [State Label](../incident-controller.md#state-label).
+The state comes from the latest stage condition of the `Incident` at the generation of `Quarantined`. See
+[Gauges of the Node](../incident-controller.md#gauges-of-the-node).
 
 | State | Cause | What to do |
 | --- | --- | --- |
-| `quarantined` | No later stage started. No drain rule matches, or the drain is off. | Check the drain section of the `PipelinePolicy`. |
+| `quarantined` | No later stage started. No drain rule matches, or the drain is off. | Check the drain policy of the `PipelinePolicy`. |
 | `draining` | Pods stay on the node. | Go to step 4. |
 | `drain-failed` | The drain cannot plan or run. | Read the message of `Drained`. Correct the rule or the pods. The drainer tries again. |
 | `drain-succeeded` | The pod of the log collection runs. It stops after 5 minutes. | See [Log Collection Failures](log-collection-failures.md). |
-| `log-collecting` | The log collection tries again after an error, or waits for a circuit breaker. | Read the message of `LogCollected`. See [Log Collection Failures](log-collection-failures.md). |
+| `log-collecting` | The pod of the log collection runs, or the stage tries again after an error. | Read the message of `LogCollected`. See [Log Collection Failures](log-collection-failures.md). |
 | `remediating` | A repair or its validation runs. | Go to step 5. |
 | `remediation-failed` | The repair failed. | Repair the node by hand, then go to step 6. |
-| `remediation-succeeded` | The repair ended. The quarantine holds until the agents resolve the failures. | Check that the health checks of the node run. See [Node Conditions](node-conditions.md). |
+| `remediation-succeeded` | The repair ended. The quarantine holds until the agents resolve the failures. | Check that the health checks of the node run. Read the open impacts of the `Incident`, and the agent of each. |
 
 ### 4. Find the Pods That Stay
 
-List the pods of the node, and read the pod policies of the drain section:
+List the pods of the node, and read the `podPolicies` of the drain policy:
 
 ```bash
 kubectl get pods -A --field-selector spec.nodeName=<node>

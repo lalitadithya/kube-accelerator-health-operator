@@ -2,7 +2,6 @@ package cache
 
 import (
 	"fmt"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -10,26 +9,12 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
-
-// entryTypes are the entry types of an Incident, which the incident controller sets as Node conditions.
-var entryTypes = []incidentv1alpha1.IncidentType{
-	incidentv1alpha1.IncidentTypeDeviceFailed,
-	incidentv1alpha1.IncidentTypeDeviceDegraded,
-	incidentv1alpha1.IncidentTypeNodeFailed,
-	incidentv1alpha1.IncidentTypeNodeDegraded,
-	incidentv1alpha1.IncidentTypeNodeGroupFailed,
-	incidentv1alpha1.IncidentTypeNodeGroupDegraded,
-}
-
-// conditionsField is the JSON name of the conditions in the status of a Node.
-const conditionsField = "conditions"
 
 // nodeTransform returns the transform that keeps the fields of a Node that a controller reads, and copies none of them.
 // NVSentinel: node-drainer/pkg/informers/informers.go: nodeTransform
-// NVSentinel: fault-quarantine/pkg/nodecache/nodecache.go: Keys.Transform
-func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
+// NVSentinel: fault-quarantine/pkg/nodecache/go: Keys.Transform
+func nodeTransform(keys Keys) toolscache.TransformFunc {
 	return func(obj any) (any, error) {
 		node, ok := obj.(*corev1.Node)
 		if !ok {
@@ -51,7 +36,7 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 			kept.ManagedFields = nil
 		}
 
-		// needed by the Node rules of quarantine, drainer and remediation, and by quarantine and incident for their labels
+		// needed by the Node rules of quarantine, drainer and remediation, and by quarantine for its labels
 		kept.Labels = keptMap(node.Labels, keys.PruneLabels(), keys.RetainLabels(node.Labels), keys.HasNodeRule())
 		kept.Annotations = keptMap(
 			node.Annotations,
@@ -74,8 +59,8 @@ func nodeTransform(keys nodecache.Keys) toolscache.TransformFunc {
 	}
 }
 
-// keptStatus returns the fields of status that the NewNode rules of keys read, and the conditions of the controllers.
-func keptStatus(status *corev1.NodeStatus, keys nodecache.Keys) (corev1.NodeStatus, error) {
+// keptStatus returns the fields of status that the NewNode rules of keys read, and the condition NewNodeValidated.
+func keptStatus(status *corev1.NodeStatus, keys Keys) (corev1.NodeStatus, error) {
 	var kept corev1.NodeStatus
 
 	// needed by the NewNode rules of newnode: the fields of the status that they read
@@ -100,12 +85,9 @@ func keptStatus(status *corev1.NodeStatus, keys nodecache.Keys) (corev1.NodeStat
 		return kept, nil
 	}
 
-	// needed by incident: the conditions of the entry types; by newnode and newnodegate: the condition NewNodeValidated
+	// needed by newnode and newnodegate: the condition NewNodeValidated
 	for _, condition := range status.Conditions {
-		entryCondition := slices.Contains(entryTypes, incidentv1alpha1.IncidentType(condition.Type))
-		newNodeCondition := condition.Type == incidentv1alpha1.NodeConditionNewNodeValidated
-
-		if entryCondition || newNodeCondition {
+		if condition.Type == incidentv1alpha1.NodeConditionNewNodeValidated {
 			kept.Conditions = append(kept.Conditions, condition)
 		}
 	}

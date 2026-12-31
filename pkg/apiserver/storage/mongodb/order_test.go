@@ -32,8 +32,9 @@ const (
 
 // MongoDB does not document that the counter gives the revisions in commit order: the spec checks it on the stream.
 var _ = Describe("The MongoDB driver with the writers of several apiservers", func() {
-	It("gives the revisions in the order of the commits: each revision once, with no gap, to a watch of the change "+
-		"stream in order, also to a watch that starts after the writes",
+	It("gives the revisions in the order of the commits while the writers of several apiservers write: a watch from "+
+		"the revision of a list in the middle of the writes gets each later write once, in order, with no gap, also "+
+		"when it starts after the writes, and no update of the shared Pod is lost",
 		func(ctx SpecContext) {
 			database := server.NewDatabase()
 			stores := make([]*mvcc.Store, orderClients)
@@ -42,15 +43,20 @@ var _ = Describe("The MongoDB driver with the writers of several apiservers", fu
 				stores[i], _ = newStore(ctx, connect(ctx), database)
 			}
 
-			createPod(ctx, stores[0], "shared")
-			start := listAll(ctx, stores[0])
-			live := watchFrom(ctx, stores[0], start)
+			sharedRevision := createPod(ctx, stores[0], "shared")
 
 			var (
 				mu      sync.Mutex
 				written = map[int64]string{}
 				wg      sync.WaitGroup
 			)
+
+			count := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+
+				return len(written)
+			}
 
 			for i := range orderWriters {
 				store := stores[i%orderClients]
@@ -71,25 +77,52 @@ var _ = Describe("The MongoDB driver with the writers of several apiservers", fu
 				})
 			}
 
+			total := 2 * orderWriters * orderCreates
+			Eventually(count).Should(BeNumerically(">=", total/4))
+
+			list := &example.PodList{}
+			listOptions := storage.ListOptions{Recursive: true, Predicate: storage.Everything}
+			Expect(stores[0].GetList(ctx, "/pods/", listOptions, list)).To(Succeed())
+			start := revisionOf(list.ResourceVersion)
+
+			Eventually(count).Should(BeNumerically(">=", total/2), "writes between the list and the watch")
+			live := watchFrom(ctx, stores[0], start)
+
 			wg.Wait()
 
-			total := int64(2 * orderWriters * orderCreates)
-			Expect(written).To(HaveLen(int(total)))
+			Expect(written).To(HaveLen(total))
 
 			revisions := slices.Sorted(maps.Keys(written))
-			Expect(revisions[0]).To(Equal(start + 1))
-			Expect(revisions[len(revisions)-1]).To(Equal(start + total))
+			last := revisions[len(revisions)-1]
+			Expect(revisions[0]).To(Equal(sharedRevision + 1))
+			Expect(last).To(Equal(sharedRevision + int64(total)))
+
+			listed := map[string]bool{}
+			for i := range list.Items {
+				listed[list.Items[i].Name] = true
+			}
 
 			late := watchFrom(ctx, stores[0], start)
 
 			for _, watcher := range []watch.Interface{live, late} {
-				for expected := start + 1; expected <= start+total; expected++ {
+				for expected := start + 1; expected <= last; expected++ {
 					event := nextEvent(watcher)
 					Expect(event.Type).To(BeElementOf(watch.Added, watch.Modified))
 					Expect(event.Object).To(And(
 						HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(expected)),
 						HaveField("ObjectMeta.Name", written[expected]),
 					))
+				}
+			}
+
+			for revision, name := range written {
+				created := name != "shared"
+				if created && revision <= start {
+					Expect(listed).To(HaveKey(name), "the list misses a write before its revision")
+				}
+
+				if created && revision > start {
+					Expect(listed).NotTo(HaveKey(name), "the list and the watch both have a write")
 				}
 			}
 

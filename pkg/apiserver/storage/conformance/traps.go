@@ -2,7 +2,6 @@ package conformance
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 	storeerr "k8s.io/apiserver/pkg/storage/errors"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // describeTraps adds the specs of the traps of a storage on a database.
@@ -213,6 +213,7 @@ func corruptList(ctx context.Context, env *testEnv) {
 func corruptError(key string, err error) {
 	ginkgo.GinkgoHelper()
 
+	gomega.Expect(err).To(gomega.HaveOccurred())
 	gomega.Expect(storage.IsCorruptObject(err)).To(gomega.BeTrue(), "%v", err)
 	gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(key)))
 	gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("json")))
@@ -304,10 +305,7 @@ func corruptWrites(ctx context.Context, env *testEnv) {
 }
 
 // errDryRun is the error of the validation of a dry run of an unsafe delete, as the registry gives it.
-var errDryRun = errors.New("aborting unsafe delete, dry run requested")
-
-// watchTimeout is the longest wait for the end of a watch of a trap.
-const watchTimeout = 10 * time.Second
+var errDryRun = fmt.Errorf("aborting unsafe delete, dry run requested: %w", sharederrors.ErrRefused)
 
 // pod returns a Pod with the namespace and the name.
 func pod(namespace, name string) *example.Pod {

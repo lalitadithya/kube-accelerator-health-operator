@@ -58,11 +58,13 @@ The **controller-manager** runs the controllers. Each controller owns one step:
 - The [drain](drainer.md) stage moves the workloads off the node.
 - The [log collection](log-collection.md) stage collects the logs of the node in a pod.
 - The [remediation](remediation.md) stage asks a plugin to repair the node or the device, and then tests it.
-- The [incident controller](incident-controller.md) deletes old Incidents, and resolves the impacts with tests. With its
-  flags, it also writes Node conditions and a state label.
+- The [incident controller](incident-controller.md) deletes old Incidents, and resolves the impacts with tests. Its
+  gauges show the open failures and the state of each node.
 - The [validation](validation.md) controller runs the tests. The [newnode](validation.md#new-nodes) and newnodegate
   controllers hold new nodes until their tests pass.
 - The [preflight](preflight.md) controller coordinates the checks of the gangs of a workload.
+- The incidentreport controller deletes each IncidentReport of custom resources one hour after its creation. The chart
+  runs it only when the history keeps its reports as custom resources.
 
 **Plugins** do the vendor-specific work:
 
@@ -72,7 +74,7 @@ The **controller-manager** runs the controllers. Each controller owns one step:
 - An [exporter](event-exporter.md) sends the incidents to a system of your own.
 
 The `PipelinePolicy` tells each stage what to do. A rule of a policy matches an entry of an `Incident` and the node.
-Each stage takes its section from the top rule that matches and has a section for the stage. See
+Each stage takes its policy from the top rule that matches and has a policy for the stage. See
 [PipelinePolicy Configuration](configuration/pipeline-policy.md).
 
 ## The Recovery Ladder
@@ -129,7 +131,7 @@ see [Uninstall the Chart](configuration/README.md#uninstall-the-chart).
 
 With no `PipelinePolicy`, no rule selects an entry, so the apiserver keeps no impact in an `Incident`. The history,
 when you turn it on, keeps each report. Add the stages one at a time, as your trust in the pipeline grows. For example,
-start with a rule that has only a quarantine section. See [Configuration](configuration/README.md).
+start with a rule that has only a quarantine policy. See [Configuration](configuration/README.md).
 
 ## Security
 
@@ -151,10 +153,11 @@ start with a rule that has only a quarantine section. See [Configuration](config
 The prototype has these limits. They are not promises of later work.
 
 - The core does not support node groups. An incident or a recovery step with the scope `NODE_GROUP` fails.
-- The lifecycle stage tests the whole node for a device target. A device validation tests all of the devices.
-- The lifecycle stage runs only the `NewNode` and `Preflight` rules. It runs no `Periodic` or `Postflight` rule.
-- The lifecycle stage calls no test plugin. A `ValidationTest` with `plugin` fails.
-- The lifecycle stage does not publish or localize the failures of a `ValidationRequest`.
+- The validation controller tests the whole node for a device target. A device validation tests all of the devices.
+- The core runs only the `NewNode` and `Preflight` rules of a `LifecyclePolicy`. It runs no `Periodic` or `Postflight`
+  rule.
+- The validation controller calls no test plugin. A `ValidationTest` with `plugin` fails.
+- The validation controller does not publish or localize the failures of a `ValidationRequest`.
 - When the `Incident`s are custom resources and the webhook is off, the default, RBAC alone protects their impacts.
 - A watch of the IncidentReports in a database needs the `resourceVersion` of a recent list: the events of 5 minutes
   in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
@@ -162,7 +165,7 @@ The prototype has these limits. They are not promises of later work.
 - The drain mode `EvictionRequest` stops the start.
 - No component writes a status into a `PipelinePolicy` or a `LifecyclePolicy`.
 - An `Incident` holds at most 8 impacts, and keeps them until its delete. A ninth impact gets `FAILED_PRECONDITION`.
-- In the CRD mode, no component deletes the `IncidentReport`s of the history.
+- In the CRD mode, the history keeps each `IncidentReport` for about one hour. No flag changes this time.
 - The apiserver reads the policies, the tests and the override rules only at its start. The controller-manager reads
   the policies and the tests only at its start.
 

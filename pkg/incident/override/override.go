@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 
-	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -18,17 +17,8 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
-)
-
-// The limits of the rules, from the markers of the API.
-const (
-	// maxRules is the most rules of a file.
-	maxRules = 16
-	// maxNameLength is the longest name of a rule.
-	maxNameLength = 63
-	// maxWhenLength is the longest when expression of a rule.
-	maxWhenLength = 4096
 )
 
 // namePattern is the format of the name of a rule.
@@ -54,17 +44,6 @@ var codecs = func() serializer.CodecFactory {
 
 	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
-
-// rule is an override rule, compiled.
-// NVSentinel: platform-connectors/pkg/transformers/overrides/cel.go: compiledRule
-type rule struct {
-	// name is the name of the rule.
-	name string
-	// when is the compiled when expression.
-	when *celrule.ReportRule
-	// override holds the fields that the rule sets.
-	override incidentv1alpha1.IncidentOverride
-}
 
 // Overrides are the override rules of the incident service, in the order of the file.
 // NVSentinel: platform-connectors/pkg/transformers/overrides/transformer.go: Processor
@@ -116,7 +95,7 @@ func compile(specs []incidentv1alpha1.OverrideRule) (*Overrides, error) {
 
 	switch {
 	case len(specs) == 0:
-		errs = append(errs, errors.New("spec.rules has no rule"))
+		errs = append(errs, fmt.Errorf("spec.rules has no rule: %w", sharederrors.ErrInvalid))
 	case len(specs) > maxRules:
 		errs = append(errs, fmt.Errorf("spec.rules has %d rules, and the limit is %d", len(specs), maxRules))
 	}
@@ -195,7 +174,7 @@ func hasRule(rules []rule, name string) bool {
 func checkOverride(override incidentv1alpha1.IncidentOverride) error {
 	switch {
 	case override.Status == "" && override.RecoveryLadder == nil:
-		return errors.New("the override sets no field")
+		return fmt.Errorf("the override sets no field: %w", sharederrors.ErrInvalid)
 	case override.Status != "" && !slices.Contains(statuses, override.Status):
 		return fmt.Errorf("the status %q is not one of %v", override.Status, statuses)
 	}
@@ -208,7 +187,7 @@ func checkOverride(override incidentv1alpha1.IncidentOverride) error {
 func checkLadder(ladder []incidentv1alpha1.RecoveryStep) error {
 	switch {
 	case ladder != nil && len(ladder) == 0:
-		return errors.New("the recoveryLadder has no step")
+		return fmt.Errorf("the recoveryLadder has no step: %w", sharederrors.ErrInvalid)
 	case len(ladder) > incidentvalidation.MaxSteps:
 		return fmt.Errorf("the recoveryLadder has %d steps, and the limit is %d", len(ladder), incidentvalidation.MaxSteps)
 	}
@@ -299,48 +278,6 @@ func (o *Overrides) applyFirst(
 	}
 
 	return incident, "", nil
-}
-
-// apply returns a copy of the incident with the fields of the rule, or false when the rule changes no field.
-// NVSentinel: platform-connectors/pkg/transformers/overrides/transformer.go: Processor.applyOverride
-func (r *rule) apply(
-	ctx context.Context,
-	incident *incidentv1.Incident,
-	report *incidentv1alpha1.IncidentReportSpec,
-) (*incidentv1.Incident, bool) {
-	logger := klog.FromContext(ctx)
-	statusChanged := r.override.Status != "" && r.override.Status != report.Status
-	ladderChanged := r.override.RecoveryLadder != nil && !slices.Equal(r.override.RecoveryLadder, report.RecoveryLadder)
-
-	if !statusChanged && !ladderChanged {
-		logger.V(4).Info("The override rule matched the incident, and changes no field",
-			"rule", r.name,
-			"incident", incident.GetReason())
-
-		return nil, false
-	}
-
-	overridden := proto.CloneOf(incident)
-
-	if statusChanged {
-		overridden.Status = incidentv1.IncidentStatus(incidentv1.IncidentStatus_value[string(r.override.Status)])
-		overridesApplied.WithLabelValues(r.name, fieldStatus).Inc()
-	}
-
-	if ladderChanged {
-		overridden.RemediationLadder = remediationLadder(r.override.RecoveryLadder)
-		overridesApplied.WithLabelValues(r.name, fieldRecoveryLadder).Inc()
-	}
-
-	logger.V(2).Info("Overrode the incident",
-		"rule", r.name,
-		"incident", incident.GetReason(),
-		"originalStatus", report.Status,
-		"status", overridden.GetStatus().String(),
-		"originalRecoveryLadder", report.RecoveryLadder,
-		"recoveryLadder", convert.RecoveryLadder(overridden.GetRemediationLadder()))
-
-	return overridden, true
 }
 
 // remediationLadder returns the recovery ladder of a rule as the steps of the incident gRPC API, in order.

@@ -122,11 +122,11 @@ func singleDocument(data []byte) ([]byte, error) {
 
 	for {
 		document, err := reader.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+
 			return nil, fmt.Errorf("failed to split the YAML documents: %w", err)
 		}
 

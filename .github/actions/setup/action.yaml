@@ -1,0 +1,30 @@
+# The setup of a CI job: Go at the version of go.mod, and the tools of .versions.yaml that the job names.
+name: Setup
+description: Install Go and the tools of a job, at the versions of go.mod and .versions.yaml.
+
+inputs:
+  tools:
+    description: >-
+      The tools to install, with a space between two names, for example "kind tilt". Each tool has a version and a
+      sha256 checksum in .versions.yaml. The job stops when a download has a different checksum. The tools go to
+      /usr/local/bin, in place of a tool of the runner with the same name.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+
+    - name: Install the tools
+      if: inputs.tools != ''
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        read -r -a tools <<< "${TOOLS}"
+        hack/tools.sh install "${RUNNER_TEMP}/tools" "${tools[@]}"
+        sudo install -m 0755 -t /usr/local/bin "${RUNNER_TEMP}/tools/"*

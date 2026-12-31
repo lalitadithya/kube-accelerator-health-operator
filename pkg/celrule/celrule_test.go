@@ -78,8 +78,12 @@ var _ = Describe("The rule view of an entry", func() {
 			Expect(matched).To(Equal(want))
 		},
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestRoundTrip
-		Entry("the reason", "incident.impact.exists(i, i.reason == 'GpuXidError')", gpuEntry("GpuXidError"), true),
-		Entry("the agent", "incident.impact.exists(i, i.agent == '"+gpuAgent+"')", gpuEntry("GpuXidError"), true),
+		Entry(
+			"the reason and the agent",
+			"incident.impact.exists(i, i.reason == 'GpuXidError' && i.agent == '"+gpuAgent+"')",
+			gpuEntry("GpuXidError"),
+			true,
+		),
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestEvaluate
 		Entry(
 			"the kind and the match of a device",

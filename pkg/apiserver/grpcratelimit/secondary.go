@@ -34,9 +34,6 @@ func (l SecondaryLimits) limit() rate.Limit {
 	return rate.Limit(float64(l.Changes) / l.Window.Seconds())
 }
 
-// ImpactsOf returns the keys of the impacts of a request, in order and with no repeat.
-type ImpactsOf func(ctx context.Context, req any) []string
-
 // NewSecondaryInterceptor returns an interceptor that applies the secondary limits, with bucketClock for its buckets.
 func NewSecondaryInterceptor(
 	impactsOf ImpactsOf,
@@ -80,46 +77,9 @@ func NewSecondaryInterceptor(
 	}
 }
 
-// reservationsKey is the key of the reservations in the context of a request.
-type reservationsKey struct{}
-
-// Reservations are the tokens of the secondary limits that the interceptor took for a request; not for concurrent use.
-type Reservations struct {
-	// at is the time of the reservations: a cancel at a later time gives no token back.
-	at time.Time
-	// byKey are the reservations that Commit did not keep, by the key of their impact.
-	byKey map[string]*rate.Reservation
-	// settled tells that Settle ran.
-	settled bool
-}
-
 // ReservationsFromContext returns the reservations of the request, or a nil *Reservations whose methods do nothing.
 func ReservationsFromContext(ctx context.Context) *Reservations {
 	reservations, _ := ctx.Value(reservationsKey{}).(*Reservations)
 
 	return reservations
-}
-
-// Commit keeps the tokens of the impacts: their state changed. A key with no reservation does nothing.
-func (r *Reservations) Commit(keys ...string) {
-	if r == nil {
-		return
-	}
-
-	for _, key := range keys {
-		delete(r.byKey, key)
-	}
-}
-
-// Settle gives back each token that Commit did not keep; a second Settle does nothing.
-func (r *Reservations) Settle() {
-	if r == nil || r.settled {
-		return
-	}
-
-	r.settled = true
-
-	for _, reservation := range r.byKey {
-		reservation.CancelAt(r.at)
-	}
 }

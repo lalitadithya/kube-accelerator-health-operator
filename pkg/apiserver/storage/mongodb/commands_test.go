@@ -19,6 +19,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // commandLog records the names of the commands that a client sends to MongoDB.
@@ -70,7 +71,7 @@ func (f *foundFields) succeeded(_ context.Context, succeededEvent *event.Command
 
 	values, err := batch.Values()
 
-	findOfEntries := err == nil && strings.HasSuffix(namespace, objectsSuffix)
+	findOfEntries := err == nil && strings.HasSuffix(namespace, sharedtypes.ObjectsSuffix)
 	if !findOfEntries {
 		return
 	}
@@ -129,7 +130,7 @@ func counterOf(ctx context.Context, database string) bson.M {
 
 	err := server.Admin().
 		Database(database).
-		Collection("pods"+metaSuffix).
+		Collection("pods"+sharedtypes.MetaSuffix).
 		FindOne(ctx, counterFilter).
 		Decode(&counter)
 	Expect(err).NotTo(HaveOccurred())
@@ -221,7 +222,7 @@ func clientWithMonitor(ctx context.Context, monitor *event.CommandMonitor) *mong
 
 	clientOptions := options.Client().
 		ApplyURI(server.URI).
-		SetAppName(appName).
+		SetAppName(sharedtypes.DatabaseClientName).
 		SetTimeout(clientTimeout).
 		SetReadPreference(readpref.Primary()).
 		SetReadConcern(readconcern.Majority()).
@@ -265,10 +266,9 @@ var _ = Describe("The commands of a get of the MongoDB driver", func() {
 			entry, current, err := driver.Get(ctx, "/pods/ns/a")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entry).To(Equal(&mvcc.Entry{
-				Key:            "/pods/ns/a",
-				Value:          []byte("a"),
-				ModRevision:    revision,
-				CreateRevision: revision,
+				Key:         "/pods/ns/a",
+				Value:       []byte("a"),
+				ModRevision: revision,
 			}))
 			Expect(current).To(Equal(revision))
 			Expect(reads.Load()).To(BeEquivalentTo(1))
@@ -310,10 +310,9 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(older.Entries).To(Equal([]mvcc.Entry{
 				{
-					Key:            "/pods/ns/a",
-					Value:          []byte("a"),
-					ModRevision:    first,
-					CreateRevision: first,
+					Key:         "/pods/ns/a",
+					Value:       []byte("a"),
+					ModRevision: first,
 				},
 			}))
 		})
@@ -349,7 +348,7 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 			Expect(recordedAt).To(Equal(later), "the record of the slot runs while the other group waits")
 
 			Expect(receive(result).err).NotTo(HaveOccurred())
-			Expect(abortedTransactions(ctx) - aborted).To(BeZero(), "the aborted transactions")
+			Expect(abortedTransactions(ctx)-aborted).To(BeZero(), "the aborted transactions")
 		})
 
 	DescribeTable("records exact slots when the client commits a transaction again after a commit that ran",
@@ -427,14 +426,14 @@ var _ = Describe("The commands of a write of the MongoDB driver", func() {
 			Expect(found.take()).To(ConsistOf(ConsistOf(fields)))
 		},
 		Entry(
-			"an update reads the key and the revisions",
+			"an update reads the key and the revision",
 			[]byte("b"),
-			[]string{fieldID, fieldRev, fieldCreateRev},
+			[]string{sharedtypes.MongoDBIDField, fieldRev},
 		),
 		Entry(
 			"a delete reads the whole document",
 			nil,
-			[]string{fieldID, fieldValue, fieldRev, fieldCreateRev},
+			[]string{sharedtypes.MongoDBIDField, fieldValue, fieldRev},
 		),
 	)
 })

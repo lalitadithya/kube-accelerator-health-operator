@@ -31,17 +31,16 @@ An agent resolves its own impacts. When the agent is gone and the failure ended,
 the `Incident` also drops the open impacts of the other agents, so an uncordon can release a node with another fault.
 Thus do these steps:
 
-1. Check each open impact and each open request of the node, as
-   [A Failure Stays Open](node-conditions.md#2-a-failure-stays-open) says. Keep the `Incident` and its quarantine until
-   each fault is clear and no request runs.
+1. Check each open impact of the `Incident`, and each open request of the node. See
+   [How to Pause](../cancelling-breakfix.md#how-to-pause) for the query of the open requests. Keep the `Incident` and
+   its quarantine until each fault is clear and no request runs.
 2. Record the quarantine plan, delete the `Incident`, and remove only the marks of the plan, as
    [How to Delete](../cancelling-breakfix.md#how-to-delete) says. Keep a cordon of a maintenance.
 
 ## An Incident of a Gone Node
 
 The `Node` owns its `Incident`. When the `Node` is gone, the garbage collector deletes the `Incident`. A new `Node`
-with the same name gets a new `Incident` at its next report. The incident controller skips an `Incident` whose node has
-another UID.
+with the same name gets a new `Incident` at its next report.
 
 ## After a Restore of etcd
 

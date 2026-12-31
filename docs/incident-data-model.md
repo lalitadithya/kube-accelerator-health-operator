@@ -142,7 +142,7 @@ garbage collector deletes the `Incident` of a deleted node.
 
 | Field | Description |
 | --- | --- |
-| `spec.nodeMeta` | The name and the UID of the `Node`. |
+| `spec.nodeMeta` | The name and the UID of the `Node`. The API server refuses an `Incident` without it. It cannot change. |
 | `spec.responsePaused` | True while the stages stop their response. Only a user changes it. |
 | `spec.incidents` | The entries: one for each type. |
 | `spec.incidents[].type` | `DeviceFailed`, `DeviceDegraded`, `NodeFailed` or `NodeDegraded`. |
@@ -158,7 +158,7 @@ Each impact has these fields:
 | `agent` | The service account of the agent, as `namespace/name`. |
 | `recoveryLadder` | The recovery steps of the agent, with `scope` and `action`. They cannot change. |
 | `resolved` | True after the end of the impact. False again when the impact opens again. |
-| `reopenCount` | The number of times the impact opened again after its end. Only the apiserver changes it, by one at each reopen. |
+| `revision` | 1 when the impact opens first. It grows by one each time the impact opens again after its end. Only the apiserver changes it. |
 | `validationTests` | The tests of the agent. Their pass resolves the impact. |
 
 An `Incident` holds at most 8 impacts, apart from the copies of the incident controller.
@@ -177,39 +177,42 @@ The stages act on one entry at a time. They select the first open entry in this 
 
 ### Status
 
-Each stage writes one section and one condition:
+Each stage writes one status and one condition:
 
-| Section | Condition | Stage |
+| Status | Condition | Stage |
 | --- | --- | --- |
 | `status.quarantine` | `Quarantined` | Quarantine |
 | `status.drain` | `Drained` | Drain |
 | `status.logCollection` | `LogCollected` | Log collection |
 | `status.remediation` | `Remediated` | Remediation and validation |
 
-Each section keeps the plan of the stage and its generation. Its `policy` is the `PipelinePolicy` of the rule of the
-plan, whose [circuit breakers](circuit-breaker.md) can pause the stage. The quarantine section also keeps this `rule`,
-as `policy/rule`, whose breaker counts the quarantine.
+`kubectl get incidents` shows the reason of each condition in a column of the same name. It also shows the columns
+`Paused` and `Age`, in each storage mode.
+
+Each status keeps the plan of the stage, and in `rule` the name of the rule of the plan. The
+[circuit breaker](circuit-breaker.md) of this rule pauses the stage. The breaker of the rule of the quarantine also
+counts the quarantine.
 
 The reasons of the conditions:
 
 | Reason | Status | Description |
 | --- | --- | --- |
 | `Succeeded` | `True` | The stage completed its work. |
-| `InProgress` | `False` | The work of the stage runs, or waits for a circuit breaker. |
+| `InProgress` | `False` | The work of the stage runs, or the stage tries again after an error. |
 | `Failed` | `False` | The work of the stage cannot complete. `Drained` and `Remediated` only. |
-| `Stopped` | `False` | No entry is open after an older plan. `Drained` only. |
 | `Unquarantined` | `False` | The quarantine stage released the node. `Quarantined` only. |
 
-A condition has the generation of the `Incident` that it reports. A stage starts only when the condition of the stage
-before it has the generation of the `Incident`.
+A condition has the generation of the stored plan of its stage: the generation of the `Incident` that the plan
+reports. A stage starts only when the condition of the stage before it has the generation of the `Incident`. A stage
+plans again at a new generation, or when it has no stored plan.
 
-The section of a stage holds its plan and the generation of the plan. The sections of the quarantine, the drain and the
-remediation also hold the requests of the stage. A request has the reopen count of its impact. The plan of the
-remediation lists each entity with its merged recovery ladder, its tests and its occurrence.
+The statuses of the quarantine, the drain and the remediation also hold the requests of the stage. A request has the
+revision of its impact. The plan of the remediation lists each entity with its merged recovery ladder, its tests and
+its revision.
 
-The occurrence is the number of times the impacts of the entity opened: one for each impact, and one for each reopen.
-The plans of the drain and the log collection have the occurrence of their entry. The names of the requests and the
-pods of a plan hold the occurrence. Thus a repeated failure gets new work.
+The revision of a plan is the sum of the revisions of its impacts: of the entity in the remediation, of the entry in
+the drain and the log collection. The names of the requests and the pods of a plan hold the revision. Thus a repeated
+failure gets new work.
 
 ## The IncidentReport Resource
 
@@ -230,8 +233,8 @@ With the history on, the apiserver creates one `IncidentReport` for each inciden
 | `spec.dryRun` | True for a dry run. |
 
 A report does not change after its create. It has no owner, so it stays after the delete of its `Incident`. In a
-database, the storage deletes the reports after the retention. No component deletes the reports of custom resources.
-See [The apiserver](apiserver.md#retention).
+database, the storage deletes the reports after the retention. The incidentreport controller deletes each report of
+custom resources one hour after its creation. See [The apiserver](apiserver.md#retention).
 
 ## Limits
 

@@ -22,21 +22,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// The label of the policies of the tests.
-const (
-	// PolicyLabel marks the policies of the tests, which [Framework.DeleteTestPolicies] deletes.
-	PolicyLabel = TestLabelPrefix + "policy"
-	// PolicyLabelValue is the value of PolicyLabel.
-	PolicyLabelValue = "true"
-)
-
-// restartAnnotation is the annotation of the pod template that a restart changes, as kubectl rollout restart does.
-const restartAnnotation = "kubectl.kubernetes.io/restartedAt"
-
-// TestsConfigMap is the ConfigMap of the ValidationTests, which the Tiltfile creates and lists in the chart values.
-const TestsConfigMap = "validation-tests"
 
 // UsePolicies applies the policies and the ValidationTests of the spec, and restarts the Deployments that read them.
 func (f *Framework) UsePolicies(ctx context.Context, policies ...client.Object) {
@@ -149,9 +136,9 @@ func (f *Framework) DeleteTests(ctx context.Context, tests ...*incidentv1alpha1.
 	})
 }
 
-// updateTests changes the data of the ConfigMap of the tests with change, and changes it again after a conflict.
+// updateTests changes the data of the ConfigMap of the tests with change, again after a conflict or a transient error.
 func (f *Framework) updateTests(ctx context.Context, change func(data map[string]string)) error {
-	configMapClient := f.Clientset.CoreV1().ConfigMaps(Namespace)
+	configMapClient := f.Clientset.CoreV1().ConfigMaps(sharedtypes.ReleaseNamespace)
 
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		configMap, err := configMapClient.Get(ctx, TestsConfigMap, getOptions)
@@ -165,9 +152,11 @@ func (f *Framework) updateTests(ctx context.Context, change func(data map[string
 
 		change(configMap.Data)
 
-		_, err = configMapClient.Update(ctx, configMap, metav1.UpdateOptions{FieldManager: FieldOwner})
+		return retryTransient(func() error {
+			_, err := configMapClient.Update(ctx, configMap, metav1.UpdateOptions{FieldManager: FieldOwner})
 
-		return err
+			return err
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update the ConfigMap %s: %w", TestsConfigMap, err)
@@ -245,14 +234,18 @@ func (f *Framework) DeleteTestPolicies(ctx context.Context) error {
 // RestartControllers restarts the Deployments, ControllerManager or APIServer, and waits for them.
 // NVSentinel: tests/helpers/kube.go: RestartDeployment
 func (f *Framework) RestartControllers(ctx context.Context, deployments ...string) error {
-	deploymentClient := f.Clientset.AppsV1().Deployments(Namespace)
+	deploymentClient := f.Clientset.AppsV1().Deployments(sharedtypes.ReleaseNamespace)
 	patchOptions := metav1.PatchOptions{FieldManager: FieldOwner}
 	now := time.Now().Format(time.RFC3339Nano)
 
 	for _, name := range deployments {
 		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, restartAnnotation, now)
 
-		_, err := deploymentClient.Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), patchOptions)
+		err := retryTransient(func() error {
+			_, err := deploymentClient.Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), patchOptions)
+
+			return err
+		})
 		if err != nil {
 			return fmt.Errorf("failed to restart the Deployment %s: %w", name, err)
 		}
@@ -264,7 +257,7 @@ func (f *Framework) RestartControllers(ctx context.Context, deployments ...strin
 		}
 
 		if name == ControllerManager {
-			if err := f.WaitForLeader(ctx, name); err != nil {
+			if err := f.WaitForLeader(ctx, name, sharedtypes.ControllerManagerLease); err != nil {
 				return fmt.Errorf("failed to restart the Deployment %s: %w", name, err)
 			}
 
@@ -283,10 +276,10 @@ func (f *Framework) RestartControllers(ctx context.Context, deployments ...strin
 	return nil
 }
 
-// WaitForLeader waits until a ready pod of the Deployment holds the leader Lease of the Deployment and renewed it once.
-func (f *Framework) WaitForLeader(ctx context.Context, name string) error {
+// WaitForLeader waits until a ready pod of the Deployment name holds the Lease leaseName and renewed it once.
+func (f *Framework) WaitForLeader(ctx context.Context, name, leaseName string) error {
 	deployment, err := f.Clientset.AppsV1().
-		Deployments(Namespace).
+		Deployments(sharedtypes.ReleaseNamespace).
 		Get(ctx, name, getOptions)
 	if err != nil {
 		return fmt.Errorf("failed to read the Deployment %s: %w", name, err)
@@ -298,14 +291,14 @@ func (f *Framework) WaitForLeader(ctx context.Context, name string) error {
 		ctx,
 		func(ctx context.Context) (bool, error) {
 			lease, err := f.Clientset.CoordinationV1().
-				Leases(Namespace).
-				Get(ctx, name, getOptions)
-			if apierrors.IsNotFound(err) {
-				return false, nil
-			}
-
+				Leases(sharedtypes.ReleaseNamespace).
+				Get(ctx, leaseName, getOptions)
 			if err != nil {
-				return false, fmt.Errorf("failed to read the Lease %s: %w", name, err)
+				if apierrors.IsNotFound(err) {
+					return false, nil
+				}
+
+				return false, fmt.Errorf("failed to read the Lease %s: %w", leaseName, err)
 			}
 
 			holder := renewedHolder(lease)
@@ -314,7 +307,7 @@ func (f *Framework) WaitForLeader(ctx context.Context, name string) error {
 			}
 
 			pods, err := f.Clientset.CoreV1().
-				Pods(Namespace).
+				Pods(sharedtypes.ReleaseNamespace).
 				List(ctx, listOptions)
 			if err != nil {
 				return false, fmt.Errorf("failed to list the pods of the Deployment %s: %w", name, err)
@@ -355,7 +348,7 @@ func (f *Framework) WaitForRollout(ctx context.Context, name string) error {
 		ctx,
 		func(ctx context.Context) (bool, error) {
 			deployment, err := f.Clientset.AppsV1().
-				Deployments(Namespace).
+				Deployments(sharedtypes.ReleaseNamespace).
 				Get(ctx, name, getOptions)
 			if err != nil {
 				return false, fmt.Errorf("failed to read the Deployment %s: %w", name, err)

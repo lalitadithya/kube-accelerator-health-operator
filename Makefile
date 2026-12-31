@@ -1,5 +1,8 @@
+# The versions of the tools are in .versions.yaml. "$(call version,<key>)" gives the value of a key there.
+version = $(shell hack/tools.sh version $(1))
+
 # go run with @version builds the pinned controller-gen, never a controller-gen of the PATH.
-CONTROLLER_GEN_VERSION ?= v0.23.0
+CONTROLLER_GEN_VERSION ?= $(call version,controller_gen)
 CONTROLLER_GEN ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
 
 # Helm installs the CRDs of CRD_DIR in each mode. The templates render a CRD of CRD_FILES_DIR when its kind is a custom
@@ -14,13 +17,23 @@ CONFIG_ONLY_CRDS := accelerator-health.node.x-k8s.io_deviceconfigurations.yaml \
 	accelerator-health.node.x-k8s.io_overrideconfigurations.yaml \
 	accelerator-health.node.x-k8s.io_postgresqlstatements.yaml
 
+# gen uses the protoc of the PATH, which must have the pinned version, and builds the pinned Go plugins of protoc.
+PROTOC_VERSION ?= $(call version,protoc)
+PROTOC_GEN_GO_VERSION ?= $(call version,protoc_gen_go)
+PROTOC_GEN_GO_GRPC_VERSION ?= $(call version,protoc_gen_go_grpc)
+
 .PHONY: gen deepcopy crds
 
 gen: deepcopy crds ## Generate the Go code of proto/v1/incident.proto, and the deepcopy functions and the CRDs of the API types
-	protoc -I proto/v1/ \
+	@protoc --version | grep -qx 'libprotoc $(PROTOC_VERSION:v%=%)' || \
+		{ echo "gen needs protoc $(PROTOC_VERSION), not $$(protoc --version)"; exit 1; }
+	bin=$$(mktemp -d) && \
+	GOBIN="$$bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION) && \
+	GOBIN="$$bin" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION) && \
+	PATH="$$bin:$$PATH" protoc -I proto/v1/ \
 		--go_out=pkg/incident/models/ --go_opt=paths=source_relative \
 		--go-grpc_out=pkg/incident/models/ --go-grpc_opt=paths=source_relative \
-        proto/v1/incident.proto
+		proto/v1/incident.proto; status=$$?; rm -rf "$$bin"; exit $$status
 
 deepcopy: ## Generate the deepcopy functions of the API types in api/
 	$(CONTROLLER_GEN) object paths=./api/...
@@ -33,8 +46,8 @@ crds: ## Generate the CRDs of the API types in api/ into the crds and files/crds
 	mv $(addprefix "$$tmp"/,$(CONFIG_ONLY_CRDS)) "$$tmp"/config-only/ && \
 	cp "$$tmp"/accelerator-health.node.x-k8s.io_*.yaml $(CRD_DIR)/; status=$$?; rm -rf "$$tmp"; exit $$status
 
-# openapi-gen makes the OpenAPI definitions of the API of the apiserver, at the version of go.mod.
-KUBE_OPENAPI_VERSION ?= v0.0.0-20260721132016-d427ff9ee9ad
+# openapi-gen makes the OpenAPI definitions of the API of the apiserver, at the version of k8s.io/kube-openapi in go.mod.
+KUBE_OPENAPI_VERSION ?= $(shell go list -m -f '{{.Version}}' k8s.io/kube-openapi)
 OPENAPI_GEN ?= go run k8s.io/kube-openapi/cmd/openapi-gen@$(KUBE_OPENAPI_VERSION)
 
 # The version of the API. The server-side apply of the apiserver needs the OpenAPI models of all its types.
@@ -58,9 +71,9 @@ openapi: ## Generate the OpenAPI definitions of the API of the apiserver, and th
 	! grep -E ',$(API_VERSIONS),(IncidentReport|Report)' "$$report"; status=$$?; rm -f "$$report"; \
 	exit $$status
 
-# The tests use the API server and the etcd of envtest, at the versions of NVSentinel.
-SETUP_ENVTEST_VERSION ?= v0.25.3
-ENVTEST_K8S_VERSION ?= 1.37.0
+# The tests use the API server and the etcd of envtest.
+SETUP_ENVTEST_VERSION ?= $(call version,setup_envtest)
+ENVTEST_K8S_VERSION ?= $(call version,envtest_kubernetes)
 SETUP_ENVTEST ?= go run sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
 
 # The MongoDB tests use the replica set of MONGODB_URI, or start and stop containers of MongoDB with this label.
@@ -123,21 +136,25 @@ coverage: ## Run the tests, print the coverage of each package and the total, an
 			close("sort -k2"); printf "%6.1f%%  total\n", 100 * done / all }' $(COVERAGE_PROFILE)
 	go tool cover -html=$(COVERAGE_PROFILE) -o coverage.html
 
-# The linters and the pinned golangci-lint of NVSentinel, after go vet, which also checks the end-to-end tests.
-GOLANGCI_LINT_VERSION ?= v2.15.0
+# The linters of NVSentinel and the pinned golangci-lint, after go vet, which also checks the end-to-end tests.
+GOLANGCI_LINT_VERSION ?= $(call version,golangci_lint)
 GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 # The pinned go-licenses and yq of the license check of the dependencies.
-GO_LICENSES_VERSION ?= v2.0.1
+GO_LICENSES_VERSION ?= $(call version,go_licenses)
 GO_LICENSES ?= go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION)
-YQ_VERSION ?= v4.55.1
+YQ_VERSION ?= $(call version,yq)
 YQ ?= go run github.com/mikefarah/yq/v4@$(YQ_VERSION)
 
-# The pinned deadcode of the dead-code check: the version of golang.org/x/tools in go.mod.
-DEADCODE_VERSION ?= v0.54.0
+# The pinned deadcode of the dead-code check.
+DEADCODE_VERSION ?= $(call version,deadcode)
 DEADCODE ?= go run golang.org/x/tools/cmd/deadcode@$(DEADCODE_VERSION)
 
-.PHONY: lint lint-fix dependency-licenses-lint dead-code-lint
+# The pinned govulncheck of the vulnerability check.
+GOVULNCHECK_VERSION ?= $(call version,govulncheck)
+GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+
+.PHONY: lint lint-fix dependency-licenses-lint dead-code-lint vulncheck
 
 lint: dependency-licenses-lint dead-code-lint ## Run go vet, golangci-lint with the configuration of NVSentinel, the license check and the dead-code check
 	go vet ./...
@@ -152,6 +169,18 @@ dependency-licenses-lint: ## Fail on a dependency whose license .dependency-lice
 
 dead-code-lint: ## Fail on a function that no binary and no test reaches, and on unused code, also with the tag e2e
 	DEADCODE="$(DEADCODE)" GOLANGCI_LINT="$(GOLANGCI_LINT)" ./hack/check-dead-code.sh
+
+vulncheck: ## Fail on a known vulnerability of the Go code or of its dependencies that the code calls
+	$(GOVULNCHECK) ./...
+
+# hack/check-ste.py checks the comments and the docs against the STE rules and the doc rules. check-ste checks the
+# files that differ from STE_BASE, and the new files. It is not part of lint or of the CI.
+STE_BASE ?= main
+
+.PHONY: check-ste
+
+check-ste: ## Check the comments and the docs of the changed and new files against the STE rules and the doc rules
+	python3 hack/check-ste.py --changed $(STE_BASE)
 
 # The development environment: a kind cluster with a local registry (.ctlptl.yaml), and Tilt (Tiltfile).
 .PHONY: dev-env dev-env-clean cluster-create cluster-delete tilt-up tilt-down tilt-ci
@@ -175,14 +204,25 @@ tilt-down: ## Delete all that Tilt deployed
 tilt-ci: ## Build and deploy once, and wait until all is ready
 	tilt ci --timeout=10m
 
-# The end-to-end tests run one suite at a time against the development cluster, with the KWOK nodes of E2E=1.
+# The end-to-end flows run one at a time against the development cluster, with the KWOK nodes of E2E=1.
+# E2E_ENV_TIMEOUT is the time that e2e-env waits until all is ready. E2E_CI=1 deploys the lean environment of the CI,
+# with the binaries of e2e-binaries in E2E_BIN_DIR, a folder outside the repository.
+E2E_ENV_TIMEOUT ?= 15m
 E2E_TIMEOUT ?= 3h
 E2E_FLAGS ?=
+E2E_CI ?=
+E2E_BIN_DIR ?=
 
-.PHONY: e2e-env e2e
+.PHONY: e2e-env e2e e2e-binaries
 
 e2e-env: cluster-create ## Create the cluster, and deploy once all that the end-to-end tests need
-	E2E=1 tilt ci --timeout=15m
+	E2E=1 E2E_CI=$(E2E_CI) E2E_BIN_DIR=$(E2E_BIN_DIR) tilt ci --timeout=$(E2E_ENV_TIMEOUT)
 
-e2e: ## Run the end-to-end tests against the cluster (E2E_FLAGS="--ginkgo.focus=<regexp>" runs some of them)
+e2e: ## Run the end-to-end flows (E2E_FLAGS="--ginkgo.focus=<regexp>" runs some of them)
 	go test -v -tags e2e -p 1 -count 1 -timeout $(E2E_TIMEOUT) ./test/e2e/... -args --ginkgo.v $(E2E_FLAGS)
+
+e2e-binaries: ## Build into E2E_BIN_DIR the binaries of the images of E2E_CI=1, and the binary of the flows
+	@test -n "$(E2E_BIN_DIR)" || { echo "Set E2E_BIN_DIR to a folder outside the repository."; exit 1; }
+	CGO_ENABLED=0 go build -o $(E2E_BIN_DIR)/operator/ ./cmd/apiserver ./cmd/controller-manager ./cmd/node-agent
+	CGO_ENABLED=0 go build -o $(E2E_BIN_DIR)/health-check-client/ ./test/health-check-client
+	go test -tags e2e -c -o $(E2E_BIN_DIR)/flows.test ./test/e2e/flows

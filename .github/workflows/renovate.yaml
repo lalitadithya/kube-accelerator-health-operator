@@ -1,0 +1,58 @@
+# Self-hosted Renovate. It updates what Dependabot does not read: the versions of .versions.yaml, and the images that
+# the chart, the Tiltfile and the tests pin by digest. The configuration is in .github/renovate.json5.
+#
+# Renovate uses the token of the workflow. The repository option "Allow GitHub Actions to create and approve pull
+# requests" must be on. A pull request of this token starts no workflow.
+name: Renovate
+
+on:
+  schedule:
+    # Mondays at 05:00 UTC.
+    - cron: "0 5 * * 1"
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  renovate:
+    name: Renovate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # The branches of the updates.
+      pull-requests: write # The pull requests of the updates.
+      issues: read # Renovate reads the issues to close its old issues.
+      statuses: write # Renovate writes a status check on each branch. Without this permission, the run stops.
+      security-events: read # Renovate reads the Dependabot alerts to mark the security updates.
+    steps:
+      # The checkout is only for .versions.yaml. Renovate clones the repository itself.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the version of Renovate
+        id: versions
+        run: echo "renovate=$(hack/tools.sh version renovate)" >> "${GITHUB_OUTPUT}"
+
+      # RENOVATE_ALLOWED_COMMANDS lets Renovate run "hack/tools.sh checksums" after it changes the version of a tool.
+      # The command writes the new checksum of the tool.
+      - name: Run Renovate
+        uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
+        with:
+          renovate-version: ${{ steps.versions.outputs.renovate }}
+        env:
+          RENOVATE_TOKEN: ${{ github.token }}
+          RENOVATE_REPOSITORIES: '["${{ github.repository }}"]'
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_GIT_AUTHOR: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          RENOVATE_ALLOWED_COMMANDS: '["^hack/tools\\.sh checksums [A-Za-z0-9./_-]+$"]'

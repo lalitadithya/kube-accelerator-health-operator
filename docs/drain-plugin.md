@@ -41,30 +41,27 @@ metadata:
     name: slurm-node-17
     controller: true
 spec:
+  incidentRef:
+    apiGroup: accelerator-health.node.x-k8s.io
+    kind: Incident
+    name: slurm-node-17
   nodeName: slurm-node-17
-  checkName: DeviceFellOffBus
-  recommendedAction: REBOOT
-  healthEventID: slurm-node-17
-  entitiesImpacted:
-  - type: Node
-    value: slurm-node-17
-  podsToDrain:
+  pods:
     slurm:
     - slurm-worker-slurm-node-17
 ```
 
 | Field | Description |
 | --- | --- |
-| `metadata.name` | `drain-<node>-<hash>`: a hash of the `Incident`, and of the type, the devices and the occurrence of the plan. A repeated failure gets a new request. |
+| `metadata.name` | `drain-<node>-<hash>`: a hash of the `Incident`, and of the type, the devices and the revision of the plan. A repeated failure gets a new request. |
+| `spec.incidentRef` | The `Incident` of the drain: its API group, the kind `Incident`, and its name, which is the name of the node. |
 | `spec.nodeName` | The node to drain. |
-| `spec.checkName` | The reason of the first open impact of the entry. |
-| `spec.recommendedAction` | The action of the first recovery step of that impact. |
-| `spec.healthEventID` | The name of the `Incident`. |
-| `spec.entitiesImpacted` | The entities of the entry: the kind and the ID or name of each. |
-| `spec.podsToDrain` | The pods of the mode `External`, by namespace. |
+| `spec.pods` | The pods of the mode `External`, by namespace. |
 
-The fields have the names of the `DrainRequest` of the Slinky drainer of NVSentinel, but the API group is different.
-To use such a plugin, change its API group to `accelerator-health.node.x-k8s.io`.
+The API group of `spec.incidentRef` is the group that serves the Incidents. It is `accelerator-health.node.x-k8s.io`
+when the Incidents are custom resources, and `api.accelerator-health.node.x-k8s.io` when the apiserver keeps them in
+its database. Get the `Incident` of the reference to read the failure: the reason and the recovery ladder of each
+impact.
 
 ## Report the End
 
@@ -76,7 +73,7 @@ status:
   - type: DrainComplete
     status: "True"
     reason: DrainComplete
-    message: All Slinky pods drained successfully
+    message: All Slurm pods drained successfully
     lastTransitionTime: "2026-12-15T10:20:00Z"
 ```
 
@@ -86,7 +83,7 @@ drain leaves the condition `False`, with the cause in its message.
 
 ## Rules of a Plugin
 
-- **Drain the listed pods**: drain only the pods of `spec.podsToDrain`.
+- **Drain the listed pods**: drain only the pods of `spec.pods`.
 - **Be idempotent**: a restart of the plugin must not drain the node twice.
 - **Do not delete requests**: the `Incident` owns each request. The garbage collector deletes it with the `Incident`.
 - **Watch one namespace**: the requests are in the namespace of the release, the flag `--drain-request-namespace` of
@@ -107,16 +104,26 @@ rules:
 - apiGroups: ["accelerator-health.node.x-k8s.io"]
   resources: ["drainrequests/status"]
   verbs: ["get", "patch", "update"]
+---
+# The Incidents are cluster-scoped: a ClusterRole gives the read of the Incident of a request, in each group.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: slurm-drain-plugin-incidents
+rules:
+- apiGroups: ["accelerator-health.node.x-k8s.io", "api.accelerator-health.node.x-k8s.io"]
+  resources: ["incidents"]
+  verbs: ["get"]
 ```
 
 ## Configure the Drain
 
-Give the pods of the plugin the mode `External` in the drain section of a rule:
+Give the pods of the plugin the mode `External` in the drain policy of a rule:
 
 ```yaml
 drain:
   enabled: true
-  policies:
+  podPolicies:
   - namespaces: ["slurm"]
     mode: External
   - mode: Evict

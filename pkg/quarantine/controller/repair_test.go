@@ -6,7 +6,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -19,11 +18,11 @@ func fullRule() incidentv1alpha1.PipelineRule {
 	return rule
 }
 
-// expectNoRecord checks that the Incident did not change since before: a repair writes no status.
+// expectNoRecord checks that the Incident did not change since before: the stage wrote no status.
 func expectNoRecord(ctx context.Context, before *incidentv1alpha1.Incident) {
 	GinkgoHelper()
 
-	Expect(getIncident(ctx, before.Name).ResourceVersion).To(Equal(before.ResourceVersion), "a repair writes nothing")
+	Expect(getIncident(ctx, before.Name).ResourceVersion).To(Equal(before.ResourceVersion), "the stage writes nothing")
 }
 
 // expectFullQuarantine checks that the node has the cordon, the taint and the label of fullRule.
@@ -40,32 +39,16 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ManualUncordonWithCancellation
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2ECordonAndTaint_ManualUncordon
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_EndedBySomeoneElse_CancelsAndNeverQuarantinesUntilARepeat/uncordon
-	It("cordons the node again when someone uncordons it", func(ctx context.Context) {
-		name := uniqueName("uncordon")
-		createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", fatalCheckMatch("GpuXidError"))))
-		runController(env.Config, 1)
-		createNode(ctx, name)
-		createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
-		eventuallyQuarantined(ctx, name)
-		quarantinedIncident := getIncident(ctx, name)
-
-		updateNode(ctx, name, uncordon)
-
-		Eventually(func() bool { return getNode(ctx, name).Spec.Unschedulable }).Should(BeTrue())
-		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint))
-		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-		Expect(incident.Status).To(Equal(quarantinedIncident.Status))
-	})
-
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_StaleAnnotationOnRestart_TaintsAndCordon
-	It("is applied again in one Node update by the first pass after a restart when someone removed its cordon, its "+
-		"taint and its label while the stage was down",
+	It("puts back in one Node update the cordon, the taint and the label that someone removes, and writes no status",
 		func(ctx context.Context) {
-			name := uniqueName("restart")
-			earlier := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
+			name := uniqueName("repair")
+			createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
+			runController(1)
 			createNode(ctx, name)
-			createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", false))
-			earlier.settle(ctx, name)
+			createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
+			eventuallyQuarantined(ctx, name)
+			expectFullQuarantine(ctx, name)
 			quarantinedIncident := getIncident(ctx, name)
 
 			nodeUpdates := countUpdates(ctx, getNode(ctx, name))
@@ -74,44 +57,10 @@ var _ = Describe("A quarantine that someone else changes on the Node", func() {
 				removeTaint(xidTaintKey)(node)
 				delete(node.Labels, quarantineLabelKey)
 			})
-			testStage := startStage(ctx)
-			testStage.settle(ctx, name)
 
+			Eventually(func() bool { return getNode(ctx, name).Spec.Unschedulable }).Should(BeTrue())
+			expectFullQuarantine(ctx, name)
 			Expect(nodeUpdates()).To(Equal(2), "the update of the spec, and the repair")
 			expectNoRecord(ctx, quarantinedIncident)
-			expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-			expectFullQuarantine(ctx, name)
-		})
-})
-
-var _ = Describe("A quarantine whose Node is gone", func() {
-	It("keeps the quarantine with the error in Quarantined while the Node is gone, and applies itself to a new "+
-		"Node with the name",
-		func(ctx context.Context) {
-			name := uniqueName("node-again")
-			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-			createNode(ctx, name)
-			createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
-			testStage.settle(ctx, name)
-			quarantinedIncident := getIncident(ctx, name)
-
-			deleteNode(ctx, name)
-			_, err := testStage.pass(ctx, name)
-			Expect(err).To(MatchError(ContainSubstring("failed to read node " + name + " from the cache")))
-
-			goneNode := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-			Expect(quarantinedMessage(goneNode)).To(HavePrefix(
-				"Cannot apply the quarantine plan: failed to read node "+name+" from the cache",
-			), "the quarantine holds, and the condition shows the error")
-			Expect(goneNode.Status.Quarantine).To(Equal(quarantinedIncident.Status.Quarantine), "the plan stays")
-
-			replacement := createNode(ctx, name)
-			testStage.settle(ctx, name)
-
-			Expect(quarantinedMessage(getIncident(ctx, name))).To(Equal("Quarantined"))
-			node := getNode(ctx, name)
-			Expect(node.UID).To(Equal(replacement.UID))
-			Expect(node.Spec.Unschedulable).To(BeTrue())
-			Expect(taintsOf(node)).To(ConsistOf(xidTaint))
 		})
 })

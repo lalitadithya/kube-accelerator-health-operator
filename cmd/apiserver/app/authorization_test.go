@@ -104,7 +104,7 @@ var _ = Describe("The authorization of the requests of the API of the Incidents"
 			})
 			controller := incidentsClient(userConfig(reviewServer, "reviews-controller"))
 			quarantineStatus := &incidentv1alpha1.IncidentStatus{
-				Quarantine: &incidentv1alpha1.QuarantineStatus{ObservedGeneration: 1},
+				Quarantine: &incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"},
 			}
 
 			applyStatus(ctx, controller, first, "quarantine", quarantineStatus)

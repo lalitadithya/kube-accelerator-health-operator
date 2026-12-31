@@ -15,6 +15,7 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // historyRetention is the retention of the history of the specs: four weeks.
@@ -36,12 +37,11 @@ func openHistory(
 	GinkgoHelper()
 
 	history := History{
-		Resource:  historyPods,
 		Retention: retention,
 		Clock:     historyClock,
 	}
 
-	driver, err := OpenHistory(ctx, client, database, groupOptions, nil, history)
+	driver, err := OpenHistory(ctx, client, database, historyPods.Resource, groupOptions, nil, history)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(driver.Close)
 
@@ -104,7 +104,7 @@ var _ = Describe("The history in the MongoDB driver", func() {
 			var stored insertTime
 
 			err := driver.objects.
-				FindOne(ctx, bson.D{{Key: fieldID, Value: encodeKey("/pods/ns/report")}}).
+				FindOne(ctx, bson.D{{Key: sharedtypes.MongoDBIDField, Value: encodeKey("/pods/ns/report")}}).
 				Decode(&stored)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(stored.CreatedAt).To(BeTemporally("==", insertedAt))
@@ -149,7 +149,10 @@ var _ = Describe("The history in the MongoDB driver", func() {
 			start := createPod(ctx, store, "expired")
 			watcher := watchFrom(ctx, store, start)
 
-			_, err := driver.objects.DeleteOne(ctx, bson.D{{Key: fieldID, Value: encodeKey("/pods/ns/expired")}})
+			_, err := driver.objects.DeleteOne(
+				ctx,
+				bson.D{{Key: sharedtypes.MongoDBIDField, Value: encodeKey("/pods/ns/expired")}},
+			)
 			Expect(err).NotTo(HaveOccurred())
 
 			createPod(ctx, store, "kept")

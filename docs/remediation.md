@@ -16,14 +16,14 @@ for each recovery action in a `RemediationRequest`. After the failure ends, it t
 ## How It Works
 
 The remediation controller acts on an `Incident` with `LogCollected` `True` at its generation, or with `Remediated`
-`InProgress`. It skips a deleted or a paused `Incident`. For a new generation, it makes a plan:
+`InProgress`. It skips a deleted or a paused `Incident`. For a new generation, or with no stored plan, it makes a plan:
 
 1. It selects the open entry of the highest type, as the other stages do.
-2. It finds the top rule of the `PipelinePolicy`s with a remediation section that matches this entry and the `Node`.
+2. It finds the top rule of the `PipelinePolicy`s with a remediation policy that matches this entry and the `Node`.
 3. With `enabled: true`, the plan has a target for each entity of the entry. A node entry has one target: the node.
 4. Each target gets the merged recovery ladder of its impacts, and the tests of its impacts.
-5. The plan also gets the parameters of the remediation section of the rule. It gets the tests of the revalidation
-   section of the same rule.
+5. The plan also gets the parameters of the remediation policy of the rule. It gets the tests of the revalidation
+   policy of the same rule.
 6. With no rule, or with `enabled: false`, the stage does not write. The node stays quarantined until its failure
    ends. Then the quarantine stage releases it with no test. This release holds only for the impacts that their agents
    resolve. The apiserver refuses a `RESOLVED` of an open impact with validation tests: only a passed test resolves it.
@@ -52,13 +52,13 @@ The stage runs the ladder of one target at a time, in the order of the plan. A f
 ladder. When all the ladders end, `Remediated` becomes `True` if each ladder succeeded. Else it becomes `False` with the
 reason `Failed`.
 
-The stage writes `Remediated` and its section when it stores a new plan, and at the end of the ladders. The steps
-between them do not write: `Remediated` stays `InProgress` with the message of the start. A new escalation request, a
-wait for a circuit breaker, and the first step after that wait also write.
+The stage writes `Remediated` and its status when it stores a new plan, and at the end of the ladders. The steps
+between them do not write: `Remediated` stays `InProgress` with the message of the start. A new escalation request also
+writes.
 
 When the plan or a step fails, the stage writes the error into the message of `Remediated`, and tries again. For
-example, a rule can fail to evaluate on a `Node`. The stored plan stays. A `Remediated` of the generation keeps its
-status and reason. Else it is `False` with the reason `InProgress`.
+example, a rule can fail to evaluate on a `Node`. The stored plan stays, and `Remediated` keeps its status, its reason
+and its generation. With no `Remediated`, it is `False` with the reason `InProgress`.
 
 ### The Cool-down
 
@@ -74,7 +74,7 @@ An impact with validation tests does not count, because a passed test resolves i
 After the cool-down, the stage tests the entity with a `ValidationRequest`. The request has the trigger
 `Revalidation`. Its target is the node of the `Incident`, with the device for a device target. Its tests are:
 
-- The tests of the top rule with a revalidation section that matches. This rule can be another rule than the rule
+- The tests of the top rule with a revalidation policy that matches. This rule can be another rule than the rule
   that decided the remediation.
 - The validation tests of the impacts of the entity, which the agents sent.
 
@@ -90,7 +90,7 @@ quarantine stage releases the node.
 A recovery step on the node in the ladder of a device moves the failure to the node:
 
 1. The stage records an `Escalation` request for each open impact of the device in `status.remediation.requests`. The
-   request has the reopen count of the impact. The request of a repeated failure replaces the request of the earlier
+   request has the revision of the impact. The request of a repeated failure replaces the request of the earlier
    failure.
 2. The incident controller copies each impact into the node entry of the same severity: `DeviceFailed` to
    `NodeFailed`, and `DeviceDegraded` to `NodeDegraded`.
@@ -166,14 +166,13 @@ first.
 ### Requests that Stay
 
 The stage never deletes a request. The `Incident` controls each request, so the garbage collector deletes the requests
-with the `Incident`. A request name holds a hash of the node and the entity, the action, and the occurrence of the
-entity. Thus a new pass finds the request of an earlier pass.
+with the `Incident`. A request name holds a hash of the node and the entity, the action, and the revision of the
+entity. Thus a new reconcile finds the request of an earlier reconcile.
 
-The occurrence is the number of times the impacts of the entity opened: one for each impact, and one for each reopen.
-It counts the impacts of the entity in both entries of its scope: `DeviceFailed` and `DeviceDegraded` for a device,
-and `NodeFailed` and `NodeDegraded` for the node. A resolve does not change it. Thus a repeated failure, or a new impact
-of the entity, gets new requests. Its ladder starts again at the first step, and the tests of the earlier occurrence
-do not count.
+The revision of an entity is the sum of the revisions of its impacts. It counts the impacts of the entity in both
+entries of its scope: `DeviceFailed` and `DeviceDegraded` for a device, and `NodeFailed` and `NodeDegraded` for the
+node. A resolve does not change it. Thus a repeated failure, or a new impact of the entity, gets new requests. Its
+ladder starts again at the first step, and the tests of the earlier revision do not count.
 
 ### Plan Changes
 
@@ -182,7 +181,7 @@ The new plan waits for each request of the old plan that runs and that its steps
 entity of the new plan. A new plan of the same type waits in the same way. A request of the same name goes on in
 the new steps. When the new plan has a lower type, or no plan, the stage first finishes the old steps.
 
-An impact that opens while a repair of its entity runs is a new occurrence. Thus the entity gets a second repair after
+An impact that opens while a repair of its entity runs gives a new revision. Thus the entity gets a second repair after
 the first repair ends.
 
 An entry of a higher type waits for the drain and the log collection. In this time, the stage only follows the
@@ -191,12 +190,10 @@ start the next repair while the node drains.
 
 ### Circuit Breakers
 
-The stage checks the [circuit breakers](circuit-breaker.md) of the policy of its rule before each step. While a breaker
-of the policy is `TRIPPED`, the stage creates no request and moves no step. A remediation that runs, or a remediation
-of a changed `Incident`, waits: `Remediated` becomes `False` with the reason `InProgress` and the message
-`Waiting for a circuit breaker`. A remediation that ended keeps its condition. A request that a plugin already runs
-goes on. The stage continues after the reset of the breaker and a restart. The `Incident` keeps the policy in
-`status.remediation.policy`.
+The stage checks the [circuit breaker](circuit-breaker.md) of its rule before each step. While that breaker is
+`TRIPPED`, the reconcile stops with one log line: the stage creates no request, moves no step and does not write, so
+`Remediated` stays as it is. A request that a plugin already runs goes on. The stage continues after the reset of the
+breaker and a restart. The `Incident` keeps the rule in `status.remediation.rule`.
 
 ## Related Documentation
 

@@ -1,11 +1,15 @@
 package celrule
 
 import (
+	"fmt"
+
 	"github.com/google/cel-go/cel"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // NodeFields are the fields of a Node that Node rules read, for a watch that wakes only on a change of these fields.
@@ -69,4 +73,21 @@ func (f NodeFields) Changed(oldNode, newNode *corev1.Node) bool {
 	}
 
 	return false
+}
+
+// UncachedField returns the Node field outside each cache that a NewNode rule or a readiness criterion reads, or "".
+func UncachedField(expression string) (string, error) {
+	paths, _, err := NodeFieldPaths(expression, CriteriaOptions()...)
+	if err != nil {
+		return "", fmt.Errorf("failed to find the fields that the expression reads: %w", err)
+	}
+
+	for _, path := range paths {
+		readsManagedFields := len(path) > 1 && path[0] == sharedtypes.MetadataSegment && path[1] == managedFieldsSegment
+		if readsManagedFields {
+			return managedFieldsField, nil
+		}
+	}
+
+	return "", nil
 }

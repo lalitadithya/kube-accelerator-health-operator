@@ -9,7 +9,7 @@ The pipeline gives three ways to stop its response to a failure:
 3. **Opt out**: keep the pipeline off a set of nodes with a rule of the `PipelinePolicy`.
 
 A manual uncordon does not stop the response. The pipeline is level triggered: the quarantine stage applies its plan
-again on its next pass.
+again on its next reconcile.
 
 ## Pause an Incident
 
@@ -53,7 +53,7 @@ pause. Thus pause first, and then find the open requests.
    - a `ValidationRequest` in the phase `Succeeded` or `Failed`;
    - a `DrainRequest` with `DrainComplete` `True`.
 
-3. Wait for a minute, and list the open requests again. A pass that read the `Incident` before the patch can still
+3. Wait for a minute, and list the open requests again. A reconcile that read the `Incident` before the patch can still
    create a request.
 4. Before the work, ask the owners of the plugins and the tests: no disruptive action may run or wait.
 
@@ -70,8 +70,7 @@ The work of the open requests continues:
   `ValidationRequest`. After the resume, the remediation stage creates it again.
 - A drain plugin can still move the pods of a `DrainRequest`.
 
-With its flags on, the incident controller still writes the Node conditions and the state label. The apiserver still
-merges the reports of the agents into the `Incident`.
+The apiserver still merges the reports of the agents into the `Incident`.
 
 ### How to Resume
 
@@ -102,8 +101,7 @@ Then delete the `Incident`:
 kubectl delete incident <node>
 ```
 
-The garbage collector deletes the requests and the log collector pod of the `Incident`. With its flags on, the incident
-controller removes its Node conditions and its state label first.
+The garbage collector deletes the requests and the log collector pod of the `Incident`.
 
 Then remove only the marks of the recorded plan from the node:
 
@@ -132,7 +130,7 @@ the repair of an open `Incident` continue. For a node with an open `Incident`, p
 its open requests. See [How to Pause](#how-to-pause).
 
 Add a rule with a high priority that matches the nodes, and turns the quarantine off. The top rule with a quarantine
-section decides, so the stages do not start:
+policy decides, so the stages do not start:
 
 ```yaml
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
@@ -170,9 +168,9 @@ kubectl label node <node> example.com/health-response=off
 Before the maintenance, check that the nodes have no open `Incident` and no open request. See
 [How to Pause](#how-to-pause) for the query of the open requests.
 
-The apiserver still writes the failures of these nodes into their `Incident`s. With `--incident-node-conditions`, the
-incident controller still writes their Node conditions. The opt-out does not lift a quarantine that the node already
-has.
+The apiserver still writes the failures of these nodes into their `Incident`s. The gauge
+`accelerator_health_incident_entry_open` still shows their open failures. The opt-out does not lift a quarantine that
+the node already has.
 
 ### How to Opt In Again
 
@@ -180,7 +178,8 @@ has.
 kubectl label node <node> example.com/health-response-
 ```
 
-A change of the node starts a pass of the quarantine stage. Then the stages act on the open failures of the node again.
+A change of the node starts a reconcile of the quarantine stage. Then the stages act on the open failures of the node
+again.
 
 ## Who Can Stop the Response
 

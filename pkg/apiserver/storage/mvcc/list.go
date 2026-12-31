@@ -14,58 +14,10 @@ import (
 	"k8s.io/apiserver/pkg/storage"
 	etcd3metrics "k8s.io/apiserver/pkg/storage/etcd3/metrics"
 	storagemetrics "k8s.io/apiserver/pkg/storage/metrics"
+
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// maxLimit is the largest page that GetList reads from the driver when a selector drops objects.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: maxLimit
-const maxLimit = 10000
-
-// maxFilteredScan is the most entries that one list with a selector of an immutable resource reads.
-const maxFilteredScan = 10 * maxLimit
-
-// The messages of the error Expired.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go
-const (
-	// listTooOld is the message of a list at a revision that is too old.
-	listTooOld = "The resourceVersion for the provided list is too old."
-
-	// watchTooOld is the message of a watch from a revision that is too old.
-	watchTooOld = "The resourceVersion for the provided watch is too old."
-
-	// continueExpired is the message of a continue token whose revision is too old.
-	continueExpired = "The provided continue parameter is too old " +
-		"to display a consistent list result. You can start a new list without " +
-		"the continue parameter."
-)
-
-// listing is the state of one GetList.
-type listing struct {
-	// pred selects the objects of the list.
-	pred storage.SelectionPredicate
-
-	// items are the items of the list.
-	items reflect.Value
-
-	// newItem returns a new item of the list.
-	newItem func() runtime.Object
-
-	// paging tells that the client set a limit.
-	paging bool
-
-	// scanLimited tells that the list reads at most maxScanned entries: a list with a selector of an immutable resource.
-	scanLimited bool
-
-	// fetched counts the entries that the list read, for the list metrics and maxScanned.
-	fetched int
-
-	// evaluated counts the entries of the list that decoded, for the list metrics.
-	evaluated int
-}
-
-// full reports whether the list has the limit of the client.
-func (l *listing) full() bool {
-	return l.paging && int64(l.items.Len()) >= l.pred.Limit
-}
 
 // GetList implements storage.Interface. It reads the driver in pages at one revision.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.GetList
@@ -180,7 +132,7 @@ func (s *Store) listRequest(keyPrefix, continueKey string, withRev int64, opts s
 
 	scanLimitedWithNoLimit := s.scanLimited(opts) && opts.Predicate.Limit <= 0
 	if scanLimitedWithNoLimit {
-		request.Limit = int64(min(maxLimit, s.maxScanned))
+		request.Limit = int64(min(sharedtypes.MaxListLimit, s.maxScanned))
 	}
 
 	return request
@@ -237,11 +189,11 @@ func (s *Store) endScan(list *listing, lastKey string, count int64) (string, boo
 	return lastKey, true, count, nil
 }
 
-// nextLimit returns the limit of the next page: twice limit up to maxLimit, and within maxScanned for a limited scan.
+// nextLimit returns the limit of the next page: twice limit up to MaxListLimit, and within maxScanned for a short scan.
 func (s *Store) nextLimit(list *listing, limit int64) int64 {
 	next := limit
-	if limit < maxLimit {
-		next = min(limit*2, maxLimit)
+	if limit < sharedtypes.MaxListLimit {
+		next = min(limit*2, sharedtypes.MaxListLimit)
 	}
 
 	if list.scanLimited {
@@ -273,7 +225,10 @@ func (s *Store) readPage(
 	}
 
 	if len(response.Entries) == 0 && response.More {
-		return nil, "", false, errors.New("no results were found, but the storage indicated more values remaining")
+		return nil, "", false, fmt.Errorf(
+			"no results were found, but the storage indicated more values remaining: %w",
+			sharederrors.ErrUnavailable,
+		)
 	}
 
 	lastKey, limitReached, err := s.appendEntries(ctx, list, response.Entries)
@@ -332,16 +287,16 @@ func (s *Store) appendEntry(ctx context.Context, list *listing, entry *Entry) er
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go: interpretListError
 func (s *Store) listError(ctx context.Context, err error, revision int64, paging bool) error {
 	switch {
-	case errors.Is(err, ErrFutureRevision):
+	case errors.Is(err, sharederrors.ErrFutureRevision):
 		current, readErr := s.GetCurrentResourceVersion(ctx)
 		if readErr != nil {
 			current = 0
 		}
 
 		return storage.NewTooLargeResourceVersionError(resourceVersion(revision), current, 0)
-	case errors.Is(err, ErrTooOld) && paging:
+	case errors.Is(err, sharederrors.ErrTooOld) && paging:
 		return apierrors.NewResourceExpired(continueExpired)
-	case errors.Is(err, ErrTooOld):
+	case errors.Is(err, sharederrors.ErrTooOld):
 		return apierrors.NewResourceExpired(listTooOld)
 	default:
 		return err

@@ -1,0 +1,10 @@
+# The configuration of gitleaks in CI: the default rules, with one false positive allowed.
+[extend]
+useDefault = true
+
+# The Makefile variable VALKEY_TEST_LABEL holds a Docker label, not a key: "KEY" is part of "VALKEY".
+[[allowlists]]
+description = "The Docker label of the Valkey test containers"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''VALKEY_TEST_LABEL := kube-accelerator-health-operator\.test=valkey''']

@@ -5,21 +5,8 @@ import (
 
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
-)
 
-const (
-	// metricsNamespace is the namespace of the metrics of the override rules.
-	metricsNamespace = "accelerator_health"
-	// metricsSubsystem is the subsystem of the metrics of the override rules: the incident service.
-	metricsSubsystem = "incident_service"
-)
-
-// The fields that a rule changes, in the metric overridesApplied.
-const (
-	// fieldStatus is the status of an incident.
-	fieldStatus = "status"
-	// fieldRecoveryLadder is the recovery ladder of an incident.
-	fieldRecoveryLadder = "recoveryLadder"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 var (
@@ -27,8 +14,8 @@ var (
 	// NVSentinel: platform-connectors/pkg/transformers/overrides/metrics.go: overridesApplied
 	overridesApplied = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace:      metricsNamespace,
-			Subsystem:      metricsSubsystem,
+			Namespace:      sharedtypes.MetricsNamespace,
+			Subsystem:      sharedtypes.MetricsSubsystemIncidentService,
 			Name:           "overrides_applied_total",
 			Help:           "The fields of the incidents that the override rules changed, by rule and field.",
 			StabilityLevel: metrics.ALPHA,
@@ -39,8 +26,8 @@ var (
 	// evaluationErrors counts the evaluations of the override rules that failed, each of which fails its call.
 	// NVSentinel: platform-connectors/pkg/transformers/overrides/metrics.go: evaluationErrors
 	evaluationErrors = metrics.NewCounter(&metrics.CounterOpts{
-		Namespace:      metricsNamespace,
-		Subsystem:      metricsSubsystem,
+		Namespace:      sharedtypes.MetricsNamespace,
+		Subsystem:      sharedtypes.MetricsSubsystemIncidentService,
 		Name:           "override_evaluation_errors_total",
 		Help:           "The evaluations of the override rules that failed: each fails its call.",
 		StabilityLevel: metrics.ALPHA,

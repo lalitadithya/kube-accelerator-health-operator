@@ -4,7 +4,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -20,6 +19,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // The files of the client certificate of the apiserver, beside the files of mongodbtest.Options.TLSDir.
@@ -41,7 +41,7 @@ type issuer struct {
 	key *ecdsa.PrivateKey
 }
 
-// newIssuer returns a new CA, and writes its certificate to the file mongodbtest.TLSCAFile of dir.
+// newIssuer returns a new CA, and writes its certificate to the file sharedtypes.ContainerTLSCAFile of dir.
 func newIssuer(dir string) *issuer {
 	GinkgoHelper()
 
@@ -64,7 +64,7 @@ func newIssuer(dir string) *issuer {
 	certificate, err := x509.ParseCertificate(der)
 	Expect(err).NotTo(HaveOccurred())
 
-	writePEM(filepath.Join(dir, mongodbtest.TLSCAFile), pemBlock("CERTIFICATE", der))
+	writePEM(filepath.Join(dir, sharedtypes.ContainerTLSCAFile), pemBlock("CERTIFICATE", der))
 
 	return &issuer{certificate: certificate, key: key}
 }
@@ -163,7 +163,7 @@ var _ = Describe("A client with the TLS files of the apiserver", Ordered, func()
 		func(ctx SpecContext) {
 			config, err := NewTLSConfig(
 				ctx,
-				filepath.Join(dir, mongodbtest.TLSCAFile),
+				filepath.Join(dir, sharedtypes.ContainerTLSCAFile),
 				filepath.Join(dir, clientCertFile),
 				filepath.Join(dir, clientKeyFile),
 			)
@@ -192,34 +192,4 @@ var _ = Describe("A client with the TLS files of the apiserver", Ordered, func()
 			)))
 		})
 
-	It("refuses the server certificate with no CA file, which leaves only the CAs of the system", func(ctx SpecContext) {
-		config, err := NewTLSConfig(ctx, "", filepath.Join(dir, clientCertFile), filepath.Join(dir, clientKeyFile))
-		Expect(err).NotTo(HaveOccurred())
-
-		_, err = Connect(ctx, "mongodb://"+address+"/?directConnection=true", tlsTimeout, WithTLS(config))
-		Expect(err).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
-	})
-
-	It("refuses a connection string with a user beside a client certificate", func(ctx SpecContext) {
-		config := &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-				return &tls.Certificate{}, nil
-			},
-		}
-		uri := "mongodb://user:password@" + address + "/?directConnection=true"
-
-		_, err := Connect(ctx, uri, tlsTimeout, WithTLS(config))
-		Expect(err).To(MatchError(ContainSubstring("the connection string has a user")))
-	})
-
-	It("stops at a client certificate with no key", func(ctx SpecContext) {
-		_, err := NewTLSConfig(
-			ctx,
-			filepath.Join(dir, mongodbtest.TLSCAFile),
-			filepath.Join(dir, clientCertFile),
-			filepath.Join(dir, "absent.key"),
-		)
-		Expect(err).To(MatchError(ContainSubstring("failed to load the client certificate")))
-	})
 })

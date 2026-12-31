@@ -5,18 +5,14 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
-// NodeKeys returns the Node keys of the Node rules, the quarantine label keys, and the state label.
+// NodeKeys returns the Node keys of the Node rules and the quarantine label keys.
 // NVSentinel: node-drainer/pkg/informers/informers.go: NodeFieldsWithRules
-func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
-	keys := nodecache.NewPruningKeys()
-
-	// needed by incident: the state label that it sets on the Node
-	keys.AddLabel(incidentv1alpha1.NodeStateLabel)
+func NodeKeys(policies *pipelinepolicy.Policies) Keys {
+	keys := NewPruningKeys()
 
 	for _, policy := range policies.Items() {
 		for _, rule := range policy.Spec.Rules {
@@ -28,13 +24,13 @@ func NodeKeys(policies *pipelinepolicy.Policies) nodecache.Keys {
 }
 
 // addRuleKeys adds to keys what the Node rules of rule read for its stages, and the label key of its quarantine.
-func addRuleKeys(keys *nodecache.Keys, rule *incidentv1alpha1.PipelineRule) {
-	noStageSection := rule.Quarantine == nil &&
+func addRuleKeys(keys *Keys, rule *incidentv1alpha1.PipelineRule) {
+	noStagePolicy := rule.Quarantine == nil &&
 		rule.Drain == nil &&
 		rule.LogCollection == nil &&
 		rule.Remediation == nil &&
 		rule.Revalidation == nil
-	if noStageSection {
+	if noStagePolicy {
 		return
 	}
 
@@ -53,7 +49,7 @@ func addRuleKeys(keys *nodecache.Keys, rule *incidentv1alpha1.PipelineRule) {
 }
 
 // addNewNodeKeys adds to keys what the NewNode rules and the readiness criteria read, and the labels of the groupBy.
-func addNewNodeKeys(keys *nodecache.Keys, rules []lifecyclepolicy.Rule, criteria *readiness.Criteria) {
+func addNewNodeKeys(keys *Keys, rules []lifecyclepolicy.Rule, criteria *readiness.Criteria) {
 	for _, rule := range rules {
 		// needed by newnode: the fields that its NewNode rules read, also of the status
 		for _, r := range slices.Concat(rule.Match.All, rule.Match.Any) {
@@ -74,13 +70,13 @@ func addNewNodeKeys(keys *nodecache.Keys, rules []lifecyclepolicy.Rule, criteria
 	}
 }
 
-// PodLabelKeys returns the pod labels that the selectors of the pod policies of the drain sections read.
+// PodLabelKeys returns the pod labels that the selectors of the pod policies of the drain policies read.
 func PodLabelKeys(policies *pipelinepolicy.Policies) []string {
 	var keys []string
 
 	for _, rule := range pipelinepolicy.Rules(policies, pipelinepolicy.Drain) {
 		// needed by drainer: the label keys of the pod selectors of its pod policies
-		keys = append(keys, SelectorKeys(rule.Section.Policies)...)
+		keys = append(keys, SelectorKeys(rule.Policy.PodPolicies)...)
 	}
 
 	slices.Sort(keys)

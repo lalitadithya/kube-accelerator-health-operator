@@ -64,13 +64,13 @@ type controllerManager struct {
 	apiReader client.Reader
 	// clientset is the typed client of the controller.
 	clientset kubernetes.Interface
-	// events writes the Events of the controller with its own client, or is nil for a controller with no Events.
+	// events writes the Events of the controller with its own client.
 	events record.EventRecorderLogger
 	// client reads the shared cache, and writes with the client of the controller and its field manager.
 	client client.Client
 	// logger is the logger of the controller.
 	logger logr.Logger
-	// concurrentReconciles is the number of passes that each reconciler of the controller runs at the same time.
+	// concurrentReconciles is the number of reconciles that each reconciler of the controller runs at the same time.
 	concurrentReconciles int
 }
 
@@ -140,16 +140,12 @@ func (m *controllerManager) GetClient() client.Client {
 	return m.client
 }
 
-// GetEventRecorder returns the recorder of the controller, never the one of the manager, or nil with no Events.
+// GetEventRecorder returns the recorder of the controller, never the one of the manager.
 func (m *controllerManager) GetEventRecorder(string) recorder.EventRecorder {
-	if m.events == nil {
-		return nil
-	}
-
 	return record.NewEventRecorderAdapter(m.events)
 }
 
-// GetEventRecorderFor returns the core/v1 recorder of the controller, never the one of the manager, or nil.
+// GetEventRecorderFor returns the core/v1 recorder of the controller, never the one of the manager.
 func (m *controllerManager) GetEventRecorderFor(string) record.EventRecorder {
 	return m.events
 }

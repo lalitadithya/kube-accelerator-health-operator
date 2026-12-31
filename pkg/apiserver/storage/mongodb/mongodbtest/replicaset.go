@@ -16,43 +16,16 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"k8s.io/apimachinery/pkg/util/uuid"
+
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// replicaSetMembers is the number of the members of a ReplicaSet: a majority survives the loss of one member.
-const replicaSetMembers = 3
-
-// electionTimeout is the election timeout of a ReplicaSet, shorter than the default of 10 seconds.
-const electionTimeout = 2 * time.Second
-
-// stateTimeout is the longest wait for the state of one member. A paused member does not answer.
-const stateTimeout = 2 * time.Second
-
-// The limits of a step-down.
-const (
-	// catchUpSeconds is the longest catch-up period of the secondaries, in seconds.
-	catchUpSeconds = 5
-
-	// stepDownGrace is the time of the step-down command after the catch-up period.
-	stepDownGrace = 10 * time.Second
-
-	// electionWait is the longest wait for a new primary.
-	electionWait = time.Minute
-
-	// stepDownAttempts is the number of the attempts of a step-down when no secondary catches up.
-	stepDownAttempts = 3
-)
-
-// transactionLifetime is transactionLifetimeLimitSeconds of the members: the server aborts an older transaction.
-const transactionLifetime = "10"
-
-// fieldID is the field of the ID of a document, and of the configuration of a replica set.
-const fieldID = "_id"
-
-// startAttempts is the number of the attempts of StartReplicaSet: an attempt fails with errPortTaken on a taken port.
-const startAttempts = 3
 
 // errPortTaken tells that a mongod of another replica set answers at the port of a member.
-var errPortTaken = errors.New("a mongod of another replica set answers at the port of the member")
+var errPortTaken = fmt.Errorf(
+	"a mongod of another replica set answers at the port of the member: %w",
+	sharederrors.ErrConflict,
+)
 
 // ReplicaSet is a replica set of three members in containers, for the robustness tests.
 type ReplicaSet struct {
@@ -78,35 +51,23 @@ type ReplicaSet struct {
 	databases atomic.Int64
 }
 
-// replicaSetMember is a member of a ReplicaSet: its container and its port.
-type replicaSetMember struct {
-	// container is the name of the container of the member.
-	container string
-
-	// port is the port of the member on 127.0.0.1.
-	port int
-}
-
-// address returns the address of the member: 127.0.0.1 and its port.
-func (m replicaSetMember) address() string {
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(m.port))
-}
-
 // StartReplicaSet starts a ReplicaSet in containers with Label, and waits for a primary and two secondaries.
 func StartReplicaSet(ctx context.Context) (*ReplicaSet, error) {
 	var errs []error
 
 	for range startAttempts {
 		started, err := startReplicaSet(ctx)
-		if err == nil {
-			return started, nil
+		if err != nil {
+			errs = append(errs, err)
+
+			if !errors.Is(err, sharederrors.ErrConflict) {
+				break
+			}
+
+			continue
 		}
 
-		errs = append(errs, err)
-
-		if !errors.Is(err, errPortTaken) {
-			break
-		}
+		return started, nil
 	}
 
 	return nil, fmt.Errorf("failed to start the replica set in %d attempts: %w", len(errs), errors.Join(errs...))
@@ -188,7 +149,7 @@ func freePort(ctx context.Context) (int, error) {
 
 // initiate initiates the replica set on its first member, connects the admin client, and waits until it is healthy.
 func (r *ReplicaSet) initiate(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sharedtypes.ContainerStartTimeout)
 	defer cancel()
 
 	for _, member := range r.members {
@@ -218,11 +179,11 @@ func (r *ReplicaSet) initiate(ctx context.Context) error {
 
 	members := bson.A{}
 	for i, member := range r.members {
-		members = append(members, bson.D{{Key: fieldID, Value: i}, {Key: "host", Value: member.address()}})
+		members = append(members, bson.D{{Key: sharedtypes.MongoDBIDField, Value: i}, {Key: "host", Value: member.address()}})
 	}
 
 	config := bson.D{
-		{Key: fieldID, Value: r.name},
+		{Key: sharedtypes.MongoDBIDField, Value: r.name},
 		{Key: "members", Value: members},
 		{Key: "settings", Value: bson.D{{Key: "electionTimeoutMillis", Value: electionTimeout.Milliseconds()}}},
 	}
@@ -289,21 +250,6 @@ func (r *ReplicaSet) WaitHealthy(ctx context.Context) error {
 
 	return nil
 }
-
-// The states of a member: from its hello command, or no answer.
-const (
-	// statePrimary is a writable primary.
-	statePrimary = "PRIMARY"
-
-	// stateSecondary is a secondary.
-	stateSecondary = "SECONDARY"
-
-	// stateOther is any other state of a member that answers.
-	stateOther = "OTHER"
-
-	// stateDown is a member with no answer, or with the answer of another replica set that took its port.
-	stateDown = "DOWN"
-)
 
 // states returns the state of each member from its own hello command, in the order of the members.
 func (r *ReplicaSet) states(ctx context.Context) []string {
@@ -410,7 +356,7 @@ func (r *ReplicaSet) AbandonTransaction(
 		return 0, fmt.Errorf("failed to create the client of the transaction: %w", err)
 	}
 
-	startCtx, cancel := context.WithTimeout(ctx, startTimeout)
+	startCtx, cancel := context.WithTimeout(ctx, sharedtypes.ContainerStartTimeout)
 	defer cancel()
 
 	holds := func() bool {
@@ -427,7 +373,7 @@ func (r *ReplicaSet) AbandonTransaction(
 
 	held := time.Now()
 
-	waitCtx, cancelWait := context.WithTimeout(ctx, startTimeout+stopTimeout)
+	waitCtx, cancelWait := context.WithTimeout(ctx, sharedtypes.ContainerStartTimeout+sharedtypes.ContainerStopTimeout)
 	defer cancelWait()
 
 	updatable := func() bool {
@@ -607,35 +553,6 @@ func killChangeStreams(ctx context.Context, client *mongo.Client, database strin
 	return killed, len(operations), errors.Join(errs...)
 }
 
-// currentOp is an operation or an idle cursor of $currentOp.
-type currentOp struct {
-	// Namespace is the namespace of the cursor: <database>.<collection>.
-	Namespace string `bson:"ns"`
-
-	// Cursor is the cursor of the operation.
-	Cursor struct {
-		// ID is the ID of the cursor.
-		ID int64 `bson:"cursorId"`
-
-		// Command is the command that opened the cursor.
-		Command struct {
-			// Pipeline is the pipeline of the command: $changeStream first for a change stream.
-			Pipeline []bson.Raw `bson:"pipeline"`
-		} `bson:"originatingCommand"`
-	} `bson:"cursor"`
-}
-
-// changeStream reports whether the cursor of the operation is the cursor of a change stream.
-func (op currentOp) changeStream() bool {
-	if len(op.Cursor.Command.Pipeline) == 0 {
-		return false
-	}
-
-	_, err := op.Cursor.Command.Pipeline[0].LookupErr("$changeStream")
-
-	return err == nil
-}
-
 // NewDatabase returns the name of a new database.
 func (r *ReplicaSet) NewDatabase() string {
 	return r.prefix + strconv.FormatInt(r.databases.Add(1), 10)
@@ -643,7 +560,7 @@ func (r *ReplicaSet) NewDatabase() string {
 
 // Stop removes the containers of the members, with their volumes, and disconnects the clients.
 func (r *ReplicaSet) Stop() error {
-	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), sharedtypes.ContainerStopTimeout)
 	defer cancel()
 
 	var errs []error

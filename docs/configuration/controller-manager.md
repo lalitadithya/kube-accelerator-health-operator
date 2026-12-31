@@ -14,16 +14,22 @@ controllerManager:
   controllers: ["*"]
 ```
 
-The value sets `--controllers`: `*` runs each controller, `<name>` runs one controller, and `-<name>` stops one
-controller. The controllers are `quarantine`, `drainer`, `logcollector`, `remediation`, `validation`, `newnode`,
-`newnodegate`, `preflight` and `incident`.
+The value sets `--controllers`: `*` runs each controller but `incidentreport`, `<name>` runs one controller, and
+`-<name>` stops one controller. The controllers are `quarantine`, `drainer`, `logcollector`, `remediation`,
+`validation`, `newnode`, `newnodegate`, `preflight`, `incident` and `incidentreport`.
+
+The `incidentreport` controller deletes each `IncidentReport` of the history in custom resources one hour after its
+creation. It reads only the metadata of the reports from the shared cache, and sends one delete for each report, with a
+UID precondition. With `apiserver.history.enabled` and `apiserver.history.storage: crd`, the chart adds it to the value:
+the default value then gives `--controllers=*,incidentreport`. Its `ClusterRole` `<namespace>-incidentreport-controller`
+has only `delete` on the `incidentreports`. The shared cache lists and watches them with the `ClusterRole`
+`<namespace>-controller-manager`.
 
 Keep the controllers together:
 
 - The `drainer`, `logcollector` and `remediation` controllers need the `quarantine` controller in the same process,
   because it keeps the circuit breakers. Without it, the start stops with an error.
 - The remediation starts only after the log collection, so it needs the `logcollector` controller.
-- The `incident` controller removes the records of the deleted `Incident`s from the memory of the other controllers.
 - The `validation` controller runs the tests of the remediation and of the `newnode` controller.
 - The `newnodegate` controller removes the gate taint of the new nodes of the `newnode` controller.
 
@@ -36,7 +42,7 @@ controllerManager:
 
 The replicas elect a leader with the lease `controller-manager` in the namespace of the release. The leader releases the
 lease when it stops, so another replica takes over before the lease expires. At shutdown, the manager waits up to 20
-seconds for the passes that run. Thus the termination grace period of the pod must be longer.
+seconds for the reconciles that run. Thus the termination grace period of the pod must be longer.
 
 The long defaults keep the leader during a slow API. A renewal reads and writes the `Lease`. During a backlog of 10,000
 `Incident`s, a measurement saw each call take up to 7.5 seconds. Two renewals then fit in the renew deadline of 40
@@ -72,7 +78,7 @@ request. Each controller has only its own rights. With `false`, each controller 
 Each controller has a client of its own, with its own QPS and burst. The defaults come from a scale test, so that each
 controller keeps up with 100 nodes a second:
 
-| Controller | QPS value | Burst value | Default QPS | Default burst | Concurrent passes |
+| Controller | QPS value | Burst value | Default QPS | Default burst | Concurrent reconciles |
 | --- | --- | --- | --- | --- | --- |
 | Shared client | `kubeAPIQPS` | `kubeAPIBurst` | `20` | `40` | |
 | `quarantine` | `quarantine.qps` | `quarantine.burst` | `300` | `600` | `quarantine.concurrentReconciles` |
@@ -84,42 +90,40 @@ controller keeps up with 100 nodes a second:
 | `newnodegate` | `newNodeGate.qps` | `newNodeGate.burst` | `300` | `600` | `newNodeGate.concurrentReconciles` |
 | `preflight` | `preflight.qps` | `preflight.burst` | `200` | `400` | `preflight.concurrentReconciles` |
 | `incident` | `incident.qps` | `incident.burst` | `200` | `400` | `incident.concurrentReconciles` |
+| `incidentreport` | None | None | `400` | `800` | 16, no value |
 
 The values are under `controllerManager`. The shared client serves the informers, the leader election and the token
-requests.
+requests. The chart has no values of the `incidentreport` controller. Its flags `--incidentreport-qps`,
+`--incidentreport-burst` and `--incidentreport-concurrent-reconciles` keep their defaults.
 
-With `incident.nodeConditions` and `incident.nodeStateLabel` off, the incident controller sends about 2 writes for each
-`Incident`: the resolve after a passed validation, and the delete after the release. Each of these values adds up to
-one write for each change of an `Incident`. Raise `incident.qps` and `incident.burst` when you turn one on.
+The incident controller sends about 2 writes for each `Incident`: the resolve after a passed validation, and the delete
+after the release.
 
-The chart runs 64 passes at the same time for each of the five controllers of the `Incident`s: `quarantine`,
-`drainer`, `logcollector`, `remediation` and `incident`. Each other controller with a flag of concurrent passes runs 16
-passes, the default of the flags.
+The chart runs 64 reconciles at the same time for each of the five controllers of the `Incident`s: `quarantine`,
+`drainer`, `logcollector`, `remediation` and `incident`. Each other controller with a flag of concurrent reconciles runs
+16 reconciles, the default of the flags.
 
-A pass of these five controllers waits for its writes of the `Incident`. Thus more passes keep more writes in flight.
-In a measurement at 50 new `Incident`s a second, 64 passes in place of 16 raised the completed `Incident`s from 36 to 47
-a second. In the database mode, the apiserver then needs a higher limit of the write requests in flight. See
-[Requests in Flight](apiserver.md#requests-in-flight).
+A reconcile of these five controllers waits for its writes of the `Incident`. Thus more reconciles keep more writes in
+flight. In a measurement at 50 new `Incident`s a second, 64 reconciles in place of 16 raised the completed `Incident`s
+from 36 to 47 a second. In the database mode, the apiserver then needs a higher limit of the write requests in flight.
+See [Requests in Flight](apiserver.md#requests-in-flight).
 
-The newnode controller keeps its batches of new nodes in memory. Thus it runs one pass at a time, with no flag of
-concurrent passes. Near a bound of a circuit breaker, the order of the quarantine passes decides which nodes the breaker
-admits. The order of the reports does not.
+The newnode controller keeps its batches of new nodes in memory. Thus it runs one reconcile at a time, with no flag of
+concurrent reconciles. Near a bound of a circuit breaker, the order of the quarantine reconciles decides which nodes the
+breaker admits. The order of the reports does not.
 
 ### Events
 
-The quarantine, drainer, logcollector, remediation and incident controllers write Events on the `Incident`s. Each
-controller has a core/v1 recorder on its own client. A `Warning` Event tells a failed pass, or a change of the condition
-of a stage to the reason `Failed`: at most 5 a second for each controller. A `Normal` Event tells each other new status
-or reason of the condition of a stage. The four stages write at most `normalEventQPS` of them a second, 5 by default:
+Each controller writes Events on the object of its reconcile, with a core/v1 recorder on its own client. A `Warning`
+Event tells a failed reconcile, or a change of a condition to the reason `Failed`. A `Normal` Event tells each other
+new status or reason of a condition: the condition of a stage on an `Incident`, or `Validated` on a
+`ValidationRequest`. Each controller writes at most 5 `Warning` Events and 5 `Normal` Events a second. No flag and no
+chart value changes these limits.
 
-```yaml
-controllerManager:
-  quarantine:
-    normalEventQPS: 5
-```
-
-Each limit has its own token bucket, so the `Normal` Events never take the budget of the failures. The value `0` writes
-no `Normal` Event. The QPS of the client of a controller must be at least the sum of its two limits. See
+Each limit has its own token bucket, so the `Normal` Events never take the budget of the failures. The QPS of the
+client of a controller must be at least the sum of its two limits. The Events of an object with no namespace are in
+the namespace `default`. The Events of a gang ConfigMap are in its namespace. The chart binds the `ClusterRole`
+`<namespace>-controller-events` to the ServiceAccount of each controller. See
 [Read the Events of a Stage](../INTEGRATIONS.md#read-the-events-of-a-stage) for each reason and the cost at scale.
 
 ### API Priority and Fairness
@@ -170,7 +174,7 @@ input of the size only: a rule has no circuit breaker by default, so nothing kee
 `maxQuarantined` or `maxQuarantinedInWindow` in the circuit breaker of each rule that quarantines nodes. See
 [Circuit Breakers](../circuit-breaker.md).
 
-The CPU limit of 4 cores lets the passes of the controllers run at the same time. A measurement sent 20 new
+The CPU limit of 4 cores lets the reconciles of the controllers run at the same time. A measurement sent 20 new
 `Incident`s a second. With a CPU limit of 1 core, the CPU quota throttled the process in 53% of its periods. With 4
 cores, it throttled no period.
 
@@ -206,7 +210,7 @@ controllerManager:
 | | `--metrics-secure` | Serve the metrics over HTTPS, with authentication and authorization. The default is `true`. |
 | `healthPort` | `--health-probe-bind-address` | The port of `/healthz` and `/readyz`. |
 | `startupSeconds` | | The most seconds that the start of a pod can take before `/healthz` passes. |
-| `logLevel` | `--v` | The log verbosity. At 2, each controller logs each object that it reconciles. At 4, it also logs each pass that the lock of an `Incident` requeues. |
+| `logLevel` | `--v` | The log verbosity. At 2, each controller logs each object that it reconciles. At 4, it also logs each reconcile that the lock of an `Incident` refuses. |
 
 The health server starts after the policies, the files and the setup of the controllers. The startup probe checks
 `/healthz` each 10 seconds, and the liveness probe starts only after the start. Thus a slow start does not restart
@@ -219,9 +223,8 @@ The metrics endpoint has a self-signed certificate. A request needs a token with
 
 | Flag | Chart | Description |
 | --- | --- | --- |
-| `--incidents-from-apiserver` | Set in the database mode | Read and write the `Incident`s in the API group of the apiserver. |
-| `--apiserver-url` | `https://apiserver.<namespace>.svc:443` in the database mode | The URL of the apiserver. The requests of its API group go straight to it. Required with `--incidents-from-apiserver`. |
-| `--apiserver-ca-file` | The CA of the ConfigMap `apiserver-ca` in the database mode | The file of the CA bundle of the certificate of the apiserver. Required with `--incidents-from-apiserver`. |
+| `--apiserver-url` | `https://apiserver.<namespace>.svc:443` in the database mode | The URL of the apiserver. With a URL, the controllers read and write the `Incident`s in the API group of the apiserver, and its requests go straight to it. |
+| `--apiserver-ca-file` | The CA of the ConfigMap `apiserver-ca` in the database mode | The file of the CA bundle of the certificate of the apiserver. Required with `--apiserver-url`. |
 | `--service-account-namespace` | The namespace of the pod | The namespace of the ServiceAccounts of the controllers. |
 | `--validation-test-dirs` | From `validationTests.configMaps` | The folders of the `ValidationTest`s. |
 | `--tracing-config-file` | From `tracing` | The `TracingConfiguration` of the traces. |
@@ -238,6 +241,7 @@ The flags of each controller are on the pages of the controllers:
 - Validation and new nodes: [Lifecycle Configuration](lifecycle.md#flags).
 - Preflight: [Preflight Configuration](preflight.md#flags).
 - Incident controller: [Incident Controller](../incident-controller.md#configuration).
+- The `incidentreport` controller: [Kubernetes Clients](#kubernetes-clients).
 
 ## Policies at the Start
 

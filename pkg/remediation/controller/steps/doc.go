@@ -2,7 +2,7 @@
 // a Remediate, a CoolOff and a Validate. A node step in a device entry gives an Escalate. A node-group
 // step, or an entity that cannot run, gives a Fail.
 //
-// Execute runs a step for one pass, and gives the message of Remediated. IsActive tells whether its request runs.
+// Execute runs a step for one reconcile, and gives the message of Remediated. IsActive tells whether its request runs.
 // Cancel tells whether it can stop now: a started Remediate or Validate cannot.
 //
 // Remediate creates the RemediationRequest of its action, and waits for its end, with no timeout.

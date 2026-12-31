@@ -49,60 +49,45 @@ spec:
           spec:
             description: Spec is the drain that the core asks for.
             properties:
-              checkName:
-                description: 'CheckName is the check that found the failure: the reason
-                  of the failure in the Incident.'
-                type: string
-              entitiesImpacted:
-                description: 'EntitiesImpacted are the entities that the failure impacts:
-                  the selectors of the impacts of the Incident.'
-                items:
-                  description: EntityImpacted is one entity that a failure impacts.
-                  properties:
-                    type:
-                      description: Type is the kind of the entity, such as GPU or
-                        Node.
-                      type: string
-                    value:
-                      description: Value identifies the entity of its kind, such as
-                        the PCI address of a GPU or the name of a node.
-                      type: string
-                  type: object
-                type: array
-              errorCode:
-                description: ErrorCode are the error codes of the failure.
-                items:
-                  type: string
-                type: array
-              healthEventID:
-                description: 'HealthEventID identifies the failure: the name of the
-                  Incident.'
-                type: string
-              metadata:
-                additionalProperties:
-                  type: string
-                description: Metadata is more data about the failure, as key and value
-                  pairs.
+              incidentRef:
+                description: 'IncidentRef is the Incident of the drain: the group
+                  that serves the Incidents, the kind Incident, and the name.'
+                properties:
+                  apiGroup:
+                    description: |-
+                      APIGroup is the group for the resource being referenced.
+                      If APIGroup is not specified, the specified Kind must be in the core API group.
+                      For any other third-party types, APIGroup is required.
+                    type: string
+                  kind:
+                    description: Kind is the type of resource being referenced
+                    type: string
+                  name:
+                    description: Name is the name of resource being referenced
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace is the namespace of resource being referenced
+                      Note that when a namespace is specified, a gateway.networking.k8s.io/ReferenceGrant object is required in the referent namespace to allow that namespace's owner to accept the reference. See the ReferenceGrant documentation for details.
+                      (Alpha) This field requires the CrossNamespaceVolumeDataSource feature gate to be enabled.
+                    type: string
+                required:
+                - kind
+                - name
                 type: object
               nodeName:
                 description: NodeName is the node to drain.
                 type: string
-              podsToDrain:
+              pods:
                 additionalProperties:
                   items:
                     type: string
                   type: array
-                description: 'PodsToDrain are the pods that the plugin drains, by
-                  namespace: the pods with the mode External.'
+                description: 'Pods are the pods that the plugin drains, by namespace:
+                  the pods with the mode External.'
                 type: object
-              reason:
-                description: Reason describes the failure.
-                type: string
-              recommendedAction:
-                description: 'RecommendedAction is the remediation after the drain:
-                  the first step of the recovery ladder of the Incident.'
-                type: string
             required:
+            - incidentRef
             - nodeName
             type: object
           status:

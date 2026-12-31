@@ -12,40 +12,9 @@ import (
 
 	"github.com/valkey-io/valkey-go"
 	"k8s.io/klog/v2"
+
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// clientName is the name of the connections of the apiserver in Valkey.
-const clientName = "kube-accelerator-health-apiserver"
-
-// commandTimeout is the longest wait for the answer to one command, also with a reconnect: two periods of a CPU quota.
-const commandTimeout = 200 * time.Millisecond
-
-// skipTime is the time after an error of Valkey in which a client sends no command: its groups commit with no lock.
-const skipTime = time.Second
-
-// connectionTimeout is the longest dial of a connection with no command, and the longest wait for an answer on it.
-const connectionTimeout = time.Second
-
-// connectionRetries is the most tries again after a network error: after a restart, each old connection fails once.
-const connectionRetries = 4
-
-// keyPrefix starts the keys of the locks in Valkey.
-const keyPrefix = "kube-accelerator-health/group-lock/"
-
-// Options are the settings of a Client.
-type Options struct {
-	// Address is the host and the port of Valkey.
-	Address string
-
-	// PasswordFile is the file with the password of the default user of Valkey.
-	PasswordFile string
-
-	// CAFile is the file of the CA certificates of the certificate of Valkey, for TLS, or empty for no TLS.
-	CAFile string
-
-	// TTL is the longest hold of a lock: Valkey then frees it.
-	TTL time.Duration
-}
 
 // Client takes the locks of the groups in one Valkey, which the apiservers share.
 type Client struct {
@@ -73,7 +42,7 @@ func NewClient(options Options) (*Client, error) {
 
 	valkeyClient, err := valkey.NewClient(valkey.ClientOption{
 		InitAddress:       []string{options.Address},
-		ClientName:        clientName,
+		ClientName:        sharedtypes.DatabaseClientName,
 		Password:          strings.TrimSpace(string(password)),
 		TLSConfig:         tlsConfig,
 		Dialer:            net.Dialer{Timeout: connectionTimeout},
@@ -165,7 +134,6 @@ func (c *Client) Lock(database, resource string) *Lock {
 		seenKey:         prefix + "seen",
 		ticketsKey:      prefix + "tickets",
 		wakePrefix:      prefix + "wake/",
-		waitDuration:    lockWait.WithLabelValues(resource),
 		holdDuration:    lockHold.WithLabelValues(resource),
 		fallbacks:       lockFallbacks.WithLabelValues(resource),
 		releaseFailures: lockReleaseFailures.WithLabelValues(resource),

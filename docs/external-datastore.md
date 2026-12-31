@@ -37,7 +37,8 @@ database.
 ### CRD Mode
 
 The chart installs the CRD of the `Incident`s, and with the history on, the CRD of the `IncidentReport`s. The apiserver
-writes them through the kube-apiserver, and the controllers read them from the kube-apiserver.
+writes them through the kube-apiserver, and the controllers read them from the kube-apiserver. With the history on, the
+chart also runs the `incidentreport` controller, which deletes each report one hour after its creation.
 
 > [!WARNING]
 > The chart installs these CRDs from its templates. `helm uninstall` deletes the CRDs, with all their objects.
@@ -64,8 +65,8 @@ In the database mode, the apiserver is an aggregated API server for the `Inciden
 2. The kube-apiserver sends each request of this group to the Service `apiserver`.
 3. The apiserver serves the `Incident`s from a watch cache over the database, and the `IncidentReport`s from the
    database.
-4. The controllers read and write the `Incident`s in this group, with the flag `--incidents-from-apiserver`. They send
-   these requests straight to the Service `apiserver`, not through the kube-apiserver. See
+4. The controllers read and write the `Incident`s in this group, with the flag `--apiserver-url`. They send these
+   requests straight to the Service `apiserver`, not through the kube-apiserver. See
    [The Direct Path of the Controllers](apiserver.md#the-direct-path-of-the-controllers).
 5. Only the apiserver connects to the database.
 
@@ -236,8 +237,9 @@ The metrics of the storage have the prefixes `accelerator_health_storage_`, `acc
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.
 - With the reports in a database, the retention deletes an `IncidentReport` with no `DELETED` event. etcd sends an
   event for each delete. A watch of the reports does not see the delete, and a client sees it when it lists again.
-- In the CRD mode, no component deletes the `IncidentReport`s, and `--history-retention` does nothing. The history
-  stays off by default. Keep it off in the CRD mode, or use the history mode.
+- In the CRD mode, the incidentreport controller deletes each `IncidentReport` one hour after its creation. No flag
+  changes this time, and `--history-retention` does not apply. The history stays off by default. Keep it off in the CRD
+  mode, or use the history mode.
 - With MongoDB, no snapshot holds a revision inside a group. An exact list at such a revision gets `410 Gone`. The
   consistency check of the watch cache then reports an error, and checks again after its period. The counter
   `accelerator_health_mongodb_too_old_total{reason="inside_group"}` counts these reads.

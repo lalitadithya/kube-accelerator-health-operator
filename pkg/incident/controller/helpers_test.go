@@ -3,7 +3,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -11,22 +10,15 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	gomegatypes "github.com/onsi/gomega/types"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
-	ctrl "sigs.k8s.io/controller-runtime"
-	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
@@ -35,6 +27,7 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // The agents of the impacts of the specs: the service accounts of their tokens, as namespace/name.
@@ -51,8 +44,6 @@ const (
 const (
 	// fellOffBus is the reason of a GPU that fell off the bus, which the node monitor reports for the node.
 	fellOffBus = "DeviceFellOffBus"
-	// doubleBitECC is the reason of a double-bit ECC error of a GPU.
-	doubleBitECC = "GpuDoubleBitEccError"
 	// xidError is an XID error of a GPU.
 	xidError = "GpuXidError"
 	// kernelPanic is a kernel panic of the node.
@@ -87,8 +78,6 @@ const (
 const (
 	// kubeletManager is the field manager of the writes of the kubelet.
 	kubeletManager = "kubelet"
-	// remediationStage is the field manager of the condition Remediated: the remediation stage.
-	remediationStage = "remediation"
 	// holdFinalizer keeps a deleted Incident, as the finalizer of another owner does.
 	holdFinalizer = "example.com/hold"
 )
@@ -104,11 +93,6 @@ var start = time.Now().
 	UTC().
 	Truncate(time.Second)
 
-// at matches a time of a condition at instant, in any time zone: the API server returns local times.
-func at(instant time.Time) gomegatypes.GomegaMatcher {
-	return HaveField("Time", BeTemporally("==", instant))
-}
-
 // uniqueName returns a name for an object of one spec: the specs share the API server.
 func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
@@ -119,6 +103,7 @@ func nodeImpact(reason string) incidentv1alpha1.Impact {
 	return incidentv1alpha1.Impact{
 		Reason:         reason,
 		Agent:          nodeMonitor,
+		Revision:       1,
 		RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: reboot}},
 	}
 }
@@ -129,6 +114,7 @@ func gpuImpact(gpu, reason string) incidentv1alpha1.Impact {
 		Entity:         incidentv1alpha1.EntityOf(incidentv1alpha1.EntitySelector{Kind: "gpu", Match: gpu}),
 		Reason:         reason,
 		Agent:          gpuMonitor,
+		Revision:       1,
 		RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: reset}},
 	}
 }
@@ -165,7 +151,7 @@ func escalation(entryType incidentv1alpha1.IncidentType, impact incidentv1alpha1
 		Agent:        impact.Agent,
 		Entity:       impact.Entity,
 		Reason:       impact.Reason,
-		ReopenCount:  impact.ReopenCount,
+		Revision:     impact.Revision,
 	}
 }
 
@@ -257,43 +243,6 @@ func createNode(ctx context.Context, name string) *corev1.Node {
 	return node
 }
 
-// deleteNode deletes the Node named name. A Node with no finalizer goes at once.
-func deleteNode(ctx context.Context, name string) {
-	GinkgoHelper()
-
-	Expect(env.Client.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-	Expect(apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: name}, &corev1.Node{}))).To(BeTrue())
-}
-
-// getNode reads the Node named name from the API server.
-func getNode(ctx context.Context, name string) *corev1.Node {
-	GinkgoHelper()
-
-	node := &corev1.Node{}
-	Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, node)).To(Succeed())
-
-	return node
-}
-
-// conditionOf returns the condition of the given type of the Node named name, from the API server, or nil.
-func conditionOf(ctx context.Context, name string, conditionType incidentv1alpha1.IncidentType) *corev1.NodeCondition {
-	GinkgoHelper()
-
-	return findCondition(getNode(ctx, name).Status.Conditions, corev1.NodeConditionType(conditionType))
-}
-
-// typesOf returns the types of the conditions of the Node named name, from the API server.
-func typesOf(ctx context.Context, name string) []corev1.NodeConditionType {
-	GinkgoHelper()
-
-	var nodeConditionTypes []corev1.NodeConditionType
-	for _, condition := range getNode(ctx, name).Status.Conditions {
-		nodeConditionTypes = append(nodeConditionTypes, condition.Type)
-	}
-
-	return nodeConditionTypes
-}
-
 // createIncident creates the Incident of the Node named name with nodeUID and entries, and deletes it after the spec.
 func createIncident(
 	ctx context.Context,
@@ -337,11 +286,13 @@ func gone(ctx context.Context, name string) bool {
 	GinkgoHelper()
 
 	err := env.Client.Get(ctx, client.ObjectKey{Name: name}, &incidentv1alpha1.Incident{})
-	if apierrors.IsNotFound(err) {
-		return true
-	}
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return true
+		}
 
-	Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred())
+	}
 
 	return false
 }
@@ -364,13 +315,6 @@ func setPaused(ctx context.Context, name string, paused bool) {
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
-// deleteIncident deletes the Incident named name. The finalizer of the controller keeps it until the undo.
-func deleteIncident(ctx context.Context, name string) {
-	GinkgoHelper()
-
-	Expect(env.Client.Delete(ctx, &incidentv1alpha1.Incident{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
-}
-
 // markDeleted deletes the Incident named name while the finalizer of another owner keeps it.
 func markDeleted(ctx context.Context, name string) {
 	GinkgoHelper()
@@ -383,66 +327,31 @@ func markDeleted(ctx context.Context, name string) {
 }
 
 // recordQuarantine records the condition Quarantined of the Incident named name, as the quarantine stage does.
-func recordQuarantine(ctx context.Context, name string, status metav1.ConditionStatus, reason string) {
+func recordQuarantine(ctx context.Context, name, reason string) {
 	GinkgoHelper()
 
-	section := &incidentv1alpha1.QuarantineStatus{
+	quarantineStatus := &incidentv1alpha1.QuarantineStatus{
 		Plan: &incidentv1alpha1.QuarantinePlan{
 			Operation: incidentv1alpha1.QuarantineOperationQuarantine,
-			Cordon:    &incidentv1alpha1.Cordon{},
+			Cordon:    &incidentv1alpha1.Cordon{Enabled: true},
 		},
 	}
 	if reason == incidentv1alpha1.ReasonUnquarantined {
-		section.Plan.Operation = incidentv1alpha1.QuarantineOperationUnquarantine
+		quarantineStatus.Plan.Operation = incidentv1alpha1.QuarantineOperationUnquarantine
 	}
 
 	incident := getIncident(ctx, name)
 	condition := incidentv1alpha1.StageCondition(
 		incident,
 		incidentv1alpha1.ConditionQuarantined,
-		status,
 		reason,
 		"set by the spec",
 	)
 
-	incidentStatus := &incidentv1alpha1.IncidentStatus{Quarantine: section}
+	incidentStatus := &incidentv1alpha1.IncidentStatus{Quarantine: quarantineStatus}
 
 	_, err := stage.Record(ctx, env.Client, incident, "quarantine", incidentStatus, condition)
 	Expect(err).NotTo(HaveOccurred())
-}
-
-// stageManagers are the field managers of the stage conditions: the stages that write them.
-var stageManagers = map[string]string{
-	incidentv1alpha1.ConditionQuarantined:  "quarantine",
-	incidentv1alpha1.ConditionDrained:      "drainer",
-	incidentv1alpha1.ConditionLogCollected: "logcollector",
-	incidentv1alpha1.ConditionRemediated:   remediationStage,
-}
-
-// recordStage records conditionType with the reason at generation in the Incident named name, as its stage does.
-func recordStage(ctx context.Context, name, conditionType, reason string, generation int64) {
-	GinkgoHelper()
-
-	status := metav1.ConditionFalse
-	if reason == incidentv1alpha1.ReasonSucceeded {
-		status = metav1.ConditionTrue
-	}
-
-	incident := getIncident(ctx, name)
-	condition := incidentv1alpha1.StageCondition(incident, conditionType, status, reason, "set by the spec")
-	condition.ObservedGeneration = generation
-
-	owner := stageManagers[conditionType]
-
-	_, err := stage.Record(ctx, env.Client, incident, owner, &incidentv1alpha1.IncidentStatus{}, condition)
-	Expect(err).NotTo(HaveOccurred())
-}
-
-// stateOf returns the value of the state label of the Node named name, from the API server, or "" with no label.
-func stateOf(ctx context.Context, name string) incidentv1alpha1.NodeState {
-	GinkgoHelper()
-
-	return incidentv1alpha1.NodeState(getNode(ctx, name).Labels[incidentv1alpha1.NodeStateLabel])
 }
 
 // recordAt records the condition conditionType of the stage owner in the Incident named name, at transitionTime.
@@ -453,7 +362,6 @@ func recordAt(ctx context.Context, name, owner, conditionType string, transition
 	condition := incidentv1alpha1.StageCondition(
 		incident,
 		conditionType,
-		metav1.ConditionTrue,
 		incidentv1alpha1.ReasonInProgress,
 		"set by the spec",
 	)
@@ -467,21 +375,22 @@ func recordAt(ctx context.Context, name, owner, conditionType string, transition
 func recordRemediated(ctx context.Context, name, reason string) {
 	GinkgoHelper()
 
-	status := metav1.ConditionFalse
-	if reason == incidentv1alpha1.ReasonSucceeded {
-		status = metav1.ConditionTrue
-	}
-
 	incident := getIncident(ctx, name)
 	condition := incidentv1alpha1.StageCondition(
 		incident,
 		incidentv1alpha1.ConditionRemediated,
-		status,
 		reason,
 		"set by the spec",
 	)
 
-	_, err := stage.Record(ctx, env.Client, incident, remediationStage, &incidentv1alpha1.IncidentStatus{}, condition)
+	_, err := stage.Record(
+		ctx,
+		env.Client,
+		incident,
+		sharedtypes.RemediationController,
+		&incidentv1alpha1.IncidentStatus{},
+		condition,
+	)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -489,27 +398,20 @@ func recordRemediated(ctx context.Context, name, reason string) {
 func recordRequests(ctx context.Context, name, reason string, requests ...incidentv1alpha1.StageRequest) {
 	GinkgoHelper()
 
-	status := metav1.ConditionFalse
-	if reason == incidentv1alpha1.ReasonSucceeded {
-		status = metav1.ConditionTrue
-	}
-
 	incident := getIncident(ctx, name)
-	section := &incidentv1alpha1.RemediationStatus{
-		ObservedGeneration: incident.Generation,
-		Requests:           requests,
+	remediationStatus := &incidentv1alpha1.RemediationStatus{
+		Requests: requests,
 	}
 	condition := incidentv1alpha1.StageCondition(
 		incident,
 		incidentv1alpha1.ConditionRemediated,
-		status,
 		reason,
 		"set by the spec",
 	)
 
-	incidentStatus := &incidentv1alpha1.IncidentStatus{Remediation: section}
+	incidentStatus := &incidentv1alpha1.IncidentStatus{Remediation: remediationStatus}
 
-	_, err := stage.Record(ctx, env.Client, incident, remediationStage, incidentStatus, condition)
+	_, err := stage.Record(ctx, env.Client, incident, sharedtypes.RemediationController, incidentStatus, condition)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -571,7 +473,7 @@ func ownedFields(incident *incidentv1alpha1.Incident) []string {
 	var fields []string
 
 	for _, managed := range incident.ManagedFields {
-		if managed.Manager != Name {
+		if managed.Manager != sharedtypes.IncidentController {
 			continue
 		}
 
@@ -609,11 +511,9 @@ func clockAt(ctx context.Context, name string, age time.Duration) *testingclock.
 	return testingclock.NewFakePassiveClock(getIncident(ctx, name).CreationTimestamp.Add(age))
 }
 
-// newReconciler returns the reconciler with both Node writes, as the e2e values wire it, with the client and clock.
+// newReconciler returns the reconciler with the client and the clock, the TTL of the specs and the agent of the copies.
 func newReconciler(kubeClient client.Client, fakeClock *testingclock.FakePassiveClock) *Reconciler {
-	nodeConditions, nodeStateLabel := true, true
-
-	return NewReconciler(kubeClient, env.Client, testTTL, fakeClock, controllerAgent, nodeConditions, nodeStateLabel)
+	return NewReconciler(kubeClient, testTTL, fakeClock, controllerAgent)
 }
 
 // synced waits until reader has the Incident and the Node named name as the API server has them.
@@ -631,11 +531,13 @@ func synced(ctx context.Context, reader client.Reader, name string) {
 // versionOf returns the UID and the resourceVersion of the object named name that reader has, or "" when it has none.
 func versionOf(ctx context.Context, g Gomega, reader client.Reader, name string, obj client.Object) string {
 	err := reader.Get(ctx, client.ObjectKey{Name: name}, obj)
-	if apierrors.IsNotFound(err) {
-		return ""
-	}
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ""
+		}
 
-	g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(err).NotTo(HaveOccurred())
+	}
 
 	return string(obj.GetUID()) + "/" + obj.GetResourceVersion()
 }
@@ -645,8 +547,8 @@ func requestOf(name string) reconcile.Request {
 	return reconcile.Request{NamespacedName: types.NamespacedName{Name: name}}
 }
 
-// pass runs one pass of reconciler for the Incident named name, after the cache of the suite has the API objects.
-func pass(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
+// reconcileOnce runs reconciler once for the Incident named name, after the cache of the suite has the API objects.
+func reconcileOnce(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
 
 	synced(ctx, informers, name)
@@ -657,20 +559,20 @@ func pass(ctx context.Context, reconciler *Reconciler, name string) reconcile.Re
 	return result
 }
 
-// settle runs passes of reconciler until a pass writes nothing or the Incident is gone, and returns the last result.
+// settle runs reconciler until a reconcile writes nothing or the Incident is gone, and returns the last result.
 func settle(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
 
 	for range 10 {
 		before := objectVersions(ctx, name)
-		result := pass(ctx, reconciler, name)
+		result := reconcileOnce(ctx, reconciler, name)
 
 		if gone(ctx, name) || objectVersions(ctx, name) == before {
 			return result
 		}
 	}
 
-	Fail("the passes of the Incident " + name + " write each time")
+	Fail("the reconciles of the Incident " + name + " write each time")
 
 	return reconcile.Result{}
 }
@@ -683,33 +585,8 @@ func objectVersions(ctx context.Context, name string) string {
 		versionOf(ctx, Default, env.Client, name, &corev1.Node{})
 }
 
-// removal runs the pass of reconciler that removes the conditions of the Incident named name, and expects a requeue.
-func removal(ctx context.Context, reconciler *Reconciler, name string) {
-	GinkgoHelper()
-
-	Expect(pass(ctx, reconciler, name)).To(
-		Equal(reconcile.Result{RequeueAfter: removalCheckDelay}),
-		"no change of the cache shows the change of the field managers of the Node",
-	)
-}
-
-// applied runs the two passes of a new Incident: the first adds the finalizer, and the second applies the conditions.
-func applied(ctx context.Context, reconciler *Reconciler, name string) {
-	GinkgoHelper()
-
-	pass(ctx, reconciler, name)
-	Expect(getIncident(ctx, name).Finalizers).To(ContainElement(incidentv1alpha1.NodeConditionsFinalizer))
-	pass(ctx, reconciler, name)
-}
-
-// writes counts the applies of a client: to the status and the label of the Nodes, and to the Incidents.
+// writes counts the applies of a client to the Incidents.
 type writes struct {
-	// nodes counts the applies to the status of the Nodes.
-	nodes atomic.Int32
-	// states counts the applies of the state label to the Nodes.
-	states atomic.Int32
-	// finalizers counts the applies of the finalizer to the Incidents.
-	finalizers atomic.Int32
 	// resolves counts the applies of resolved to the Incidents.
 	resolves atomic.Int32
 	// copies counts the applies of the copies to the Incidents.
@@ -728,245 +605,36 @@ func countWrites(writer client.WithWatch, counts *writes) client.WithWatch {
 			fieldManager := (&client.ApplyOptions{}).ApplyOptions(opts).FieldManager
 
 			switch fieldManager {
-			case Name:
+			case sharedtypes.IncidentController:
 				counts.resolves.Add(1)
 			case escalationManager:
 				counts.copies.Add(1)
-			case stateManager:
-				counts.states.Add(1)
-			default:
-				counts.finalizers.Add(1)
 			}
 
 			return wrapped.Apply(ctx, obj, opts...)
 		},
-		SubResourceApply: func(
-			ctx context.Context,
-			wrapped client.Client,
-			subResource string,
-			obj runtime.ApplyConfiguration,
-			opts ...client.SubResourceApplyOption,
-		) error {
-			counts.nodes.Add(1)
-
-			return wrapped.SubResource(subResource).Apply(ctx, obj, opts...)
-		},
 	})
 }
 
-// frozenCache returns a stopped cache, which still serves the Incident and the Node named name as they are now.
-func frozenCache(ctx context.Context, name string) ctrlcache.Cache {
-	GinkgoHelper()
-
-	frozen, err := ctrlcache.New(env.Config, cacheOptions())
-	Expect(err).NotTo(HaveOccurred())
-
-	cacheCtx, stop := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-
-	go func() {
-		done <- frozen.Start(cacheCtx)
-	}()
-
-	Expect(frozen.WaitForCacheSync(cacheCtx)).To(BeTrue())
-	synced(ctx, frozen, name)
-
-	stop()
-	Eventually(done).Should(Receive(Not(HaveOccurred())))
-
-	return frozen
-}
-
-// clientOf returns a client that reads reader, and writes to the API server.
-func clientOf(reader client.Reader) client.WithWatch {
-	GinkgoHelper()
-
-	readerClient, err := client.NewWithWatch(env.Config, client.Options{
-		Scheme: env.Scheme,
-		Cache:  &client.CacheOptions{Reader: reader},
-	})
-	Expect(err).NotTo(HaveOccurred())
-
-	return readerClient
-}
-
-// errNodeRead is the error of a read of a Node from the API server in a spec that allows no such read.
-var errNodeRead = errors.New("the pass read a Node from the API server")
-
-// noNodeReads returns a reader of the API server that refuses each read of a Node with errNodeRead.
-func noNodeReads() client.Reader {
-	return interceptor.NewClient(env.Client, interceptor.Funcs{
-		Get: func(
-			ctx context.Context,
-			wrapped client.WithWatch,
-			key client.ObjectKey,
-			obj client.Object,
-			opts ...client.GetOption,
-		) error {
-			gvk, err := apiutil.GVKForObject(obj, env.Scheme)
-			if err != nil {
-				return fmt.Errorf("failed to find the kind of the object: %w", err)
-			}
-
-			if gvk.Kind == "Node" {
-				return errNodeRead
-			}
-
-			return wrapped.Get(ctx, key, obj, opts...)
-		},
-	})
-}
-
-// splitReader reads the Incidents with incidents, and the Nodes with nodes.
-type splitReader struct {
-	// incidents reads the Incidents.
-	incidents client.Reader
-	// nodes reads the Nodes.
-	nodes client.Reader
-}
-
-// Get reads a Node with nodes, and any other object with incidents.
-func (r splitReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*corev1.Node); ok {
-		return r.nodes.Get(ctx, key, obj, opts...)
-	}
-
-	return r.incidents.Get(ctx, key, obj, opts...)
-}
-
-// List lists the objects with incidents.
-func (r splitReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	return r.incidents.List(ctx, list, opts...)
-}
-
-// chartRules are the rules of the ClusterRole of the controller in the chart with the defaults: no Node write.
-var chartRules = []rbacv1.PolicyRule{
-	{
-		APIGroups: []string{incidentv1alpha1.GroupVersion.Group},
-		Resources: []string{"incidents"},
-		Verbs:     []string{"get", "list", "watch", "patch", "delete"},
-	},
-	{
-		APIGroups: []string{"authentication.k8s.io"},
-		Resources: []string{"selfsubjectreviews"},
-		Verbs:     []string{"create"},
-	},
-}
-
-// nodeWriteRules are the rules that the chart adds to chartRules when the values turn on both Node writes.
-var nodeWriteRules = []rbacv1.PolicyRule{
-	{
-		APIGroups: []string{""},
-		Resources: []string{"nodes"},
-		Verbs:     []string{"get", "list", "watch", "patch"},
-	},
-	{
-		APIGroups: []string{""},
-		Resources: []string{"nodes/status"},
-		Verbs:     []string{"patch"},
-	},
-}
-
-// configWithChartRules returns a config of a user with only the chart rules, and nodeWriteRules with nodeWrites.
-func configWithChartRules(ctx context.Context, nodeWrites bool) *rest.Config {
-	GinkgoHelper()
-
-	rules := slices.Clone(chartRules)
-	checkedAttributes := []*authorizationv1.ResourceAttributes{
-		{
-			Verb:     "delete",
-			Group:    incidentv1alpha1.GroupVersion.Group,
-			Resource: "incidents",
-		},
-	}
-
-	if nodeWrites {
-		rules = append(rules, nodeWriteRules...)
-		checkedAttributes = append(
-			checkedAttributes,
-			&authorizationv1.ResourceAttributes{Verb: "patch", Resource: "nodes"},
-			&authorizationv1.ResourceAttributes{
-				Verb:        "patch",
-				Resource:    "nodes",
-				Subresource: "status",
-			},
-		)
-	}
-
-	user := uniqueName("incident-controller")
-	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: rules}
-	binding := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: user},
-		RoleRef: rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "ClusterRole",
-			Name:     user,
-		},
-		Subjects: []rbacv1.Subject{
-			{
-				APIGroup: rbacv1.GroupName,
-				Kind:     rbacv1.UserKind,
-				Name:     user,
-			},
-		},
-	}
-
-	for _, obj := range []client.Object{role, binding} {
-		Expect(env.Client.Create(ctx, obj)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj))).To(Succeed())
-		})
-	}
-
-	Eventually(func(g Gomega) {
-		for _, attributes := range checkedAttributes {
-			review := &authorizationv1.SubjectAccessReview{
-				Spec: authorizationv1.SubjectAccessReviewSpec{
-					User:               user,
-					ResourceAttributes: attributes,
-				},
-			}
-			g.Expect(env.Client.Create(ctx, review)).To(Succeed())
-			g.Expect(review.Status.Allowed).To(BeTrue())
-		}
-	}).Should(Succeed())
-
-	config := rest.CopyConfig(env.Config)
-	config.Impersonate = rest.ImpersonationConfig{UserName: user}
-
-	return config
-}
-
-// startManager runs the controller in a manager with the clients of config and both Node writes with nodeWrites.
-func startManager(ctx context.Context, config *rest.Config, counts *writes, nodeWrites bool) {
+// startManager runs the controller in a manager with the RBAC of the chart, and counts its writes in counts.
+func startManager(ctx context.Context, counts *writes) {
 	GinkgoHelper()
 
 	options := env.ManagerOptions()
 	options.Cache = cacheOptions()
 
-	mgr, err := ctrl.NewManager(env.Config, options)
+	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
 
-	cachedClient, err := client.NewWithWatch(config, client.Options{
+	cachedClient, err := client.NewWithWatch(mgr.GetConfig(), client.Options{
 		Scheme: env.Scheme,
 		Mapper: mgr.GetRESTMapper(),
 		Cache:  &client.CacheOptions{Reader: mgr.GetCache()},
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	live, err := client.New(config, client.Options{Scheme: env.Scheme, Mapper: mgr.GetRESTMapper()})
-	Expect(err).NotTo(HaveOccurred())
-
-	reconciler := NewReconciler(
-		countWrites(cachedClient, counts),
-		live,
-		testTTL,
-		clock.RealClock{},
-		controllerAgent,
-		nodeWrites,
-		nodeWrites,
-	)
+	reconciler := NewReconciler(countWrites(cachedClient, counts), testTTL, clock.RealClock{}, controllerAgent)
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, cancel := context.WithCancel(context.Background())

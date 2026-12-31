@@ -19,7 +19,7 @@ spec:
   groups:
     - name: accelerator-health-nvsentinel
       rules:
-        # A breaker of the quarantine stage is TRIPPED, so the stage starts no new quarantine.
+        # The breaker of a rule is TRIPPED, so the stages pause the work of the rule.
         - alert: AcceleratorHealthCircuitBreakerTripped
           expr: |
             max by (namespace, policy, breaker) (
@@ -30,15 +30,14 @@ spec:
             severity: critical
           annotations:
             runbook_url: {{ $runbooks }}/circuit-breaker.md
-            summary: A circuit breaker of the quarantine stage is TRIPPED.
+            summary: A circuit breaker of a PipelinePolicy rule is TRIPPED.
             description: >-
               The breaker of the rule {{`{{ $labels.breaker }}`}} of the
-              PipelinePolicy {{`{{ $labels.policy }}`}} is TRIPPED. The quarantine stage starts
-              no new quarantine until an operator closes the breaker. Find and
-              correct the cause first. Then set the key
-              {{`{{ $labels.breaker }}`}}.state of the ConfigMap
-              {{`{{ $labels.policy }}`}} in the namespace
-              {{`{{ $labels.namespace }}`}} to CLOSED, and restart the
+              PipelinePolicy {{`{{ $labels.policy }}`}} is TRIPPED. The stages
+              pause the work of the rule until an operator closes the breaker.
+              Find and correct the cause first. Then set the key state of the
+              ConfigMap circuit-breaker-{{`{{ $labels.breaker }}`}} in the
+              namespace {{`{{ $labels.namespace }}`}} to CLOSED, and restart the
               controller-manager.
         # A drain waits longer than two hours for its pods.
         - alert: AcceleratorHealthDrainTooLong
@@ -52,22 +51,6 @@ spec:
             description: >-
               The oldest drain in progress started {{`{{ $value | humanizeDuration }}`}}
               ago. A pod that does not end can block it.
-        {{- if .Values.controllerManager.incident.nodeConditions }}
-        # A failure is open for more than one day, for example after a health check stops. The metric comes from the
-        # Node conditions.
-        - alert: AcceleratorHealthOpenFailureOld
-          expr: |
-            max by (namespace) (time() - accelerator_health_incident_open_failure_start_time_seconds{ {{- $ns }}}) > 86400
-          labels:
-            severity: warning
-          annotations:
-            runbook_url: {{ $runbooks }}/node-conditions.md
-            summary: A failure of a node is open for more than one day.
-            description: >-
-              The oldest open failure of a node opened
-              {{`{{ $value | humanizeDuration }}`}} ago. Find its node with
-              "kubectl get incidents", and check that its health check runs.
-        {{- end }}
         # The gRPC API refuses callers: a bad token, or a report for another node.
         - alert: AcceleratorHealthCredentialAbuseSuspected
           expr: |
@@ -162,7 +145,7 @@ spec:
               No replica holds the lease {{`{{ $labels.name }}`}}, or no
               replica of the controller-manager runs. The controllers do not
               run.
-        # The passes of a controller fail. The log of the pass tells the error.
+        # The reconciles of a controller fail. The log of the reconcile tells the error.
         - alert: AcceleratorHealthReconcileErrors
           expr: |
             sum by (namespace, controller) (rate(controller_runtime_reconcile_errors_total{ {{- $ns }}}[10m])) > 0
@@ -171,10 +154,10 @@ spec:
             severity: warning
           annotations:
             runbook_url: {{ $runbooks }}/controller-manager.md
-            summary: The passes of a controller fail.
+            summary: The reconciles of a controller fail.
             description: >-
               The controller {{`{{ $labels.controller }}`}} has
-              {{`{{ $value | humanize }}`}} failed passes each second.
+              {{`{{ $value | humanize }}`}} failed reconciles each second.
         # The queue of a controller grows: the controller is slower than the changes of the Incidents.
         - alert: AcceleratorHealthWorkqueueBacklog
           expr: |

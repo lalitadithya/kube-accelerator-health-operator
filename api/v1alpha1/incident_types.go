@@ -40,30 +40,31 @@ const (
 	ScopeNodeGroup ScopeType = "NODE_GROUP"
 )
 
+// IncidentKind is the kind of the Incidents, in each API group that serves them.
+const IncidentKind = "Incident"
+
 // EntityKindNode is the kind of a node in an EntitySelector.
 const EntityKindNode = "Node"
 
 // MaxEntities is the most impacts of an Incident, and the most devices of a drain plan: one cap for both.
 const MaxEntities = 8
 
-// NodeConditionsFinalizer is the finalizer of the incident controller while its Node has conditions or a state of it.
-const NodeConditionsFinalizer = "accelerator-health.node.x-k8s.io/node-conditions"
-
 // TraceparentAnnotation is the annotation of a W3C trace context, as the value of the traceparent header.
 const TraceparentAnnotation = "accelerator-health.node.x-k8s.io/traceparent"
 
-// LogCollectorLabel is the label of a pod that collects the logs of a node for an Incident, with the value "true".
-const LogCollectorLabel = "accelerator-health.node.x-k8s.io/log-collector"
+// The label of a pod that collects the logs of a node for an Incident.
+const (
+	// LogCollectorLabel is the label of each log collector pod, with LogCollectorLabelValue.
+	LogCollectorLabel = "accelerator-health.node.x-k8s.io/log-collector"
+	// LogCollectorLabelValue is the value of LogCollectorLabel.
+	LogCollectorLabelValue = "true"
+)
 
-// NodeStateLabel is the label of a Node with the state of the pipeline on the Incident of the Node.
-// NVSentinel: commons/pkg/statemanager/statemanager.go: NVSentinelStateLabelKey
-const NodeStateLabel = "accelerator-health.node.x-k8s.io/state"
-
-// NodeState is a value of the label NodeStateLabel.
+// NodeState is the state of the pipeline of a node: the label state of the gauge accelerator_health_incident_state.
 // NVSentinel: commons/pkg/statemanager/statemanager.go: NVSentinelStateLabelValue
 type NodeState string
 
-// The values of the label NodeStateLabel. A node with no Incident in the pipeline has no label.
+// The states of the pipeline of a node. A node with no Incident in the pipeline has no state.
 const (
 	// NodeStateQuarantined is the state of a quarantined node.
 	// NVSentinel: commons/pkg/statemanager/statemanager.go: QuarantinedLabelValue
@@ -77,7 +78,7 @@ const (
 	// NodeStateDrainFailed is the state after a drain that failed.
 	// NVSentinel: commons/pkg/statemanager/statemanager.go: DrainFailedLabelValue
 	NodeStateDrainFailed NodeState = "drain-failed"
-	// NodeStateLogCollecting is the state while the log collection tries again after an error, or waits for a breaker.
+	// NodeStateLogCollecting is the state while the pod of the log collection runs, or after an error of the stage.
 	NodeStateLogCollecting NodeState = "log-collecting"
 	// NodeStateLogCollectionSucceeded is the state after the log collection.
 	NodeStateLogCollectionSucceeded NodeState = "log-collection-succeeded"
@@ -114,8 +115,6 @@ const (
 	ReasonUnquarantined = "Unquarantined"
 	// ReasonFailed is the reason of a stage that failed.
 	ReasonFailed = "Failed"
-	// ReasonStopped is the reason of a stage whose plan of the generation is empty, after the plan of an older one.
-	ReasonStopped = "Stopped"
 )
 
 // StageRequestType is the kind of a request of a stage.
@@ -133,6 +132,14 @@ const (
 // +kubebuilder:resource:scope=Cluster
 
 // Incident is the failures of one entity, a node or a node group, and the progress of the pipeline on them.
+// +kubebuilder:printcolumn:name="Paused",type=boolean,JSONPath=`.spec.responsePaused`
+// +kubebuilder:printcolumn:name="Quarantined",type=string,JSONPath=`.status.conditions[?(@.type=="Quarantined")].reason`
+// +kubebuilder:printcolumn:name="Drained",type=string,JSONPath=`.status.conditions[?(@.type=="Drained")].reason`
+// +kubebuilder:printcolumn:name="LogCollected",type=string,JSONPath=`.status.conditions[?(@.type=="LogCollected")].reason`
+// +kubebuilder:printcolumn:name="Remediated",type=string,JSONPath=`.status.conditions[?(@.type=="Remediated")].reason`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+//
+//nolint:lll // kubebuilder marker must stay on one line
 type Incident struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -160,7 +167,7 @@ type IncidentSpec struct {
 	Incidents []IncidentEntry `json:"incidents,omitempty"`
 
 	// NodeMeta is the name and the UID of the Node of the Incident.
-	// +optional
+	// +required
 	NodeMeta *NodeMeta `json:"nodeMeta,omitempty"`
 }
 
@@ -226,10 +233,10 @@ type Impact struct {
 	// +required
 	Resolved bool `json:"resolved"`
 
-	// ReopenCount is the number of times the impact opened again after its end.
-	// +kubebuilder:validation:Minimum=0
+	// Revision is 1 when the impact opens first, and grows by one each time the impact opens again after its end.
+	// +kubebuilder:validation:Minimum=1
 	// +optional
-	ReopenCount int32 `json:"reopenCount,omitempty"`
+	Revision int32 `json:"revision,omitempty"`
 
 	// ValidationTests are the names of the ValidationTests that the agent asks for; their pass resolves the impact.
 	// +kubebuilder:validation:MaxItems=16
@@ -295,18 +302,15 @@ type IncidentStatus struct {
 
 // RemediationStatus is the remediation and the validation of the impacted entities of a drained Incident.
 type RemediationStatus struct {
-	// Plan is the remediation and the validation that the stage planned for the generation.
+	// Plan is the remediation and the validation that the stage planned for the generation of the condition Remediated.
 	// +optional
 	Plan *RemediationPlan `json:"plan,omitempty"`
 
-	// ObservedGeneration is the generation of the Incident of the plan and of the condition Remediated.
+	// Rule is the PipelinePolicy rule of the plan, whose circuit breaker pauses the stage.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-
-	// Policy is the PipelinePolicy of the rule of the plan.
-	// +kubebuilder:validation:MaxLength=253
-	// +optional
-	Policy string `json:"policy,omitempty"`
+	Rule string `json:"rule,omitempty"`
 
 	// Requests are the requests of the stage for work outside the stage; the list only grows.
 	// +kubebuilder:validation:MaxItems=8
@@ -343,10 +347,10 @@ type StageRequest struct {
 	// +required
 	Reason string `json:"reason"`
 
-	// ReopenCount is the reopen count of the impact at the request.
-	// +kubebuilder:validation:Minimum=0
+	// Revision is the revision of the impact at the request.
+	// +kubebuilder:validation:Minimum=1
 	// +optional
-	ReopenCount int32 `json:"reopenCount,omitempty"`
+	Revision int32 `json:"revision,omitempty"`
 }
 
 // RemediationPlan is the remediation and the validation that the rule of the entry gives each impacted entity.
@@ -361,12 +365,12 @@ type RemediationPlan struct {
 	// +optional
 	Targets []RemediationTarget `json:"targets,omitempty"`
 
-	// Parameters are the parameters of the remediation section of the rule, for the RemediationRequests.
+	// Parameters are the parameters of the remediation policy of the rule, for the RemediationRequests.
 	// +kubebuilder:validation:MaxProperties=32
 	// +optional
 	Parameters map[string]string `json:"parameters,omitempty"`
 
-	// Tests are the ValidationTests of the revalidation section of the rule, for the ValidationRequests.
+	// Tests are the ValidationTests of the revalidation policy of the rule, for the ValidationRequests.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
@@ -391,29 +395,26 @@ type RemediationTarget struct {
 	// +optional
 	Tests []string `json:"tests,omitempty"`
 
-	// Occurrence is the number of times the impacts of the entity opened: one for each impact, one for each reopen.
+	// Revision is the sum of the revisions of the impacts of the entity, so a repeated failure gets a higher revision.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
-	Occurrence int32 `json:"occurrence,omitempty"`
+	Revision int32 `json:"revision,omitempty"`
 }
 
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: NodeDrainerStatus
 // NVSentinel: store-client/api/v1alpha1/nodehealth_types.go: DrainRecord
 
-// DrainStatus is the drain of the node of a quarantined Incident: its plan, and the generation of its apply.
+// DrainStatus is the drain of the node of a quarantined Incident: its plan, its policy, its start and its requests.
 type DrainStatus struct {
-	// Plan is the drain plan of the generation, or empty when no entry is open after an older plan.
+	// Plan is the drain plan of the generation of the condition Drained.
 	// +optional
 	Plan *DrainPlan `json:"plan,omitempty"`
 
-	// ObservedGeneration is the generation of the Incident of the plan and of the condition Drained.
+	// Rule is the PipelinePolicy rule of the plan, whose circuit breaker pauses the stage.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-
-	// Policy is the PipelinePolicy of the rule of the plan.
-	// +kubebuilder:validation:MaxLength=253
-	// +optional
-	Policy string `json:"policy,omitempty"`
+	Rule string `json:"rule,omitempty"`
 
 	// StartedAt is the time of the first step of the drain of the plan, from which DeleteAfterTimeout counts.
 	// +optional
@@ -426,7 +427,7 @@ type DrainStatus struct {
 	Requests []StageRequest `json:"requests,omitempty"`
 }
 
-// DrainPlan is the drain that the stage planned from one entry and the drain section of its rule.
+// DrainPlan is the drain that the stage planned from one entry and the drain policy of its rule.
 type DrainPlan struct {
 	// Type is the type of the entry of the plan, which a stage compares in the precedence order of the types.
 	// +optional
@@ -438,63 +439,52 @@ type DrainPlan struct {
 	// +optional
 	Devices []EntitySelector `json:"devices,omitempty"`
 
-	// Policies are the pod policies of the drain section of the rule, in order.
+	// PodPolicies are the pod policies of the drain policy of the rule, in order.
 	// +kubebuilder:validation:MaxItems=32
 	// +listType=atomic
 	// +optional
-	Policies []PodPolicy `json:"policies,omitempty"`
+	PodPolicies []PodPolicy `json:"podPolicies,omitempty"`
 
-	// Occurrence is the number of times the impacts of the entry opened: one for each impact, one for each reopen.
+	// Revision is the sum of the revisions of the impacts of the entry, so a repeated failure gets a higher revision.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
-	Occurrence int32 `json:"occurrence,omitempty"`
+	Revision int32 `json:"revision,omitempty"`
 }
 
-// LogCollectionStatus is the log collection of a drained Incident: its plan, and the generation of its apply.
+// LogCollectionStatus is the log collection of a drained Incident: its plan and its policy.
 type LogCollectionStatus struct {
-	// Plan is the log collection plan of the generation, or empty when no rule turns the log collection on.
+	// Plan is the log collection plan of the generation of the condition LogCollected, or empty with no rule on.
 	// +optional
 	Plan *LogCollectionPlan `json:"plan,omitempty"`
 
-	// ObservedGeneration is the generation of the Incident of the plan and of the condition LogCollected.
+	// Rule is the PipelinePolicy rule of the plan, whose circuit breaker pauses the stage.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-
-	// Policy is the PipelinePolicy of the rule of the plan.
-	// +kubebuilder:validation:MaxLength=253
-	// +optional
-	Policy string `json:"policy,omitempty"`
+	Rule string `json:"rule,omitempty"`
 }
 
-// LogCollectionPlan is the log collection that the stage planned from one entry and the log collection section.
+// LogCollectionPlan is the log collection that the stage planned from one entry and the log collection policy.
 type LogCollectionPlan struct {
 	// Type is the type of the entry of the plan.
 	// +required
 	Type IncidentType `json:"type"`
 
-	// Occurrence is the number of times the impacts of the entry opened: one for each impact, one for each reopen.
+	// Revision is the sum of the revisions of the impacts of the entry, so a repeated failure gets a higher revision.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
-	Occurrence int32 `json:"occurrence,omitempty"`
+	Revision int32 `json:"revision,omitempty"`
 }
 
-// QuarantineStatus is the quarantine of an Incident: its plan, and the generation of its apply.
+// QuarantineStatus is the quarantine of an Incident: its plan, its policy, its rule and its requests.
 type QuarantineStatus struct {
-	// Plan is the quarantine plan of the generation.
+	// Plan is the quarantine plan of the generation of the condition Quarantined.
 	// +optional
 	Plan *QuarantinePlan `json:"plan,omitempty"`
 
-	// ObservedGeneration is the generation of the Incident of the plan and of the condition Quarantined.
-	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-
-	// Policy is the PipelinePolicy of the rule of the plan, whose circuit breakers pause the stage.
-	// +kubebuilder:validation:MaxLength=253
-	// +optional
-	Policy string `json:"policy,omitempty"`
-
-	// Rule is the rule of the plan as policy/rule, whose circuit breaker counts the quarantine.
-	// +kubebuilder:validation:MaxLength=317
+	// Rule is the PipelinePolicy rule of the plan, whose circuit breaker counts the quarantine and pauses the stage.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
 	Rule string `json:"rule,omitempty"`
 
@@ -517,7 +507,7 @@ const (
 	QuarantineOperationUnquarantine QuarantineOperation = "Unquarantine"
 )
 
-// QuarantinePlan is the quarantine that the stage planned from the entries and the quarantine sections of their rules.
+// QuarantinePlan is the quarantine that the stage planned from the entries and the quarantine policies of their rules.
 type QuarantinePlan struct {
 	// Operation is Quarantine for an open entry, or Unquarantine for the release of a resolved Incident.
 	// +required
@@ -527,7 +517,7 @@ type QuarantinePlan struct {
 	// +optional
 	Type IncidentType `json:"type,omitempty"`
 
-	// Cordon cordons the node: an empty object, `cordon: {}`.
+	// Cordon cordons the node when its enabled is true, as the cordon of the quarantine policy.
 	// +optional
 	Cordon *Cordon `json:"cordon,omitempty"`
 

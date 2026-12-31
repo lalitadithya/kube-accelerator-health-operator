@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // ValidationControllerOptions holds the options of the validation controller.
@@ -26,7 +27,7 @@ func newValidationControllerOptions() *ValidationControllerOptions {
 // AddFlags adds the flags of the validation controller to fs.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.AddFlags
 func (o *ValidationControllerOptions) AddFlags(fs *pflag.FlagSet) {
-	addControllerFlags(fs, Validation, &o.Client, &o.ConcurrentReconciles)
+	addControllerFlags(fs, sharedtypes.ValidationController, &o.Client, &o.ConcurrentReconciles)
 	fs.StringVar(
 		&o.TestNamespace,
 		"test-namespace",
@@ -38,5 +39,5 @@ func (o *ValidationControllerOptions) AddFlags(fs *pflag.FlagSet) {
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *ValidationControllerOptions) Validate() []error {
-	return validateController(Validation, o.Client, &o.ConcurrentReconciles)
+	return validateController(sharedtypes.ValidationController, o.Client, &o.ConcurrentReconciles)
 }

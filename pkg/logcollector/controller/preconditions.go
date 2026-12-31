@@ -9,19 +9,19 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// checkPreconditions reports whether the pass goes on: no delete, no pause, Drained Succeeded at the generation.
+// checkPreconditions reports if the reconcile goes on: no delete, no pause, Drained Succeeded at the generation.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.hasWork
 func checkPreconditions(ctx context.Context, incident *incidentv1alpha1.Incident) bool {
 	logger := klog.FromContext(ctx)
-	nodeName := incidentv1alpha1.NodeName(&incident.Spec)
+	nodeName := incident.Spec.NodeMeta.Name
 
 	switch {
 	case incident.DeletionTimestamp != nil:
-		logger.V(2).Info("Skipped the pass: the Incident is deleted", "node", nodeName)
+		logger.V(2).Info("Skipped the reconcile: the Incident is deleted", "node", nodeName)
 	case incident.Spec.ResponsePaused:
-		logger.V(2).Info("Skipped the pass: the response is paused", "node", nodeName)
+		logger.V(2).Info("Skipped the reconcile: the response is paused", "node", nodeName)
 	case !stage.Reports(incident, incidentv1alpha1.ConditionDrained, incidentv1alpha1.ReasonSucceeded):
-		logger.V(2).Info("Skipped the pass: the condition Drained is not Succeeded at the generation of the Incident",
+		logger.V(2).Info("Skipped the reconcile: the condition Drained is not Succeeded at the generation of the Incident",
 			"node", nodeName)
 	default:
 		return true

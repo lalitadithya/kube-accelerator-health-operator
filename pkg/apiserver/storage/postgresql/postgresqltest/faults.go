@@ -6,14 +6,9 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// pingTimeout is the longest wait for one answer of the server in WaitHealthy.
-const pingTimeout = 2 * time.Second
-
-// terminateBackends ends the server processes of the client connections that a condition selects, and counts them.
-const terminateBackends = `SELECT count(*) FILTER (WHERE pg_terminate_backend(pid)) FROM pg_stat_activity
-	WHERE backend_type = 'client backend' AND pid <> pg_backend_pid() AND `
 
 // Restart kills the container, and starts it again with its data, as after a crash of the server.
 func (s *Server) Restart(ctx context.Context) error {
@@ -109,7 +104,7 @@ func (s *Server) AbandonTransaction(
 
 	held := time.Now()
 
-	waitCtx, cancel := context.WithTimeout(ctx, idleTimeout+startTimeout)
+	waitCtx, cancel := context.WithTimeout(ctx, idleTimeout+sharedtypes.ContainerStartTimeout)
 	defer cancel()
 
 	ended := func() bool {

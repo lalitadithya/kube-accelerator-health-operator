@@ -1,60 +1,17 @@
 package groupcommit
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
-// Write is one write of a group.
-type Write struct {
-	// Key is the key of the write.
-	Key string
-
-	// Value is the new value, or nil for a delete.
-	Value []byte
-
-	// Expected is the mod revision of the entry that the write replaces, or 0 for a create.
-	Expected int64
-
-	// Replaced is the stored entry that an update or a delete replaces, or nil for a create. Check sets it.
-	Replaced *mvcc.Entry
-
-	// ctx ends when the caller of the write stops to wait, at the latest at the timeout of the write.
-	ctx context.Context
-
-	// queued is the time at which the write entered the queue.
-	queued time.Time
-
-	// answer gets the result of the write, once.
-	answer chan result
-
-	// answered tells that the write got its result.
-	answered bool
-}
-
-// result is the revision of a write, or its error.
-type result struct {
-	// revision is the revision of the write.
-	revision int64
-
-	// err is the error of the write.
-	err error
-}
-
-// reply gives the write its result.
-func (w *Write) reply(revision int64, err error) {
-	w.answer <- result{
-		revision: revision,
-		err:      err,
-	}
-
-	w.answered = true
-}
+// errKeyChanged is the answer to a write whose key changed after the read of its expected revision.
+var errKeyChanged = fmt.Errorf("the key changed after the read: %w", sharederrors.ErrConflict)
 
 // Group is the writes of one transaction, in queue order.
 type Group struct {
@@ -145,10 +102,10 @@ func (g *Group) Check(stored map[string]*mvcc.Entry) []*Write {
 	return g.passed
 }
 
-// AnswerRefusals gives mvcc.ErrConflict now to the writes that stored refused: only for committed entries under a lock.
+// AnswerRefusals gives ErrConflict now to the writes that stored refused: only for committed entries under a lock.
 func (g *Group) AnswerRefusals() {
 	for _, write := range g.refused {
-		write.reply(0, mvcc.ErrConflict)
+		write.reply(0, errKeyChanged)
 	}
 
 	g.refused = nil
@@ -183,7 +140,7 @@ func (g *Group) commit(first int64) {
 	}
 
 	for _, write := range slices.Concat(g.refused, g.held) {
-		write.reply(0, mvcc.ErrConflict)
+		write.reply(0, errKeyChanged)
 	}
 }
 

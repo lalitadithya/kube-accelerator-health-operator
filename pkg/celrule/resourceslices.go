@@ -11,15 +11,6 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// ResourceSliceWatch is what expressions read of the ResourceSlices: whether they read them, and of which drivers.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: resourceSliceWatch
-type ResourceSliceWatch struct {
-	// Enabled is true when an expression reads the variable resourceSlices.
-	Enabled bool
-	// Drivers are the drivers of the only ResourceSlices that the expressions read, sorted, or nil for every driver.
-	Drivers []string
-}
-
 // WatchResourceSlices returns what the expressions, with CriteriaOptions, read of the ResourceSlices.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: buildReadinessPrograms
 func WatchResourceSlices(expressions []string) (ResourceSliceWatch, error) {
@@ -252,6 +243,7 @@ func isIdent(expr ast.Expr, name string) bool {
 
 // stringLiteral returns the value of expr when expr is a string literal.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: stringLiteral
+// NVSentinel: commons/pkg/celfields/fields.go: stringLiteral
 func stringLiteral(expr ast.Expr) (string, bool) {
 	if expr.Kind() != ast.LiteralKind {
 		return "", false

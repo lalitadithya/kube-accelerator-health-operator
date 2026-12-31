@@ -17,8 +17,8 @@ exporter of its own. It keeps its data in Kubernetes objects, and an exporter re
 | --- | --- | --- |
 | `IncidentReport`s | Each incident of each call, as the agent sent it, after the override rules. Turn the history on. | List, then watch from the `resourceVersion` of the list. |
 | `Incident`s | The current failures of each node, and the progress of each stage. | Watch in each mode. |
-| Node conditions | The open failures of each node, such as `NodeFailed`, with `--incident-node-conditions`. | Watch the `Node`s, or use kube-state-metrics. |
-| Events | The `Warning` Events of the failed passes, and the Events of the condition changes of the stages. They are on the `Incident`, and a sample at scale. | Watch the Events of the namespace `default`. |
+| Metrics | The open failures and the state of the pipeline of each node: `accelerator_health_incident_entry_open` and `accelerator_health_incident_state`. | Query your Prometheus. |
+| Events | The `Warning` Events of the failed reconciles. The Events of the condition changes of the stages and of the validation. They are on the object of the reconcile, and a sample at scale. | Watch the Events of the namespace `default`. The Events of a gang ConfigMap are in its namespace. |
 
 The API group of the `Incident`s and the `IncidentReport`s depends on the storage mode. See
 [Storage Modes](external-datastore.md):
@@ -189,4 +189,5 @@ of the database mode.
 - For the reports of a database, a watch of the `IncidentReport`s needs the `resourceVersion` of a list, and sends no
   initial events. A watch from a `resourceVersion` that the database no longer keeps gets `410 Gone`.
 - For the reports of a database, the storage deletes the reports after `apiserver.history.retention`, one week by
-  default. In the CRD mode, no component deletes the reports: delete the old reports after their export.
+  default. In the CRD mode, the incidentreport controller deletes each report one hour after its creation. Export each
+  report before that time.

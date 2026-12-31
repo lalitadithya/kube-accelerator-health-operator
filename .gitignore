@@ -44,3 +44,6 @@ code-quality-report.json
 
 # The CA and the certificate of the apiserver of the development environment
 /test/tls/.secrets/
+
+# The local notes of one developer for the agents: AGENTS.md tells the agents to read them
+AGENTS.local.md

@@ -2,14 +2,8 @@ package ruleset
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
-)
 
-// The labels of the metrics of the rule sets.
-const (
-	// labelStage is the label of the stage that evaluates the rule sets, such as quarantine.
-	labelStage = "stage"
-	// labelRuleSet is the label of the rule set.
-	labelRuleSet = "rule_set"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 var (
@@ -20,7 +14,7 @@ var (
 			Name: "accelerator_health_rule_set_matches_total",
 			Help: "The decisions that a rule set won, by stage and rule set.",
 		},
-		[]string{labelStage, labelRuleSet},
+		[]string{sharedtypes.MetricsLabelStage, labelRuleSet},
 	)
 
 	// evaluationErrors counts the failed evaluations of each rule set, by stage and rule set.
@@ -31,7 +25,7 @@ var (
 			Help: "The evaluations of a rule set that failed, such as a rule that reads a field that the entry does not " +
 				"have, by stage and rule set.",
 		},
-		[]string{labelStage, labelRuleSet},
+		[]string{sharedtypes.MetricsLabelStage, labelRuleSet},
 	)
 )
 

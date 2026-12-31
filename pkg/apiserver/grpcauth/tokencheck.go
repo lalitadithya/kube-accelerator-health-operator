@@ -8,12 +8,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// MaxTokenLength is the longest bearer token of a call, in bytes: about eight times a service account token.
-const MaxTokenLength = 8192
-
-// jwsParts is the number of the parts of a compact JWS: the header, the payload and the signature.
-const jwsParts = 3
-
 // checkTokenForm refuses a token that is absent, longer than MaxTokenLength, or not a compact JWS of base64url parts.
 func checkTokenForm(token string, present bool) error {
 	switch {

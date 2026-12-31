@@ -41,6 +41,14 @@ const (
 	PreflightLabelValue = "true"
 )
 
+// The label of the ClusterRoles whose rules the chart aggregates for the preflight controller.
+const (
+	// AggregateToPreflightLabel is the label of a ClusterRole that reads PodGroups, with AggregateToPreflightLabelValue.
+	AggregateToPreflightLabel = "accelerator-health.node.x-k8s.io/aggregate-to-preflight"
+	// AggregateToPreflightLabelValue is the value of AggregateToPreflightLabel.
+	AggregateToPreflightLabelValue = "true"
+)
+
 // The records of the preflight webhook on a pod of a gang, which the preflight controller reads.
 const (
 	// PreflightRuleAnnotation is the annotation of a gang pod with the Preflight rule of its checks, as policy/rule.

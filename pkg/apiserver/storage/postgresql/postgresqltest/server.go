@@ -20,113 +20,13 @@ import (
 
 	"github.com/lib/pq"
 	"k8s.io/apimachinery/pkg/util/uuid"
-)
 
-const (
-	// Image is the image of the containers. Change it together with the image of test/postgresql/postgresql.yaml.
-	Image = "docker.io/library/postgres:18.7"
-
-	// Label marks the containers of the tests. "make postgresql-test-clean" removes the containers with it.
-	Label = "kube-accelerator-health-operator.test=postgresql"
-
-	// User is the superuser of the container.
-	User = "postgres"
-
-	// Database is the database of the container. It holds the schemas of the specs.
-	Database = "postgres"
-)
-
-const (
-	// startTimeout is the longest wait for the server of a new container.
-	startTimeout = time.Minute
-
-	// stopTimeout is the longest wait for the removal of the container.
-	stopTimeout = time.Minute
-
-	// startAttempts is the number of the attempts of Start: an attempt fails with errPortTaken on a taken port.
-	startAttempts = 3
-
-	// connectTimeout is connect_timeout of the admin client, in seconds: a frozen server holds no connect for longer.
-	connectTimeout = "10"
-
-	// pollInterval is the time between two checks of a wait.
-	pollInterval = 100 * time.Millisecond
-
-	// maxConnections is max_connections of the server: the specs open many clients and LISTEN connections.
-	maxConnections = "300"
-
-	// dataFolder is the data folder of the image, on tmpfs in the container.
-	dataFolder = "/var/lib/postgresql"
-
-	// containerPort is the port of PostgreSQL in the container.
-	containerPort = "5432/tcp"
-
-	// dockerCLI is the name of the docker CLI in the PATH.
-	dockerCLI = "docker"
-
-	// sslModeDisable is the sslmode of a client of a container with no TLS.
-	sslModeDisable = "disable"
-
-	// sslModeVerifyFull is the sslmode of a client of a container with TLS.
-	sslModeVerifyFull = "verify-full"
-)
-
-// The files of Options.TLSDir.
-const (
-	// TLSCAFile is the CA certificate of the server and of the clients.
-	TLSCAFile = "ca.crt"
-
-	// TLSServerCertFile is the certificate of the server.
-	TLSServerCertFile = "server.crt"
-
-	// TLSServerKeyFile is the key of the certificate of the server.
-	TLSServerKeyFile = "server.key"
-
-	// TLSClientCertFile is the client certificate of the user postgres, for the admin client.
-	TLSClientCertFile = "client.crt"
-
-	// TLSClientKeyFile is the key of the client certificate of the user postgres, with the mode 0600.
-	TLSClientKeyFile = "client.key"
-)
-
-// The folders of the TLS files in a container with TLS.
-const (
-	// tlsMount is the folder of Options.TLSDir in the container.
-	tlsMount = "/tls"
-
-	// tlsFolder holds the copies of the TLS files that the user postgres owns, and the file pg_hba.conf.
-	tlsFolder = "/etc/postgresql-tls"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // errPortTaken tells that another server answers at the port of the host network of a restartable container.
-var errPortTaken = errors.New("another server answers at the port of the container")
-
-// tlsHBA is the start of the pg_hba.conf of a container with TLS, for printf: trust on the socket, and TLS only.
-const tlsHBA = `local all all trust\nhostssl all all all ` //nolint:dupword // the fields of pg_hba.conf
-
-// The authentications of the TLS connections of a container with TLS: the method of its line hostssl of pg_hba.conf.
-const (
-	// AuthCertificate is the client certificate, whose common name is the name of the user.
-	AuthCertificate = "cert"
-
-	// AuthSCRAM is the password, with SCRAM.
-	AuthSCRAM = "scram-sha-256"
-
-	// AuthSCRAMAndCertificate is the password with SCRAM, and a client certificate of the user.
-	AuthSCRAMAndCertificate = "scram-sha-256 clientcert=verify-full"
-)
-
-// Options select the container of the tests.
-type Options struct {
-	// TLSDir holds the TLS files of the server and of the admin client for a container that needs TLS, or is empty.
-	TLSDir string
-
-	// TLSAuth is the authentication of a container with TLS: AuthCertificate, the default, or another Auth constant.
-	TLSAuth string
-
-	// Restartable keeps the data on a volume and the address on the host network, so that a restart keeps both.
-	Restartable bool
-}
+var errPortTaken = fmt.Errorf("another server answers at the port of the container: %w", sharederrors.ErrConflict)
 
 // Server is the PostgreSQL server of a container of the tests.
 type Server struct {
@@ -166,27 +66,29 @@ type Server struct {
 
 // Start starts a new container of Image with Label, and waits until its server answers.
 func Start(ctx context.Context, opts Options) (*Server, error) {
-	if _, err := exec.LookPath(dockerCLI); err != nil {
+	if _, err := exec.LookPath(sharedtypes.DockerCLI); err != nil {
 		return nil, fmt.Errorf("failed to find docker to run the image %s: %w", Image, err)
 	}
 
 	if opts.Restartable && opts.TLSDir != "" {
-		return nil, errors.New("a restartable container has no TLS")
+		return nil, fmt.Errorf("a restartable container has no TLS: %w", sharederrors.ErrInvalid)
 	}
 
 	var errs []error
 
 	for range startAttempts {
 		server, err := start(ctx, opts)
-		if err == nil {
-			return server, nil
+		if err != nil {
+			errs = append(errs, err)
+
+			if !errors.Is(err, sharederrors.ErrConflict) {
+				break
+			}
+
+			continue
 		}
 
-		errs = append(errs, err)
-
-		if !errors.Is(err, errPortTaken) {
-			break
-		}
+		return server, nil
 	}
 
 	return nil, fmt.Errorf("failed to start PostgreSQL in %d attempts: %w", len(errs), errors.Join(errs...))
@@ -225,7 +127,7 @@ func (s *Server) run(ctx context.Context) error {
 
 	s.URI = s.clientURI(address, password)
 
-	s.SSLMode = sslModeDisable
+	s.SSLMode = sharedtypes.PostgreSQLSSLModeDisable
 	if s.tlsDir != "" {
 		s.SSLMode = sslModeVerifyFull
 	}
@@ -344,16 +246,26 @@ func (s *Server) runArgs(password string, port int) []string {
 		"-c",
 		"ssl=on",
 		"-c",
-		"ssl_ca_file=" + tlsFolder + "/" + TLSCAFile,
+		"ssl_ca_file=" + tlsFolder + "/" + sharedtypes.ContainerTLSCAFile,
 		"-c",
-		"ssl_cert_file=" + tlsFolder + "/" + TLSServerCertFile,
+		"ssl_cert_file=" + tlsFolder + "/" + sharedtypes.ContainerTLSCertFile,
 		"-c",
-		"ssl_key_file=" + tlsFolder + "/" + TLSServerKeyFile,
+		"ssl_key_file=" + tlsFolder + "/" + sharedtypes.ContainerTLSKeyFile,
 		"-c",
 		"hba_file=" + tlsFolder + "/pg_hba.conf",
 	}
 
-	args = append(args, "-v", s.tlsDir+":"+tlsMount+":ro", "--entrypoint", "bash", Image, "-c", s.tlsScript(), "start")
+	args = append(
+		args,
+		"-v",
+		s.tlsDir+":"+sharedtypes.ContainerTLSMount+":ro",
+		"--entrypoint",
+		"bash",
+		Image,
+		"-c",
+		s.tlsScript(),
+		"start",
+	)
 	args = append(args, serverArgs...)
 
 	return append(args, tlsArgs...)
@@ -362,9 +274,9 @@ func (s *Server) runArgs(password string, port int) []string {
 // tlsScript returns the start script of a container with TLS, which accepts only TLS connections with tlsAuth.
 func (s *Server) tlsScript() string {
 	serverFiles := []string{
-		tlsMount + "/" + TLSCAFile,
-		tlsMount + "/" + TLSServerCertFile,
-		tlsMount + "/" + TLSServerKeyFile,
+		sharedtypes.ContainerTLSMount + "/" + sharedtypes.ContainerTLSCAFile,
+		sharedtypes.ContainerTLSMount + "/" + sharedtypes.ContainerTLSCertFile,
+		sharedtypes.ContainerTLSMount + "/" + sharedtypes.ContainerTLSKeyFile,
 	}
 	lines := []string{
 		"set -e",
@@ -393,12 +305,12 @@ func (s *Server) clientURI(address, password string) string {
 // adminURI returns the connection string of the admin client: the client URI, with its TLS and connect_timeout.
 func (s *Server) adminURI(address, password string) string {
 	query := url.Values{
-		"sslmode":         {sslModeDisable},
+		"sslmode":         {sharedtypes.PostgreSQLSSLModeDisable},
 		"connect_timeout": {connectTimeout},
 	}
 	if s.tlsDir != "" {
 		query.Set("sslmode", sslModeVerifyFull)
-		query.Set("sslrootcert", filepath.Join(s.tlsDir, TLSCAFile))
+		query.Set("sslrootcert", filepath.Join(s.tlsDir, sharedtypes.ContainerTLSCAFile))
 		query.Set("sslcert", filepath.Join(s.tlsDir, TLSClientCertFile))
 		query.Set("sslkey", filepath.Join(s.tlsDir, TLSClientKeyFile))
 	}
@@ -420,7 +332,8 @@ func newPassword() (string, error) {
 func docker(ctx context.Context, args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 
-	cmd := exec.CommandContext(ctx, dockerCLI, args...)
+	//nolint:gosec // The command is the constant sharedtypes.DockerCLI, and the arguments come from the test helper.
+	cmd := exec.CommandContext(ctx, sharedtypes.DockerCLI, args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -443,7 +356,7 @@ func (s *Server) connect(ctx context.Context, uri string) error {
 	s.connector = connector
 	s.admin = sql.OpenDB(connector)
 
-	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sharedtypes.ContainerStartTimeout)
 	defer cancel()
 
 	answers := func() bool {
@@ -457,9 +370,9 @@ func (s *Server) connect(ctx context.Context, uri string) error {
 	return nil
 }
 
-// poll calls done at each pollInterval until it reports true, or until ctx ends.
+// poll calls done at each sharedtypes.ContainerPollInterval until it reports true, or until ctx ends.
 func poll(ctx context.Context, done func() bool) error {
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(sharedtypes.ContainerPollInterval)
 	defer ticker.Stop()
 
 	for !done() {
@@ -475,7 +388,7 @@ func poll(ctx context.Context, done func() bool) error {
 
 // Stop closes the admin client, and removes the container with its data.
 func (s *Server) Stop() error {
-	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), sharedtypes.ContainerStopTimeout)
 	defer cancel()
 
 	var errs []error

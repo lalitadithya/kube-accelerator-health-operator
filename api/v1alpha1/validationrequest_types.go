@@ -3,6 +3,7 @@ package v1alpha1
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -10,10 +11,15 @@ import (
 // EntityKindNodeGroup is the kind of a node group in an EntitySelector, whose match is a node label.
 const EntityKindNodeGroup = "NodeGroup"
 
-// ValidationTestLabel is the label, with the value "true", of the test Pod or Job of a ValidationRequest and its pods.
-const ValidationTestLabel = "accelerator-health.node.x-k8s.io/validation-test"
+// The label of the test objects of a ValidationRequest and of their pods.
+const (
+	// ValidationTestLabel is the label of each test object and of its pods, with ValidationTestLabelValue.
+	ValidationTestLabel = "accelerator-health.node.x-k8s.io/validation-test"
+	// ValidationTestLabelValue is the value of ValidationTestLabel.
+	ValidationTestLabelValue = "true"
+)
 
-// ConditionValidated is the state of a ValidationRequest, InProgress, Succeeded or Failed, with the error of a pass.
+// ConditionValidated is the state of a ValidationRequest, InProgress, Succeeded or Failed, with a reconcile error.
 const ConditionValidated = "Validated"
 
 // The conditions of a test group of a ValidationRequest, which the plugin of its tests sets.
@@ -106,29 +112,6 @@ const (
 	ValidationFailureEnvironmentNotUsable ValidationFailureReason = "EnvironmentNotUsable"
 )
 
-// NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: ValidationRequest
-
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,shortName=vr
-// +kubebuilder:printcolumn:name="Trigger",type=string,JSONPath=`.spec.trigger`
-// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-
-// ValidationRequest runs validation tests on nodes and node groups, and records their outcome.
-type ValidationRequest struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	// Spec is the tests and their targets.
-	// +required
-	Spec ValidationRequestSpec `json:"spec"`
-
-	// Status is the progress and the outcome of the tests.
-	// +optional
-	Status ValidationRequestStatus `json:"status,omitempty"`
-}
-
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationrequest_types.go: ValidationRequestSpec
 
 // ValidationRequestSpec is the tests to run and their targets.
@@ -155,6 +138,10 @@ type ValidationRequestSpec struct {
 	// +kubebuilder:default=OnDemand
 	// +optional
 	Trigger ValidationTrigger `json:"trigger,omitempty"`
+
+	// IncidentRef is the Incident that started the request, or empty for a request of no Incident, such as NewNode.
+	// +optional
+	IncidentRef *corev1.TypedObjectReference `json:"incidentRef,omitempty"`
 
 	// PriorityClassName is the PriorityClass of the test pods.
 	// +kubebuilder:validation:MaxLength=253

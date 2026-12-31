@@ -21,15 +21,6 @@ import (
 // backupName matches a backup of the rotation, <name>-<time>.log with .gz when compressed, with <name> in group 1.
 var backupName = regexp.MustCompile(`^(.+)-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}\.log(\.gz)?$`)
 
-// The suffixes of the names of the files of the audit folder.
-const (
-	// logSuffix ends the name of the audit file of a pod: <pod>.log.
-	logSuffix = ".log"
-
-	// lockSuffix ends the name of the lock file of the audit file of a pod: <pod>.lock.
-	lockSuffix = ".lock"
-)
-
 var (
 	// heldMu guards held.
 	heldMu sync.Mutex
@@ -123,11 +114,11 @@ func Prune(path string, maxAgeDays int) error {
 	}
 
 	dirEntries, err := os.ReadDir(folder)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
 		return fmt.Errorf("failed to read the audit folder %s: %w", folder, err)
 	}
 
@@ -174,11 +165,11 @@ func removeOld(folder string, dirEntry fs.DirEntry, oldest time.Time) (string, b
 	}
 
 	info, err := dirEntry.Info()
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", false, nil
-	}
-
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+
 		return "", false, fmt.Errorf("failed to read the audit file %s: %w", name, err)
 	}
 
@@ -215,11 +206,11 @@ func removeLock(folder string, dirEntry fs.DirEntry, oldest time.Time, keptPods 
 	}
 
 	info, err := dirEntry.Info()
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
 		return fmt.Errorf("failed to read the lock file %s: %w", dirEntry.Name(), err)
 	}
 
@@ -262,11 +253,11 @@ func podOf(name string) (string, bool) {
 // lockHeld reports whether a process holds the lock file: the pod of the lock runs. No lock file gives false.
 func lockHeld(lockFile string) (bool, error) {
 	file, err := os.Open(lockFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+
 		return false, fmt.Errorf("failed to open the lock file %s: %w", lockFile, err)
 	}
 
@@ -277,11 +268,11 @@ func lockHeld(lockFile string) (bool, error) {
 	}()
 
 	err = unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return true, nil
-	}
-
 	if err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return true, nil
+		}
+
 		return false, fmt.Errorf("failed to test the lock file %s: %w", lockFile, err)
 	}
 

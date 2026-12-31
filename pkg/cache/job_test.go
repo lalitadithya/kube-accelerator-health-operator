@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
 // runnerKind is the kind of the resource of a test runner of the specs.
@@ -77,7 +76,7 @@ var _ = Describe("The test objects of the validation controller, which the cache
 				Status: job.Status,
 			}))
 
-			options := OptionsFor(nodecache.NewPruningKeys(), nil, nil)
+			options := OptionsFor(NewPruningKeys(), nil, nil)
 			AddTestObjects(&options, "tests", []schema.GroupVersionKind{runnerKind})
 
 			runnerObject := &unstructured.Unstructured{}

@@ -26,12 +26,6 @@ import (
 	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
 
-// Annotation is the annotation of an object that holds a W3C trace context.
-const Annotation = incidentv1alpha1.TraceparentAnnotation
-
-// traceparent is the key of the W3C trace context in a carrier.
-const traceparent = "traceparent"
-
 // traceContext is the propagator of the annotation and of the headers of the gRPC API: W3C TraceContext only.
 var traceContext = propagation.TraceContext{}
 
@@ -73,8 +67,8 @@ func RootSampler(config *tracingapi.TracingConfiguration, always ...string) sdkt
 	return sdktrace.ParentBased(newRootSampler(config, always...))
 }
 
-// PassSampler returns the sampler of the passes: as RootSampler, but a root with a link is sampled as its link.
-func PassSampler(config *tracingapi.TracingConfiguration, always ...string) sdktrace.Sampler {
+// ReconcileSampler returns the sampler of the reconciles: as RootSampler, but a root with a link follows its link.
+func ReconcileSampler(config *tracingapi.TracingConfiguration, always ...string) sdktrace.Sampler {
 	return sdktrace.ParentBased(linkSampler{roots: newRootSampler(config, always...)})
 }
 
@@ -93,52 +87,6 @@ func newRootSampler(config *tracingapi.TracingConfiguration, always ...string) r
 // ChildSampler returns the sampler of a provider that starts no trace and records a span only under a sampled parent.
 func ChildSampler() sdktrace.Sampler {
 	return sdktrace.ParentBased(sdktrace.NeverSample())
-}
-
-// rootSampler samples the root spans with the names of always, and the other root spans at the rate.
-type rootSampler struct {
-	// rate samples the root spans with the other names.
-	rate sdktrace.Sampler
-	// always holds the names of the root spans that the sampler always samples.
-	always sets.Set[string]
-}
-
-// ShouldSample implements sdktrace.Sampler.
-func (s rootSampler) ShouldSample(parameters sdktrace.SamplingParameters) sdktrace.SamplingResult {
-	if s.always.Has(parameters.Name) {
-		return sdktrace.AlwaysSample().ShouldSample(parameters)
-	}
-
-	return s.rate.ShouldSample(parameters)
-}
-
-// Description implements sdktrace.Sampler.
-func (s rootSampler) Description() string {
-	return fmt.Sprintf("RootSampler{always=%v,rate=%s}", sets.List(s.always), s.rate.Description())
-}
-
-// linkSampler samples a root with a link, the pass of a resync, as its first link, and the other roots with roots.
-type linkSampler struct {
-	// roots samples the roots with no link.
-	roots sdktrace.Sampler
-}
-
-// ShouldSample implements sdktrace.Sampler.
-func (s linkSampler) ShouldSample(parameters sdktrace.SamplingParameters) sdktrace.SamplingResult {
-	if len(parameters.Links) == 0 {
-		return s.roots.ShouldSample(parameters)
-	}
-
-	if parameters.Links[0].SpanContext.IsSampled() {
-		return sdktrace.AlwaysSample().ShouldSample(parameters)
-	}
-
-	return sdktrace.NeverSample().ShouldSample(parameters)
-}
-
-// Description implements sdktrace.Sampler.
-func (s linkSampler) Description() string {
-	return fmt.Sprintf("PassSampler{link,%s}", s.roots.Description())
 }
 
 // NewExporter returns the exporter of the spans to the collector of config, or nil with no config.
@@ -168,17 +116,6 @@ func Shared(exporter sdktrace.SpanExporter) sdktrace.SpanExporter {
 	}
 
 	return sharedExporter{exporter}
-}
-
-// sharedExporter is the exporter of a tracer provider that shares it with the provider that shuts it down.
-type sharedExporter struct {
-	// SpanExporter exports the spans.
-	sdktrace.SpanExporter
-}
-
-// Shutdown implements sdktrace.SpanExporter: it leaves the exporter open for the provider that shuts it down.
-func (sharedExporter) Shutdown(context.Context) error {
-	return nil
 }
 
 // NewProvider returns a tracer provider of the process service on the exporter, or a no-op one with no exporter.
@@ -216,7 +153,7 @@ func Propagator() propagation.TextMapPropagator {
 
 // SpanContextOf returns the span context of the annotation of obj, which is not valid with no valid annotation.
 func SpanContextOf(obj metav1.Object) trace.SpanContext {
-	value := obj.GetAnnotations()[Annotation]
+	value := obj.GetAnnotations()[incidentv1alpha1.TraceparentAnnotation]
 	if value == "" {
 		return trace.SpanContext{}
 	}
@@ -237,12 +174,12 @@ func ContextWithAnnotation(ctx context.Context, obj metav1.Object) context.Conte
 
 // OnlyAnnotation returns the annotations with only the annotation of the trace context, or nil when it is absent.
 func OnlyAnnotation(annotations map[string]string) map[string]string {
-	value, found := annotations[Annotation]
+	value, found := annotations[incidentv1alpha1.TraceparentAnnotation]
 	if !found {
 		return nil
 	}
 
-	return map[string]string{Annotation: value}
+	return map[string]string{incidentv1alpha1.TraceparentAnnotation: value}
 }
 
 // SetAnnotation puts the span context of ctx into the annotation of obj, or removes the annotation with no span.
@@ -257,14 +194,14 @@ func SetAnnotation(ctx context.Context, obj metav1.Object) {
 			annotations = map[string]string{}
 		}
 
-		annotations[Annotation] = value
+		annotations[incidentv1alpha1.TraceparentAnnotation] = value
 		obj.SetAnnotations(annotations)
 
 		return
 	}
 
-	if _, found := annotations[Annotation]; found {
-		delete(annotations, Annotation)
+	if _, found := annotations[incidentv1alpha1.TraceparentAnnotation]; found {
+		delete(annotations, incidentv1alpha1.TraceparentAnnotation)
 		obj.SetAnnotations(annotations)
 	}
 }

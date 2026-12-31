@@ -9,105 +9,87 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
-)
 
-// The namespace, the subsystem and the labels of the metrics of the storage.
-const (
-	// metricsNamespace is the namespace of the metrics.
-	metricsNamespace = "accelerator_health"
-
-	// subsystemStorage is the subsystem of the metrics of the storage.
-	subsystemStorage = "storage"
-
-	// labelResource is the label of the resource.
-	labelResource = "resource"
-)
-
-// The operations of a driver, in the labels of the metrics.
-const (
-	// operationGet is the label of a get.
-	operationGet = "get"
-
-	// operationRange is the label of a range.
-	operationRange = "range"
-
-	// operationRevision is the label of a read of the current revision.
-	operationRevision = "revision"
-
-	// operationWrite is the label of a write.
-	operationWrite = "write"
-)
-
-// The errors of a request of a driver, in the labels of the metrics.
-const (
-	// errorConflict is the error of a write whose expected revision is not the current one.
-	errorConflict = "conflict"
-
-	// errorTooOld is the error of a read or a watch of a revision before the kept events.
-	errorTooOld = "too_old"
-
-	// errorFutureRevision is the error of a read of a revision after the current one.
-	errorFutureRevision = "future_revision"
-
-	// errorOther is any other error.
-	errorOther = "other"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // requestBuckets are the buckets of the duration of a request of a driver, in seconds, from 0.5 ms to 30 s.
 var requestBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
+// lockWaitBuckets are the buckets of the wait of a group of writes for its lock, in seconds, from 0.1 ms to 30 s.
+var lockWaitBuckets = []float64{
+	0.0001,
+	0.00025,
+	0.0005,
+	0.001,
+	0.0025,
+	0.005,
+	0.01,
+	0.025,
+	0.05,
+	0.1,
+	0.25,
+	0.5,
+	1,
+	2.5,
+	5,
+	10,
+	30,
+}
+
 var (
 	// requestDuration is the duration of each request of a driver, by resource and operation.
 	requestDuration = metrics.NewHistogramVec(
 		&metrics.HistogramOpts{
-			Namespace: metricsNamespace,
-			Subsystem: subsystemStorage,
+			Namespace: sharedtypes.MetricsNamespace,
+			Subsystem: sharedtypes.MetricsSubsystemStorage,
 			Name:      "request_duration_seconds",
 			Help: "The duration of the requests of the storage of the apiserver, by resource and operation: get, " +
 				"range, revision or write.",
 			Buckets:        requestBuckets,
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource, "operation"},
+		[]string{sharedtypes.MetricsLabelResource, "operation"},
 	)
 
 	// requestErrors counts the requests of a driver that failed, by resource, operation and error.
 	requestErrors = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace: metricsNamespace,
-			Subsystem: subsystemStorage,
+			Namespace: sharedtypes.MetricsNamespace,
+			Subsystem: sharedtypes.MetricsSubsystemStorage,
 			Name:      "request_errors_total",
 			Help: "The requests of the storage of the apiserver that failed, by resource, operation and error: " +
 				"conflict, too_old, future_revision or other.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource, "operation", "error"},
+		[]string{sharedtypes.MetricsLabelResource, "operation", "error"},
 	)
 
-	// writeLockWait is the wait of a group of writes of PostgreSQL for the row lock of the revision counter.
-	writeLockWait = metrics.NewHistogramVec(
+	// lockWait is the wait of a group of writes for the lock that orders the groups of all the replicas.
+	lockWait = metrics.NewHistogramVec(
 		&metrics.HistogramOpts{
-			Namespace: metricsNamespace,
-			Subsystem: subsystemStorage,
-			Name:      "write_lock_wait_seconds",
-			Help: "The wait of a group of writes of PostgreSQL for the row lock of the revision counter of its " +
-				"resource. The lock orders the groups of the replicas.",
-			Buckets:        requestBuckets,
+			Namespace: sharedtypes.MetricsNamespace,
+			Subsystem: sharedtypes.MetricsSubsystemStorage,
+			Name:      "lock_wait_seconds",
+			Help: "The wait of a group of writes of a resource for the lock that orders the groups of the replicas: " +
+				"the row lock of the revision counter in PostgreSQL, or the lock of the resource in Valkey.",
+			Buckets:        lockWaitBuckets,
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 
 	// lastRevision is the last revision that the storage of a resource wrote or read.
 	lastRevision = metrics.NewGaugeVec(
 		&metrics.GaugeOpts{
-			Namespace:      metricsNamespace,
-			Subsystem:      subsystemStorage,
+			Namespace:      sharedtypes.MetricsNamespace,
+			Subsystem:      sharedtypes.MetricsSubsystemStorage,
 			Name:           "revision",
 			Help:           "The last revision that the storage wrote or read, by resource.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 
 	// watchEnds counts the watches of a driver that ended with an error, by reason.
@@ -115,30 +97,30 @@ var (
 	// NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: changeStreamReopens
 	watchEnds = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace: metricsNamespace,
-			Subsystem: subsystemStorage,
+			Namespace: sharedtypes.MetricsNamespace,
+			Subsystem: sharedtypes.MetricsSubsystemStorage,
 			Name:      "watch_ends_total",
 			Help: "The watches of the storage that ended with an error, by resource and reason. MongoDB: too_old, " +
 				"open_failed, closed_cursor, new_cursor or stream_error. PostgreSQL: too_old, open_failed or " +
 				"connection_lost. The watch cache then lists again.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource, "reason"},
+		[]string{sharedtypes.MetricsLabelResource, "reason"},
 	)
 
 	// watchProofTime is the time of the last proof that a watch of a resource was caught up.
 	// NVSentinel: store-client/pkg/client/lagreporter.go: lagCollector
 	watchProofTime = metrics.NewGaugeVec(
 		&metrics.GaugeOpts{
-			Namespace: metricsNamespace,
-			Subsystem: subsystemStorage,
+			Namespace: sharedtypes.MetricsNamespace,
+			Subsystem: sharedtypes.MetricsSubsystemStorage,
 			Name:      "watch_proof_time_seconds",
 			Help: "The Unix time of the last proof that a watch of the resource was caught up: a read with no later " +
 				"event, the commit time of its last event, or a ping of an idle LISTEN connection of PostgreSQL. 0 " +
 				"before the first proof of a watch.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 
 	// registerMetrics runs the registration of the metrics once.
@@ -151,7 +133,7 @@ func RegisterMetrics() {
 		legacyregistry.MustRegister(
 			requestDuration,
 			requestErrors,
-			writeLockWait,
+			lockWait,
 			lastRevision,
 			watchEnds,
 			watchProofTime,
@@ -159,9 +141,9 @@ func RegisterMetrics() {
 	})
 }
 
-// ObserveWriteLockWait records the wait of a group of writes of the resource for the row lock of the counter.
-func ObserveWriteLockWait(resource string, start time.Time) {
-	writeLockWait.WithLabelValues(resource).Observe(time.Since(start).Seconds())
+// ObserveLockWait records the wait of a group of writes of the resource for the lock that orders the groups.
+func ObserveLockWait(resource string, start time.Time) {
+	lockWait.WithLabelValues(resource).Observe(time.Since(start).Seconds())
 }
 
 // RecordRevision records the last revision that the storage of the resource wrote or read.
@@ -189,11 +171,11 @@ func WatchProof(resource string) metrics.GaugeMetric {
 // errorKind returns the label of the error of a request of a driver.
 func errorKind(err error) string {
 	switch {
-	case errors.Is(err, ErrConflict):
+	case errors.Is(err, sharederrors.ErrConflict):
 		return errorConflict
-	case errors.Is(err, ErrTooOld):
-		return errorTooOld
-	case errors.Is(err, ErrFutureRevision):
+	case errors.Is(err, sharederrors.ErrTooOld):
+		return sharedtypes.MetricsValueTooOld
+	case errors.Is(err, sharederrors.ErrFutureRevision):
 		return errorFutureRevision
 	default:
 		return errorOther
@@ -213,7 +195,7 @@ func instrument(driver Driver, resource schema.GroupResource) Driver {
 	RegisterMetrics()
 
 	for _, operation := range []string{operationGet, operationRange, operationRevision, operationWrite} {
-		for _, kind := range []string{errorConflict, errorTooOld, errorFutureRevision, errorOther} {
+		for _, kind := range []string{errorConflict, sharedtypes.MetricsValueTooOld, errorFutureRevision, errorOther} {
 			requestErrors.WithLabelValues(resource.String(), operation, kind)
 		}
 	}

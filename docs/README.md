@@ -13,7 +13,7 @@ and how it works.
 ### [INTEGRATIONS.md](INTEGRATIONS.md): Use the Pipeline
 
 **For platform engineers**. It is a 10-minute read. It shows how your schedulers, monitors and repair systems work with
-the pipeline: the quarantine marks, the Node conditions, the plugins and the drain modes.
+the pipeline: the quarantine marks, the `Incident`s and their metrics, the plugins and the drain modes.
 
 ### [DATA_FLOW.md](DATA_FLOW.md): Architecture
 
@@ -39,8 +39,8 @@ The parts of the pipeline, in the order of the flow:
 - [Drain](drainer.md): the stage that moves the workloads off the node.
 - [Log Collection](log-collection.md): the stage that collects the logs of the node.
 - [Remediation](remediation.md): the stage that repairs and tests the node, with the recovery ladder.
-- [Incident Controller](incident-controller.md): the TTL of the `Incident`s, and the Node conditions and the state label
-  of its flags.
+- [Incident Controller](incident-controller.md): the TTL of the `Incident`s, and the gauges of the open failures and of
+  the state of each node.
 - [Validation](validation.md): the tests of the `ValidationRequest`s, and the gate of the new nodes.
 - [Preflight](preflight.md): the checks of the pods of a workload before they start.
 

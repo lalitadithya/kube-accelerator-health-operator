@@ -9,7 +9,7 @@
 //
 // VersionedNodeMergePatch makes a merge patch of only the labels, the taints and the cordon of a Node. Thus a pruned
 // cache cannot write its gaps over the live Node. Each patch has the resourceVersion of the cached Node. Thus a patch
-// from a stale Node gets a conflict, and the controller runs the pass again.
+// from a stale Node gets a conflict, and the controller runs the reconcile again.
 //
 // NewScheme puts the Incidents and the IncidentReports in the API group of the apiserver when it serves them. An
 // APIGroupRoute sends the requests of that group straight to the apiserver, with the token of the client.

@@ -9,10 +9,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-// ResourceSlicesVar is the CEL variable of the ResourceSlices of the node, which a criterion and a NewNode rule read.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: resourceSlicesVariable
-const ResourceSlicesVar = "resourceSlices"
-
 // CriteriaOptions returns the CEL options of the readiness criteria: resourceSlices, quantity(), now(), and more.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: buildCELEnvironment
 func CriteriaOptions() []cel.EnvOption {

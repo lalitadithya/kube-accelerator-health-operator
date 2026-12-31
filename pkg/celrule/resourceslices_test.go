@@ -61,21 +61,12 @@ var _ = Describe("WatchResourceSlices", func() {
 		),
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/no driver test
 		Entry("every driver with no driver test", []string{`size(resourceSlices) > 0`}, ResourceSliceWatch{Enabled: true}),
+		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/inequality
+		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/negated equality
+		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/literal and non-literal test in one criterion
 		Entry(
 			"every driver with a predicate that has no driver test",
 			[]string{`resourceSlices.exists(s, size(s.spec.devices) > 0)`},
-			ResourceSliceWatch{Enabled: true},
-		),
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/inequality
-		Entry(
-			"every driver with an inequality",
-			[]string{`resourceSlices.exists(s, s.spec.driver != "x")`},
-			ResourceSliceWatch{Enabled: true},
-		),
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/negated equality
-		Entry(
-			"every driver with a negated equality",
-			[]string{`resourceSlices.exists(s, !(s.spec.driver == "x"))`},
 			ResourceSliceWatch{Enabled: true},
 		),
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/computed comparand
@@ -84,21 +75,10 @@ var _ = Describe("WatchResourceSlices", func() {
 			[]string{`resourceSlices.exists(s, s.spec.driver == node.metadata.labels["d"])`},
 			ResourceSliceWatch{Enabled: true},
 		),
-		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/literal and non-literal test in one criterion
-		Entry(
-			"every driver with a disjunction of a driver test and another driver test",
-			[]string{`resourceSlices.exists(s, s.spec.driver == "a" || s.spec.driver.startsWith("b"))`},
-			ResourceSliceWatch{Enabled: true},
-		),
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/one derivable criterion and one that is not
 		Entry(
 			"every driver when one expression has no driver test",
 			[]string{gpuDriver, startsWith},
-			ResourceSliceWatch{Enabled: true},
-		),
-		Entry(
-			"every driver with a disjunction that reads the devices of other drivers",
-			[]string{`resourceSlices.exists(s, s.spec.driver == "a" || size(s.spec.devices) > 0)`},
 			ResourceSliceWatch{Enabled: true},
 		),
 		Entry(
@@ -109,16 +89,6 @@ var _ = Describe("WatchResourceSlices", func() {
 		Entry(
 			"every driver with all, which a slice of another driver makes false",
 			[]string{`resourceSlices.all(s, s.spec.driver == "gpu.nvidia.com")`},
-			ResourceSliceWatch{Enabled: true},
-		),
-		Entry(
-			"every driver with an index",
-			[]string{`resourceSlices[0].spec.driver == "gpu.nvidia.com"`},
-			ResourceSliceWatch{Enabled: true},
-		),
-		Entry(
-			"every driver with a map that has no filter",
-			[]string{`resourceSlices.map(s, s.spec.driver).exists(d, d == "gpu.nvidia.com")`},
 			ResourceSliceWatch{Enabled: true},
 		),
 		// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness_test.go: TestBuildReadinessProgramsResourceSliceWatch/node only

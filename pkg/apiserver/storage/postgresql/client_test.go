@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // readOnlyUser is a user whose sessions are read-only, as on a standby.
@@ -81,7 +82,10 @@ var _ = Describe("The client of PostgreSQL", func() {
 			counterHolder, err := primary.Admin().BeginTx(ctx, nil)
 			Expect(err).NotTo(HaveOccurred())
 
-			_, err = counterHolder.ExecContext(ctx, "SELECT revision FROM "+table(schemaName, metaSuffix)+" FOR UPDATE")
+			_, err = counterHolder.ExecContext(
+				ctx,
+				"SELECT revision FROM "+table(schemaName, sharedtypes.MetaSuffix)+" FOR UPDATE",
+			)
 			Expect(err).NotTo(HaveOccurred())
 
 			written := make(chan error, 1)

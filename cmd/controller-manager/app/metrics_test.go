@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -16,6 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // accountToken returns a token of a new ServiceAccount in the namespace default, with the ClusterRole role if any.
@@ -58,8 +59,8 @@ func accountToken(ctx context.Context, role string) string {
 	return tokenRequest.Status.Token
 }
 
-// scrapeSecure reads /metrics of the replica over HTTPS with the token, and returns the status code and the body.
-func (r *replica) scrapeSecure(ctx context.Context, token string) (int, string) {
+// scrapeStatus gets /metrics of the replica over HTTPS with the token, and returns only its status code, or 0.
+func (r *replica) scrapeStatus(ctx context.Context, token string) int {
 	GinkgoHelper()
 
 	request, err := http.NewRequestWithContext(
@@ -83,46 +84,29 @@ func (r *replica) scrapeSecure(ctx context.Context, token string) (int, string) 
 
 	response, err := httpClient.Do(request)
 	if err != nil {
-		return 0, err.Error()
+		return 0
 	}
 	defer response.Body.Close()
 
-	body, err := io.ReadAll(response.Body)
-	Expect(err).NotTo(HaveOccurred())
-
-	return response.StatusCode, string(body)
+	return response.StatusCode
 }
 
 // The secure metrics endpoint of a controller, which needs a token with the right to get /metrics.
 var _ = Describe("The metrics of a controller", func() {
-	It("need a token with the right to get /metrics", func(ctx SpecContext) {
-		metricsReader := &rbacv1.ClusterRole{
-			ObjectMeta: metav1.ObjectMeta{Name: "metrics-reader-" + utilrand.String(6)},
-			Rules: []rbacv1.PolicyRule{{
-				NonResourceURLs: []string{"/metrics"},
-				Verbs:           []string{"get"},
-			}},
-		}
-		Expect(env.Client.Create(ctx, metricsReader)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, metricsReader))).To(Succeed())
+	It("need a token with the right to get /metrics, which the ClusterRole metrics-reader of the chart gives",
+		func(ctx SpecContext) {
+			controllerManager := startReplica("--controllers=incident", "--leader-elect=false", "--metrics-secure=true")
+
+			Eventually(controllerManager.scrapeStatus).
+				WithArguments(ctx, "").
+				Should(Equal(http.StatusUnauthorized))
+
+			Expect(controllerManager.scrapeStatus(ctx, accountToken(ctx, ""))).To(Equal(http.StatusForbidden))
+
+			token := accountToken(ctx, sharedtypes.ReleaseNamespace+"-metrics-reader")
+
+			Eventually(controllerManager.scrapeStatus).
+				WithArguments(ctx, token).
+				Should(Equal(http.StatusOK))
 		})
-
-		controllerManager := startReplica("--controllers=incident", "--leader-elect=false", "--metrics-secure=true")
-
-		Eventually(func(g Gomega) {
-			code, _ := controllerManager.scrapeSecure(ctx, "")
-			g.Expect(code).To(Equal(http.StatusUnauthorized))
-		}).Should(Succeed())
-
-		code, _ := controllerManager.scrapeSecure(ctx, accountToken(ctx, ""))
-		Expect(code).To(Equal(http.StatusForbidden))
-
-		token := accountToken(ctx, metricsReader.Name)
-
-		Eventually(func(g Gomega) {
-			code, _ := controllerManager.scrapeSecure(ctx, token)
-			g.Expect(code).To(Equal(http.StatusOK))
-		}).Should(Succeed())
-	})
 })

@@ -12,30 +12,10 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
-// State is the state of a ValidationRequest of the remediation stage.
-// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRState
-type State string
-
-// The states of a ValidationRequest.
-// NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStateInProgress
-const (
-	// StateInProgress is the state of a request with no phase, or with the phase Pending or Running.
-	StateInProgress State = "InProgress"
-	// StateSucceeded is the state of a request that ran each of its tests on its target and succeeded.
-	StateSucceeded State = "Succeeded"
-	// StateFailed is the state of a request that failed, or that did not test its node or skipped a test.
-	StateFailed State = "Failed"
-)
-
-// maxReportedResults is the maximum number of results that the message of a failed validation names.
-const maxReportedResults = 5
-
-// fieldManager is the field manager of the applies of the remediation controller.
-const fieldManager = "remediation"
-
-// Create applies the ValidationRequest named name, which incident controls and which runs tests on target.
+// Create applies the ValidationRequest named name, which incident controls and refers to, and which tests target.
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.CreateValidationRequest
 func Create(
 	ctx context.Context,
@@ -47,16 +27,22 @@ func Create(
 ) (*incidentv1alpha1.ValidationRequest, error) {
 	logger := klog.FromContext(ctx)
 
+	incidentRef, err := kubeclient.TypedReference(incident, kubeClient.Scheme())
+	if err != nil {
+		return nil, fmt.Errorf("failed to refer to the Incident of ValidationRequest %s: %w", name, err)
+	}
+
 	validationRequest := &incidentv1alpha1.ValidationRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: incidentv1alpha1.ValidationRequestSpec{
-			Targets: []incidentv1alpha1.ValidationTarget{target},
-			Tests:   tests,
-			Trigger: incidentv1alpha1.ValidationTriggerRevalidation,
+			Targets:     []incidentv1alpha1.ValidationTarget{target},
+			Tests:       tests,
+			Trigger:     incidentv1alpha1.ValidationTriggerRevalidation,
+			IncidentRef: &incidentRef,
 		},
 	}
 
-	err := controllerutil.SetControllerReference(
+	err = controllerutil.SetControllerReference(
 		incident,
 		validationRequest,
 		kubeClient.Scheme(),
@@ -66,13 +52,20 @@ func Create(
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
 	}
 
-	created, err := kubeclient.ApplyControlled(ctx, kubeClient, kubeClient, incident, validationRequest, fieldManager)
+	created, err := kubeclient.ApplyControlled(
+		ctx,
+		kubeClient,
+		kubeClient,
+		incident,
+		validationRequest,
+		sharedtypes.RemediationController,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply the ValidationRequest %s: %w", name, err)
 	}
 
 	logger.V(2).Info("Applied the ValidationRequest",
-		"node", incidentv1alpha1.NodeName(&incident.Spec),
+		"node", incident.Spec.NodeMeta.Name,
 		"validationRequest", name,
 		"tests", tests,
 		"created", created)
@@ -82,32 +75,32 @@ func Create(
 
 // StateOf returns the state of request, with a message for a request that did not succeed or skipped a test.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRStatusChecker.checkCondition
-func StateOf(validationRequest *incidentv1alpha1.ValidationRequest) (State, string) {
+func StateOf(validationRequest *incidentv1alpha1.ValidationRequest) (sharedtypes.RequestState, string) {
 	skipped := validationRequest.Status.Skipped
 
 	switch validationRequest.Status.Phase {
 	case incidentv1alpha1.ValidationPhaseSucceeded:
 		switch {
 		case skipped != nil && len(skipped.Nodes) > 0:
-			return StateFailed, fmt.Sprintf(
+			return sharedtypes.RequestStateFailed, fmt.Sprintf(
 				"The ValidationRequest %s did not test its node: it no longer exists",
 				validationRequest.Name,
 			)
 		case skipped != nil && len(skipped.Tests) > 0:
-			return StateFailed, fmt.Sprintf(
+			return sharedtypes.RequestStateFailed, fmt.Sprintf(
 				"The ValidationRequest %s skipped the tests %s: they need more nodes in a run",
 				validationRequest.Name,
 				strings.Join(skipped.Tests, ", "),
 			)
 		}
 
-		return StateSucceeded, ""
+		return sharedtypes.RequestStateSucceeded, ""
 	case incidentv1alpha1.ValidationPhaseFailed:
-		return StateFailed, failureMessage(validationRequest)
+		return sharedtypes.RequestStateFailed, failureMessage(validationRequest)
 	case incidentv1alpha1.ValidationPhasePending, incidentv1alpha1.ValidationPhaseRunning:
 	}
 
-	return StateInProgress, ""
+	return sharedtypes.RequestStateInProgress, ""
 }
 
 // failureMessage describes a ValidationRequest that failed, with the results of the tests that did not pass.

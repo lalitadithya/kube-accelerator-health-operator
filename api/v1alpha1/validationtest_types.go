@@ -5,6 +5,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// The label of the ClusterRoles whose rules the chart aggregates for the validation controller and the cache.
+const (
+	// AggregateToValidationLabel is the label of a ClusterRole of a test runner, with AggregateToValidationLabelValue.
+	AggregateToValidationLabel = "accelerator-health.node.x-k8s.io/aggregate-to-validation"
+	// AggregateToValidationLabelValue is the value of AggregateToValidationLabel.
+	AggregateToValidationLabelValue = "true"
+)
+
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: BatchFailurePolicy
 
 // BatchFailurePolicy is what the core does with a test that cannot get the minimum number of nodes of a batch.

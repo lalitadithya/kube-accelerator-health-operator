@@ -14,26 +14,26 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
-// Record applies section and condition, the status of the stage fieldOwner, to incident, and returns the reply.
+// Record applies status and condition to incident as the stage fieldOwner, and returns the reply.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/nodestore.go: nodeStore.writeSection
 func Record(
 	ctx context.Context,
 	kubeClient client.Client,
 	incident *incidentv1alpha1.Incident,
 	fieldOwner string,
-	section *incidentv1alpha1.IncidentStatus,
+	status *incidentv1alpha1.IncidentStatus,
 	condition metav1.Condition,
 ) (*unstructured.Unstructured, error) {
 	logger := klog.FromContext(ctx)
 
 	if condition.Type != "" {
-		condition.ObservedGeneration = generationOf(incident, condition)
-		section.Conditions = []metav1.Condition{condition}
+		status.Conditions = []metav1.Condition{condition}
 	}
 
-	reply, err := kubeclient.ApplyStatus(ctx, kubeClient, incident, section, fieldOwner, false)
+	reply, err := kubeclient.ApplyStatus(ctx, kubeClient, incident, status, fieldOwner, false)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"failed to record the status of the %s stage in Incident %s: %w",
@@ -44,19 +44,19 @@ func Record(
 	}
 
 	observeRecord(fieldOwner, incident, condition, time.Now())
-	addChange(ctx, incident, condition)
+	AddChange(ctx, incident, incident.Status.Conditions, condition)
 
 	span := trace.SpanFromContext(ctx)
 	span.AddEvent("stage.recorded", trace.WithAttributes(
-		attribute.String(labelStage, fieldOwner),
+		attribute.String(sharedtypes.MetricsLabelStage, fieldOwner),
 		attribute.String("condition.type", condition.Type),
 		attribute.String("condition.status", string(condition.Status)),
 		attribute.String("condition.reason", condition.Reason),
 	))
 
 	logger.V(2).Info("Recorded the stage",
-		"node", incidentv1alpha1.NodeName(&incident.Spec),
-		labelStage, fieldOwner,
+		"node", incident.Spec.NodeMeta.Name,
+		sharedtypes.MetricsLabelStage, fieldOwner,
 		"condition", condition.Type,
 		"status", condition.Status,
 		"reason", condition.Reason,

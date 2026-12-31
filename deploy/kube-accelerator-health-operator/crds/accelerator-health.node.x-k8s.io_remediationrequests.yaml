@@ -76,10 +76,36 @@ spec:
                 required:
                 - kind
                 type: object
+              incidentRef:
+                description: 'IncidentRef is the Incident of the remediation: the
+                  group that serves the Incidents, the kind Incident, the name.'
+                properties:
+                  apiGroup:
+                    description: |-
+                      APIGroup is the group for the resource being referenced.
+                      If APIGroup is not specified, the specified Kind must be in the core API group.
+                      For any other third-party types, APIGroup is required.
+                    type: string
+                  kind:
+                    description: Kind is the type of resource being referenced
+                    type: string
+                  name:
+                    description: Name is the name of resource being referenced
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace is the namespace of resource being referenced
+                      Note that when a namespace is specified, a gateway.networking.k8s.io/ReferenceGrant object is required in the referent namespace to allow that namespace's owner to accept the reference. See the ReferenceGrant documentation for details.
+                      (Alpha) This field requires the CrossNamespaceVolumeDataSource feature gate to be enabled.
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
               parameters:
                 additionalProperties:
                   type: string
-                description: Parameters are the parameters of the remediation section
+                description: Parameters are the parameters of the remediation policy
                   of the rule that decided the remediation.
                 maxProperties: 32
                 type: object
@@ -91,6 +117,7 @@ spec:
                 type: string
             required:
             - impactSelector
+            - incidentRef
             - recoveryAction
             type: object
             x-kubernetes-validations:

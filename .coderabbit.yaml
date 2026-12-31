@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews the pull requests to main and stays quiet: it reports real problems, and it writes no summary,
+# diagram or other text around them.
+reviews:
+  profile: chill
+  auto_approvals:
+    enabled: false
+  high_level_summary: false
+  review_status: false
+  review_info: false
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  poem: false
+  in_progress_fortune: false
+
+  # Generated files. "make gen" and "make apiserver-gen" write them, and nobody changes them by hand.
+  path_filters:
+    - "!**/zz_generated.*"
+    - "!pkg/apiserver/generated/**"
+    - "!**/*.pb.go"
+    - "!deploy/kube-accelerator-health-operator/crds/**"
+    - "!deploy/kube-accelerator-health-operator/files/crds/**"
+
+  auto_review:
+    enabled: true
+    drafts: false
+
+  # CI runs golangci-lint with the configuration of the repository.
+  tools:
+    golangci-lint:
+      enabled: false
+    shellcheck:
+      enabled: true
+    actionlint:
+      enabled: true
+    gitleaks:
+      enabled: true
+
+  pre_merge_checks:
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+
+chat:
+  auto_reply: false

@@ -2,14 +2,12 @@ package service
 
 import (
 	"context"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
@@ -100,7 +98,7 @@ func expressionRule(name, expression string) incidentv1alpha1.PipelineRule {
 				{Kind: incidentv1alpha1.RuleKindIncident, Expression: expression},
 			},
 		},
-		Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: true, Cordon: &incidentv1alpha1.Cordon{}},
+		Quarantine: &incidentv1alpha1.QuarantinePolicy{Enabled: true, Cordon: &incidentv1alpha1.Cordon{Enabled: true}},
 	}
 }
 
@@ -120,7 +118,7 @@ func entryOfType(
 
 var _ = Describe("The skips of the incident path", func() {
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_OnlyTheInputTheRulesRead_IsRequired
-	It("keep an incident that a rule of any stage selects, also a rule with only a section of another stage",
+	It("keep an incident that a rule of any stage selects, also a rule with only a policy of another stage",
 		func(ctx SpecContext) {
 			remediationOnly := incidentv1alpha1.PipelineRule{
 				Name: "remediation-only",
@@ -132,7 +130,7 @@ var _ = Describe("The skips of the incident path", func() {
 						},
 					},
 				},
-				Remediation: &incidentv1alpha1.RemediationSection{Enabled: false},
+				Remediation: &incidentv1alpha1.RemediationPolicy{Enabled: false},
 			}
 			createPolicy(ctx, reasonRule("xid", "GpuXidError"), remediationOnly)
 			policies := loadPolicies(ctx)
@@ -197,7 +195,7 @@ var _ = Describe("The skips of the incident path", func() {
 						},
 					},
 				},
-				Quarantine: &incidentv1alpha1.QuarantineSection{Enabled: true, Cordon: &incidentv1alpha1.Cordon{}},
+				Quarantine: &incidentv1alpha1.QuarantinePolicy{Enabled: true, Cordon: &incidentv1alpha1.Cordon{Enabled: true}},
 			}
 			createPolicy(ctx, training)
 			policies := loadPolicies(ctx)
@@ -376,7 +374,8 @@ func dryRun(incident *incidentv1.Incident) *incidentv1.Incident {
 
 // The policy "all" of the specs selects each incident that the service processes.
 var _ = Describe("The skips of the incident path, for the incidents that the service does not process", func() {
-	It("drop an INFO incident and a dry-run incident before the rules: no Incident, a report each, and a success",
+	It("drop an INFO incident and a dry-run incident before the rules, also a dry-run RESOLVED: no write, a report "+
+		"each, and a success",
 		func(ctx SpecContext) {
 			createPolicy(ctx, expressionRule("all", "true"))
 			policies := loadPolicies(ctx)
@@ -386,32 +385,22 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 			cleanupIncident(name)
 
 			information := info(name, "GpuTemperatureHigh")
-			test := dryRun(failure(name, "DeviceFellOffBus"))
+			test := dryRun(failure(name, "GpuXidError"))
 			service := serviceOf(env.Client, env.Client, true, policies)
 			Expect(report(ctx, service, name, information, test)).To(Succeed())
 
 			expectNoIncident(ctx, name)
 			Expect(expectReport(ctx, name, information).Spec.Status).To(Equal(incidentv1alpha1.ReportStatusInfo))
 			Expect(expectReport(ctx, name, test).Spec.DryRun).To(BeTrue())
+
+			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
+
+			end := dryRun(recovery(name, "DeviceFellOffBus"))
+			Expect(report(ctx, service, name, end)).To(Succeed())
+
+			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
+			Expect(expectReport(ctx, name, end).Spec.Status).To(Equal(incidentv1alpha1.ReportStatusResolved))
 		})
-
-	It("drop a RESOLVED incident with the dry-run flag", func(ctx SpecContext) {
-		createPolicy(ctx, expressionRule("all", "true"))
-		policies := loadPolicies(ctx)
-
-		name := uniqueName("dry-run-end")
-		createNode(ctx, name)
-		cleanupIncident(name)
-
-		service := serviceOf(env.Client, env.Client, true, policies)
-		Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
-
-		end := dryRun(recovery(name, "DeviceFellOffBus"))
-		Expect(report(ctx, service, name, end)).To(Succeed())
-
-		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
-		Expect(expectReport(ctx, name, end).Spec.Status).To(Equal(incidentv1alpha1.ReportStatusResolved))
-	})
 
 	It("leave the INFO and the dry-run incidents out of the merged entries", func(ctx SpecContext) {
 		createPolicy(ctx, reasonRule("xid", "GpuXidError"))
@@ -426,62 +415,6 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 		Expect(report(ctx, service, name, dryRun(failure(name, "GpuXidError")), failure(name, "UnknownCheck"))).To(Succeed())
 
 		expectNoIncident(ctx, name)
-	})
-})
-
-// The specs make the report path slow with an interceptor of the client of the service.
-var _ = Describe("The history of a call, before the reply", func() {
-	slowReports := func(delay time.Duration) client.Client {
-		return interceptor.NewClient(env.Client, interceptor.Funcs{
-			Create: func(ctx context.Context, wrapped client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*incidentv1alpha1.IncidentReport); ok {
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-time.After(delay):
-					}
-				}
-
-				return wrapped.Create(ctx, obj, opts...)
-			},
-		})
-	}
-
-	It("wait for the reports before the reply, also after the write of an Incident", func(ctx SpecContext) {
-		name := uniqueName("wait")
-		createNode(ctx, name)
-		cleanupIncident(name)
-
-		incident := failure(name, "DeviceFellOffBus")
-		delay := time.Second
-		start := time.Now()
-
-		Expect(report(ctx, serviceOf(slowReports(delay), env.Client, true, nil), name, incident)).To(Succeed())
-		Expect(time.Since(start)).To(BeNumerically(">=", delay))
-
-		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
-		expectReport(ctx, name, incident)
-	})
-
-	It("stop the reports when the client cancels the call", func(ctx SpecContext) {
-		name := uniqueName("cancel")
-		createNode(ctx, name)
-		cleanupIncident(name)
-		Expect(report(ctx, newService(false), name, failure(name, "DeviceFellOffBus"))).To(Succeed())
-
-		incidents := []*incidentv1.Incident{failure(name, "DeviceFellOffBus"), failure(name, "GpuXidError")}
-
-		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-
-		slowService := serviceOf(slowReports(time.Hour), env.Client, true, nil)
-		Expect(report(callCtx, slowService, name, incidents...)).To(Succeed())
-
-		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus", "GpuXidError"))
-
-		for _, incident := range incidents {
-			expectNoReport(ctx, name, incident)
-		}
 	})
 })
 

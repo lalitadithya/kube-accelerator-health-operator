@@ -19,14 +19,10 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// listPageSize is the number of Incidents of each page of the list of a load.
-const listPageSize = 500
-
 // Load reads the states of the breakers, creates the absent ConfigMaps, and counts the quarantines of the Incidents.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: setupCircuitBreaker
 func Load(ctx context.Context, config Config) error {
-	policies := map[string]*policyBreakers{}
-	guards := map[string]guard{}
+	rules := map[string]*slidingWindowBreaker{}
 	items := config.Policies.Items()
 
 	var errs []error
@@ -34,25 +30,27 @@ func Load(ctx context.Context, config Config) error {
 	for i := range items {
 		policy := &items[i]
 
-		policyBreakers, err := loadPolicy(ctx, config.ConfigMaps, policy)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to load the circuit breakers of PipelinePolicy %s: %w", policy.Name, err))
-
-			continue
-		}
-
-		if policyBreakers == nil {
-			continue
-		}
-
-		policies[policy.Name] = policyBreakers
-
 		for j := range policy.Spec.Rules {
 			rule := &policy.Spec.Rules[j]
-			guards[incidentv1alpha1.RuleName(policy.Name, rule.Name)] = guard{
-				policyBreakers: policyBreakers,
-				breaker:        policyBreakers.breakerOf(rule.Name),
+
+			breakerEnabled := rule.CircuitBreaker != nil && rule.CircuitBreaker.Enabled
+			if !breakerEnabled {
+				continue
 			}
+
+			breaker, err := loadRule(ctx, config.ConfigMaps, policy, rule)
+			if err != nil {
+				errs = append(errs, fmt.Errorf(
+					"failed to load the circuit breaker of rule %s of PipelinePolicy %s: %w",
+					rule.Name,
+					policy.Name,
+					err,
+				))
+
+				continue
+			}
+
+			rules[rule.Name] = breaker
 		}
 	}
 
@@ -60,87 +58,72 @@ func Load(ctx context.Context, config Config) error {
 		return err
 	}
 
-	if len(policies) > 0 {
-		if err := watchNodes(ctx, config.Cache, policies); err != nil {
+	if len(rules) > 0 {
+		if err := watchNodes(ctx, config.Cache, rules); err != nil {
 			return fmt.Errorf("failed to count the Nodes of the breakers: %w", err)
 		}
 
-		if err := addQuarantines(ctx, config.APIReader, guards); err != nil {
+		if err := addQuarantines(ctx, config.APIReader, rules); err != nil {
 			return fmt.Errorf("failed to count the quarantines of the Incidents: %w", err)
 		}
 	}
 
 	install(&breakers{
-		policies:   policies,
-		guards:     guards,
+		rules:      rules,
 		configMaps: config.ConfigMaps,
 	})
 
-	klog.FromContext(ctx).Info("Loaded the circuit breakers", "policies", len(policies))
+	klog.FromContext(ctx).Info("Loaded the circuit breakers", "breakers", len(rules))
 
 	return nil
 }
 
-// loadPolicy returns the breakers of the rules of policy with the states of its ConfigMap, or nil for no breaker.
+// loadRule returns the breaker of rule of policy with the state of its ConfigMap, which it creates when it is absent.
 // NVSentinel: fault-quarantine/pkg/initializer/init.go: initializeCircuitBreaker
-func loadPolicy(
+func loadRule(
 	ctx context.Context,
 	configMaps typedcorev1.ConfigMapInterface,
 	policy *incidentv1alpha1.PipelinePolicy,
-) (*policyBreakers, error) {
-	policyBreakers := &policyBreakers{policy: policy.Name}
-
-	for i := range policy.Spec.Rules {
-		rule := &policy.Spec.Rules[i]
-
-		breakerEnabled := rule.CircuitBreaker != nil && rule.CircuitBreaker.Enabled
-		if !breakerEnabled {
-			continue
-		}
-
-		breaker, err := newSlidingWindowBreaker(policy.Name, rule)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create the breaker of rule %s: %w", rule.Name, err)
-		}
-
-		policyBreakers.breakers = append(policyBreakers.breakers, breaker)
+	rule *incidentv1alpha1.PipelineRule,
+) (*slidingWindowBreaker, error) {
+	breaker, err := newSlidingWindowBreaker(policy.Name, rule)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the breaker: %w", err)
 	}
 
-	if len(policyBreakers.breakers) == 0 {
-		return nil, nil
-	}
-
-	configMap, err := ensureConfigMap(ctx, configMaps, policy, policyBreakers)
+	configMap, err := ensureConfigMap(ctx, configMaps, policy, breaker)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get or create the ConfigMap: %w", err)
 	}
 
-	if err := policyBreakers.read(ctx, configMap); err != nil {
+	if err := breaker.read(ctx, configMap); err != nil {
 		return nil, fmt.Errorf("failed to read ConfigMap %s: %w", configMap.Name, err)
 	}
 
-	return policyBreakers, nil
+	return breaker, nil
 }
 
-// ensureConfigMap reads the ConfigMap of the policy, or creates it CLOSED when it does not exist, and checks its owner.
+// ensureConfigMap reads the ConfigMap of the breaker, or creates it CLOSED when it is absent, and checks its owner.
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.EnsureCircuitBreakerConfigMap
 // NVSentinel: fault-quarantine/pkg/informer/k8s_client.go: FaultQuarantineClient.ReadCircuitBreakerState
 func ensureConfigMap(
 	ctx context.Context,
 	configMaps typedcorev1.ConfigMapInterface,
 	policy *incidentv1alpha1.PipelinePolicy,
-	policyBreakers *policyBreakers,
+	breaker *slidingWindowBreaker,
 ) (*corev1.ConfigMap, error) {
-	configMap, err := configMaps.Get(ctx, policy.Name, metav1.GetOptions{})
+	name := ConfigMapName(breaker.rule)
 
-	switch {
-	case apierrors.IsNotFound(err):
-		configMap, err = createConfigMap(ctx, configMaps, policy, policyBreakers)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create ConfigMap %s: %w", policy.Name, err)
+	configMap, err := configMaps.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("failed to read ConfigMap %s: %w", name, err)
 		}
-	case err != nil:
-		return nil, fmt.Errorf("failed to read ConfigMap %s: %w", policy.Name, err)
+
+		configMap, err = createConfigMap(ctx, configMaps, policy, breaker)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create ConfigMap %s: %w", name, err)
+		}
 	}
 
 	if err := checkOwner(configMap, policy); err != nil {
@@ -150,79 +133,78 @@ func ensureConfigMap(
 	return configMap, nil
 }
 
-// createConfigMap creates the ConfigMap of the policy with ConfigMapLabel, the policy as owner and each breaker CLOSED.
+// createConfigMap creates the ConfigMap of a breaker with CircuitBreakerLabel, its policy as owner, and CLOSED.
 func createConfigMap(
 	ctx context.Context,
 	configMaps typedcorev1.ConfigMapInterface,
 	policy *incidentv1alpha1.PipelinePolicy,
-	policyBreakers *policyBreakers,
+	breaker *slidingWindowBreaker,
 ) (*corev1.ConfigMap, error) {
 	owner := metav1.NewControllerRef(policy, incidentv1alpha1.GroupVersion.WithKind("PipelinePolicy"))
 	owner.BlockOwnerDeletion = ptr.To(false)
 
+	name := ConfigMapName(breaker.rule)
 	created := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            policy.Name,
-			Labels:          map[string]string{ConfigMapLabel: ConfigMapLabelValue},
+			Name:            name,
+			Labels:          map[string]string{incidentv1alpha1.CircuitBreakerLabel: incidentv1alpha1.CircuitBreakerLabelValue},
 			OwnerReferences: []metav1.OwnerReference{*owner},
 		},
-		Data: policyBreakers.data(),
+		Data: breaker.data(),
 	}
 
 	configMap, err := configMaps.Create(ctx, created, metav1.CreateOptions{FieldManager: fieldManager})
-	if apierrors.IsAlreadyExists(err) {
-		configMap, err = configMaps.Get(ctx, policy.Name, metav1.GetOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("failed to read the ConfigMap that exists: %w", err)
+	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			configMap, err = configMaps.Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return nil, fmt.Errorf("failed to read the ConfigMap that exists: %w", err)
+			}
+
+			return configMap, nil
 		}
 
-		return configMap, nil
-	}
-
-	if err != nil {
 		return nil, fmt.Errorf("failed to send the ConfigMap: %w", err)
 	}
 
-	klog.FromContext(ctx).Info("Created the ConfigMap of the circuit breakers",
+	klog.FromContext(ctx).Info("Created the ConfigMap of the circuit breaker",
+		"breaker", breaker.rule,
 		"policy", policy.Name,
 		"configMap", configMap.Name)
 
 	return configMap, nil
 }
 
-// read sets the state of each breaker from configMap. A breaker with no state in it starts CLOSED.
-func (p *policyBreakers) read(ctx context.Context, configMap *corev1.ConfigMap) error {
-	p.uid = configMap.UID
+// read sets the state of the breaker from configMap. A breaker with no state in it starts CLOSED.
+func (b *slidingWindowBreaker) read(ctx context.Context, configMap *corev1.ConfigMap) error {
+	b.uid = configMap.UID
 
-	for _, breaker := range p.breakers {
-		stored := State(configMap.Data[StateKey(breaker.rule)])
-		knownState := stored == StateClosed || stored == StateTripped
+	stored := State(configMap.Data[StateKey])
+	knownState := stored == StateClosed || stored == StateTripped
 
-		unknownState := !knownState && stored != ""
-		if unknownState {
-			return fmt.Errorf("the breaker %s has the unknown state %q", breaker.rule, stored)
-		}
-
-		if knownState {
-			breaker.state = stored
-		}
-
-		breaker.storedState = stored
-		breaker.recordState()
-
-		klog.FromContext(ctx).Info("Read the state of the circuit breaker",
-			"policy", p.policy,
-			"breaker", breaker.rule,
-			"configMap", configMap.Name,
-			"state", breaker.state,
-			"storedState", stored)
+	unknownState := !knownState && stored != ""
+	if unknownState {
+		return fmt.Errorf("the breaker %s has the unknown state %q", b.rule, stored)
 	}
+
+	if knownState {
+		b.state = stored
+	}
+
+	b.storedState = stored
+	b.recordState()
+
+	klog.FromContext(ctx).Info("Read the state of the circuit breaker",
+		"breaker", b.rule,
+		"configMap", configMap.Name,
+		"state", b.state,
+		"storedState", stored)
 
 	return nil
 }
 
 // watchNodes adds the handler that counts the Nodes of each pool to the Node informer, and waits for its first list.
-func watchNodes(ctx context.Context, informers ctrlcache.Informers, policies map[string]*policyBreakers) error {
+func watchNodes(ctx context.Context, informers ctrlcache.Informers, rules map[string]*slidingWindowBreaker) error {
 	informer, err := informers.GetInformer(ctx, &corev1.Node{})
 	if err != nil {
 		return fmt.Errorf("failed to get the informer of the Nodes: %w", err)
@@ -230,10 +212,8 @@ func watchNodes(ctx context.Context, informers ctrlcache.Informers, policies map
 
 	counter := nodeCounter{ctx: ctx}
 
-	for _, policyBreakers := range policies {
-		for _, breaker := range policyBreakers.breakers {
-			counter.pools = append(counter.pools, breaker.pool)
-		}
+	for _, breaker := range rules {
+		counter.pools = append(counter.pools, breaker.pool)
 	}
 
 	registration, err := informer.AddEventHandler(counter)
@@ -249,7 +229,7 @@ func watchNodes(ctx context.Context, informers ctrlcache.Informers, policies map
 }
 
 // addQuarantines lists the Incidents from the API server, one page at a time, and counts each quarantine that holds.
-func addQuarantines(ctx context.Context, apiReader client.Reader, guards map[string]guard) error {
+func addQuarantines(ctx context.Context, apiReader client.Reader, rules map[string]*slidingWindowBreaker) error {
 	list := &incidentv1alpha1.IncidentList{}
 
 	for {
@@ -264,7 +244,7 @@ func addQuarantines(ctx context.Context, apiReader client.Reader, guards map[str
 		}
 
 		for i := range list.Items {
-			addQuarantine(ctx, guards, &list.Items[i])
+			addQuarantine(ctx, rules, &list.Items[i])
 		}
 
 		if list.Continue == "" {
@@ -273,8 +253,8 @@ func addQuarantines(ctx context.Context, apiReader client.Reader, guards map[str
 	}
 }
 
-// addQuarantine adds the node of a quarantine that holds to the quarantined slots of the breaker of its rule.
-func addQuarantine(ctx context.Context, guards map[string]guard, incident *incidentv1alpha1.Incident) {
+// addQuarantine adds the node of a quarantine that holds to the quarantined slots of the breaker of its stored rule.
+func addQuarantine(ctx context.Context, rules map[string]*slidingWindowBreaker, incident *incidentv1alpha1.Incident) {
 	quarantine := incident.Status.Quarantine
 	quarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, incidentv1alpha1.ConditionQuarantined)
 
@@ -283,16 +263,15 @@ func addQuarantine(ctx context.Context, guards map[string]guard, incident *incid
 		return
 	}
 
-	breaker := guards[quarantine.Rule].breaker
+	breaker := rules[quarantine.Rule]
 	if breaker == nil {
 		return
 	}
 
-	nodeName := incidentv1alpha1.NodeName(&incident.Spec)
+	nodeName := incident.Spec.NodeMeta.Name
 	breaker.quarantined.Insert(nodeName)
 
 	klog.FromContext(ctx).V(4).Info("Counted a quarantine that holds in the breaker of its rule",
-		"policy", breaker.policy,
 		"breaker", breaker.rule,
 		"node", nodeName)
 }

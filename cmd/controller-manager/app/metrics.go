@@ -22,12 +22,10 @@ func registerMetrics() {
 	metrics.Registry.MustRegister(productversion.BuildInfo())
 }
 
-// setFeatureFlags sets the gauge of each boolean option of the controller-manager.
+// setFeatureFlags sets the gauge of each feature of the controller-manager that an option turns on.
 func setFeatureFlags(opts options.CompletedOptions) {
 	featureflags.Set(serviceName, "use-service-account-credentials", opts.UseServiceAccountCredentials)
-	featureflags.Set(serviceName, "incidents-from-apiserver", opts.IncidentsFromAPIServer)
+	featureflags.Set(serviceName, "incidents-from-apiserver", opts.IncidentsFromAPIServer())
 	featureflags.Set(serviceName, "metrics-secure", opts.MetricsSecure)
 	featureflags.Set(serviceName, "leader-elect", opts.LeaderElection.LeaderElect)
-	featureflags.Set(serviceName, "incident-node-conditions", opts.Incident.NodeConditions)
-	featureflags.Set(serviceName, "incident-node-state-label", opts.Incident.NodeStateLabel)
 }

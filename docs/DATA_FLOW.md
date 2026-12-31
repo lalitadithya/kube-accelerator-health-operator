@@ -11,7 +11,7 @@ The pipeline is level triggered. Each controller reads the `Incident` of a node,
 3. **The stages** read the `Incident`, act on the node, and write their progress to its status.
 4. **The Kubernetes API** does each action: the cordon, the evictions, and the requests to the plugins.
 
-Data moves in one direction: from the `Incident` to the cluster. A stage never reads the section of another stage. It
+Data moves in one direction: from the `Incident` to the cluster. A stage never reads the status of another stage. It
 reads only the spec of the `Incident` and the conditions of the other stages.
 
 ```mermaid
@@ -57,7 +57,7 @@ graph TB
     L -->|log collector pod| K8S
     R -->|RemediationRequest| RP
     R -->|ValidationRequest| K8S
-    IC -->|with its flags: Node conditions, state label| K8S
+    IC -->|resolve, copy, delete| INC
 ```
 
 ---
@@ -182,18 +182,18 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 
 **What it reads:**
 
-- An `Incident` with an open entry, the cached `Node`, and the quarantine section of the top rule.
+- An `Incident` with an open entry, the cached `Node`, and the quarantine policy of the top rule.
 
 **What it writes:**
 
-- A merge patch of the `Node`: the cordon, the taint and the label of the section.
+- A merge patch of the `Node`: the cordon, the taint and the label of the policy.
 - `status.quarantine` and the condition `Quarantined` of the `Incident`.
 
 ### 5. Drain Stage
 
 **What it reads:**
 
-- An `Incident` with `Quarantined` `True`, and the drain section of the top rule.
+- An `Incident` with `Quarantined` `True`, and the drain policy of the top rule.
 - The pods of the node, and their device annotations for a partial drain.
 
 **What it writes:**
@@ -205,7 +205,7 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 
 **What it reads:**
 
-- An `Incident` with `Drained` `True`, and the log collection section of the top rule.
+- An `Incident` with `Drained` `True`, and the log collection policy of the top rule.
 
 **What it writes:**
 
@@ -217,7 +217,7 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 **What it reads:**
 
 - An `Incident` with `LogCollected` `True`.
-- The remediation and revalidation sections of the top rule.
+- The remediation and revalidation policies of the top rule.
 
 **What it writes:**
 
@@ -228,16 +228,17 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 
 **What it reads:**
 
-- Each `Incident`, and its `Node` with a flag on.
+- Each `Incident`.
 
 **What it writes:**
 
-- With its flags, a Node condition for each entry type, such as `NodeFailed`, and the label
-  `accelerator-health.node.x-k8s.io/state`.
 - The resolve of the impacts that a passed validation ends.
+- The copies of the impacts of an escalation in the node entry.
 - The delete of an `Incident` with no impact one minute after its creation.
 - The delete of an `Incident` after the release of its node.
 - The delete of an `Incident` with no activity for 14 days, but not of a paused `Incident`.
+
+It writes no `Node`. At the end of each reconcile, it sets the gauges of the node: the open failures and the state.
 
 ---
 
@@ -264,7 +265,7 @@ sequenceDiagram
     Q->>INC: status.quarantine, Quarantined=True
 
     INC-->>IC: watch event
-    IC->>K8S: with its flags: Node condition NodeFailed=True, label state=quarantined
+    IC->>IC: gauges of the node: entry NodeFailed open, state quarantined
 ```
 
 ### Scenario 2: the Full Flow
@@ -353,6 +354,7 @@ spec:
       - scope: NODE
         action: REBOOT
       resolved: false
+      revision: 1
   - type: DeviceDegraded
   - type: NodeFailed
     selector:
@@ -364,17 +366,14 @@ spec:
       match: gpu-node-17
 ```
 
-### Incident to Node Condition
+### Incident to Metrics
 
-With the flag `--incident-node-conditions`, the incident controller writes one Node condition for each entry with
-impacts:
+At the end of each reconcile, the incident controller sets the gauges of the node from the `Incident`. Each entry type
+and reason with an open impact gives a series. While `Quarantined` is `True`, the gauge of the state has one series:
 
-```yaml
-conditions:
-- type: DeviceFailed
-  status: "True"
-  reason: FailureOpen
-  message: "gpu gpu-04bf42ba-2fb4-6e4b-0211-29fef69f8b71: GpuXidError (recovery: COMPONENT_RESET)"
+```text
+accelerator_health_incident_entry_open{node="gpu-node-17",reason="GpuXidError",type="DeviceFailed"} 1
+accelerator_health_incident_state{node="gpu-node-17",state="quarantined"} 1
 ```
 
 ### Incident to RemediationRequest
@@ -399,8 +398,8 @@ spec:
 ```
 
 The name has the first 16 hexadecimal digits of the SHA-256 of `<node>/<kind>/<match>`. Then it has the action in lower
-case, with a hyphen in place of each underscore. Then it has the occurrence of the entity: the number of times its
-impacts opened, one for each impact and one for each reopen. Thus a repeated failure gets a new request.
+case, with a hyphen in place of each underscore. Then it has the revision of the entity: the sum of the revisions of
+its impacts. Thus a repeated failure gets a new request.
 
 ### Incident to ValidationRequest
 
@@ -437,7 +436,7 @@ spec:
 | Log collection stage | `Pod` | Kubernetes API | Pods | Collect the logs. |
 | Remediation stage | `RemediationRequest` | Kubernetes API | Remediation plugin | Repair the entity. |
 | Remediation stage | `ValidationRequest` | Kubernetes API | Validation controller | Test the entity. |
-| Incident controller | Node conditions, label, with its flags | Kubernetes API | Nodes | Show the failure. |
+| Incident controller | Gauges of each node | Metrics endpoint | Prometheus | Show the failure and the state. |
 
 ---
 
@@ -455,8 +454,7 @@ spec:
 
 - **Authentication**: each controller uses the token of its own ServiceAccount, `<controller>-controller`.
 - **Authorization**: RBAC, with one `ClusterRole` for each controller.
-- **Writes**: server-side apply of the status sections and of the Node conditions of a flag, and merge patches of a
-  quarantine.
+- **Writes**: server-side apply of the stage statuses, and merge patches of a quarantine.
 
 ### Database Connections
 
@@ -471,8 +469,8 @@ spec:
 ## Key Points
 
 1. **One object for each node**: the `Incident` holds the failures of the node and the progress of each stage.
-2. **Level triggered**: each pass reads the current state, and repeats an action that someone undid.
-3. **One writer for each part**: each stage writes only its own status section and condition.
+2. **Level triggered**: each reconcile reads the current state, and repeats an action that someone undid.
+3. **One writer for each part**: each stage writes only its own status and condition.
 4. **Kubernetes native**: each action is a Kubernetes API call, and an audit log records it. The audit log of the
    kube-apiserver records the requests that reach it. The audit file of each apiserver pod records the gRPC calls. With
    a database, it also records the requests of the API of the apiserver: the direct requests of the controllers and the

@@ -63,7 +63,10 @@ func (d *Driver) snapshotRange(
 		return nil, fmt.Errorf("failed to read the current revision: %w", err)
 	}
 
-	revision, err := revisionOfRead(request.Revision, current, oldestEvent, d.partitions != nil)
+	laterEventsKept := oldestEvent.Valid && oldestEvent.Int64 <= request.Revision+1
+	history := d.partitions != nil
+
+	revision, err := mvcc.ReadRevision(request.Revision, current, laterEventsKept || history)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check the revision %d: %w", request.Revision, err)
 	}
@@ -89,22 +92,6 @@ func (d *Driver) snapshotRange(
 	}
 
 	return mvcc.NewRangeResponse(request, entries, revision, count), nil
-}
-
-// revisionOfRead returns the revision of a read at requested, or current for 0, while the later events or history stay.
-func revisionOfRead(requested, current int64, oldestEvent sql.NullInt64, history bool) (int64, error) {
-	laterEventsKept := oldestEvent.Valid && oldestEvent.Int64 <= requested+1
-
-	switch {
-	case requested == 0:
-		return current, nil
-	case requested > current:
-		return 0, mvcc.ErrFutureRevision
-	case requested == current || laterEventsKept || history:
-		return requested, nil
-	default:
-		return 0, fmt.Errorf("%w: the events after the revision %d are deleted", mvcc.ErrTooOld, requested)
-	}
 }
 
 // readEntries reads the entries from start to end, or with no end for nil, at revision: at most limit, or all for 0.
@@ -136,7 +123,7 @@ func (d *Driver) readEntries(
 			entry mvcc.Entry
 		)
 
-		if err := rows.Scan(&key, &value, &entry.ModRevision, &entry.CreateRevision); err != nil {
+		if err := rows.Scan(&key, &value, &entry.ModRevision); err != nil {
 			return nil, fmt.Errorf("failed to read an entry: %w", err)
 		}
 

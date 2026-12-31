@@ -6,6 +6,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,17 +17,43 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
-// The metrics that tell which replica runs the controller.
+// The reasons of the failures of the specs.
 const (
-	// leaderMetric is 1 on the leader of a lease.
-	leaderMetric = "leader_election_master_status"
-	// reconcileMetric counts the passes of a controller.
-	reconcileMetric = "controller_runtime_reconcile_total"
-	// incidentController is the label of the incident controller.
-	incidentController = `controller="incident-controller"`
+	// xidReason is the reason of a failure that the rule of breakerPolicy quarantines.
+	xidReason = "GpuXidError"
+	// nvlinkReason is the reason of a failure that the rule of openPolicy quarantines.
+	nvlinkReason = "GpuNvlinkWatch"
 )
+
+// deleteLeaseAfterSpec deletes the lease of the leader election after the spec, when its replicas are gone.
+func deleteLeaseAfterSpec() {
+	DeferCleanup(func(ctx SpecContext) {
+		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: leaseNamespace, Name: sharedtypes.ControllerManagerLease}}
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, lease))).To(Succeed())
+	})
+}
+
+// leaseHolder returns the identity of the replica that holds the lease of the leader election, or "" with none.
+func leaseHolder(ctx context.Context) string {
+	GinkgoHelper()
+
+	lease := &coordinationv1.Lease{}
+	key := client.ObjectKey{Namespace: leaseNamespace, Name: sharedtypes.ControllerManagerLease}
+
+	err := env.Client.Get(ctx, key, lease)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ""
+		}
+
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	return ptr.Deref(lease.Spec.HolderIdentity, "")
+}
 
 // expectDeletedByTTL creates the Incident of a released node with no entry, and waits until a TTL rule deletes it.
 func expectDeletedByTTL(ctx context.Context, nodeName string) {
@@ -70,11 +97,11 @@ func breakerPolicy(name string) *incidentv1alpha1.PipelinePolicy {
 						Expression: "true",
 					}},
 				},
-				Quarantine: &incidentv1alpha1.QuarantineSection{
+				Quarantine: &incidentv1alpha1.QuarantinePolicy{
 					Enabled: true,
-					Cordon:  &incidentv1alpha1.Cordon{},
+					Cordon:  &incidentv1alpha1.Cordon{Enabled: true},
 				},
-				CircuitBreaker: &incidentv1alpha1.CircuitBreaker{
+				CircuitBreaker: &incidentv1alpha1.CircuitBreakerPolicy{
 					Enabled:                true,
 					MaxQuarantinedInWindow: ptr.To(intstr.FromInt32(1)),
 				},
@@ -83,8 +110,31 @@ func breakerPolicy(name string) *incidentv1alpha1.PipelinePolicy {
 	}
 }
 
-// createFailedNode creates the Node and the Incident of a failed GPU of the node, and deletes them at the end.
-func createFailedNode(ctx context.Context, nodeName string) {
+// openPolicy returns a PipelinePolicy whose rule, of a higher priority and with no breaker, cordons for nvlinkReason.
+func openPolicy(name string) *incidentv1alpha1.PipelinePolicy {
+	return &incidentv1alpha1.PipelinePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: incidentv1alpha1.PipelinePolicySpec{
+			Rules: []incidentv1alpha1.PipelineRule{{
+				Name:     "nvlink",
+				Priority: 10,
+				Match: incidentv1alpha1.Match{
+					All: []incidentv1alpha1.Rule{{
+						Kind:       incidentv1alpha1.RuleKindIncident,
+						Expression: "incident.impact.exists(i, i.reason == '" + nvlinkReason + "')",
+					}},
+				},
+				Quarantine: &incidentv1alpha1.QuarantinePolicy{
+					Enabled: true,
+					Cordon:  &incidentv1alpha1.Cordon{Enabled: true},
+				},
+			}},
+		},
+	}
+}
+
+// createFailedNode creates the Node and the Incident of a GPU failure of reason, and deletes them at the end.
+func createFailedNode(ctx context.Context, nodeName, reason string) {
 	GinkgoHelper()
 
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
@@ -94,7 +144,7 @@ func createFailedNode(ctx context.Context, nodeName string) {
 		Type: incidentv1alpha1.IncidentTypeDeviceFailed,
 		Impact: []incidentv1alpha1.Impact{{
 			Entity: incidentv1alpha1.EntityOf(incidentv1alpha1.EntitySelector{Kind: "gpu", Match: "gpu-0"}),
-			Reason: "GpuXidError",
+			Reason: reason,
 			Agent:  "monitors/gpu-monitor",
 		}},
 	}
@@ -128,120 +178,85 @@ func quarantineReason(ctx context.Context, nodeName string) string {
 	return incidentv1alpha1.ConditionReason(incident.Status.Conditions, incidentv1alpha1.ConditionQuarantined)
 }
 
-// breakerState reads the state of the breaker of the policy from its ConfigMap, or "" with no ConfigMap.
+// breakerState reads the state of the breaker of the first rule of the policy from its ConfigMap, or "" with none.
 func breakerState(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) string {
 	GinkgoHelper()
 
 	configMap := &corev1.ConfigMap{}
-	key := client.ObjectKey{Namespace: leaseNamespace, Name: policy.Name}
+	key := client.ObjectKey{Namespace: leaseNamespace, Name: breaker.ConfigMapName(policy.Spec.Rules[0].Name)}
 
 	err := env.Client.Get(ctx, key, configMap)
-	if apierrors.IsNotFound(err) {
-		return ""
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ""
+		}
+
+		Expect(err).NotTo(HaveOccurred())
 	}
 
-	Expect(err).NotTo(HaveOccurred())
-
-	return configMap.Data[breaker.StateKey(policy.Spec.Rules[0].Name)]
+	return configMap.Data[breaker.StateKey]
 }
 
 // The leader election of the replicas, with one lease that the leader releases when it stops.
 var _ = Describe("The leader election of the controller-manager", func() {
-	It("runs the controllers in exactly one of two replicas, and in the other after the leader stops",
-		func(ctx SpecContext) {
-			const lease = "incident-leader-election"
-
-			leaseLabel := `name="` + lease + `"`
-			flags := []string{
-				"--controllers=incident",
-				"--leader-elect-resource-name=" + lease,
-				"--leader-elect-resource-namespace=" + leaseNamespace,
-				"--leader-elect-retry-period=500ms",
-			}
-
-			leader := startReplica(flags...)
-			Eventually(leader.metric).
-				WithArguments(leaderMetric, leaseLabel).
-				Should(Equal(1.0))
-
-			follower := startReplica(flags...)
-
-			By("the leader deletes the Incident of a released node, and the other replica runs no controller")
-			expectDeletedByTTL(ctx, "released-node-1")
-			Expect(leader.metric(reconcileMetric, incidentController)).To(BeNumerically(">", 0))
-			Expect(follower.metric(reconcileMetric, incidentController)).To(Equal(-1.0))
-			Expect(follower.metric(leaderMetric, leaseLabel)).NotTo(Equal(1.0))
-
-			By("the leader stops: the other replica takes over before the lease of 60s expires")
-			leader.stop()
-			Eventually(follower.metric).
-				WithArguments(leaderMetric, leaseLabel).
-				WithTimeout(10 * time.Second).
-				Should(Equal(1.0))
-
-			expectDeletedByTTL(ctx, "released-node-2")
-			Expect(follower.metric(reconcileMetric, incidentController)).To(BeNumerically(">", 0))
-		})
-
 	It("loads the circuit breakers when a replica becomes the leader, so a new leader keeps the trip of the last leader",
 		func(ctx SpecContext) {
-			const lease = "quarantine-leader-election"
+			deleteLeaseAfterSpec()
 
-			leaseLabel := `name="` + lease + `"`
 			policy := breakerPolicy("leader-breaker")
 			create(ctx, policy)
+			create(ctx, openPolicy("leader-open"))
 			DeferCleanup(func(ctx SpecContext) {
 				configMap := &corev1.ConfigMap{
 					ObjectMeta: metav1.ObjectMeta{
 						Namespace: leaseNamespace,
-						Name:      policy.Name,
+						Name:      breaker.ConfigMapName(policy.Spec.Rules[0].Name),
 					},
 				}
 				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, configMap))).To(Succeed())
 			})
 
-			flags := []string{
-				"--controllers=quarantine",
-				"--leader-elect-resource-name=" + lease,
-				"--leader-elect-resource-namespace=" + leaseNamespace,
-				"--leader-elect-retry-period=500ms",
-			}
+			flags := []string{"--controllers=quarantine", "--leader-elect-retry-period=500ms"}
 
 			leader := startReplica(flags...)
-			Eventually(leader.metric).
-				WithArguments(leaderMetric, leaseLabel).
-				Should(Equal(1.0))
+			Eventually(leaseHolder).
+				WithArguments(ctx).
+				ShouldNot(BeEmpty())
 
-			follower := startReplica(flags...)
+			firstLeader := leaseHolder(ctx)
+
+			startReplica(flags...)
 
 			By("the leader quarantines the first node, and trips the breaker at the second node")
-			createFailedNode(ctx, "leader-breaker-1")
+			createFailedNode(ctx, "leader-breaker-1", xidReason)
 			Eventually(cordonedNode).
 				WithArguments(ctx, "leader-breaker-1").
 				Should(BeTrue())
 
-			createFailedNode(ctx, "leader-breaker-2")
+			createFailedNode(ctx, "leader-breaker-2", xidReason)
 			Eventually(breakerState).
 				WithArguments(ctx, policy).
 				Should(Equal(string(breaker.StateTripped)))
 
 			By("the leader stops: the other replica loads the trip when it becomes the leader")
 			leader.stop()
-			Eventually(follower.metric).
-				WithArguments(leaderMetric, leaseLabel).
+			Eventually(leaseHolder).
+				WithArguments(ctx).
 				WithTimeout(10 * time.Second).
-				Should(Equal(1.0))
+				Should(And(Not(BeEmpty()), Not(Equal(firstLeader))))
 
-			createFailedNode(ctx, "leader-breaker-3")
-			Eventually(quarantineReason).
-				WithArguments(ctx, "leader-breaker-3").
-				Should(Equal(incidentv1alpha1.ReasonInProgress))
+			createFailedNode(ctx, "leader-breaker-3", xidReason)
+			createFailedNode(ctx, "leader-open-1", nvlinkReason)
+			Eventually(cordonedNode).
+				WithArguments(ctx, "leader-open-1").
+				Should(BeTrue(), "the new leader quarantines the node of a rule with no breaker")
 
 			Consistently(func() []bool {
 				return []bool{cordonedNode(ctx, "leader-breaker-2"), cordonedNode(ctx, "leader-breaker-3")}
 			}).
 				WithTimeout(2 * time.Second).
 				Should(Equal([]bool{false, false}))
-			Expect(quarantineReason(ctx, "leader-breaker-2")).To(Equal(incidentv1alpha1.ReasonInProgress))
+			Expect(quarantineReason(ctx, "leader-breaker-2")).To(BeEmpty(), "a refused quarantine writes no condition")
+			Expect(quarantineReason(ctx, "leader-breaker-3")).To(BeEmpty())
 		})
 })

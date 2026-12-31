@@ -16,7 +16,10 @@ import (
 
 // NewDecorator returns a generic.StorageDecorator of a Store of storageName for each resource, over a driver of open.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go: newETCD3Storage
-func NewDecorator(storageName string, open func() (Driver, error)) generic.StorageDecorator {
+func NewDecorator(
+	storageName string,
+	open func(config *storagebackend.ConfigForResource, resourcePrefix string) (Driver, error),
+) generic.StorageDecorator {
 	return func(
 		config *storagebackend.ConfigForResource,
 		resourcePrefix string,
@@ -31,7 +34,7 @@ func NewDecorator(storageName string, open func() (Driver, error)) generic.Stora
 			return nil, nil, fmt.Errorf("the storage of %s does not support a value transformer", config.GroupResource)
 		}
 
-		opened, err := open()
+		opened, err := open(config, resourcePrefix)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to open the driver of %s: %w", config.GroupResource, err)
 		}

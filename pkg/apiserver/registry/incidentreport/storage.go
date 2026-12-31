@@ -19,22 +19,11 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	"k8s.io/utils/clock"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion"
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// Resource is the group and the resource of the IncidentReports.
-var Resource = internalversion.IncidentReportsResource
-
-// DefaultMaxWatches is the default of the most watches of the reports that a replica serves at one time.
-const DefaultMaxWatches = 10
-
-// MaxListLimit is the largest page of a list of the reports, and the most reports of a list with no limit.
-const MaxListLimit = 1000
-
-// retryAfterSeconds is the Retry-After of a watch over the limit, in seconds.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/server/filters/maxinflight.go: retryAfter
-const retryAfterSeconds = 1
+// Resource is the group and the resource of the IncidentReports, as the errors of the API name them.
+var Resource = schema.GroupResource{Group: incidentv1alpha1.APIGroupName, Resource: "incidentreports"}
 
 // REST is the storage of the resource incidentreports: cluster-scoped, with the verbs create, get, list and watch.
 // metrics-server: pkg/api/node.go: nodeMetrics

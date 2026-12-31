@@ -2,11 +2,11 @@ package kubeclient
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 
 	"go.opentelemetry.io/otel/attribute"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -15,26 +15,24 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // ErrOwnerMismatch reports that an object with the name exists, and that another object controls it.
-var ErrOwnerMismatch = errors.New("another object controls the existing object")
+var ErrOwnerMismatch = fmt.Errorf("another object controls the existing object: %w", sharederrors.ErrConflict)
 
 // ErrUnverified reports that ApplyControlled cannot read the object with the name to check what controls it.
-var ErrUnverified = errors.New("the existing object could not be verified")
+var ErrUnverified = fmt.Errorf("the existing object could not be verified: %w", sharederrors.ErrUnavailable)
 
-// ErrOtherOwner reports that another object of the kind of the owner, with another name, controls the object.
-var ErrOtherOwner = errors.New("another object of the kind of the owner controls the existing object")
+// TypedReference returns the reference to obj: the group and the kind of its type in scheme, and its name.
+func TypedReference(obj client.Object, scheme *runtime.Scheme) (corev1.TypedObjectReference, error) {
+	gvk, err := apiutil.GVKForObject(obj, scheme)
+	if err != nil {
+		return corev1.TypedObjectReference{}, fmt.Errorf("failed to find the kind of %s: %w", obj.GetName(), err)
+	}
 
-// createAttempts is the number of creates of ApplyControlled: the object can go between a create and a read.
-const createAttempts = 2
-
-// Object is a client.Object that copies itself into another object of its type, as the generated DeepCopyInto does.
-type Object[T any] interface {
-	client.Object
-	// DeepCopyInto copies the object into another object of its type.
-	DeepCopyInto(T)
+	return corev1.TypedObjectReference{APIGroup: &gvk.Group, Kind: gvk.Kind, Name: obj.GetName()}, nil
 }
 
 // ApplyControlled creates obj as fieldOwner with opts, or adopts the object of owner by its name, and reports a create.
@@ -55,30 +53,32 @@ func ApplyControlled[T Object[T]](
 		existing := newObject(obj)
 
 		err := live.Get(ctx, client.ObjectKeyFromObject(obj), existing)
-		if err == nil {
-			if !metav1.IsControlledBy(existing, owner) {
-				return false, OwnerError(existing, owner)
+		if err != nil {
+			if !apierrors.IsNotFound(err) {
+				return false, fmt.Errorf("%w: failed to read %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
 			}
 
-			existing.DeepCopyInto(obj)
+			created, err := create(ctx, kubeClient, obj, fieldOwner, opts)
+			if err != nil {
+				if !apierrors.IsAlreadyExists(err) {
+					return created, fmt.Errorf("failed to apply %s %s: %w", kind, obj.GetName(), err)
+				}
 
-			return false, nil
-		}
+				logger.V(4).Info("The object exists, but the read did not find it", "kind", kind, "name", obj.GetName())
 
-		if !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("%w: failed to read %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
-		}
+				continue
+			}
 
-		created, err := create(ctx, kubeClient, obj, fieldOwner, opts)
-		if err == nil {
 			return created, nil
 		}
 
-		if !apierrors.IsAlreadyExists(err) {
-			return created, fmt.Errorf("failed to apply %s %s: %w", kind, obj.GetName(), err)
+		if !metav1.IsControlledBy(existing, owner) {
+			return false, OwnerError(existing, owner)
 		}
 
-		logger.V(4).Info("The object exists, but the read did not find it", "kind", kind, "name", obj.GetName())
+		existing.DeepCopyInto(obj)
+
+		return false, nil
 	}
 
 	return false, fmt.Errorf(
@@ -100,7 +100,7 @@ func OwnerError(obj, owner client.Object) error {
 		return fmt.Errorf(
 			"%w: %w: %s %s is controlled by %s %s",
 			ErrOwnerMismatch,
-			ErrOtherOwner,
+			sharederrors.ErrOtherOwner,
 			kindOf(obj),
 			obj.GetName(),
 			ownerKind,
@@ -179,15 +179,17 @@ func GetCachedOrLive(
 	obj client.Object,
 ) (bool, error) {
 	err := cache.Get(ctx, key, obj)
-	if apierrors.IsNotFound(err) {
-		err = live.Get(ctx, key, obj)
-	}
-
-	if apierrors.IsNotFound(err) {
-		return false, nil
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			err = live.Get(ctx, key, obj)
+		}
 	}
 
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+
 		return false, fmt.Errorf("failed to get %s %s: %w", kindOf(obj), key.Name, err)
 	}
 

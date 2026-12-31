@@ -11,14 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 )
 
-// The X.509 authentication of a client certificate: its mechanism, and the database of its users.
-const (
-	// authMechanismX509 is the mechanism of the X.509 authentication.
-	authMechanismX509 = "MONGODB-X509"
-	// authSourceX509 is the database of the users of the X.509 authentication.
-	authSourceX509 = "$external"
-)
-
 // NewTLSConfig returns the TLS of the CA file, else the system CAs, and of the client certificate and key files.
 // NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: constructDynamicTLSConfig
 // NVSentinel: store-client/pkg/datastore/providers/mongodb/watcher/watch_store.go: constructStaticTLSConfig

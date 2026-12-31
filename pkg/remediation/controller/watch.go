@@ -13,15 +13,13 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// incidentKind is the kind of the Incidents in the owner references, in each API group that serves them.
-const incidentKind = "Incident"
 
 // incidentOfRequest returns the request of the Incident that controls a RemediationRequest or a ValidationRequest.
 func incidentOfRequest(_ context.Context, obj client.Object) []reconcile.Request {
 	owner := metav1.GetControllerOf(obj)
-	if owner == nil || owner.Kind != incidentKind {
+	if owner == nil || owner.Kind != incidentv1alpha1.IncidentKind {
 		return nil
 	}
 
@@ -40,7 +38,7 @@ func countEnd(updateEvent event.UpdateEvent) bool {
 	before, _ := remediationrequests.StateOf(oldRequest)
 	after, _ := remediationrequests.StateOf(newRequest)
 
-	ended := before == remediationrequests.StateInProgress && after != remediationrequests.StateInProgress
+	ended := before == sharedtypes.RequestStateInProgress && after != sharedtypes.RequestStateInProgress
 	if ended {
 		requestEnds.WithLabelValues(newRequest.Spec.RecoveryAction, string(after)).Inc()
 	}
@@ -56,7 +54,7 @@ func remediationInputsDiffer(oldIncident, newIncident *incidentv1alpha1.Incident
 		incidentv1alpha1.ConditionLogCollected,
 		conditionType,
 	)
-	sectionChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.Remediation, newIncident.Status.Remediation)
+	statusChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.Remediation, newIncident.Status.Remediation)
 
-	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || sectionChanged
+	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || statusChanged
 }

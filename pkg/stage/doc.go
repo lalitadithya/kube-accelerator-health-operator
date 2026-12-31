@@ -1,23 +1,22 @@
-// Package stage holds the shared code of the pipeline controllers: the pass format, the status writes, the stage
+// Package stage holds the shared code of the pipeline controllers: the reconcile format, the status writes, the stage
 // chain, the metrics and the tracing.
 //
-// A pass has five steps, except in the level-triggered quarantine, drainer and remediation:
+// A reconcile has four steps:
 //
-//  1. checkPreconditions: end the pass when it cannot start.
-//  2. decide: evaluate the policy, and return a decision with its condition.
-//  3. persistDecision: write a new decision with its condition, and end the pass.
-//  4. execute: apply the decision as is, with no new checks.
-//  5. persistCondition: write the condition when it changed or has an older generation.
+//  1. preconditions: end the reconcile when it cannot start, with no write.
+//  2. plan: at a new generation, or with no stored plan, make the whole plan from the spec and the rules.
+//  3. apply: do the plan as it is, with no new checks.
+//  4. persist: write the status and the condition once, at the end, when they changed.
 //
-// Only the persist steps write. A pass takes one action at most.
+// Only the persist step writes.
 //
-// A stage reads the other stages only through their conditions and the spec, never their sections. It starts when
+// A stage reads the other stages only through their conditions and the spec, never their statuses. It starts when
 // the condition of the stage before it has the Incident generation; Reports also checks its reason.
 //
 // SelectedEntry gives the entry of a plan; TypeRank orders two types. IncidentRequests finds the Incidents of a
 // node, and InputsChanged passes only their updates that change an input of the controller.
 //
-// Record writes the section and condition of a stage in one server-side apply. A condition keeps its own generation.
+// Record writes the status and condition of a stage in one server-side apply, with the generation of its plan.
 // AddRequests keeps one request for each impact.
 //
 // RegisterTransitions adds 0 for each reason.

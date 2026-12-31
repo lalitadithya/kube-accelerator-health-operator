@@ -5,6 +5,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// PodDeviceAnnotationName is the annotation in which the node-agent lists the devices of a pod.
+// NVSentinel: data-models/pkg/model/pod_device_annotation.go: PodDeviceAnnotationName
+const PodDeviceAnnotationName = "accelerator-health.node.x-k8s.io/devices"
+
 // NVSentinel: lifecycle-manager/api/v1alpha1/validationconfiguration_types.go: ValidationConfiguration
 
 // +kubebuilder:object:root=true
@@ -26,20 +30,6 @@ type DeviceConfigurationSpec struct {
 	// Kinds maps the kind of a device in an Incident, such as gpu, to the ways that a pod gets a device of the kind.
 	// +optional
 	Kinds DeviceKinds `json:"kinds,omitempty"`
-}
-
-// NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityTypes
-
-// DeviceKinds maps the kind of a device in an Incident, such as gpu, to the ways that a pod gets a device of the kind.
-type DeviceKinds map[string]DeviceKind
-
-// NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationEntityType
-
-// DeviceKind lists the ways that a pod gets a device of one kind.
-type DeviceKind struct {
-	// Devices are the ways that a pod gets a device of the kind.
-	// +required
-	Devices []DeviceSource `json:"devices"`
 }
 
 // NVSentinel: data-models/pkg/model/partial_remediation.go: PartialRemediationDevice

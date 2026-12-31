@@ -18,28 +18,12 @@ import (
 	"k8s.io/apiserver/pkg/storage/etcd3"
 	etcd3metrics "k8s.io/apiserver/pkg/storage/etcd3/metrics"
 	"k8s.io/klog/v2"
+
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // errTTL is the error of a write with a TTL: the store has no TTL.
-var errTTL = errors.New("the storage does not support a TTL")
-
-// Config is the configuration of a Store for one resource.
-type Config struct {
-	// Codec encodes the objects for the driver.
-	Codec runtime.Codec
-
-	// ResourcePrefix is the start of each key of the resource, such as /incidents.
-	ResourcePrefix string
-
-	// GroupResource names the resource in the logs and in the errors.
-	GroupResource schema.GroupResource
-
-	// Storage names the database of the driver in the list metrics, such as mongodb or postgresql.
-	Storage string
-
-	// Estimator estimates the number of the entries of an immutable resource for Stats, or is nil for a count.
-	Estimator Estimator
-}
+var errTTL = fmt.Errorf("the storage does not support a TTL: %w", sharederrors.ErrUnsupported)
 
 // Store is a storage.Interface over a Driver for one resource, with one goroutine for each watch.
 type Store struct {
@@ -144,22 +128,6 @@ func (s *Store) spawn(fn func()) bool {
 	return true
 }
 
-// objState is the state of an object for an update or a delete.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: objState
-type objState struct {
-	// obj is the object.
-	obj runtime.Object
-
-	// meta is the response meta of the object for the update function of the caller.
-	meta *storage.ResponseMeta
-
-	// rev is the mod revision of the object, or 0 when the key has no object.
-	rev int64
-
-	// data is the stored value of the object.
-	data []byte
-}
-
 // Versioner implements storage.Interface.
 func (s *Store) Versioner() storage.Versioner {
 	return s.versioner
@@ -187,11 +155,11 @@ func (s *Store) Create(ctx context.Context, key string, obj, out runtime.Object,
 	}
 
 	revision, err := s.driver.Write(ctx, preparedKey, data, 0)
-	if errors.Is(err, ErrConflict) {
-		return storage.NewKeyExistsError(preparedKey, 0)
-	}
-
 	if err != nil {
+		if errors.Is(err, sharederrors.ErrConflict) {
+			return storage.NewKeyExistsError(preparedKey, 0)
+		}
+
 		return err
 	}
 
@@ -243,12 +211,13 @@ func (s *Store) Delete(
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.getState
 func (s *Store) refuseUnsafeDelete(ctx context.Context, key string, outValue reflect.Value) error {
 	readState := s.currentState(ctx, key, outValue, false)
-	_, err := readState()
 
-	switch {
-	case storage.IsCorruptObject(err):
-		return s.noUnsafeDelete(key, err)
-	case err != nil:
+	_, err := readState()
+	if err != nil {
+		if storage.IsCorruptObject(err) {
+			return s.noUnsafeDelete(key, err)
+		}
+
 		return err
 	}
 
@@ -296,7 +265,7 @@ func (s *Store) conditionalDelete(
 		}
 
 		if err := attempt.confirm(checkErr); err != nil {
-			if errors.Is(err, errRetry) {
+			if errors.Is(err, sharederrors.ErrRetry) {
 				continue
 			}
 
@@ -304,17 +273,17 @@ func (s *Store) conditionalDelete(
 		}
 
 		revision, err := s.driver.Write(ctx, key, nil, attempt.state.rev)
-		if errors.Is(err, ErrConflict) {
-			klog.V(4).Infof("deletion of %s failed because of a conflict, going to retry", key)
+		if err != nil {
+			if errors.Is(err, sharederrors.ErrConflict) {
+				klog.V(4).Infof("deletion of %s failed because of a conflict, going to retry", key)
 
-			if err := attempt.reread(); err != nil {
-				return err
+				if err := attempt.reread(); err != nil {
+					return err
+				}
+
+				continue
 			}
 
-			continue
-		}
-
-		if err != nil {
 			return err
 		}
 
@@ -354,13 +323,15 @@ func (s *Store) GuaranteedUpdate(
 
 	for {
 		revision, data, err := s.updateOnce(ctx, preparedKey, attempt, preconditions, tryUpdate)
+		if err != nil {
+			if errors.Is(err, sharederrors.ErrRetry) {
+				continue
+			}
 
-		switch {
-		case errors.Is(err, errRetry):
-			continue
-		case err != nil:
 			return err
-		case data == nil:
+		}
+
+		if data == nil {
 			revision = attempt.state.rev
 			data = attempt.state.data
 		}
@@ -388,17 +359,17 @@ func (s *Store) updateOnce(
 	}
 
 	revision, err := s.driver.Write(ctx, key, data, attempt.state.rev)
-	if errors.Is(err, ErrConflict) {
-		klog.V(4).Infof("GuaranteedUpdate of %s failed because of a conflict, going to retry", key)
+	if err != nil {
+		if errors.Is(err, sharederrors.ErrConflict) {
+			klog.V(4).Infof("GuaranteedUpdate of %s failed because of a conflict, going to retry", key)
 
-		if err := attempt.reread(); err != nil {
-			return 0, nil, err
+			if err := attempt.reread(); err != nil {
+				return 0, nil, err
+			}
+
+			return 0, nil, sharederrors.ErrRetry
 		}
 
-		return 0, nil, errRetry
-	}
-
-	if err != nil {
 		return 0, nil, err
 	}
 
@@ -438,15 +409,12 @@ func (s *Store) update(
 		}
 
 		if !bytes.Equal(data, attempt.state.data) {
-			return nil, errRetry
+			return nil, sharederrors.ErrRetry
 		}
 	}
 
 	return nil, nil
 }
-
-// errRetry tells an update or a delete to try again with the object that it read.
-var errRetry = errors.New("retry with the current object")
 
 // newAttempt returns the attempt of an update or a delete, from the suggestion of the caller or from the driver.
 func (s *Store) newAttempt(
@@ -469,50 +437,6 @@ func (s *Store) newAttempt(
 	}
 
 	return attempt, nil
-}
-
-// writeAttempt is the object of an update or a delete: a suggestion of the caller, or the current object in the driver.
-type writeAttempt struct {
-	// state is the state of the object.
-	state *objState
-
-	// current tells that state is the current object in the driver, not a suggestion.
-	current bool
-
-	// read reads the current object in the driver.
-	read func() (*objState, error)
-}
-
-// reread reads the current object in the driver.
-func (a *writeAttempt) reread() error {
-	state, err := a.read()
-	if err != nil {
-		return err
-	}
-
-	a.state = state
-	a.current = true
-
-	return nil
-}
-
-// confirm returns err of a check of the object, or errRetry when the check failed on a suggestion that changed since.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go: store.conditionalDelete
-func (a *writeAttempt) confirm(err error) error {
-	if err == nil || a.current {
-		return err
-	}
-
-	cachedRev := a.state.rev
-	if readErr := a.reread(); readErr != nil {
-		return readErr
-	}
-
-	if a.state.rev == cachedRev {
-		return err
-	}
-
-	return errRetry
 }
 
 // currentState returns a function that reads the current state of key from the driver.
@@ -723,7 +647,7 @@ func (s *Store) GetCurrentResourceVersion(ctx context.Context) (uint64, error) {
 	}
 
 	if current <= 0 {
-		return 0, errors.New("the current resource version must be greater than 0")
+		return 0, fmt.Errorf("the current resource version must be greater than 0: %w", sharederrors.ErrInvalid)
 	}
 
 	return resourceVersion(current), nil
@@ -764,7 +688,6 @@ func resourceVersion(revision int64) uint64 {
 
 // revisionOf returns a resourceVersion as a revision, with a bound that only keeps the conversion safe.
 func revisionOf(rv uint64) int64 {
-	const maxRevision = 1<<63 - 1
 	if rv > maxRevision {
 		return maxRevision
 	}

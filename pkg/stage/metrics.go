@@ -9,18 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-)
-
-// The labels of the metrics.
-const (
-	// labelStage is the label of the stage, and the key of the stage in the logs.
-	labelStage = "stage"
-	// labelCondition is the label of the type of a condition.
-	labelCondition = "condition"
-	// labelStatus is the label of the status of a condition.
-	labelStatus = "status"
-	// labelReason is the label of the reason of a condition.
-	labelReason = "reason"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 var (
@@ -32,7 +21,7 @@ var (
 			Name: "accelerator_health_stage_transitions_total",
 			Help: "The changes of the condition of a stage in the Incidents, by stage, condition, status and reason.",
 		},
-		[]string{labelStage, labelCondition, labelStatus, labelReason},
+		[]string{sharedtypes.MetricsLabelStage, labelCondition, labelStatus, sharedtypes.MetricsLabelReason},
 	)
 
 	// recoveryDuration is the time from the creation of an Incident to the release of the quarantine of its node.
@@ -50,21 +39,16 @@ func init() {
 	metrics.Registry.MustRegister(stageTransitions, recoveryDuration)
 }
 
-// RegisterTransitions adds 0 for each reason of the condition of stage: status True for ReasonSucceeded, else False.
+// RegisterTransitions adds 0 for each reason of the condition of stage, with the status of the reason.
 func RegisterTransitions(stage, conditionType string, reasons ...string) {
 	for _, reason := range reasons {
-		status := metav1.ConditionFalse
-		if reason == incidentv1alpha1.ReasonSucceeded {
-			status = metav1.ConditionTrue
-		}
-
-		stageTransitions.WithLabelValues(stage, conditionType, string(status), reason)
+		stageTransitions.WithLabelValues(stage, conditionType, string(incidentv1alpha1.StageStatus(reason)), reason)
 	}
 }
 
 // observeRecord records the metrics of a write of Record, with before the Incident before the write, and now its time.
 func observeRecord(stage string, before *incidentv1alpha1.Incident, condition metav1.Condition, now time.Time) {
-	if !stateChanged(before, condition) {
+	if !stateChanged(before.Status.Conditions, condition) {
 		return
 	}
 

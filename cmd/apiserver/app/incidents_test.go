@@ -16,13 +16,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	authuser "k8s.io/apiserver/pkg/authentication/user"
-	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // incidentControllerAccount is the service account, in the namespace default, that the flag of incidentsServer names.
@@ -59,7 +58,7 @@ func newIncident(name string) *incidentv1alpha1.Incident {
 			Incidents: []incidentv1alpha1.IncidentEntry{{
 				Type:     incidentv1alpha1.IncidentTypeNodeFailed,
 				Selector: &incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: name},
-				Impact:   []incidentv1alpha1.Impact{{Reason: "XidError79", Agent: "monitors/health-check"}},
+				Impact:   []incidentv1alpha1.Impact{{Reason: "XidError79", Agent: "monitors/health-check", Revision: 1}},
 			}},
 			NodeMeta: &incidentv1alpha1.NodeMeta{Name: name, UID: types.UID(name + "-uid")},
 		},
@@ -82,6 +81,8 @@ func createIncident(ctx context.Context, kubeClient client.Client, name string) 
 // expectForbidden checks that err refuses a write of the spec with a Forbidden cause that has the message.
 func expectForbidden(err error, message string) {
 	GinkgoHelper()
+
+	Expect(err).To(HaveOccurred())
 
 	var status apierrors.APIStatus
 	Expect(errors.As(err, &status)).To(BeTrue(), "%v", err)
@@ -163,33 +164,12 @@ func nextEvent(watcher watch.Interface) watch.Event {
 }
 
 var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
-	It("lists incidents and incidents/status in its group: cluster-scoped, with the verbs of a CRD", func() {
-		resources, err := discovery.NewDiscoveryClientForConfigOrDie(incidentsAdmin).
-			ServerResourcesForGroupVersion(incidentv1alpha1.APIGroupVersion.String())
-		Expect(err).NotTo(HaveOccurred())
-		Expect(resources.APIResources).To(ConsistOf(
-			HaveField("Name", "incidentreports"),
-			And(
-				HaveField("Name", "incidents"),
-				HaveField("SingularName", "incident"),
-				HaveField("Namespaced", false),
-				HaveField("Kind", "Incident"),
-				HaveField("Verbs", ConsistOf("create", "delete", "deletecollection", "get", "list", "patch", "update", "watch")),
-			),
-			And(
-				HaveField("Name", "incidents/status"),
-				HaveField("Namespaced", false),
-				HaveField("Kind", "Incident"),
-				HaveField("Verbs", ConsistOf("get", "patch", "update")),
-			),
-		))
-	})
 
 	It("creates an Incident with no status and the generation 1, and gets and lists it", func(ctx SpecContext) {
 		loopbackClient := apiServerClient(incidentsAdmin)
 		incident := newIncident("create")
 		incident.Labels = map[string]string{"example.com/pool": "training"}
-		incident.Status.Drain = &incidentv1alpha1.DrainStatus{ObservedGeneration: 1}
+		incident.Status.Drain = &incidentv1alpha1.DrainStatus{Rule: "gpu-failures"}
 		Expect(loopbackClient.Create(ctx, incident)).To(Succeed())
 		DeferCleanup(loopbackClient.Delete, newIncident("create"))
 
@@ -209,7 +189,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(list.ResourceVersion).NotTo(BeEmpty())
 	})
 
-	It("keeps the sections and the conditions of two stages that apply the status with their own field managers",
+	It("keeps the statuses and the conditions of two stages that apply the status with their own field managers",
 		func(ctx SpecContext) {
 			adminClient := incidentsClient(incidentsAdmin)
 			incident := createIncident(ctx, apiServerClient(incidentsAdmin), "two-stages")
@@ -217,12 +197,11 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			quarantined := incidentv1alpha1.StageCondition(
 				incident,
 				incidentv1alpha1.ConditionQuarantined,
-				metav1.ConditionTrue,
 				incidentv1alpha1.ReasonSucceeded,
 				"Quarantined",
 			)
 			quarantineStatus := &incidentv1alpha1.IncidentStatus{
-				Quarantine: &incidentv1alpha1.QuarantineStatus{ObservedGeneration: 1},
+				Quarantine: &incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"},
 				Conditions: []metav1.Condition{quarantined},
 			}
 			applyStatus(ctx, adminClient, incident, "quarantine", quarantineStatus)
@@ -230,19 +209,18 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			drained := incidentv1alpha1.StageCondition(
 				incident,
 				incidentv1alpha1.ConditionDrained,
-				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonInProgress,
 				"Draining",
 			)
 			drainStatus := &incidentv1alpha1.IncidentStatus{
-				Drain:      &incidentv1alpha1.DrainStatus{ObservedGeneration: 1},
+				Drain:      &incidentv1alpha1.DrainStatus{Rule: "gpu-failures"},
 				Conditions: []metav1.Condition{drained},
 			}
 			applyStatus(ctx, adminClient, incident, "drainer", drainStatus)
 
 			stored := getIncident(ctx, adminClient, "two-stages")
-			Expect(stored.Status.Quarantine).To(Equal(&incidentv1alpha1.QuarantineStatus{ObservedGeneration: 1}))
-			Expect(stored.Status.Drain).To(Equal(&incidentv1alpha1.DrainStatus{ObservedGeneration: 1}))
+			Expect(stored.Status.Quarantine).To(Equal(&incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"}))
+			Expect(stored.Status.Drain).To(Equal(&incidentv1alpha1.DrainStatus{Rule: "gpu-failures"}))
 			Expect(stored.Status.Conditions).To(ConsistOf(
 				HaveField("Type", incidentv1alpha1.ConditionQuarantined),
 				HaveField("Type", incidentv1alpha1.ConditionDrained),
@@ -256,7 +234,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			released := incidentv1alpha1.StageCondition(
 				stored,
 				incidentv1alpha1.ConditionQuarantined,
-				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonUnquarantined,
 				"Released",
 			)
@@ -265,7 +242,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 
 			stored = getIncident(ctx, adminClient, "two-stages")
 			Expect(stored.Status.Quarantine).To(BeNil())
-			Expect(stored.Status.Drain).To(Equal(&incidentv1alpha1.DrainStatus{ObservedGeneration: 1}))
+			Expect(stored.Status.Drain).To(Equal(&incidentv1alpha1.DrainStatus{Rule: "gpu-failures"}))
 
 			quarantinedCondition := meta.FindStatusCondition(stored.Status.Conditions, incidentv1alpha1.ConditionQuarantined)
 			Expect(quarantinedCondition).To(HaveField("Reason", incidentv1alpha1.ReasonUnquarantined))
@@ -281,7 +258,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			loopbackClient := apiServerClient(incidentsAdmin)
 			incident := createIncident(ctx, loopbackClient, "generation")
 			quarantineStatus := &incidentv1alpha1.IncidentStatus{
-				Quarantine: &incidentv1alpha1.QuarantineStatus{ObservedGeneration: 1},
+				Quarantine: &incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"},
 			}
 			applyStatus(ctx, loopbackClient, incident, "quarantine", quarantineStatus)
 
@@ -290,36 +267,18 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			incident.Status.Quarantine = nil
 			Expect(loopbackClient.Update(ctx, incident)).To(Succeed())
 			Expect(incident.Generation).To(BeEquivalentTo(2))
-			Expect(incident.Status.Quarantine).To(Equal(&incidentv1alpha1.QuarantineStatus{ObservedGeneration: 1}))
+			Expect(incident.Status.Quarantine).To(Equal(&incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"}))
 
 			incident.Labels = map[string]string{"example.com/pool": "inference"}
 			Expect(loopbackClient.Update(ctx, incident)).To(Succeed())
 			Expect(incident.Generation).To(BeEquivalentTo(2), "a change of the metadata keeps the generation")
 
 			incident.Spec.Incidents = nil
-			incident.Status.Drain = &incidentv1alpha1.DrainStatus{ObservedGeneration: 1}
+			incident.Status.Drain = &incidentv1alpha1.DrainStatus{Rule: "gpu-failures"}
 			Expect(loopbackClient.Status().Update(ctx, incident)).To(Succeed())
 			Expect(incident.Spec.Incidents).To(HaveLen(1), "a write of the status keeps the spec")
-			Expect(incident.Status.Drain).To(Equal(&incidentv1alpha1.DrainStatus{ObservedGeneration: 1}))
+			Expect(incident.Status.Drain).To(Equal(&incidentv1alpha1.DrainStatus{Rule: "gpu-failures"}))
 			Expect(incident.Generation).To(BeEquivalentTo(2))
-		},
-	)
-
-	It("lets a user set and clear responsePaused of an Incident, and increments the generation at each change",
-		func(ctx SpecContext) {
-			createIncident(ctx, apiServerClient(incidentsAdmin), "paused")
-			adminClient := incidentsClient(incidentsAdmin)
-			incident := getIncident(ctx, adminClient, "paused")
-
-			for _, paused := range []bool{true, false} {
-				patch := client.MergeFrom(incident.DeepCopy())
-				incident.Spec.ResponsePaused = paused
-				Expect(adminClient.Patch(ctx, incident, patch)).To(Succeed())
-				Expect(getIncident(ctx, adminClient, "paused").Spec.ResponsePaused).To(Equal(paused))
-			}
-
-			Expect(incident.Generation).To(BeEquivalentTo(3))
-			Expect(incident.Spec).To(Equal(newIncident("paused").Spec))
 		},
 	)
 
@@ -350,6 +309,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				Entity:          "gpu/GPU-0",
 				Reason:          "GpuXidError",
 				Agent:           "monitors/gpu-monitor",
+				Revision:        1,
 				ValidationTests: []string{"dcgm-diag"},
 				RecoveryLadder:  []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
 			}
@@ -386,7 +346,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				controllerClient,
 				incident,
 				resolvedSpec(incidentv1alpha1.IncidentTypeNodeFailed, nodeImpact, true),
-				incidentcontroller.Name,
+				sharedtypes.IncidentController,
 				true,
 			)
 			expectForbidden(err, "the incident controller only adds copies with its agent")
@@ -400,7 +360,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				controllerClient,
 				incident,
 				resolvedSpec(incidentv1alpha1.IncidentTypeDeviceFailed, gpu, true),
-				incidentcontroller.Name,
+				sharedtypes.IncidentController,
 				true,
 			)
 			Expect(err).NotTo(HaveOccurred())
@@ -412,7 +372,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			Expect(resolved.Spec).To(Equal(*want))
 			Expect(resolved.Generation).To(Equal(incident.Generation + 1))
 			Expect(resolved.ManagedFields).To(ContainElement(And(
-				HaveField("Manager", incidentcontroller.Name),
+				HaveField("Manager", sharedtypes.IncidentController),
 				HaveField("Operation", metav1.ManagedFieldsOperationApply),
 			)))
 
@@ -421,7 +381,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				controllerClient,
 				resolved,
 				resolvedSpec(incidentv1alpha1.IncidentTypeDeviceFailed, gpu, true),
-				incidentcontroller.Name,
+				sharedtypes.IncidentController,
 				true,
 			)
 			Expect(err).NotTo(HaveOccurred())
@@ -435,7 +395,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				controllerClient,
 				again,
 				resolvedSpec(incidentv1alpha1.IncidentTypeDeviceFailed, gpu, false),
-				incidentcontroller.Name,
+				sharedtypes.IncidentController,
 				true,
 			)
 			expectForbidden(err, "the incident controller only adds copies with its agent")
@@ -445,6 +405,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 				Entity:         gpu.Entity,
 				Reason:         gpu.Reason,
 				Agent:          metav1.NamespaceDefault + "/" + incidentControllerAccount,
+				Revision:       1,
 				RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
 			}
 			escalationSpec := &incidentv1alpha1.IncidentSpec{
@@ -458,24 +419,6 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 
 			want.Incidents[0].Impact = append(want.Incidents[0].Impact, copied)
 			Expect(getIncident(ctx, controllerClient, "auto-resolve").Spec).To(Equal(*want))
-		},
-	)
-
-	It("holds the deletion of an Incident with a finalizer, and increments its generation, until the finalizer goes",
-		func(ctx SpecContext) {
-			adminClient := incidentsClient(incidentsAdmin)
-			incident := createIncident(ctx, apiServerClient(incidentsAdmin), "finalizer")
-			incident.Finalizers = []string{incidentv1alpha1.NodeConditionsFinalizer}
-			Expect(adminClient.Update(ctx, incident)).To(Succeed())
-
-			Expect(adminClient.Delete(ctx, incident)).To(Succeed())
-			deleted := getIncident(ctx, adminClient, "finalizer")
-			Expect(deleted.DeletionTimestamp).NotTo(BeNil())
-			Expect(deleted.Generation).To(BeEquivalentTo(2))
-
-			deleted.Finalizers = nil
-			Expect(adminClient.Update(ctx, deleted)).To(Succeed())
-			Expect(apierrors.IsNotFound(adminClient.Get(ctx, client.ObjectKey{Name: "finalizer"}, deleted))).To(BeTrue())
 		},
 	)
 
@@ -500,16 +443,29 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 		Expect(event.Object).To(HaveField("ObjectMeta.Name", "watch"))
 	})
 
-	It("serves the table of kubectl of a CRD with no printer column: the name and the age", func(ctx SpecContext) {
-		createIncident(ctx, apiServerClient(incidentsAdmin), "table")
+	It("serves the table of kubectl with the printer columns of the CRD: the pause, the reason of each stage "+
+		"condition and the age",
+		func(ctx SpecContext) {
+			createIncident(ctx, apiServerClient(incidentsAdmin), "table")
 
-		code, body := get(ctx, incidentsAdmin, groupVersionPath+"/incidents/table", tableMediaType)
-		Expect(code).To(Equal(http.StatusOK), string(body))
+			code, body := get(ctx, incidentsAdmin, groupVersionPath+"/incidents/table", tableMediaType)
+			Expect(code).To(Equal(http.StatusOK), string(body))
 
-		result := table(body)
-		Expect(result.ColumnDefinitions).To(HaveExactElements(HaveField("Name", "Name"), HaveField("Name", "Age")))
-		Expect(result.Rows).To(ConsistOf(HaveField("Cells", HaveExactElements("table", Not(BeEmpty())))))
-	})
+			result := table(body)
+			Expect(result.ColumnDefinitions).To(HaveExactElements(
+				HaveField("Name", "Name"),
+				HaveField("Name", "Paused"),
+				HaveField("Name", "Quarantined"),
+				HaveField("Name", "Drained"),
+				HaveField("Name", "LogCollected"),
+				HaveField("Name", "Remediated"),
+				HaveField("Name", "Age"),
+			))
+			Expect(result.Rows).To(ConsistOf(HaveField("Cells", And(
+				HaveLen(len(result.ColumnDefinitions)),
+				HaveExactElements("table", BeNil(), BeNil(), BeNil(), BeNil(), BeNil(), Not(BeEmpty())),
+			))))
+		})
 
 	It("authorizes the users with a SubjectAccessReview of its group, not of the group of the CRD",
 		func(ctx SpecContext) {

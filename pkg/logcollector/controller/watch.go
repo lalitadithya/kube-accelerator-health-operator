@@ -20,7 +20,8 @@ func incidentOfPod(_ context.Context, obj client.Object) []reconcile.Request {
 		return nil
 	}
 
-	collectorOnNode := pod.Labels[incidentv1alpha1.LogCollectorLabel] == podLabelValue && pod.Spec.NodeName != ""
+	collectorOnNode := pod.Labels[incidentv1alpha1.LogCollectorLabel] == incidentv1alpha1.LogCollectorLabelValue &&
+		pod.Spec.NodeName != ""
 	if !collectorOnNode {
 		return nil
 	}
@@ -36,7 +37,7 @@ func logCollectionInputsDiffer(oldIncident, newIncident *incidentv1alpha1.Incide
 		incidentv1alpha1.ConditionDrained,
 		conditionType,
 	)
-	sectionChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.LogCollection, newIncident.Status.LogCollection)
+	statusChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.LogCollection, newIncident.Status.LogCollection)
 
-	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || sectionChanged
+	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || statusChanged
 }

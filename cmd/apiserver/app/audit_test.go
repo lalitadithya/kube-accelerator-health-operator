@@ -11,13 +11,13 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	corev1 "k8s.io/api/core/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 	authuser "k8s.io/apiserver/pkg/authentication/user"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -207,9 +207,9 @@ var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailur
 				HaveField("ObjectRef", Equal(incidentRef(node.Name))),
 				HaveField("ResponseStatus.Code", BeEquivalentTo(200)),
 				HaveField("Annotations", Equal(map[string]string{
-					grpcaudit.AgentAnnotation:       agent,
-					grpcaudit.SubresourceAnnotation: "self-all",
-					grpcaudit.DecisionAnnotation:    grpcaudit.DecisionAllow,
+					incidentv1alpha1.AuditAgentAnnotation:       agent,
+					incidentv1alpha1.AuditSubresourceAnnotation: "self-all",
+					grpcaudit.DecisionAnnotation:                grpcaudit.DecisionAllow,
 				})),
 				HaveField("RequestObject", BeNil()),
 				HaveField("ResponseObject", BeNil()),
@@ -235,8 +235,8 @@ var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailur
 				HaveField("ResponseStatus.Reason", BeEquivalentTo("PermissionDenied")),
 				HaveField("ResponseStatus.Message", ContainSubstring("may report only for the node %q of its token", own.Name)),
 				HaveField("Annotations", Equal(map[string]string{
-					grpcaudit.AgentAnnotation:    agent,
-					grpcaudit.DecisionAnnotation: grpcaudit.DecisionForbid,
+					incidentv1alpha1.AuditAgentAnnotation: agent,
+					grpcaudit.DecisionAnnotation:          grpcaudit.DecisionForbid,
 				})),
 			))
 		},
@@ -254,9 +254,9 @@ var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailur
 				HaveField("ResponseStatus.Code", BeEquivalentTo(403)),
 				HaveField("ResponseStatus.Message", ContainSubstring("allows only INFO incidents")),
 				HaveField("Annotations", Equal(map[string]string{
-					grpcaudit.AgentAnnotation:       agent,
-					grpcaudit.SubresourceAnnotation: "self-info",
-					grpcaudit.DecisionAnnotation:    grpcaudit.DecisionForbid,
+					incidentv1alpha1.AuditAgentAnnotation:       agent,
+					incidentv1alpha1.AuditSubresourceAnnotation: "self-info",
+					grpcaudit.DecisionAnnotation:                grpcaudit.DecisionForbid,
 				})),
 			))
 		},
@@ -294,80 +294,24 @@ var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailur
 	)
 })
 
-// The audit of the API of the Incidents in the MongoDB mode, with the policy of the chart.
-var _ = Describe("The audit of the API of the MongoDB mode", func() {
-	It("writes the event of each request of the API at the level of the chart policy: a write with its body, as the "+
-		"user that impersonates the apiserver, and a read with its metadata",
-		func(ctx SpecContext) {
-			flags, logFile := auditFlags(chartAuditPolicy())
-			testServer, err := apiservertesting.StartTestServer(
-				ctx,
-				serverKubeconfig,
-				certDir,
-				apiservertesting.Options{MongoDB: replicaSet},
-				flags...,
-			)
-			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(testServer.Stop)
-
-			const user = "apiserver-audit-admin"
-
-			config, err := testServer.AdminConfig(ctx, env, user)
-			Expect(err).NotTo(HaveOccurred())
-
-			name := "audit-" + utilrand.String(6)
-			createIncident(ctx, apiServerClient(config), name)
-			Expect(incidentsClient(config).Get(ctx, client.ObjectKey{Name: name}, &incidentv1alpha1.Incident{})).To(Succeed())
-
-			ref := &auditv1.ObjectReference{
-				Resource:   "incidents",
-				Name:       name,
-				APIGroup:   incidentv1alpha1.APIGroupName,
-				APIVersion: incidentv1alpha1.APIGroupVersion.Version,
-			}
-
-			events := eventsOf(ctx, logFile, func(event auditv1.Event) bool {
-				return event.ObjectRef != nil && event.ObjectRef.Name == name && event.Verb == "get"
-			})
-			Expect(events).To(ConsistOf(And(
-				HaveField("Level", auditv1.LevelMetadata),
-				HaveField("Stage", auditv1.StageResponseComplete),
-				HaveField("User.Username", user),
-				HaveField("ObjectRef", Equal(ref)),
-				HaveField("ResponseStatus.Code", BeEquivalentTo(200)),
-				HaveField("RequestObject", BeNil()),
-			)))
-
-			events = eventsOf(ctx, logFile, func(event auditv1.Event) bool {
-				return event.ObjectRef != nil && event.ObjectRef.Name == name && event.Verb == "create"
-			})
-			Expect(events).To(ConsistOf(And(
-				HaveField("Level", auditv1.LevelRequest),
-				HaveField("Stage", auditv1.StageResponseComplete),
-				HaveField("User.Username", user),
-				HaveField("ImpersonatedUser.Username", authuser.APIServerUser),
-				HaveField("ObjectRef", Equal(ref)),
-				HaveField("ResponseStatus.Code", BeEquivalentTo(201)),
-				HaveField("RequestObject.Raw", ContainSubstring(`"name":"`+name+`"`)),
-			)))
-		},
-	)
-})
-
 // The folder of the audit file of the apiserver, which holds the audit files of each apiserver pod of the node.
 var _ = Describe("The audit folder of the apiserver", func() {
-	It("loses at the start of the apiserver its audit files that are older than the max age, also the files of "+
-		"deleted pods and the compressed files of the rotation, and keeps each other file",
+	It("loses at the start of the apiserver its audit files that are older than the max age, also the files and the "+
+		"lock of deleted pods and the compressed files of the rotation, and keeps each other file, also the old file "+
+		"of a pod that holds its lock",
 		func(ctx SpecContext) {
 			dir := GinkgoT().TempDir()
 			oldTime := time.Now().AddDate(0, 0, -31)
 
 			for _, name := range []string{
 				"deleted-pod.log",
+				"deleted-pod.lock",
 				"deleted-pod-2026-11-20T10-00-00.000.log",
 				"deleted-pod-2026-11-20T10-00-00.000.log.gz",
 				"notes.txt",
 				"archive.log.gz",
+				"idle-pod.log",
+				"idle-pod.lock",
 				"running-pod.log",
 			} {
 				file := filepath.Join(dir, name)
@@ -377,6 +321,11 @@ var _ = Describe("The audit folder of the apiserver", func() {
 					Expect(os.Chtimes(file, oldTime, oldTime)).To(Succeed())
 				}
 			}
+
+			idleLock, err := os.Open(filepath.Join(dir, "idle-pod.lock"))
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(idleLock.Close)
+			Expect(unix.Flock(int(idleLock.Fd()), unix.LOCK_EX|unix.LOCK_NB)).To(Succeed())
 
 			folder := filepath.Join(dir, "folder.log")
 			Expect(os.Mkdir(folder, 0o700)).To(Succeed())
@@ -405,6 +354,8 @@ var _ = Describe("The audit folder of the apiserver", func() {
 			Expect(names).To(ConsistOf(
 				"new-pod.lock",
 				"new-pod.log",
+				"idle-pod.lock",
+				"idle-pod.log",
 				"running-pod.log",
 				"notes.txt",
 				"archive.log.gz",

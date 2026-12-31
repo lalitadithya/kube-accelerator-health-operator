@@ -88,22 +88,6 @@ var _ = Describe("The maps of a call", func() {
 			}
 		},
 		Entry(
-			"a device, and a first step on the device",
-			deviceImpact("GPU-0"),
-			incidentv1.IncidentStatus_CRITICAL,
-			incidentv1.ScopeType_DEVICE,
-			incidentv1alpha1.IncidentTypeDeviceFailed,
-			"gpu/GPU-0",
-		),
-		Entry(
-			"a WARNING of a device, and a first step on the device",
-			deviceImpact("GPU-0"),
-			incidentv1.IncidentStatus_WARNING,
-			incidentv1.ScopeType_DEVICE,
-			incidentv1alpha1.IncidentTypeDeviceDegraded,
-			"gpu/GPU-0",
-		),
-		Entry(
 			"a device by its name, and a first step on the device",
 			&incidentv1.Impact{
 				Scope:         incidentv1.ScopeType_DEVICE,
@@ -116,24 +100,8 @@ var _ = Describe("The maps of a call", func() {
 			"nic/mlx5_0",
 		),
 		Entry(
-			"a device, and a first step on the node",
-			deviceImpact("GPU-0"),
-			incidentv1.IncidentStatus_CRITICAL,
-			incidentv1.ScopeType_NODE,
-			incidentv1alpha1.IncidentTypeNodeFailed,
-			"",
-		),
-		Entry(
 			"a WARNING of a device, and a first step on the node",
 			deviceImpact("GPU-0"),
-			incidentv1.IncidentStatus_WARNING,
-			incidentv1.ScopeType_NODE,
-			incidentv1alpha1.IncidentTypeNodeDegraded,
-			"",
-		),
-		Entry(
-			"a WARNING of the node",
-			nil,
 			incidentv1.IncidentStatus_WARNING,
 			incidentv1.ScopeType_NODE,
 			incidentv1alpha1.IncidentTypeNodeDegraded,

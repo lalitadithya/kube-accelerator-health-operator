@@ -10,9 +10,7 @@ fix. The annotation `runbook_url` of each alert of the chart names its page. The
 | --- | --- | --- |
 | [Circuit Breaker](circuit-breaker.md) | `AcceleratorHealthCircuitBreakerTripped` | Find the cause of a trip, and reset the breaker. |
 | [Quarantined Nodes](quarantined-nodes.md) | `AcceleratorHealthDrainTooLong`, `AcceleratorHealthRemediationFailed` | Find why a node stays in the pipeline, and end its response. |
-| [Node Conditions](node-conditions.md) | `AcceleratorHealthOpenFailureOld` | Find why a failure stays open, or why the pipeline does not act on it. |
-| [Node Condition Update Failures](node-condition-update-failures.md) | None | Fix the writes of the Node conditions and of the state label. |
-| [Controller-manager](controller-manager.md) | `AcceleratorHealthNoLeader`, `AcceleratorHealthReconcileErrors`, `AcceleratorHealthWorkqueueBacklog`, `AcceleratorHealthClientThrottled` | Fix a controller-manager with no leader, or with slow or failed passes. |
+| [Controller-manager](controller-manager.md) | `AcceleratorHealthNoLeader`, `AcceleratorHealthReconcileErrors`, `AcceleratorHealthWorkqueueBacklog`, `AcceleratorHealthClientThrottled` | Fix a controller-manager with no leader, or with slow or failed reconciles. |
 | [Incident Service](incident-service.md) | `AcceleratorHealthCredentialAbuseSuspected`, `AcceleratorHealthAuthReviewsUnavailable`, `AcceleratorHealthReportsRateLimited`, `AcceleratorHealthIncidentWriteFailures`, `AcceleratorHealthReportsLost`, `AcceleratorHealthAPIServerDown` | Fix the refused reports and the failed writes of the gRPC API, and an apiserver with no replica. |
 | [Incident Relay Socket](incident-relay-socket.md) | None | Fix a check that cannot report through the socket of the node-agent. |
 | [Datastore Connection](datastore-connection.md) | `AcceleratorHealthWatchBehind`, `AcceleratorHealthWatchLagUnknown`, `AcceleratorHealthAPIServiceUnavailable`, `AcceleratorHealthCacheInconsistent` | Check the database of the apiserver, and the API of its resources. |
@@ -27,10 +25,10 @@ fix. The annotation `runbook_url` of each alert of the chart names its page. The
 Find the state of the pipeline on the nodes:
 
 ```bash
-kubectl get nodes -L accelerator-health.node.x-k8s.io/state
 kubectl get incidents
 ```
 
-The column of the state label needs the flag `--incident-node-state-label` of the incident controller.
+The columns show the reason of the condition of each stage. The gauge `accelerator_health_incident_state` shows the
+state of each quarantined node.
 
 To stop the response on one node while you work, pause its `Incident`. See [Stop the Response](../cancelling-breakfix.md).

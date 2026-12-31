@@ -12,19 +12,6 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// MaxIncidentEntries is the most entries of an Incident: one for each entry type.
-const MaxIncidentEntries = 6
-
-// The writers of the spec of an Incident.
-const (
-	// APIServer is the API server: its incident service writes the entries, and keeps responsePaused.
-	APIServer Writer = "APIServer"
-	// User is each other identity, which changes only responsePaused.
-	User Writer = "User"
-	// IncidentController is the incident controller, which writes the copies and resolves the impacts with tests.
-	IncidentController Writer = "IncidentController"
-)
-
 // The types of the entries of an Incident, by the entity of the entry.
 var (
 	// entryTypes are the types of the entries of an Incident.
@@ -50,8 +37,17 @@ var (
 	}
 )
 
-// Writer is the writer of the spec of an Incident, as the identity of the request shows it.
-type Writer string
+// WriterOf returns the writer of username: the user apiServer, the user incidentControllerUser, or another user.
+func WriterOf(username, apiServer, incidentControllerUser string) Writer {
+	switch {
+	case username == apiServer:
+		return APIServer
+	case incidentControllerUser != "" && username == incidentControllerUser:
+		return IncidentController
+	default:
+		return User
+	}
+}
 
 // ValidateIncidentSpec checks a write of the spec of an Incident by writer; old is nil for a create.
 func ValidateIncidentSpec(
@@ -131,11 +127,11 @@ func validateIngest(
 
 	allErrs = append(allErrs, validateEntriesChange(spec.Incidents, previous.Incidents, path.Child("incidents"))...)
 
-	return append(allErrs, validateReopenCounts(spec, previous, path.Child("incidents"))...)
+	return append(allErrs, validateRevisions(spec, previous, path.Child("incidents"))...)
 }
 
-// validateReopenCounts checks the reopen count of each impact: 0 when new, else kept, or one more when it opens again.
-func validateReopenCounts(spec, old *incidentv1alpha1.IncidentSpec, path *field.Path) field.ErrorList {
+// validateRevisions checks the revision of each impact: 1 when new, else kept, or one more when it opens again.
+func validateRevisions(spec, old *incidentv1alpha1.IncidentSpec, path *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	for i := range spec.Incidents {
@@ -143,29 +139,29 @@ func validateReopenCounts(spec, old *incidentv1alpha1.IncidentSpec, path *field.
 
 		for j := range entry.Impact {
 			impact := &entry.Impact[j]
-			countPath := path.Index(i).Child("impact").Index(j).Child("reopenCount")
+			revisionPath := path.Index(i).Child("impact").Index(j).Child("revision")
 			stored := impactOf(old, entry.Type, impact)
 
 			if stored == nil {
-				if impact.ReopenCount != 0 {
-					allErrs = append(allErrs, field.Invalid(countPath, impact.ReopenCount, "a new impact has the count 0"))
+				if impact.Revision != 1 {
+					allErrs = append(allErrs, field.Invalid(revisionPath, impact.Revision, "a new impact has the revision 1"))
 				}
 
 				continue
 			}
 
-			kept := impact.ReopenCount == stored.ReopenCount
+			kept := impact.Revision == stored.Revision
 			opensAgain := stored.Resolved && !impact.Resolved
-			raisedByOne := impact.ReopenCount == stored.ReopenCount+1
+			raisedByOne := impact.Revision == stored.Revision+1
 
 			if kept || opensAgain && raisedByOne {
 				continue
 			}
 
 			allErrs = append(allErrs, field.Invalid(
-				countPath,
-				impact.ReopenCount,
-				fmt.Sprintf("must stay %d, or be %d when the impact opens again", stored.ReopenCount, stored.ReopenCount+1),
+				revisionPath,
+				impact.Revision,
+				fmt.Sprintf("must stay %d, or be %d when the impact opens again", stored.Revision, stored.Revision+1),
 			))
 		}
 	}
@@ -222,18 +218,18 @@ func withResolves(spec, old *incidentv1alpha1.IncidentSpec, incidentController s
 	return expected
 }
 
-// refreshCopy takes the count and the tests of written into copied when written has a new count: the sum of spec.
+// refreshCopy takes the revision and the tests of written into copied when written has the new copy revision of spec.
 func refreshCopy(
 	spec *incidentv1alpha1.IncidentSpec,
 	entryType incidentv1alpha1.IncidentType,
 	copied *incidentv1alpha1.Impact,
 	written *incidentv1alpha1.Impact,
 ) {
-	sourcesCount := incidentv1alpha1.CopyReopenCount(spec, entryType, copied.Entity, copied.Reason)
+	copyRevision := incidentv1alpha1.CopyRevision(spec, entryType, copied.Entity, copied.Reason)
 
-	refreshed := written.ReopenCount > copied.ReopenCount && written.ReopenCount == sourcesCount
+	refreshed := written.Revision > copied.Revision && written.Revision == copyRevision
 	if refreshed {
-		copied.ReopenCount = written.ReopenCount
+		copied.Revision = written.Revision
 		copied.ValidationTests = written.ValidationTests
 	}
 }
@@ -269,12 +265,12 @@ func addCopies(
 			expected.Incidents[current].Impact = append(expected.Incidents[current].Impact, *impact)
 			allErrs = append(allErrs, validateIncidentImpact(impact, true, impactsPath.Index(j))...)
 
-			sourcesCount := incidentv1alpha1.CopyReopenCount(spec, entry.Type, impact.Entity, impact.Reason)
-			if impact.ReopenCount != sourcesCount {
+			copyRevision := incidentv1alpha1.CopyRevision(spec, entry.Type, impact.Entity, impact.Reason)
+			if impact.Revision != copyRevision {
 				allErrs = append(allErrs, field.Invalid(
-					impactsPath.Index(j).Child("reopenCount"),
-					impact.ReopenCount,
-					fmt.Sprintf("a new copy has the sum of the counts of its sources: %d", sourcesCount),
+					impactsPath.Index(j).Child("revision"),
+					impact.Revision,
+					fmt.Sprintf("a new copy has the revision of its sources: %d", copyRevision),
 				))
 			}
 		}

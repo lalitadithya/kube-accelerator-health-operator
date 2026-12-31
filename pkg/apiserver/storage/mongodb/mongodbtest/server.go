@@ -20,66 +20,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"k8s.io/apimachinery/pkg/util/uuid"
+
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-const (
-	// URIEnv names the environment variable with the URI of a replica set for the tests, which then start no container.
-	URIEnv = "MONGODB_URI"
-
-	// Image is the image of the containers. Change it together with the image of test/mongodb/mongodb.yaml.
-	Image = "docker.io/library/mongo:8.0.17"
-
-	// Label marks the containers of the tests. "make mongodb-test-clean" removes the containers with it.
-	Label = "kube-accelerator-health-operator.test=mongodb"
-)
-
-const (
-	// containerReplicaSet is the name of the replica set of the container.
-	containerReplicaSet = "rs0"
-
-	// containerMember is the member of the replica set of the container, as the container sees it.
-	containerMember = "127.0.0.1:27017"
-
-	// startTimeout is the longest wait for a writable primary.
-	startTimeout = time.Minute
-
-	// stopTimeout is the longest wait for the end of the container.
-	stopTimeout = time.Minute
-
-	// pollInterval is the time between two checks of a wait.
-	pollInterval = 100 * time.Millisecond
-
-	// codeAlreadyInitialized tells that the replica set has a configuration.
-	codeAlreadyInitialized = 23
-
-	// openFiles is the limit of the open files of the container: the minimum that MongoDB recommends.
-	openFiles = "64000"
-
-	// dockerCLI is the name of the docker CLI in the PATH.
-	dockerCLI = "docker"
-)
-
-// The files of Options.TLSDir.
-const (
-	// TLSCAFile is the CA certificate of the server and of the clients.
-	TLSCAFile = "ca.crt"
-	// TLSServerFile is the certificate and the key of the server, in one PEM file.
-	TLSServerFile = "server.pem"
-	// TLSClientFile is the certificate and the key of the admin client, in one PEM file.
-	TLSClientFile = "client.pem"
-)
-
-// tlsMount is the folder of the TLS files in the container.
-const tlsMount = "/etc/mongodb-tls"
-
-// Options select the replica set of the tests.
-type Options struct {
-	// URI is the connection string of a replica set, the value of MONGODB_URI, or empty for a container of Image.
-	URI string
-
-	// TLSDir holds TLSCAFile, TLSServerFile and TLSClientFile for a container that needs TLS, or is empty for no TLS.
-	TLSDir string
-}
 
 // Server is the replica set of the tests.
 type Server struct {
@@ -120,7 +63,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 
 	server.tlsDir = opts.TLSDir
 
-	if _, err := exec.LookPath(dockerCLI); err != nil {
+	if _, err := exec.LookPath(sharedtypes.DockerCLI); err != nil {
 		return nil, fmt.Errorf("failed to find docker to run the image %s: %w", Image, err)
 	}
 
@@ -170,9 +113,9 @@ func (s *Server) run(ctx context.Context) error {
 			"--tlsCertificateKeyFile",
 			tlsMount+"/"+TLSServerFile,
 			"--tlsCAFile",
-			tlsMount+"/"+TLSCAFile,
+			tlsMount+"/"+sharedtypes.ContainerTLSCAFile,
 		)
-		query += "&tls=true&tlsCAFile=" + url.QueryEscape(filepath.Join(s.tlsDir, TLSCAFile))
+		query += "&tls=true&tlsCAFile=" + url.QueryEscape(filepath.Join(s.tlsDir, sharedtypes.ContainerTLSCAFile))
 		query += "&tlsCertificateKeyFile=" + url.QueryEscape(filepath.Join(s.tlsDir, TLSClientFile))
 	}
 
@@ -205,7 +148,8 @@ func (s *Server) run(ctx context.Context) error {
 func docker(ctx context.Context, args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 
-	cmd := exec.CommandContext(ctx, dockerCLI, args...)
+	//nolint:gosec // The command is the constant sharedtypes.DockerCLI, and the arguments come from the test helper.
+	cmd := exec.CommandContext(ctx, sharedtypes.DockerCLI, args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -228,7 +172,7 @@ func (s *Server) connect(ctx context.Context, uri string) error {
 
 	s.URI = uri
 
-	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sharedtypes.ContainerStartTimeout)
 	defer cancel()
 
 	answers := func() bool {
@@ -244,20 +188,21 @@ func (s *Server) connect(ctx context.Context, uri string) error {
 
 // initiate initiates the replica set with its one member, and waits until the member is a writable primary.
 func (s *Server) initiate(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sharedtypes.ContainerStartTimeout)
 	defer cancel()
 
 	admin := s.admin.Database("admin")
-	members := bson.A{bson.D{{Key: fieldID, Value: 0}, {Key: "host", Value: containerMember}}}
-	config := bson.D{{Key: fieldID, Value: containerReplicaSet}, {Key: "members", Value: members}}
+	members := bson.A{bson.D{{Key: sharedtypes.MongoDBIDField, Value: 0}, {Key: "host", Value: containerMember}}}
+	config := bson.D{{Key: sharedtypes.MongoDBIDField, Value: containerReplicaSet}, {Key: "members", Value: members}}
 
 	err := admin.RunCommand(ctx, bson.D{{Key: "replSetInitiate", Value: config}}).Err()
+	if err != nil {
+		var commandErr mongo.CommandError
 
-	var commandErr mongo.CommandError
-
-	alreadyInitialized := errors.As(err, &commandErr) && commandErr.Code == codeAlreadyInitialized
-	if err != nil && !alreadyInitialized {
-		return fmt.Errorf("failed to initiate the replica set: %w", err)
+		alreadyInitialized := errors.As(err, &commandErr) && commandErr.Code == codeAlreadyInitialized
+		if !alreadyInitialized {
+			return fmt.Errorf("failed to initiate the replica set: %w", err)
+		}
 	}
 
 	writablePrimary := func() bool {
@@ -277,9 +222,9 @@ func (s *Server) initiate(ctx context.Context) error {
 	return nil
 }
 
-// poll calls done at each pollInterval until it reports true, or until ctx ends.
+// poll calls done at each sharedtypes.ContainerPollInterval until it reports true, or until ctx ends.
 func poll(ctx context.Context, done func() bool) error {
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(sharedtypes.ContainerPollInterval)
 	defer ticker.Stop()
 
 	for !done() {
@@ -295,7 +240,7 @@ func poll(ctx context.Context, done func() bool) error {
 
 // Stop stops the container, which docker then removes with its data, or drops the databases of NewDatabase on a URI.
 func (s *Server) Stop() error {
-	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), sharedtypes.ContainerStopTimeout)
 	defer cancel()
 
 	var errs []error

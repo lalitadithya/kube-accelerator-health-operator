@@ -13,8 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/devices"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/nodecache"
 )
 
 // gpuKinds are the device kinds of the specs of the pods: the GPUs of a device plugin.
@@ -51,8 +49,8 @@ func richPod(namespace, name, nodeName string) *corev1.Pod {
 			ResourceVersion: "11",
 			Labels:          map[string]string{"app": name, incidentv1alpha1.ValidationTestLabel: "true"},
 			Annotations: map[string]string{
-				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
-				"unrelated":                     "discard",
+				incidentv1alpha1.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
+				"unrelated":                              "discard",
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{
@@ -144,7 +142,7 @@ func keptRichPod(pod *corev1.Pod) *corev1.Pod {
 			DeletionTimestamp: pod.DeletionTimestamp.DeepCopy(),
 			Labels:            map[string]string{incidentv1alpha1.ValidationTestLabel: "true"},
 			Annotations: map[string]string{
-				devices.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
+				incidentv1alpha1.PodDeviceAnnotationName: `{"devices":{"nvidia.com/gpu":["GPU-1"]}}`,
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{Kind: "ReplicaSet", Name: "owner", UID: "owner-uid", Controller: new(true)},
@@ -275,7 +273,7 @@ var _ = Describe("The transform of the pods, which the drains read", func() {
 		})
 
 	It("selects no pod with the label pod-template-generation, which Kubernetes sets on each DaemonSet pod", func() {
-		selector := byObjectOf(OptionsFor(nodecache.NewPruningKeys(), nil, nil), &corev1.Pod{}).Label
+		selector := byObjectOf(OptionsFor(NewPruningKeys(), nil, nil), &corev1.Pod{}).Label
 
 		daemonSetPodLabels := labels.Set{extensionsv1beta1.DaemonSetTemplateGenerationKey: "3", "app": "agent"}
 

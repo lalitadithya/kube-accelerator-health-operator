@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -15,18 +16,12 @@ var copyTypes = map[IncidentType]IncidentType{
 }
 
 // StageCondition returns the condition conditionType of a stage at the generation of incident that the stage read.
-func StageCondition(
-	incident *Incident,
-	conditionType string,
-	status metav1.ConditionStatus,
-	reason string,
-	message string,
-) metav1.Condition {
+func StageCondition(incident *Incident, conditionType, reason, message string) metav1.Condition {
 	conditions := slices.Clone(incident.Status.Conditions)
 
 	meta.SetStatusCondition(&conditions, metav1.Condition{
 		Type:               conditionType,
-		Status:             status,
+		Status:             StageStatus(reason),
 		ObservedGeneration: incident.Generation,
 		Reason:             reason,
 		Message:            message,
@@ -35,14 +30,18 @@ func StageCondition(
 	return *meta.FindStatusCondition(conditions, conditionType)
 }
 
-// RuleName returns the name of a rule of a policy in the status of an Incident, such as gpu-nodes/default.
-func RuleName(policy, rule string) string {
-	return policy + "/" + rule
+// StageStatus returns the status of the condition of a stage with reason: True for ReasonSucceeded, else False.
+func StageStatus(reason string) metav1.ConditionStatus {
+	if reason == ReasonSucceeded {
+		return metav1.ConditionTrue
+	}
+
+	return metav1.ConditionFalse
 }
 
-// ActionDNSName returns a recovery action in the form of a DNS name, for the names of the requests of its step.
-func ActionDNSName(action string) string {
-	return strings.ReplaceAll(strings.ToLower(action), "_", "-")
+// DNSName returns value as a lowercase DNS name for a Kubernetes object, with a dash for each underscore.
+func DNSName(value string) string {
+	return strings.ReplaceAll(strings.ToLower(value), "_", "-")
 }
 
 // TargetNodeNames returns the nodes that the ValidationRequest targets by name.
@@ -114,9 +113,9 @@ func CopyType(entryType IncidentType) IncidentType {
 	return copyTypes[entryType]
 }
 
-// CopyReopenCount returns the count of a copy of entity and reason in an entry of copyType: the sum of its sources.
-func CopyReopenCount(spec *IncidentSpec, copyType IncidentType, entity, reason string) int32 {
-	var count int32
+// CopyRevision returns the revision of a copy of entity and reason in an entry of copyType: 1, plus each source reopen.
+func CopyRevision(spec *IncidentSpec, copyType IncidentType, entity, reason string) int32 {
+	revision := int32(1)
 
 	for i := range spec.Incidents {
 		entry := &spec.Incidents[i]
@@ -127,21 +126,12 @@ func CopyReopenCount(spec *IncidentSpec, copyType IncidentType, entity, reason s
 		for j := range entry.Impact {
 			source := &entry.Impact[j]
 			if source.Entity == entity && source.Reason == reason {
-				count += source.ReopenCount
+				revision += source.Revision - 1
 			}
 		}
 	}
 
-	return count
-}
-
-// NodeName returns the name of the Node of spec, from its nodeMeta, or empty when spec has no nodeMeta.
-func NodeName(spec *IncidentSpec) string {
-	if spec.NodeMeta == nil {
-		return ""
-	}
-
-	return spec.NodeMeta.Name
+	return revision
 }
 
 // ConditionReason returns the reason of the condition conditionType, such as InProgress, or "" with no condition.
@@ -151,4 +141,62 @@ func ConditionReason(conditions []metav1.Condition, conditionType string) string
 	}
 
 	return ""
+}
+
+// laterStages are the conditions of the stages after the quarantine, the latest stage first.
+var laterStages = []string{
+	ConditionRemediated,
+	ConditionLogCollected,
+	ConditionDrained,
+}
+
+// stageStates are the states of the reasons that each stage of laterStages writes.
+var stageStates = map[string]map[string]NodeState{
+	ConditionRemediated: {
+		ReasonInProgress: NodeStateRemediating,
+		ReasonSucceeded:  NodeStateRemediationSucceeded,
+		ReasonFailed:     NodeStateRemediationFailed,
+	},
+	ConditionLogCollected: {
+		ReasonInProgress: NodeStateLogCollecting,
+		ReasonSucceeded:  NodeStateLogCollectionSucceeded,
+	},
+	ConditionDrained: {
+		ReasonInProgress: NodeStateDraining,
+		ReasonSucceeded:  NodeStateDrainSucceeded,
+		ReasonFailed:     NodeStateDrainFailed,
+	},
+}
+
+// NodeStateOf returns the state of the pipeline of incident from its stage conditions, or "" with no quarantine.
+func NodeStateOf(incident *Incident) (NodeState, error) {
+	conditions := incident.Status.Conditions
+
+	quarantined := meta.FindStatusCondition(conditions, ConditionQuarantined)
+	if quarantined == nil || quarantined.Status != metav1.ConditionTrue {
+		return "", nil
+	}
+
+	for _, conditionType := range laterStages {
+		condition := meta.FindStatusCondition(conditions, conditionType)
+
+		atQuarantineGeneration := condition != nil && condition.ObservedGeneration == quarantined.ObservedGeneration
+		if !atQuarantineGeneration {
+			continue
+		}
+
+		state, ok := stageStates[conditionType][condition.Reason]
+		if !ok {
+			return "", fmt.Errorf(
+				"the condition %s of node %s has the reason %s, which has no state",
+				conditionType,
+				incident.Spec.NodeMeta.Name,
+				condition.Reason,
+			)
+		}
+
+		return state, nil
+	}
+
+	return NodeStateQuarantined, nil
 }

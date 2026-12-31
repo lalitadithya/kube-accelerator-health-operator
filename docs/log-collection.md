@@ -16,10 +16,11 @@ reboot or a reset can remove the state that tells why the node failed. The stage
 The logcollector controller acts on an `Incident` with `Drained` `True` at its generation. It skips a deleted or a
 paused `Incident`:
 
-1. It finds the top rule of the `PipelinePolicy`s with a log collection section that matches the open entry.
-2. With `enabled: true`, it creates one pod on the node from the pod file of the controller-manager.
-3. It waits for the pod to end, for not more than 5 minutes. It writes `LogCollected` in this time only after an
-   error or a wait for a circuit breaker.
+1. For a new generation, or with no stored plan, it makes a plan. It finds the top rule of the `PipelinePolicy`s with
+   a log collection policy that matches the open entry.
+2. With `enabled: true`, it creates one pod on the node from the pod file of the controller-manager. It writes the
+   plan, and `LogCollected` `InProgress`.
+3. It waits for the pod to end, for not more than 5 minutes.
 4. It sets `LogCollected` to `True`, and the remediation starts.
 
 The stage has these outcomes:
@@ -27,12 +28,12 @@ The stage has these outcomes:
 | Case | `LogCollected` | Message |
 | --- | --- | --- |
 | No rule turns the log collection on. | `True` | `No rule turns the log collection on` |
-| The pod runs, after an error or a wait for a circuit breaker. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>` |
+| The pod runs. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>` |
 | The pod ended, with success or failure. | `True` | `The pod <name> of the log collection ended with the phase <phase>` |
 | The pod ran for 5 minutes. | `True` | `The pod <name> of the log collection timed out after 5m0s` |
 | The API server refused the pod. | `True` | `The API server refused the pod <name> of the log collection: <error>` |
 | Another error, such as a timeout of the API server. The controller tries again. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>: <error>` |
-| The plan fails, such as a rule that fails to evaluate. The controller tries again. | `False`, `InProgress` | `Cannot plan the log collection: <error>` |
+| The plan fails, such as a rule that fails to evaluate. The stored plan stays, and the controller tries again. | As before, with its generation, or `False`, `InProgress` with no `LogCollected` | `Cannot plan the log collection: <error>` |
 
 The log collection never stops the remediation. A failed or a refused pod also gives `True`, and the message tells
 why. With no rule on, the stage still sets `LogCollected` to `True`. Thus the remediation needs the logcollector
@@ -42,14 +43,14 @@ controller to run, also when you collect no logs.
 
 Over the pod file, the controller sets these fields:
 
-- The name `log-collector-<incident UID>-<entry type>-<occurrence>`, in lower case.
+- The name `log-collector-<incident UID>-<entry type>-<revision>`, in lower case.
 - The namespace of the release.
 - The label `accelerator-health.node.x-k8s.io/log-collector: "true"`.
 - The `Incident` as the controller of the pod, so the garbage collector deletes the pod with the `Incident`.
 - `spec.nodeName`: the node of the `Incident`.
 - `spec.activeDeadlineSeconds`: 300.
 
-The controller makes one pod for each occurrence of an entry: the number of times the impacts of the entry opened. A
+The controller makes one pod for each revision of an entry: the sum of the revisions of the impacts of the entry. A
 new impact, a repeated failure, or an escalation to a new entry type gets a new pod. The controller never deletes a
 pod, and makes a deleted pod again.
 
@@ -77,7 +78,7 @@ node log shipper must collect the logs of these pods. Else your pod must upload 
 
 ### Turn the Log Collection On
 
-Add a log collection section to a rule of a `PipelinePolicy`:
+Add a log collection policy to a rule of a `PipelinePolicy`:
 
 ```yaml
 rules:
@@ -88,10 +89,11 @@ rules:
       expression: incident.type in ['NodeFailed', 'DeviceFailed']
   quarantine:
     enabled: true
-    cordon: {}
+    cordon:
+      enabled: true
   drain:
     enabled: true
-    policies:
+    podPolicies:
     - mode: Evict
   logCollection:
     enabled: true
@@ -122,7 +124,7 @@ controllerManager:
               fieldPath: spec.nodeName
 ```
 
-The pod runs on a quarantined node, so tolerate each taint of your quarantine sections. The pod gets the node only.
+The pod runs on a quarantined node, so tolerate each taint of your quarantine policies. The pod gets the node only.
 A pod that needs the failure reads it from the `Incident` of the node. Such a pod needs a token and the right to get
 `incidents`: give it a ServiceAccount of its own with `automountServiceAccountToken: true`, and bind a `ClusterRole` to
 it. In the database mode, use the group `api.accelerator-health.node.x-k8s.io`. Keep the default pod with no token and
@@ -170,8 +172,7 @@ resources of your pod.
 | `--log-collector-namespace` | The namespace of the release | The namespace of the pod | The namespace of the log collector pods. |
 | `--logcollector-qps` | `controllerManager.logCollector.qps` | `300` | The QPS of the client of the controller. |
 | `--logcollector-burst` | `controllerManager.logCollector.burst` | `600` | The burst of the client of the controller. |
-| `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `16` | The passes that run at the same time. The chart sets `64`. |
-| `--logcollector-normal-event-qps` | `controllerManager.logCollector.normalEventQPS` | `5` | The most `Normal` Events that the controller writes each second. `0` writes none. See [Read the Events of a Stage](INTEGRATIONS.md#read-the-events-of-a-stage). |
+| `--logcollector-concurrent-reconciles` | `controllerManager.logCollector.concurrentReconciles` | `16` | The reconciles that run at the same time. The chart sets `64`. |
 
 ## Key Features
 
@@ -190,8 +191,7 @@ pod goes with the `Incident`.
 
 ### Circuit Breakers
 
-The stage checks the [circuit breakers](circuit-breaker.md) of the policy of its rule before it makes a pod. While a
-breaker of the policy is `TRIPPED`, the stage makes no pod. A collection that runs, or a collection of a changed
-`Incident`, waits: `LogCollected` becomes `False` with the reason `InProgress` and the message
-`Waiting for a circuit breaker`. A collection that ended keeps its condition. The collection goes on after the reset
-of the breaker and a restart. The `Incident` keeps the policy in `status.logCollection.policy`.
+The stage checks the [circuit breaker](circuit-breaker.md) of its rule before it makes a pod. While that breaker is
+`TRIPPED`, the reconcile stops with one log line: the stage makes no pod and does not write, so `LogCollected` stays as
+it is. The collection goes on after the reset of the breaker and a restart. The `Incident` keeps the rule in
+`status.logCollection.rule`.

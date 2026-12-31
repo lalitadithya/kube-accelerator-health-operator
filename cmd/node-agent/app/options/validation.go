@@ -1,9 +1,10 @@
 package options
 
 import (
-	"errors"
 	"fmt"
 	"net"
+
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // Validate checks the options and returns every error that it finds.
@@ -20,31 +21,21 @@ func (o CompletedOptions) Validate() []error {
 	}
 
 	if o.DeviceConfig == "" {
-		errs = append(errs, errors.New("--device-config is required"))
+		errs = append(errs, fmt.Errorf("--device-config is required: %w", sharederrors.ErrInvalid))
 	}
 
 	if o.KubeletHost == "" {
-		errs = append(errs, errors.New("--kubelet-host is required"))
+		errs = append(errs, fmt.Errorf("--kubelet-host is required: %w", sharederrors.ErrInvalid))
 	}
 
-	errs = append(errs, o.validateNodeName()...)
 	errs = append(errs, o.validateRelay()...)
 	errs = append(errs, validateBindAddress("--metrics-bind-address", o.MetricsBindAddress)...)
 
 	return append(errs, validateBindAddress("--health-probe-bind-address", o.HealthProbeBindAddress)...)
 }
 
-// validateNodeName checks that --node-name is set when a device kind has a DRA entry, whose ResourceSlices it names.
-// NVSentinel: pod-device-mapper/pkg/mapper/devices.go: CheckNodeName
-func (o CompletedOptions) validateNodeName() []error {
-	if o.NodeName == "" && len(o.DeviceKinds.AllDevices().Drivers()) > 0 {
-		return []error{errors.New("--node-name is required: a device kind has a DRA entry")}
-	}
-
-	return nil
-}
-
 // validateRelay checks the flags of the incident relay, which reports only for the node of --node-name.
+// NVSentinel: pod-device-mapper/pkg/mapper/devices.go: CheckNodeName
 func (o CompletedOptions) validateRelay() []error {
 	var errs []error
 

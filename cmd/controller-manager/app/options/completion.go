@@ -5,32 +5,14 @@ import (
 	"os"
 	"strings"
 
-	tracingapi "k8s.io/component-base/tracing/api/v1"
-
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// inClusterNamespaceFile holds the namespace of the pod, next to the token of the service account of the pod.
-const inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-
-// completedOptions is a private wrapper. It makes sure that Complete runs before Run.
-type completedOptions struct {
-	*Options
-
-	// Tracing is the configuration of --tracing-config-file, or nil with no file.
-	Tracing *tracingapi.TracingConfiguration
-}
-
-// CompletedOptions is the Options after Complete.
-type CompletedOptions struct {
-	// Only this package can create the private pointer, so a CompletedOptions comes from Complete.
-	*completedOptions
-}
 
 // Complete sets the defaults that depend on the flags and on the pod, and reads the file of --tracing-config-file.
 func (o *Options) Complete() (CompletedOptions, error) {
 	if o.LeaderElection.ResourceName == "" {
-		o.LeaderElection.ResourceName = LeaseName
+		o.LeaderElection.ResourceName = sharedtypes.ControllerManagerLease
 	}
 
 	if namespace, err := os.ReadFile(inClusterNamespaceFile); err == nil {

@@ -11,71 +11,15 @@ import (
 	"time"
 
 	"github.com/lib/pq"
-	"go.opentelemetry.io/otel/attribute"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/registry/generic"
-	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/apiserver/pkg/storage/storagebackend"
-	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
-	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
-)
-
-// storageName names PostgreSQL in the list metrics of the stores.
-const storageName = "postgresql"
-
-// The attributes of the spans of the driver.
-const (
-	// resourceAttribute is the resource of a call of the driver.
-	resourceAttribute = attribute.Key("storage.resource")
-
-	// keyAttribute is the key of a get or a write.
-	keyAttribute = attribute.Key("storage.key")
-
-	// revisionAttribute is the revision of a read, or the revision after which a watch reads the events.
-	revisionAttribute = attribute.Key("storage.revision")
-)
-
-// maxNameLength is the longest name of a schema, a table, an index or a channel of PostgreSQL, in bytes.
-const maxNameLength = 63
-
-// setupLock is the key of the advisory lock that makes the setups of the tables run one at a time in a database.
-// NVSentinel: store-client/pkg/datastore/providers/postgresql/datastore.go: setupLockKey
-const setupLock int64 = 2026122401
-
-// The retention of the events.
-const (
-	// eventRetention is the age after which the driver deletes an event: a read or a watch before it is too old.
-	eventRetention = 5 * time.Minute
-
-	// retentionPeriod is the time between two runs of the retention: the events, the partitions and the table sizes.
-	retentionPeriod = time.Minute
-
-	// retentionBatch is the most events of one delete of the retention, which commits on its own.
-	retentionBatch = 1000
-
-	// retentionLock is the first key of the advisory lock of the retention. The second key is the table of the events.
-	retentionLock int32 = 2026122402
-)
-
-// The suffixes of the names of the tables of a resource.
-const (
-	// metaSuffix ends the name of the table of the revision counter.
-	metaSuffix = "_meta"
-
-	// objectsSuffix ends the name of the table of the current entries.
-	objectsSuffix = "_objects"
-
-	// eventsSuffix ends the name of the table of the events.
-	eventsSuffix = "_events"
-
-	// eventsKeySuffix ends the name of the index of the events by key.
-	eventsKeySuffix = "_events_key"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // readCommitted is the isolation of each transaction that writes: with another one, a wait for a row lock fails.
@@ -122,44 +66,35 @@ type Driver struct {
 
 var _ mvcc.Driver = &Driver{}
 
-// NewDecorator returns a generic.StorageDecorator of the tables of each resource and of the partitions of the history.
-func NewDecorator(
+// NewDecorator returns a generic.StorageDecorator of the tables of each resource.
+func NewDecorator(client *Client, schema string, groupOptions groupcommit.Options) generic.StorageDecorator {
+	open := func(config *storagebackend.ConfigForResource, _ string) (mvcc.Driver, error) {
+		return Open(context.Background(), client, schema, config.GroupResource.Resource, groupOptions)
+	}
+
+	return mvcc.NewDecorator(storageName, open)
+}
+
+// NewHistoryDecorator returns a generic.StorageDecorator of the history: immutable entries in weekly partitions.
+func NewHistoryDecorator(
 	client *Client,
 	schema string,
 	groupOptions groupcommit.Options,
 	history History,
 ) generic.StorageDecorator {
-	return func(
-		config *storagebackend.ConfigForResource,
-		resourcePrefix string,
-		keyFunc func(runtime.Object) (string, error),
-		newFunc func() runtime.Object,
-		newListFunc func() runtime.Object,
-		getAttrsFunc storage.AttrFunc,
-		triggerFuncs storage.IndexerFuncs,
-		indexers *toolscache.Indexers,
-	) (storage.Interface, factory.DestroyFunc, error) {
-		open := func() (mvcc.Driver, error) {
-			if config.GroupResource == history.Resource {
-				return OpenHistory(context.Background(), client, schema, resourcePrefix, groupOptions, history)
-			}
-
-			return Open(context.Background(), client, schema, config.GroupResource.Resource, groupOptions)
-		}
-
-		decorator := mvcc.NewDecorator(storageName, open)
-
-		return decorator(
-			config,
+	open := func(config *storagebackend.ConfigForResource, resourcePrefix string) (mvcc.Driver, error) {
+		return OpenHistory(
+			context.Background(),
+			client,
+			schema,
+			config.GroupResource.Resource,
 			resourcePrefix,
-			keyFunc,
-			newFunc,
-			newListFunc,
-			getAttrsFunc,
-			triggerFuncs,
-			indexers,
+			groupOptions,
+			history,
 		)
 	}
+
+	return mvcc.Immutable(mvcc.NewDecorator(storageName, open))
 }
 
 // Open returns the driver of resource in the schema, with its committer, and creates its schema and tables when needed.
@@ -178,15 +113,14 @@ func OpenHistory(
 	ctx context.Context,
 	client *Client,
 	schema string,
+	resource string,
 	resourcePrefix string,
 	groupOptions groupcommit.Options,
 	history History,
 ) (*Driver, error) {
-	resource := history.Resource.Resource
-
 	historyPartitions := &partitions{
 		keyPrefix:    strings.TrimSuffix(resourcePrefix, "/") + "/",
-		namePrefix:   resource + objectsSuffix + "_",
+		namePrefix:   resource + sharedtypes.ObjectsSuffix + "_",
 		quotedSchema: pq.QuoteIdentifier(schema),
 		retention:    history.Retention,
 		clock:        history.Clock,
@@ -225,9 +159,9 @@ func newDriver(
 		"{schema}",
 		quotedSchema,
 		"{meta}",
-		quotedSchema+"."+pq.QuoteIdentifier(resource+metaSuffix),
+		quotedSchema+"."+pq.QuoteIdentifier(resource+sharedtypes.MetaSuffix),
 		"{objects}",
-		quotedSchema+"."+pq.QuoteIdentifier(resource+objectsSuffix),
+		quotedSchema+"."+pq.QuoteIdentifier(resource+sharedtypes.ObjectsSuffix),
 		"{events}",
 		quotedSchema+"."+pq.QuoteIdentifier(resource+eventsSuffix),
 		"{eventsKey}",
@@ -387,14 +321,13 @@ func (d *Driver) Get(ctx context.Context, key string) (entry *mvcc.Entry, revisi
 	defer cancel()
 
 	var (
-		value          []byte
-		modRevision    sql.NullInt64
-		createRevision sql.NullInt64
+		value       []byte
+		modRevision sql.NullInt64
 	)
 
 	err = d.client.db.
 		QueryRowContext(ctx, d.statements.ReadEntry, []byte(key)).
-		Scan(&revision, &value, &modRevision, &createRevision)
+		Scan(&revision, &value, &modRevision)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to read the entry: %w", err)
 	}
@@ -404,10 +337,9 @@ func (d *Driver) Get(ctx context.Context, key string) (entry *mvcc.Entry, revisi
 	}
 
 	entry = &mvcc.Entry{
-		Key:            key,
-		Value:          nonNil(value),
-		ModRevision:    modRevision.Int64,
-		CreateRevision: createRevision.Int64,
+		Key:         key,
+		Value:       nonNil(value),
+		ModRevision: modRevision.Int64,
 	}
 
 	return entry, revision, nil
@@ -445,14 +377,6 @@ func (d *Driver) EstimatedCount(ctx context.Context) (int64, error) {
 
 // Write implements mvcc.Driver: the committer writes it in a group, whose transaction reads the entry that it replaces.
 func (d *Driver) Write(ctx context.Context, key string, value []byte, expected int64) (revision int64, err error) {
-	if expected == 0 && value == nil {
-		return 0, errors.New("a create needs a value")
-	}
-
-	if len(value) > mvcc.MaxValueSize {
-		return 0, mvcc.ErrTooLarge
-	}
-
 	unpartitionedCreate := d.partitions != nil && expected == 0 && !d.partitions.holds(key)
 	if unpartitionedCreate {
 		partitionMisses.WithLabelValues(d.resource).Inc()
@@ -526,7 +450,7 @@ func (d *Driver) writeGroup(ctx context.Context, tx *sql.Tx, group *groupcommit.
 		return 0, 0, fmt.Errorf("failed to take the row lock of the counter of the revisions: %w", err)
 	}
 
-	mvcc.ObserveWriteLockWait(d.resource, lockWaitStart)
+	mvcc.ObserveLockWait(d.resource, lockWaitStart)
 
 	stored, err := d.storedEntries(ctx, tx, group.Keys())
 	if err != nil {
@@ -544,21 +468,14 @@ func (d *Driver) writeGroup(ctx context.Context, tx *sql.Tx, group *groupcommit.
 	keys := make([][]byte, 0, len(passed))
 	values := make([][]byte, 0, len(passed))
 	deletes := make([]bool, 0, len(passed))
-	createRevisions := make([]int64, 0, len(passed))
 	replacedRevisions := make([]int64, 0, len(passed))
 	revision := current + 1
 
 	for _, write := range passed {
-		createRevision := revision
-		if write.Replaced != nil {
-			createRevision = write.Replaced.CreateRevision
-		}
-
 		revisions = append(revisions, revision)
 		keys = append(keys, []byte(write.Key))
 		values = append(values, nonNil(write.Value))
 		deletes = append(deletes, write.Value == nil)
-		createRevisions = append(createRevisions, createRevision)
 		replacedRevisions = append(replacedRevisions, write.Expected)
 
 		revision++
@@ -571,7 +488,6 @@ func (d *Driver) writeGroup(ctx context.Context, tx *sql.Tx, group *groupcommit.
 		pq.Array(keys),
 		pq.Array(values),
 		pq.Array(deletes),
-		pq.Array(createRevisions),
 		pq.Array(replacedRevisions),
 		d.channel,
 	)
@@ -582,7 +498,7 @@ func (d *Driver) writeGroup(ctx context.Context, tx *sql.Tx, group *groupcommit.
 	return current + 1, revision - 1, nil
 }
 
-// storedEntries reads the mod revisions and the create revisions of the stored entries of the keys in tx, by key.
+// storedEntries reads the mod revisions of the stored entries of the keys in tx, by key.
 func (d *Driver) storedEntries(ctx context.Context, tx *sql.Tx, keys []string) (map[string]*mvcc.Entry, error) {
 	encodedKeys := make([][]byte, 0, len(keys))
 	for _, key := range keys {
@@ -603,7 +519,7 @@ func (d *Driver) storedEntries(ctx context.Context, tx *sql.Tx, keys []string) (
 			entry mvcc.Entry
 		)
 
-		if err := rows.Scan(&key, &entry.ModRevision, &entry.CreateRevision); err != nil {
+		if err := rows.Scan(&key, &entry.ModRevision); err != nil {
 			return nil, fmt.Errorf("failed to read an entry: %w", err)
 		}
 

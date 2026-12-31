@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -10,6 +9,7 @@ import (
 	"k8s.io/component-base/term"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // newAuditDirCommand returns the command audit-dir, which gives the folder of the audit files to a user and a group.
@@ -32,7 +32,7 @@ rights.`,
 			case !filepath.IsAbs(path):
 				return fmt.Errorf("--path must be the absolute path of the audit folder, got %q", path)
 			case uid < 0 || gid < 0:
-				return errors.New("--uid and --gid are necessary")
+				return fmt.Errorf("--uid and --gid are necessary: %w", sharederrors.ErrInvalid)
 			}
 
 			if err := auditfile.Own(path, uid, gid); err != nil {

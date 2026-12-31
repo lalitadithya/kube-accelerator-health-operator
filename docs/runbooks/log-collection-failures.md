@@ -10,8 +10,8 @@ page when your log store has no logs of a node.
 
 - The message of `LogCollected` tells that the pod failed, timed out, or that the API server refused it.
 - No logs of the node exist in your log store.
-- The state label of a node stays `drain-succeeded` while the pod runs, or `log-collecting` after an error. The pod has
-  at most 5 minutes.
+- The gauge `accelerator_health_incident_state` of a node stays at the state `log-collecting` while the pod runs, and
+  after an error. The pod has at most 5 minutes.
 
 ## Procedure
 
@@ -22,7 +22,7 @@ kubectl get incident <node> -o jsonpath='{.status.conditions[?(@.type=="LogColle
 kubectl -n kube-accelerator-health-operator get pods -l accelerator-health.node.x-k8s.io/log-collector=true -o wide
 ```
 
-The name of the pod is `log-collector-<incident UID>-<entry type>-<occurrence>`. The message of the condition names it.
+The name of the pod is `log-collector-<incident UID>-<entry type>-<revision>`. The message of the condition names it.
 
 ### 2. Read the Pod
 
@@ -53,5 +53,5 @@ The pod file needs the tolerations of the taints of your quarantine rules.
 
 ### 4. Collect Again
 
-The controller makes one pod for each occurrence of an entry, and keeps the pod after its end. To collect the logs
+The controller makes one pod for each revision of an entry, and keeps the pod after its end. To collect the logs
 again after the end of the stage, run the pod file by hand on the node.

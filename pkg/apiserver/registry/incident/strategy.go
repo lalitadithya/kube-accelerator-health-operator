@@ -26,8 +26,8 @@ type strategy struct {
 	// incidentController is the agent of the incident controller as namespace/name, or empty with none.
 	incidentController string
 
-	// username is the username of the service account of the incident controller, or empty with none.
-	username string
+	// incidentControllerUser is the username of the service account of the incident controller, or empty with none.
+	incidentControllerUser string
 }
 
 var (
@@ -110,50 +110,14 @@ func (s strategy) ValidateUpdate(ctx context.Context, obj, old runtime.Object) f
 // writerOf returns the writer of the request: the API server, the incident controller, or a user for each other one.
 func (s strategy) writerOf(ctx context.Context) incidentvalidation.Writer {
 	requester, ok := genericapirequest.UserFrom(ctx)
-
-	switch {
-	case ok && requester.GetName() == authuser.APIServerUser:
-		return incidentvalidation.APIServer
-	case ok && s.username != "" && requester.GetName() == s.username:
-		return incidentvalidation.IncidentController
-	default:
+	if !ok {
 		return incidentvalidation.User
 	}
+
+	return incidentvalidation.WriterOf(requester.GetName(), authuser.APIServerUser, s.incidentControllerUser)
 }
 
 // WarningsOnUpdate implements rest.RESTUpdateStrategy.
 func (strategy) WarningsOnUpdate(context.Context, runtime.Object, runtime.Object) []string {
-	return nil
-}
-
-// statusStrategy is the strategy of the subresource incidents/status, whose update changes only the status.
-// Kubernetes: staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/status_strategy.go: statusStrategy
-type statusStrategy struct {
-	strategy
-}
-
-// GetResetFields implements rest.ResetFieldsStrategy: a write of the status does not own the metadata or the spec.
-func (statusStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
-	return map[fieldpath.APIVersion]*fieldpath.Set{
-		fieldpath.APIVersion(incidentv1alpha1.APIGroupVersion.String()): fieldpath.NewSet(
-			fieldpath.MakePathOrDie("metadata"),
-			fieldpath.MakePathOrDie("spec"),
-		),
-	}
-}
-
-// PrepareForUpdate implements rest.RESTUpdateStrategy: only the status and the managed fields change.
-func (statusStrategy) PrepareForUpdate(_ context.Context, obj, old runtime.Object) {
-	incident := obj.(*incidentv1alpha1.Incident)
-	status := incident.Status
-	managedFields := incident.ManagedFields
-
-	old.(*incidentv1alpha1.Incident).DeepCopyInto(incident)
-	incident.Status = status
-	incident.ManagedFields = managedFields
-}
-
-// ValidateUpdate implements rest.RESTUpdateStrategy. The status keeps the spec, so the check of the spec holds.
-func (statusStrategy) ValidateUpdate(context.Context, runtime.Object, runtime.Object) field.ErrorList {
 	return nil
 }

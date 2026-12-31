@@ -192,7 +192,7 @@ Follow these rules, so that the pipeline gets a correct state:
   no harm.
 - **Keep one ladder**: the ladder of a reason and an entity cannot change. Send the same ladder in each report.
 - **End a failure**: send the same reason and entity with the status `RESOLVED`. A later report of the failure opens the
-  impact again, and the apiserver raises its `reopenCount`. An agent does not send the count.
+  impact again, and the apiserver raises its `revision`. An agent does not send the revision.
 - **Change the severity in two calls**: `CRITICAL` and `WARNING` open impacts in two entries, such as `DeviceFailed`
   and `DeviceDegraded`. Neither severity replaces the other. To change the severity, send `RESOLVED` in one call, and
   the new severity in the next call. The two calls are not one change: between them, the pipeline can see the end of
@@ -216,7 +216,8 @@ Follow these rules, so that the pipeline gets a correct state:
 
 1. Turn on the history with the chart values `apiserver.history.enabled` and `apiserver.history.storage`. Use
    `database` with `apiserver.mongodb` or `apiserver.postgresql` on. For a short test in the CRD mode, `crd` also
-   works: turn the history off after the test, because no component deletes these reports.
+   works. Then the incidentreport controller deletes each report one hour after its creation, so read the reports in
+   that hour.
 2. Send your incidents with `dry_run` set. The pipeline does not act on them.
 3. Read the reports:
 
@@ -272,7 +273,7 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `RESOURCE_EXHAUSTED` | `has no request left` or `has no INFO request left` | Send the call again later. The primary limit counts the requests of each node. |
 | `RESOURCE_EXHAUSTED` | `has no state change left` | Send the call again later. An impact can change its state 2 times in 5 minutes. |
 | `RESOURCE_EXHAUSTED` | `its limit of calls in flight` | Send the call again later, with a backoff. The replica runs its most calls at one time. |
-| `FAILED_PRECONDITION` | `with another ladder` | Send the stored ladder of the impact. |
+| `FAILED_PRECONDITION` | `recoveryLadder` and `is immutable` | Send the stored ladder of the impact. |
 | `FAILED_PRECONDITION` | `which has validation tests` | Send no `RESOLVED` for an impact with tests. A passed test resolves it. |
 | `FAILED_PRECONDITION` | `at most 8 impacts` | Send no new impact until the delete of the `Incident`. The `Incident` keeps its 8 impacts until its delete. |
 | `FAILED_PRECONDITION` | `failed to apply the override rules` | Tell the operator to correct the override rule of the message. |

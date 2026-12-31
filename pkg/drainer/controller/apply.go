@@ -16,16 +16,12 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/podutil"
+	drainerpods "github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/pods"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// maxNamedPods is the most pods that the condition Drained names.
-const maxNamedPods = 5
-
-// budgetRetry is the longest wait of a drain whose evictions the PodDisruptionBudgets refuse, as kubectl drain waits.
-const budgetRetry = 5 * time.Second
 
 // apply runs the next step of plan, which started at startedAt, on the pods of the node now, and of its DrainRequest.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.runDrains
@@ -37,18 +33,23 @@ func (r *Reconciler) apply(
 	startedAt *metav1.Time,
 ) (metav1.Condition, time.Duration, error) {
 	logger := klog.FromContext(ctx)
-
-	if plan == nil {
-		return drainedCondition(incident, reasonStopped, "Nothing to drain"), 0, nil
-	}
-
-	name := incidentv1alpha1.NodeName(&incident.Spec)
+	name := incident.Spec.NodeMeta.Name
 	now := time.Now()
-	running := drainedCondition(incident, reasonRunning, "Draining "+scopeOf(plan))
+	running := incidentv1alpha1.StageCondition(
+		incident,
+		conditionType,
+		incidentv1alpha1.ReasonInProgress,
+		"Draining "+scopeOf(plan),
+	)
 
 	podPolicies, err := r.podPolicies(plan)
 	if err != nil {
-		return drainedCondition(incident, reasonFailed, "Cannot drain: "+err.Error()), 0,
+		return incidentv1alpha1.StageCondition(
+				incident,
+				conditionType,
+				incidentv1alpha1.ReasonFailed,
+				"Cannot drain: "+err.Error(),
+			), 0,
 			fmt.Errorf("failed to drain node %s: %w", name, err)
 	}
 
@@ -56,30 +57,54 @@ func (r *Reconciler) apply(
 	if err != nil {
 		err = fmt.Errorf("failed to evaluate the drain of node %s: %w", name, err)
 
-		return drainedCondition(incident, reasonRunning, running.Message+": "+err.Error()), 0, err
+		return incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonInProgress,
+			running.Message+": "+err.Error(),
+		), 0, err
 	}
 
-	drainRequest, err := r.runExternalDrain(ctx, incident, plan, action.PodsToDrain)
+	drainRequest, err := r.runExternalDrain(ctx, incident, plan, action.Pods)
 	if err != nil {
 		err = fmt.Errorf("failed to give the pods of node %s to a drain plugin: %w", name, err)
 
-		return drainedCondition(incident, reasonRunning, running.Message+": "+err.Error()), 0, err
+		return incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonInProgress,
+			running.Message+": "+err.Error(),
+		), 0, err
 	}
 
 	switch {
 	case action.Action == evaluator.ActionUpdateStatus && drainRequest != nil:
-		return drainedCondition(incident, reasonRunning, "Waiting for the DrainRequest "+
-			client.ObjectKeyFromObject(drainRequest).String()), 0, nil
+		return incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonInProgress,
+			"Waiting for the DrainRequest "+client.ObjectKeyFromObject(drainRequest).String(),
+		), 0, nil
 	case action.Action == evaluator.ActionUpdateStatus:
-		return drainedCondition(incident, reasonSucceeded, "Drained "+scopeOf(plan)), 0, nil
+		return incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonSucceeded,
+			"Drained "+scopeOf(plan),
+		), 0, nil
 	}
 
 	deleteAt, err := r.runAction(ctx, action, name, startedAt.Time, now)
 	if err != nil {
 		err = fmt.Errorf("failed to run the %s step of the drain: %w", action.Action, err)
-		refused := drainedCondition(incident, reasonRunning, running.Message+": "+err.Error())
+		refused := incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonInProgress,
+			running.Message+": "+err.Error(),
+		)
 
-		if errors.Is(err, podutil.ErrDisruptionBudget) {
+		if errors.Is(err, sharederrors.ErrRefused) {
 			logger.V(2).Info("The drain waits: the PodDisruptionBudgets refuse the evictions", "node", name)
 
 			return refused, untilFirst(now, action.NextDeadline, now.Add(budgetRetry)), nil
@@ -105,9 +130,9 @@ func forcedDeletes(action *evaluator.DrainActionResult, deleteAt time.Time, now 
 		return ""
 	}
 
-	names := make([]string, 0, len(action.Pods))
+	names := make([]string, 0, len(action.StepPods))
 
-	for _, pod := range action.Pods {
+	for _, pod := range action.StepPods {
 		names = append(names, pod.Namespace+"/"+pod.Name)
 	}
 
@@ -137,13 +162,13 @@ func (r *Reconciler) podPolicies(plan *incidentv1alpha1.DrainPlan) (*evaluator.P
 		}
 	}
 
-	for _, key := range healthcache.SelectorKeys(plan.Policies) {
+	for _, key := range healthcache.SelectorKeys(plan.PodPolicies) {
 		if !slices.Contains(r.podLabelKeys, key) {
 			return nil, fmt.Errorf("the cache keeps no pod label %s of the drain plan", key)
 		}
 	}
 
-	matcher, err := evaluator.CompilePodDrainPolicies(plan.Policies, r.kinds)
+	matcher, err := evaluator.CompilePodDrainPolicies(plan.PodPolicies, r.kinds)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compile the pod policies of the plan: %w", err)
 	}
@@ -165,9 +190,9 @@ func (r *Reconciler) runAction(
 ) (_ time.Time, err error) {
 	ctx, span := tracing.Start(
 		ctx,
-		Name+".drain",
+		sharedtypes.DrainerController+".drain",
 		attribute.Stringer("drain.action", action.Action),
-		attribute.Int("drain.pods", len(action.Pods)),
+		attribute.Int("drain.pods", len(action.StepPods)),
 	)
 	defer tracing.End(span, &err)
 
@@ -175,11 +200,11 @@ func (r *Reconciler) runAction(
 
 	switch action.Action {
 	case evaluator.ActionEvictImmediate:
-		if err := podutil.EvictAllPodsInImmediateMode(ctx, r.clientset, action.Pods, action.Timeout); err != nil {
+		if err := drainerpods.EvictAllPodsInImmediateMode(ctx, r.clientset, action.StepPods, action.Timeout); err != nil {
 			return time.Time{}, fmt.Errorf("failed to request the evictions: %w", err)
 		}
 	case evaluator.ActionEvictWithTimeout:
-		err := podutil.DeletePodsAfterTimeout(ctx, r.clientset, action.Pods, action.Timeout, startedAt, now)
+		err := drainerpods.DeletePodsAfterTimeout(ctx, r.clientset, action.StepPods, action.Timeout, startedAt, now)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("failed to delete the pods after their timeout: %w", err)
 		}
@@ -188,7 +213,7 @@ func (r *Reconciler) runAction(
 	case evaluator.ActionCheckCompletion:
 		logger.V(2).Info("Pods still running on node, the drain waits for their end",
 			"node", name,
-			"remainingPods", len(action.Pods))
+			"remainingPods", len(action.StepPods))
 	case evaluator.ActionWait, evaluator.ActionUpdateStatus:
 	}
 

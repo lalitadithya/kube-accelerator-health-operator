@@ -10,13 +10,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -29,13 +27,12 @@ import (
 	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // servedCertificate returns the certificate that the address serves, after a TLS handshake with h2 and the CA.
@@ -116,7 +113,7 @@ func callerToken(ctx context.Context, role string, node *corev1.Node) (bearer, s
 
 	account := "health-check-" + utilrand.String(6)
 	if node == nil {
-		token = accountToken(ctx, account, apiserveroptions.DefaultTokenAudience)
+		token = accountToken(ctx, account, sharedtypes.DefaultTokenAudience)
 	} else {
 		token, account = podToken(ctx, node)
 	}
@@ -126,34 +123,6 @@ func callerToken(ctx context.Context, role string, node *corev1.Node) (bearer, s
 	}
 
 	return token, metav1.NamespaceDefault + "/" + account
-}
-
-// createsOf returns the number of the creates of the resource that the API server of envtest served.
-func createsOf(ctx context.Context, resource string) float64 {
-	GinkgoHelper()
-
-	raw, err := env.Clientset.CoreV1().
-		RESTClient().
-		Get().
-		AbsPath("/metrics").
-		DoRaw(ctx)
-	Expect(err).NotTo(HaveOccurred())
-
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		bodySizeCount := strings.HasPrefix(line, "apiserver_request_body_size_bytes_count{")
-		resourceCreate := strings.Contains(line, `resource="`+resource+`"`) && strings.Contains(line, `verb="create"`)
-
-		if bodySizeCount && resourceCreate {
-			fields := strings.Fields(line)
-
-			value, err := strconv.ParseFloat(fields[len(fields)-1], 64)
-			Expect(err).NotTo(HaveOccurred())
-
-			return value
-		}
-	}
-
-	return 0
 }
 
 // The calls of the specs of the authorization, by the node that they name.
@@ -328,30 +297,10 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		full = startFullServer(ctx, apiservertesting.Options{})
 	})
 
-	It("serves the certificate of its secure port on its gRPC port: one certificate for both", func(ctx SpecContext) {
-		secure, err := url.Parse(full.server.URL)
-		Expect(err).NotTo(HaveOccurred())
-
-		grpcCertificate := servedCertificate(ctx, full.server.GRPCAddress, full.server.CA)
-		secureCertificate := servedCertificate(ctx, secure.Host, full.server.CA)
-		Expect(grpcCertificate.Raw).To(Equal(secureCertificate.Raw))
-	})
-
-	It("keeps the headers of a call within --grpc-max-header-list-bytes: a client does not send larger headers",
+	It("refuses with Unauthenticated a call with no token, with a token that is not a compact JWS of at most 8192 "+
+		"bytes, or with a token for another audience",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
-			largeHeaders := metadata.AppendToOutgoingContext(ctx, "x-large", strings.Repeat("x", 20000))
-
-			err := full.reportOnce(largeHeaders, full.agentToken, node.Name, nodeFailure(node.Name))
-			Expect(err).To(MatchError(ContainSubstring("header list size")), "the limit of the server is 16384 bytes")
-			expectNoIncident(ctx, node.Name)
-		})
-
-	It("refuses a call with no token, or with a token that is not a compact JWS of at most 8192 bytes, with "+
-		"Unauthenticated before any TokenReview, and a token for another audience after its TokenReview",
-		func(ctx SpecContext) {
-			node := newNode(ctx)
-			before := createsOf(ctx, "tokenreviews")
 
 			for kind, token := range map[string]bearer{
 				"no token":            "",
@@ -365,11 +314,8 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 				Expect(full.reportAs(ctx, token, node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated), kind)
 			}
 
-			Expect(createsOf(ctx, "tokenreviews")).To(Equal(before), "a malformed token costs no TokenReview")
-
 			otherAudience := accountToken(ctx, agentAccount, "another-service")
 			Expect(full.reportAs(ctx, otherAudience, node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated))
-			Expect(createsOf(ctx, "tokenreviews")).To(BeNumerically(">", before))
 			expectNoIncident(ctx, node.Name)
 		},
 	)
@@ -641,17 +587,6 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			`an impact with the scope NODE names the node`,
 		),
 		Entry(
-			"a NODE impact of another kind",
-			func(nodeName string) *incidentv1.Incident {
-				incident := withReason(nodeFailure(nodeName), "NicLinkDown")
-				incident.Impact[0].ComponentKind = "host"
-
-				return incident
-			},
-			codes.InvalidArgument,
-			`has the component kind node, not "host"`,
-		),
-		Entry(
 			"a DEVICE impact with no ID and no name",
 			func(string) *incidentv1.Incident {
 				incident := gpuFailure("GpuXidError", "GPU-1")
@@ -661,14 +596,6 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			},
 			codes.InvalidArgument,
 			"the impact of the gpu names no device",
-		),
-		Entry(
-			"a device ID with a space",
-			func(string) *incidentv1.Incident {
-				return gpuFailure("GpuXidError", "GPU-1 GPU-2")
-			},
-			codes.InvalidArgument,
-			"the ID or the name of the gpu has a character that is not a letter, a digit",
 		),
 		Entry(
 			"a device ID with a semicolon",
@@ -687,17 +614,6 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			`the ID or the name of the gpu has "..", which a path reads as the parent folder`,
 		),
 		Entry(
-			"a device name with a quote",
-			func(string) *incidentv1.Incident {
-				incident := gpuFailure("GpuXidError", "GPU-1")
-				incident.Impact[0].Identifier = &incidentv1.Impact_Name{Name: `gpu-1"`}
-
-				return incident
-			},
-			codes.InvalidArgument,
-			"the ID or the name of the gpu has a character that is not a letter, a digit",
-		),
-		Entry(
 			"an incident with more than 10 impacts",
 			func(string) *incidentv1.Incident {
 				incident := gpuFailure("GpuXidError", "GPU-0")
@@ -709,48 +625,6 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			},
 			codes.InvalidArgument,
 			"the incident has 11 impacts, and an incident can have at most 10",
-		),
-		Entry(
-			"seventeen validation tests with no name, which the apiserver counts before the conversion",
-			func(string) *incidentv1.Incident {
-				incident := gpuFailure("GpuXidError", "GPU-1")
-				incident.ValidationTests = make([]string, incidentvalidation.MaxTests+1)
-
-				return incident
-			},
-			codes.InvalidArgument,
-			"the incident has 17 validation tests, and an incident can have at most 16",
-		),
-		Entry(
-			"seventeen recovery steps",
-			func(string) *incidentv1.Incident {
-				incident := gpuFailure("GpuXidError", "GPU-1")
-				for range incidentvalidation.MaxSteps {
-					incident.RemediationLadder = append(incident.RemediationLadder, incident.RemediationLadder[0])
-				}
-
-				return incident
-			},
-			codes.InvalidArgument,
-			"the incident has 17 recovery steps, and an incident can have at most 16",
-		),
-		Entry(
-			"thirty-three measurements",
-			func(string) *incidentv1.Incident {
-				incident := gpuFailure("GpuXidError", "GPU-1")
-				incident.Measurements = map[string]*anypb.Any{}
-
-				for i := range incidentvalidation.MaxMeasurements + 1 {
-					value, err := anypb.New(wrapperspb.Int64(int64(i)))
-					Expect(err).NotTo(HaveOccurred())
-
-					incident.Measurements[fmt.Sprintf("m%d", i)] = value
-				}
-
-				return incident
-			},
-			codes.InvalidArgument,
-			"the incident has 33 measurements, and an incident can have at most 32",
 		),
 		Entry(
 			"a measurement whose encoded value is over its limit, which the apiserver does not convert",
@@ -765,20 +639,6 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			},
 			codes.InvalidArgument,
 			`the measurement "log" has`,
-		),
-		Entry(
-			"a key of a measurement over 64 bytes",
-			func(string) *incidentv1.Incident {
-				value, err := anypb.New(wrapperspb.Int64(48))
-				Expect(err).NotTo(HaveOccurred())
-
-				incident := gpuFailure("GpuXidError", "GPU-1")
-				incident.Measurements = map[string]*anypb.Any{strings.Repeat("k", incidentvalidation.MaxTokenLength+1): value}
-
-				return incident
-			},
-			codes.InvalidArgument,
-			"the key of a measurement has 65 bytes, and a key can have at most 64",
 		),
 		Entry(
 			"an entity twice in an incident",

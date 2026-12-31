@@ -72,7 +72,8 @@ spec:
         # of a Secret cannot set the owner, so this container copies the TLS
         # files for the user postgres of the image (999).
         - name: tls
-          image: docker.io/library/postgres:18.7
+          # renovate: datasource=docker depName=docker.io/library/postgres
+          image: docker.io/library/postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
           command:
             - install
             - -m
@@ -95,7 +96,8 @@ spec:
         # At the first start, the entrypoint of the image sets the password of
         # the user postgres, makes the database, and runs init.sql.
         - name: postgres
-          image: docker.io/library/postgres:18.7
+          # renovate: datasource=docker depName=docker.io/library/postgres
+          image: docker.io/library/postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
           args:
             - postgres
             - -c

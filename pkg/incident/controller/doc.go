@@ -1,17 +1,17 @@
-// Package controller implements the incident controller. Each pass does the first case that applies to one Incident,
-// and its one write starts the next pass, so the cases run in order.
+// Package controller implements the incident controller. It takes no lock: its writes carry the UID and the
+// resourceVersion that it read, so a stale cache gets a conflict.
 //
-//  1. The Incident is deleted: remove its conditions, then its state label, then the finalizer.
-//  2. No impact at one minute, or a TTL rule matches: delete the Incident.
-//  3. Remediated is Succeeded: resolve the open impacts with validation tests.
-//  4. A copy differs from its Escalation requests at their current counts: apply the copies.
-//  5. The conditions of the entry types on the Node differ: apply the finalizer, then the conditions.
-//  6. The state label of the Node differs: apply or remove it.
+// plan returns the first action that applies to one Incident, and apply does it with one write:
 //
-// Cases 5 and 6 need their flags, off by default. With both off, the controller reads and writes no Node, and adds no
-// finalizer. Case 2 deletes the empty Incident of an ended call. A pause stops case 3 and the TTL rule of no activity.
-// The garbage collector deletes the Incident of a deleted or replaced Node.
+//  1. Reap: the Incident has no impact at one minute, or it is resolved and released, or it had no activity for the
+//     TTL. The delete has UID and resourceVersion preconditions.
+//  2. Resolve: Remediated is Succeeded at the generation. Mark resolved the open impacts with validation tests.
+//  3. Escalate: a copy differs from its Escalation request at its current revision. Apply the copies.
 //
-// The state comes from the latest stage condition at the generation of Quarantined: Remediated, LogCollected, Drained,
-// else `quarantined`. Quarantined not True gives no label. The label follows the conditions: no transition checks.
+// With no action, the reconcile requeues at the wait of the TTL rule. A pause stops Resolve and the TTL rule of no
+// activity. The garbage collector deletes the Incident of a deleted or replaced Node.
+//
+// At the end of each reconcile, the gauges of the node come from the read Incident, and a gone Incident deletes them.
+// The state is the latest stage condition at the generation of Quarantined: Remediated, LogCollected, Drained, else
+// `quarantined`. With Quarantined not True, the node has no state.
 package controller

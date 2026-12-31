@@ -1,0 +1,118 @@
+# The weekly security scan of the main branch. Grype and CodeQL send their findings to the Security tab of the
+# repository. govulncheck and gitleaks stop the job when they find a problem.
+name: Security
+
+on:
+  schedule:
+    # Mondays at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch: {}
+
+# A new run waits until the run before it ends.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+
+      - name: Find the known vulnerabilities that the code calls
+        run: make vulncheck
+
+  grype:
+    name: Grype
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read # The checkout of the repository.
+      security-events: write # The upload of the findings to the Security tab.
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          tools: grype
+
+      # Grype reads go.mod. It reports only the vulnerabilities that have a fix.
+      - name: Scan the dependencies
+        run: grype dir:. --only-fixed --output sarif --file "${RUNNER_TEMP}/grype.sarif"
+
+      - name: Upload the findings
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/grype.sarif
+          category: grype
+
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read # The checkout of the repository.
+      security-events: write # The upload of the findings to the Security tab.
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+
+      # The build is manual. The automatic build of CodeQL runs "make", which runs gen, the first target of the Makefile.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: go
+          build-mode: manual
+
+      # CodeQL reads the Go code of this build.
+      - name: Build the Go code
+        run: go build ./...
+
+      - name: Analyze the code
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:go
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # gitleaks scans each commit, so the checkout has the full history.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          tools: gitleaks
+
+      - name: Scan the history for secrets
+        run: gitleaks git --redact --no-banner .

@@ -9,7 +9,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
 // traceparent is the trace context of the objects of the specs of the shared strings.
@@ -47,7 +46,7 @@ func stageRequests() []incidentv1alpha1.StageRequest {
 // richIncident returns an Incident of two GPU impacts and a node impact with each field that the transform reads.
 func richIncident() *incidentv1alpha1.Incident {
 	return &incidentv1alpha1.Incident{
-		TypeMeta: metav1.TypeMeta{Kind: "Incident", APIVersion: incidentv1alpha1.GroupVersion.String()},
+		TypeMeta: metav1.TypeMeta{Kind: incidentv1alpha1.IncidentKind, APIVersion: incidentv1alpha1.GroupVersion.String()},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "node-a",
 			UID:               "incident-uid",
@@ -56,8 +55,11 @@ func richIncident() *incidentv1alpha1.Incident {
 			CreationTimestamp: created,
 			DeletionTimestamp: &deleted,
 			Labels:            map[string]string{"example.com/pool": "training"},
-			Annotations:       map[string]string{tracing.Annotation: traceparent, "example.com/note": "dropped"},
-			Finalizers:        []string{"example.com/hold", incidentv1alpha1.NodeConditionsFinalizer},
+			Annotations: map[string]string{
+				incidentv1alpha1.TraceparentAnnotation: traceparent,
+				"example.com/note":                     "dropped",
+			},
+			Finalizers: []string{"example.com/hold"},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: "v1",
 				Kind:       "Node",
@@ -112,7 +114,6 @@ func richIncident() *incidentv1alpha1.Incident {
 				{
 					Type:               incidentv1alpha1.ConditionQuarantined,
 					Status:             metav1.ConditionTrue,
-					ObservedGeneration: 7,
 					LastTransitionTime: changed,
 					Reason:             incidentv1alpha1.ReasonSucceeded,
 					Message:            "Quarantined node-a",
@@ -120,7 +121,6 @@ func richIncident() *incidentv1alpha1.Incident {
 				{
 					Type:               incidentv1alpha1.ConditionRemediated,
 					Status:             metav1.ConditionFalse,
-					ObservedGeneration: 7,
 					LastTransitionTime: changed,
 					Reason:             incidentv1alpha1.ReasonInProgress,
 					Message:            "Resetting GPU-0",
@@ -130,7 +130,7 @@ func richIncident() *incidentv1alpha1.Incident {
 				Plan: &incidentv1alpha1.QuarantinePlan{
 					Operation: incidentv1alpha1.QuarantineOperationQuarantine,
 					Type:      incidentv1alpha1.IncidentTypeDeviceFailed,
-					Cordon:    &incidentv1alpha1.Cordon{},
+					Cordon:    &incidentv1alpha1.Cordon{Enabled: true},
 					Taints: []incidentv1alpha1.QuarantineTaint{{
 						Key:    "example.com/quarantine",
 						Value:  "gpu",
@@ -138,15 +138,14 @@ func richIncident() *incidentv1alpha1.Incident {
 					}},
 					Labels: []incidentv1alpha1.QuarantineLabel{{Key: "example.com/quarantined", Value: "true"}},
 				},
-				ObservedGeneration: 7,
-				Policy:             "gpu-nodes",
-				Requests:           stageRequests(),
+				Rule:     "gpu-failures",
+				Requests: stageRequests(),
 			},
 			Drain: &incidentv1alpha1.DrainStatus{
 				Plan: &incidentv1alpha1.DrainPlan{
 					Type:    incidentv1alpha1.IncidentTypeDeviceFailed,
 					Devices: []incidentv1alpha1.EntitySelector{{Kind: "gpu", Match: "GPU-0"}},
-					Policies: []incidentv1alpha1.PodPolicy{{
+					PodPolicies: []incidentv1alpha1.PodPolicy{{
 						Namespaces: []string{"training-*"},
 						PodSelector: &metav1.LabelSelector{
 							MatchLabels: map[string]string{"app": "trainer"},
@@ -161,16 +160,14 @@ func richIncident() *incidentv1alpha1.Incident {
 						Timeout:    &metav1.Duration{Duration: 5 * time.Minute},
 					}},
 				},
-				ObservedGeneration: 7,
-				Policy:             "gpu-nodes",
-				Requests:           stageRequests(),
+				Rule:     "gpu-failures",
+				Requests: stageRequests(),
 			},
 			LogCollection: &incidentv1alpha1.LogCollectionStatus{
 				Plan: &incidentv1alpha1.LogCollectionPlan{
 					Type: incidentv1alpha1.IncidentTypeDeviceFailed,
 				},
-				ObservedGeneration: 7,
-				Policy:             "gpu-nodes",
+				Rule: "gpu-failures",
 			},
 			Remediation: &incidentv1alpha1.RemediationStatus{
 				Plan: &incidentv1alpha1.RemediationPlan{
@@ -183,9 +180,8 @@ func richIncident() *incidentv1alpha1.Incident {
 					Parameters: map[string]string{"timeout": "10m"},
 					Tests:      []string{"nccl-allreduce"},
 				},
-				ObservedGeneration: 7,
-				Policy:             "gpu-nodes",
-				Requests:           stageRequests(),
+				Rule:     "gpu-failures",
+				Requests: stageRequests(),
 			},
 		},
 	}
@@ -212,8 +208,7 @@ var _ = Describe("The transform of the Incidents, which the stages read", func()
 					Generation:        7,
 					CreationTimestamp: created,
 					DeletionTimestamp: &deleted,
-					Finalizers:        []string{incidentv1alpha1.NodeConditionsFinalizer},
-					Annotations:       map[string]string{tracing.Annotation: traceparent},
+					Annotations:       map[string]string{incidentv1alpha1.TraceparentAnnotation: traceparent},
 				},
 				Spec:   incident.Spec,
 				Status: incident.Status,

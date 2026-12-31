@@ -4,14 +4,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// The labels of a breaker: the PipelinePolicy, and the rule of the breaker in the policy.
-const (
-	// labelPolicy is the label of the PipelinePolicy of a breaker.
-	labelPolicy = "policy"
-	// labelBreaker is the label of the name of the rule of a breaker in its policy.
-	labelBreaker = "breaker"
-)
-
 var (
 	// breakerState is 1 for the state of each breaker, and 0 for its other state.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: FaultQuarantineBreakerState

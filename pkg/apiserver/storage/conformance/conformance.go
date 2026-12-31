@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -18,22 +17,10 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apiserver/pkg/apis/example"
 	examplev1 "k8s.io/apiserver/pkg/apis/example/v1"
-	"k8s.io/apiserver/pkg/storage"
 	storagetesting "k8s.io/apiserver/pkg/storage/testing"
-	"k8s.io/apiserver/pkg/storage/value"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
-)
-
-const (
-	// resourcePrefix is the start of the keys of the example Pods of the tests.
-	resourcePrefix = "/pods/"
-
-	// labelTrue is the value of the labels that the tests set.
-	labelTrue = "true"
-
-	// maxLimit is the largest page that the store reads when a selector drops objects.
-	maxLimit = 10000
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // pods is the resource of the example Pods of the tests.
@@ -59,21 +46,6 @@ func init() {
 	utilruntime.Must(examplev1.AddToScheme(scheme))
 }
 
-// Options are the options of the specs of a driver.
-type Options struct {
-	// Suite returns the *testing.T of the suite, which runs the test of each spec as a subtest.
-	Suite func() *testing.T
-
-	// Name is the name of the subtests, such as cacher-apiserver.
-	Name string
-
-	// NewDriver returns a new, empty driver for one spec. It closes the driver at the end of the test.
-	NewDriver func(t T) mvcc.Driver
-
-	// Cacher runs only the conformance tests through the watch cache, with the feature checker of the apiserver.
-	Cacher bool
-}
-
 // Describe adds the specs of a driver to the container of the caller.
 func Describe(options Options) {
 	if options.Cacher {
@@ -84,18 +56,6 @@ func Describe(options Options) {
 
 	describeConformance(options)
 	describeTraps(options)
-}
-
-// T is the part of testing.TB that the specs use. A *testing.T and GinkgoT have it.
-type T interface {
-	// Helper marks the caller as a helper of the test.
-	Helper()
-
-	// Cleanup runs fn at the end of the test.
-	Cleanup(fn func())
-
-	// Fatalf logs the message, and stops the test.
-	Fatalf(format string, args ...any)
 }
 
 // testEnv is the storage of one test: a Store over a new driver, with the counters and the hook of the tests.
@@ -130,134 +90,9 @@ func newEnv(t T, options Options) *testEnv {
 	return env
 }
 
-// rangeHook runs after a range of the driver, with the entries of the range. Its error is the error of the range.
-type rangeHook func(ctx context.Context, entries []mvcc.Entry) error
-
-// countingDriver is a driver that counts its ranges, and runs a hook after each range, before the store decodes it.
-type countingDriver struct {
-	mvcc.Driver
-
-	// ranges counts the ranges of the driver.
-	ranges atomic.Uint64
-
-	// floor is the oldest revision that a range can read, after the compaction of RunTestList.
-	floor atomic.Int64
-
-	// mu guards hook.
-	mu sync.Mutex
-
-	// hook runs after each range, or is nil.
-	hook rangeHook
-}
-
-// Range implements mvcc.Driver, with the count, the floor and the hook.
-func (d *countingDriver) Range(ctx context.Context, request mvcc.RangeRequest) (*mvcc.RangeResponse, error) {
-	d.ranges.Add(1)
-
-	if floor := d.floor.Load(); request.Revision > 0 && request.Revision < floor {
-		return nil, fmt.Errorf("%w: the test compacted the revisions before %d", mvcc.ErrTooOld, floor)
-	}
-
-	response, err := d.Driver.Range(ctx, request)
-	if err != nil {
-		return nil, err
-	}
-
-	d.mu.Lock()
-	hook := d.hook
-	d.mu.Unlock()
-
-	if hook != nil {
-		if err := hook(ctx, response.Entries); err != nil {
-			return nil, err
-		}
-	}
-
-	return response, nil
-}
-
-// setHook sets the hook of the ranges, and returns a function that restores the hook before it.
-func (d *countingDriver) setHook(hook rangeHook) func() {
-	d.mu.Lock()
-	previous := d.hook
-	d.hook = hook
-	d.mu.Unlock()
-
-	return func() {
-		d.mu.Lock()
-		d.hook = previous
-		d.mu.Unlock()
-	}
-}
-
-// countingCodec counts the objects that the store decodes while a list of listStore runs.
-type countingCodec struct {
-	runtime.Codec
-
-	// listing tells that a list of listStore runs.
-	listing atomic.Bool
-
-	// decodes counts the decodes of the lists.
-	decodes atomic.Uint64
-}
-
-// Decode implements runtime.Decoder, and counts the decodes of a list.
-func (c *countingCodec) Decode(
-	data []byte,
-	defaults *schema.GroupVersionKind,
-	into runtime.Object,
-) (runtime.Object, *schema.GroupVersionKind, error) {
-	if c.listing.Load() {
-		c.decodes.Add(1)
-	}
-
-	return c.Codec.Decode(data, defaults, into)
-}
-
-// listStore is the store of an env for the tests of the pages of a list. The codec counts the objects of its lists.
-type listStore struct {
-	storage.Interface
-
-	// codec counts the decodes of the lists.
-	codec *countingCodec
-}
-
-// GetList implements storage.Interface.
-func (s listStore) GetList(ctx context.Context, key string, opts storage.ListOptions, listObj runtime.Object) error {
-	s.codec.listing.Store(true)
-	defer s.codec.listing.Store(false)
-
-	return s.Interface.GetList(ctx, key, opts, listObj)
-}
-
 // listing returns the store of the env for the tests of the pages of a list.
 func (env *testEnv) listing() listStore {
 	return listStore{Interface: env.store, codec: env.codec}
-}
-
-// transformerStore is the store of an env, for the tests that change its transformer.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go: storeWithPrefixTransformer
-type transformerStore struct {
-	storage.Interface
-
-	// driver runs the transformer of a test on the entries of each range.
-	driver *countingDriver
-}
-
-// UpdatePrefixTransformer implements storagetesting.InterfaceWithPrefixTransformer, from a transformer with no prefix.
-func (s transformerStore) UpdatePrefixTransformer(modifier storagetesting.PrefixTransformerModifier) func() {
-	transformer := modifier(storagetesting.NewPrefixTransformer(nil, false))
-
-	return s.driver.setHook(func(ctx context.Context, entries []mvcc.Entry) error {
-		for _, entry := range entries {
-			_, _, err := transformer.TransformFromStorage(ctx, entry.Value, value.DefaultContext(entry.Key))
-			if err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
 }
 
 // withTransformer returns the store of the env with the method that changes its transformer.
@@ -346,7 +181,7 @@ func (env *testEnv) callsValidation() storagetesting.CallsValidation {
 		if pageSize != 0 {
 			currLimit := pageSize
 			for sum := uint64(1); sum < estimatedProcessedObjects; estimatedGetCalls++ {
-				currLimit = min(currLimit*2, maxLimit)
+				currLimit = min(currLimit*2, sharedtypes.MaxListLimit)
 				sum += currLimit
 			}
 		}
@@ -355,15 +190,6 @@ func (env *testEnv) callsValidation() storagetesting.CallsValidation {
 			t.Fatalf("unexpected reads: %d, want: %d", reads, estimatedGetCalls)
 		}
 	}
-}
-
-// conformanceTest is a conformance test of k8s.io/apiserver.
-type conformanceTest struct {
-	// name is the name of the function of the test.
-	name string
-
-	// run runs the test against the env.
-	run func(ctx context.Context, t *testing.T, env *testEnv)
 }
 
 // checkSkip fails the spec of a conformance test that skipped, unless the table gives the reason, which it reports.

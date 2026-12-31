@@ -2,12 +2,10 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"sync/atomic"
-	"time"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
@@ -36,18 +34,16 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/logfields"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/memlimit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
+	preflightwebhook "github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight/webhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/signals"
 	productversion "github.com/lalitadithya/kube-accelerator-health-operator/pkg/version"
 )
-
-// Module names the process in the start line, and in each line of the JSON log format.
-const Module = "apiserver"
 
 // NewAPIServerCommand returns the command of the apiserver, with the default options.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: NewCommandStartWardleServer
@@ -59,7 +55,7 @@ func NewAPIServerCommand() *cobra.Command {
 		Use: "apiserver",
 		Long: `The apiserver is the front door of the accelerator health pipeline. It
 serves the incident gRPC API for the reports of the agents, and the preflight
-webhook of the lifecycle stage. It writes the incidents of each node to the
+webhook of the LifecyclePolicies. It writes the incidents of each node to the
 Incident of that node. With --mongodb-uri-file or --postgresql-uri-file, it
 also serves the resources of --incidents-storage and --history-storage that
 live in MongoDB or PostgreSQL, as an aggregated API server.`,
@@ -212,24 +208,12 @@ func CreateServer(ctx context.Context, config CompletedConfig) (*server.Server, 
 	return apiServer, nil
 }
 
-// auditPruneHook is the name of the post-start hook that removes the old audit files of the gone pods each hour.
-const auditPruneHook = "prune-audit-files"
-
-// auditPrunePeriod is the time between two removals of the old audit files, after the removal at the start.
-const auditPrunePeriod = time.Hour
-
-// preflightHook is the name of the post-start hook that starts the writes of the entry of the preflight webhook.
-const preflightHook = "start-preflight-webhook-entry"
-
-// preflightEntryCheck is the name of the check of /readyz that fails until a write of the entry succeeds.
-const preflightEntryCheck = "preflight-webhook-entry"
-
 // errNoEntry is the error of preflightEntryCheck before a write of the entry succeeds.
-var errNoEntry = errors.New("the entry of the preflight webhook is not written yet")
+var errNoEntry = fmt.Errorf("the entry of the preflight webhook is not written yet: %w", sharederrors.ErrNotReady)
 
 // addPreflightWebhook serves the webhooks, writes the entry of the preflight webhook, and makes /readyz wait for it.
 func addPreflightWebhook(config CompletedConfig, apiServer *server.Server) error {
-	apiServer.GenericAPIServer.Handler.NonGoRestfulMux.Handle(preflight.Path, config.Preflight.Handler())
+	apiServer.GenericAPIServer.Handler.NonGoRestfulMux.Handle(preflightwebhook.Path, config.Preflight.Handler())
 
 	if config.IncidentWebhook != nil {
 		apiServer.GenericAPIServer.Handler.NonGoRestfulMux.Handle(incidentwebhook.Path, config.IncidentWebhook.Handler())
@@ -244,7 +228,7 @@ func addPreflightWebhook(config CompletedConfig, apiServer *server.Server) error
 
 	startEntryWrites := func(hook genericapiserver.PostStartHookContext) error {
 		go func() {
-			written := preflight.ApplyConfiguration(hook, config.Client, configuration)
+			written := preflightwebhook.ApplyConfiguration(hook, config.Client, configuration)
 			entryWritten.Store(written)
 		}()
 
@@ -270,11 +254,8 @@ func addPreflightWebhook(config CompletedConfig, apiServer *server.Server) error
 	return nil
 }
 
-// nodeCacheCheck is the name of the check of /readyz that fails until the first list of the Node cache.
-const nodeCacheCheck = "node-cache"
-
 // errNoNodeList is the error of nodeCacheCheck before the first list of the Node cache.
-var errNoNodeList = errors.New("the cache of the Nodes has no first list yet")
+var errNoNodeList = fmt.Errorf("the cache of the Nodes has no first list yet: %w", sharederrors.ErrNotReady)
 
 // startNodeCache starts the Node cache until the destroy of apiServer, and makes /readyz wait for its first list.
 func startNodeCache(ctx context.Context, nodes ctrlcache.Cache, apiServer *server.Server) error {

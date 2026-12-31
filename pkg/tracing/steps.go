@@ -9,34 +9,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// NodeKey is the attribute of the node on each span: the node of the Incident, of the call, or of the pass.
-const NodeKey = attribute.Key("accelerator_health.node.name")
-
-// tracerName is the name of the tracer of the spans of the steps.
-const tracerName = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
-
-// The steps of a pass, in the names of their spans after the name of the controller.
-const (
-	// StepPreconditions is the step that checks whether the pass can start.
-	StepPreconditions = "preconditions"
-	// StepDecide is the step that decides, or plans, the work of the pass.
-	StepDecide = "decide"
-	// StepExecute is the step that applies the decision.
-	StepExecute = "execute"
-	// StepPersistCondition is the step that writes the condition.
-	StepPersistCondition = "persist_condition"
-)
-
-// stepsKey is the key of the steps of a pass in a context.
-type stepsKey struct{}
-
-// steps are the spans of the steps of one pass: each step is a child of the span of the pass.
+// steps are the spans of the steps of one reconcile: each step is a child of the span of the reconcile.
 type steps struct {
-	// pass is the context of the span of the pass.
-	pass context.Context
+	// reconcile is the context of the span of the reconcile.
+	reconcile context.Context
 	// controller starts the name of the span of each step.
 	controller string
-	// node holds the attribute of the node of the pass, or nothing.
+	// node holds the attribute of the node of the reconcile, or nothing.
 	node []attribute.KeyValue
 	// current is the span of the step that runs, or nil.
 	current trace.Span
@@ -44,45 +23,49 @@ type steps struct {
 	ended error
 }
 
-// WithSteps returns ctx, the context of the span of a pass of controller, with the steps of the pass and its node.
+// WithSteps returns ctx, the context of the span of a reconcile of controller, with its steps and its node.
 func WithSteps(ctx context.Context, controller, nodeName string) context.Context {
-	passSteps := &steps{pass: ctx, controller: controller}
+	reconcileSteps := &steps{reconcile: ctx, controller: controller}
 	if nodeName != "" {
-		passSteps.node = []attribute.KeyValue{NodeKey.String(nodeName)}
+		reconcileSteps.node = []attribute.KeyValue{NodeKey.String(nodeName)}
 	}
 
-	return context.WithValue(ctx, stepsKey{}, passSteps)
+	return context.WithValue(ctx, stepsKey{}, reconcileSteps)
 }
 
-// Step ends the step that runs in the pass of ctx, and starts the step name as a child span of the pass.
+// Step ends the step that runs in the reconcile of ctx, and starts the step name as a child span of the reconcile.
 func Step(ctx context.Context, name string) context.Context {
-	passSteps, found := ctx.Value(stepsKey{}).(*steps)
+	reconcileSteps, found := ctx.Value(stepsKey{}).(*steps)
 	if !found {
 		return ctx
 	}
 
-	passSteps.end(nil)
+	reconcileSteps.end(nil)
 
-	_, passSteps.current = trace.SpanFromContext(passSteps.pass).
+	_, reconcileSteps.current = trace.SpanFromContext(reconcileSteps.reconcile).
 		TracerProvider().
 		Tracer(tracerName).
-		Start(passSteps.pass, passSteps.controller+"."+name, trace.WithAttributes(passSteps.node...))
+		Start(reconcileSteps.reconcile, reconcileSteps.controller+"."+name, trace.WithAttributes(reconcileSteps.node...))
 
-	return trace.ContextWithSpan(ctx, passSteps.current)
+	return trace.ContextWithSpan(ctx, reconcileSteps.current)
 }
 
-// EndStep ends the step that runs in the pass of ctx with err, for a pass that goes on after a failed step.
+// EndStep ends the step that runs in the reconcile of ctx with err, for a reconcile that goes on after a failed step.
 func EndStep(ctx context.Context, err error) {
-	if passSteps, found := ctx.Value(stepsKey{}).(*steps); found {
-		passSteps.ended = err
-		passSteps.end(err)
+	if reconcileSteps, found := ctx.Value(stepsKey{}).(*steps); found {
+		reconcileSteps.ended = err
+		reconcileSteps.end(err)
 	}
 }
 
-// EndSteps ends the step that runs with err, the error of the pass, without the error of EndStep that err holds.
+// EndSteps ends the step that runs with err, the error of the reconcile, without the error of EndStep that err holds.
 func EndSteps(ctx context.Context, err error) {
-	if passSteps, found := ctx.Value(stepsKey{}).(*steps); found {
-		passSteps.end(withoutError(err, passSteps.ended))
+	if reconcileSteps, found := ctx.Value(stepsKey{}).(*steps); found {
+		if err != nil {
+			err = withoutError(err, reconcileSteps.ended)
+		}
+
+		reconcileSteps.end(err)
 	}
 }
 
@@ -122,11 +105,11 @@ func (s *steps) end(err error) {
 	s.current = nil
 }
 
-// Start starts the span name as a child of the span of ctx, with the node of the pass of ctx and the attributes.
+// Start starts the span name as a child of the span of ctx, with the node of the reconcile of ctx and the attributes.
 func Start(ctx context.Context, name string, attributes ...attribute.KeyValue) (context.Context, trace.Span) {
 	options := []trace.SpanStartOption{trace.WithAttributes(attributes...)}
-	if passSteps, found := ctx.Value(stepsKey{}).(*steps); found {
-		options = []trace.SpanStartOption{trace.WithAttributes(passSteps.node...), options[0]}
+	if reconcileSteps, found := ctx.Value(stepsKey{}).(*steps); found {
+		options = []trace.SpanStartOption{trace.WithAttributes(reconcileSteps.node...), options[0]}
 	}
 
 	return trace.SpanFromContext(ctx).

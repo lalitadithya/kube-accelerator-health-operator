@@ -5,29 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-)
-
-// Path is the path of the webhook on the secure port of the apiserver.
-const Path = "/incidents/validate"
-
-// The kinds that the webhook checks.
-const (
-	// incidentKind is the kind of the Incidents.
-	incidentKind = "Incident"
-	// reportKind is the kind of the IncidentReports.
-	reportKind = "IncidentReport"
 )
 
 // Webhook checks the Incidents and the IncidentReports of custom resources with the checks of the database.
@@ -41,17 +28,12 @@ type Webhook struct {
 }
 
 // New returns the webhook for the writes of the incident service as the user apiServer, and of the incident controller.
-func New(apiServer, incidentController string) *Webhook {
-	webhook := &Webhook{
-		apiServer:          apiServer,
-		incidentController: incidentController,
+func New(apiServer, incidentController, incidentControllerUser string) *Webhook {
+	return &Webhook{
+		apiServer:              apiServer,
+		incidentController:     incidentController,
+		incidentControllerUser: incidentControllerUser,
 	}
-
-	if namespace, name, found := strings.Cut(incidentController, "/"); found {
-		webhook.incidentControllerUser = serviceaccount.MakeUsername(namespace, name)
-	}
-
-	return webhook
 }
 
 // Handler returns the HTTP handler, which denies a body that it cannot decode with status 200.
@@ -69,9 +51,9 @@ func (w *Webhook) Handle(ctx context.Context, req admission.Request) admission.R
 	)
 
 	switch req.Kind.Kind {
-	case incidentKind:
+	case incidentv1alpha1.IncidentKind:
 		errs, err = w.checkIncident(req)
-	case reportKind:
+	case incidentv1alpha1.IncidentReportKind:
 		errs, err = checkReport(req)
 	default:
 		err = fmt.Errorf("the webhook checks no %s", req.Kind.Kind)
@@ -116,21 +98,9 @@ func (w *Webhook) checkIncident(req admission.Request) (field.ErrorList, error) 
 		oldSpec = &old.Spec
 	}
 
-	writer := w.writerOf(req.UserInfo.Username)
+	writer := incidentvalidation.WriterOf(req.UserInfo.Username, w.apiServer, w.incidentControllerUser)
 
 	return incidentvalidation.ValidateIncidentSpec(&incident.Spec, oldSpec, writer, w.incidentController), nil
-}
-
-// writerOf returns the writer of a user, as the strategy of the Incidents of the database decides it.
-func (w *Webhook) writerOf(username string) incidentvalidation.Writer {
-	switch {
-	case username == w.apiServer:
-		return incidentvalidation.APIServer
-	case w.incidentControllerUser != "" && username == w.incidentControllerUser:
-		return incidentvalidation.IncidentController
-	default:
-		return incidentvalidation.User
-	}
 }
 
 // checkReport checks a new IncidentReport.

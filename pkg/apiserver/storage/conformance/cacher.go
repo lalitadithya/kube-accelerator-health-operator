@@ -28,45 +28,6 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
 
-const (
-	// readyTimeout is the longest wait for a new cache.
-	readyTimeout = 30 * time.Second
-
-	// dispatcherStart is the time after which the dispatcher of a ready cacher serves its queue of events.
-	// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go: Cacher.dispatchEvents
-	dispatcherStart = 50 * time.Millisecond
-
-	// checkPeriod is the time between two consistency checks of a cache of a test: see CheckCaches.
-	checkPeriod = 100 * time.Millisecond
-)
-
-// cacheEnv is the storage of one test through the watch cache: a cacher and its delegator over the store of a testEnv.
-type cacheEnv struct {
-	*testEnv
-
-	// cacher is the watch cache of the test.
-	cacher *cacherstorage.Cacher
-
-	// delegator is the storage of the test: the cacher in front of the store.
-	delegator *cacherstorage.CacheDelegator
-}
-
-// cacheSetup holds the options of the cacher of a test.
-// Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go: setupOptions
-type cacheSetup struct {
-	// keyFunc returns the key of an object.
-	keyFunc func(runtime.Object) (string, error)
-
-	// indexerFuncs are the trigger functions of the cacher.
-	indexerFuncs storage.IndexerFuncs
-
-	// indexers are the indexes of the cacher.
-	indexers toolscache.Indexers
-}
-
-// cacheOption changes the options of the cacher of a test.
-type cacheOption func(*cacheSetup)
-
 // clusterScoped gives the cacher the keys of a cluster-scoped resource.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go: withClusterScopedKeyFunc
 func clusterScoped(setup *cacheSetup) {
@@ -183,27 +144,6 @@ func getPodAttrs(obj runtime.Object) (labels.Set, fields.Set, error) {
 	}, nil
 }
 
-// cacheTest is a conformance test of k8s.io/apiserver through the watch cache.
-type cacheTest struct {
-	// name is the name of the function of the test, and of its variant.
-	name string
-
-	// gates are the feature gates of the test.
-	gates map[featuregate.Feature]bool
-
-	// options are the options of the cacher of the test.
-	options []cacheOption
-
-	// skip is the reason why the test skips a part, or empty for a test that must not skip.
-	skip string
-
-	// noCheck is the reason why the consistency checker of the cache does not check each checkPeriod, or empty.
-	noCheck string
-
-	// run runs the test against the cache env.
-	run func(ctx context.Context, t *testing.T, env *cacheEnv)
-}
-
 // describeCacher adds a table: each entry runs one conformance test through the watch cache, as a subtest.
 func describeCacher(options Options) {
 	tableEntries := make([]ginkgo.TableEntry, 0, len(cacheTests))
@@ -277,15 +217,15 @@ func (c cacheCreate) Create(ctx context.Context, key string, obj, out runtime.Ob
 			current := &example.Pod{}
 
 			err := c.Get(ctx, key, storage.GetOptions{ResourceVersion: "0"}, current)
+			if err != nil {
+				if storage.IsNotFound(err) {
+					return false, nil
+				}
 
-			switch {
-			case storage.IsNotFound(err):
-				return false, nil
-			case err != nil:
 				return false, fmt.Errorf("failed to get the object from the watch cache: %w", err)
-			default:
-				return apiequality.Semantic.DeepEqual(current, out), nil
 			}
+
+			return apiequality.Semantic.DeepEqual(current, out), nil
 		},
 	)
 	if err != nil {
@@ -393,12 +333,6 @@ func writePods(ctx context.Context, t *testing.T, env *cacheEnv) string {
 func snapshots(enabled bool) map[featuregate.Feature]bool {
 	return map[featuregate.Feature]bool{features.ListFromCacheSnapshot: enabled}
 }
-
-// keyOfOtherName is the reason why RunTestKeySchema and RunTestGuaranteedUpdate get no periodic consistency check.
-const keyOfOtherName = "the test writes an object at a key that is not the key of its name"
-
-// skipWatchFromZero is the reason why RunTestWatchFromZero skips its second half, which checks only the watch cache.
-const skipWatchFromZero = "no compaction of the history of the watch cache: it needs the unexported state of the cacher"
 
 // cacheTests are the conformance tests that the tests of the cacher run, with their arguments.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go

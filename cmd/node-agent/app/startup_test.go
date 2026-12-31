@@ -28,8 +28,8 @@ func deviceKinds(kinds string) string {
 
 // The start of the node-agent, which stops on a flag that it cannot use.
 var _ = Describe("The start of the node-agent", func() {
-	DescribeTable("ends with the exit code 1, and the error names the flag that is not valid",
-		func(flags func() []string, message string) {
+	DescribeTable("ends with the exit code 1, and the error names each flag that is not valid",
+		func(flags func() []string, messages []string) {
 			args := append([]string{"--metrics-bind-address=0", "--health-probe-bind-address=0"}, flags()...)
 
 			session, err := gexec.Start(exec.Command(binary, args...), GinkgoWriter, GinkgoWriter)
@@ -38,36 +38,22 @@ var _ = Describe("The start of the node-agent", func() {
 			Eventually(session).
 				WithTimeout(time.Minute).
 				Should(gexec.Exit(1))
-			Expect(string(session.Err.Contents())).To(ContainSubstring(message))
+
+			for _, message := range messages {
+				Expect(string(session.Err.Contents())).To(ContainSubstring(message))
+			}
 		},
 		// NVSentinel: pod-device-mapper/pkg/config/config_test.go: TestLoadPartialRemediationEntityTypes_NoPath_ReturnsError
 		Entry(
-			"no --device-config",
+			"no --device-config, no --kubelet-host and no flag of the incident relay",
 			func() []string {
-				return []string{"--kubelet-host=10.0.0.1", "--node-name=node-a"}
+				return []string{"--node-name=node-a"}
 			},
-			"--device-config is required",
-		),
-		Entry(
-			"no flag of the incident relay",
-			func() []string {
-				return []string{
-					deviceKinds(`{gpu: {devices: [{resourceNames: [nvidia.com/gpu]}]}}`),
-					"--kubelet-host=10.0.0.1",
-					"--node-name=node-a",
-				}
+			[]string{
+				"--device-config is required",
+				"--kubelet-host is required",
+				"--incident-relay-socket is required",
 			},
-			"--incident-relay-socket is required",
-		),
-		Entry(
-			"no --kubelet-host",
-			func() []string {
-				return []string{
-					deviceKinds(`{gpu: {devices: [{resourceNames: [nvidia.com/gpu]}]}}`),
-					"--node-name=node-a",
-				}
-			},
-			"--kubelet-host is required",
 		),
 		// NVSentinel: pod-device-mapper/main_test.go: TestLoadMapperConfig_DRAEntryWithoutNodeName_ReturnsError
 		// NVSentinel: pod-device-mapper/pkg/mapper/devices_test.go: TestCheckNodeName_DRAEntryNeedsTheNodeName
@@ -80,7 +66,7 @@ var _ = Describe("The start of the node-agent", func() {
 					"--kubelet-host=10.0.0.1",
 				}
 			},
-			"--node-name is required: a device kind has a DRA entry",
+			[]string{"--node-name is required"},
 		),
 	)
 })

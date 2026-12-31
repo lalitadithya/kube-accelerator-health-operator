@@ -1,4 +1,4 @@
-# The PipelinePolicy of the demo. A rule reads the entry (incident) and the node. Each stage takes its section from the rule with the highest priority that matches and has a section for that stage.
+# The PipelinePolicy of the demo. A rule reads the entry (incident) and the node. Each stage takes its policy from the rule with the highest priority that matches and has a policy for that stage.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: PipelinePolicy
 metadata:
@@ -15,10 +15,10 @@ spec:
         expression: "'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'training'"
     quarantine:
       enabled: true
-      cordon: {}
+      cordon: {enabled: true}
     drain:
       enabled: true
-      policies:
+      podPolicies:
       - namespaces: ["training-*"]
         podSelector:
           matchLabels:
@@ -42,10 +42,10 @@ spec:
         expression: "'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'inference'"
     quarantine:
       enabled: true
-      cordon: {}
+      cordon: {enabled: true}
     drain:
       enabled: true
-      policies:
+      podPolicies:
       - namespaces: ["inference-*"]
         mode: Evict
     remediation:

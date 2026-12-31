@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -20,79 +20,10 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-const (
-	// DefaultContext is the kubeconfig context of the cluster of the development environment.
-	DefaultContext = "kind-accelerator-health"
-
-	// ContextEnv is the environment variable that selects another kubeconfig context.
-	ContextEnv = "E2E_KUBE_CONTEXT"
-
-	// Namespace is the namespace of the apiserver and of the controllers.
-	Namespace = "kube-accelerator-health-operator"
-
-	// FieldOwner is the field manager of the writes of the tests.
-	FieldOwner = "e2e"
-
-	// Timeout is the longest wait for a result.
-	// NVSentinel: tests/helpers/kube.go: EventuallyWaitTimeout
-	Timeout = 10 * time.Minute
-
-	// Interval is the time between two checks of a wait.
-	// NVSentinel: tests/helpers/kube.go: WaitInterval
-	Interval = 2 * time.Second
-
-	// NeverTimeout is the time that a check waits for a result that must not occur.
-	// NVSentinel: tests/helpers/kube.go: NeverWaitTimeout
-	NeverTimeout = 15 * time.Second
-
-	// KWOKNodesEnv is the environment variable with the number of KWOK nodes, as in the Tiltfile.
-	KWOKNodesEnv = "E2E_KWOK_NODES"
-
-	// DefaultKWOKNodes is the default number of KWOK nodes.
-	DefaultKWOKNodes = 10
-
-	// IncidentsEnv is the variable of the Tiltfile with the storage of the Incidents: crd, mongodb or postgresql.
-	IncidentsEnv = "INCIDENTS_STORAGE"
-
-	// HistoryEnv is the variable of the Tiltfile with the storage of the IncidentReports, by default that of IncidentsEnv.
-	HistoryEnv = "HISTORY_STORAGE"
-
-	// APIServer is the Deployment of the apiserver.
-	APIServer = "apiserver"
-
-	// APIService is the APIService of the apiserver.
-	APIService = "v1alpha1.api.accelerator-health.node.x-k8s.io"
-
-	// incidentsFlag is the flag of the controllers that read and write the Incidents in the apiserver.
-	incidentsFlag = "--incidents-from-apiserver"
-
-	// incidentsDatabaseFlag is the flag of the apiserver that keeps the Incidents in its database.
-	incidentsDatabaseFlag = "--incidents-storage=database"
-
-	// historyDatabaseFlag is the flag of the apiserver that keeps the IncidentReports in its database.
-	historyDatabaseFlag = "--history-storage=database"
-)
-
-// EnvironmentHint tells how to start the environment of the tests, for the message of a failed setup.
-const EnvironmentHint = "start the environment with \"make e2e-env\" (Tilt with E2E=1), or set " + ContextEnv +
-	", " + IncidentsEnv + " and " + HistoryEnv + "; for a database, deploy the chart with the value " +
-	"apiserver.mongodb.enabled or apiserver.postgresql.enabled"
-
-// ControllerManager is the Deployment of the controller-manager in the chart, and the name of its lease.
-const ControllerManager = "controller-manager"
-
-// Validation is the validation controller, which runs the tests of the ValidationRequests.
-const Validation = "validation"
-
-// Preflight is the preflight controller, which writes the gang ConfigMaps of the preflight checks.
-const Preflight = "preflight"
-
-// Incident is the incident controller.
-const Incident = "incident"
 
 // ServiceAccountOf returns the ServiceAccount of the controller name, which the chart creates.
 func ServiceAccountOf(name string) string {
@@ -104,7 +35,7 @@ type Framework struct {
 	// Config is the REST config of the context.
 	Config *rest.Config
 
-	// Client reads and writes the objects of the API types of Kubernetes and of this repository.
+	// Client reads and writes the objects of the API types of Kubernetes and of this repository: see [retryClient].
 	Client client.Client
 
 	// ReportsClient reads and writes the IncidentReports, in the API group that serves them.
@@ -175,7 +106,7 @@ func New(ctx context.Context) (*Framework, error) {
 
 	return &Framework{
 		Config:                 config,
-		Client:                 kubeClient,
+		Client:                 retryClient{Client: kubeClient},
 		ReportsClient:          reportsClient,
 		Clientset:              clientset,
 		Incidents:              &IncidentClient{config: config, clientset: clientset},
@@ -205,10 +136,15 @@ func storages(ctx context.Context, clientset kubernetes.Interface) (bool, bool, 
 	}
 
 	apiserver, err := clientset.AppsV1().
-		Deployments(Namespace).
+		Deployments(sharedtypes.ReleaseNamespace).
 		Get(ctx, APIServer, getOptions)
 	if err != nil {
-		return false, false, fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, APIServer, err)
+		return false, false, fmt.Errorf(
+			"failed to read the Deployment %s/%s: %w",
+			sharedtypes.ReleaseNamespace,
+			APIServer,
+			err,
+		)
 	}
 
 	args := apiserver.Spec.Template.Spec.Containers[0].Args
@@ -228,7 +164,7 @@ func inDatabase(name, mode string) (bool, error) {
 	return false, fmt.Errorf("%s must be crd, mongodb or postgresql, not %q", name, mode)
 }
 
-// Setup connects to the cluster in BeforeSuite and prepares it for the specs of a suite, or fails the suite.
+// Setup connects to the cluster in BeforeSuite and prepares it for the policies of a suite, or fails the suite.
 func Setup(ctx context.Context) *Framework {
 	ginkgo.GinkgoHelper()
 
@@ -254,7 +190,10 @@ func Setup(ctx context.Context) *Framework {
 
 	gomega.Expect(framework.EnsureKWOKNodes(ctx, count)).To(gomega.Succeed())
 
-	gomega.Expect(framework.RestartControllers(ctx, ControllerManager, APIServer)).To(gomega.Succeed())
+	gomega.Eventually(ctx, framework.kwokSystemPods).
+		WithTimeout(kwokPodsTimeout).
+		WithPolling(Interval).
+		Should(gomega.HaveEach(corev1.PodRunning), "KWOK runs no pod: a kube-system pod on a KWOK node is not Running")
 
 	return framework
 }
@@ -262,10 +201,10 @@ func Setup(ctx context.Context) *Framework {
 // ControllerManagerFlag returns the value of the flag of the Deployment of the controller-manager, or an error.
 func (f *Framework) ControllerManagerFlag(ctx context.Context, flag string) (string, error) {
 	manager, err := f.Clientset.AppsV1().
-		Deployments(Namespace).
+		Deployments(sharedtypes.ReleaseNamespace).
 		Get(ctx, ControllerManager, getOptions)
 	if err != nil {
-		return "", fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, ControllerManager, err)
+		return "", fmt.Errorf("failed to read the Deployment %s/%s: %w", sharedtypes.ReleaseNamespace, ControllerManager, err)
 	}
 
 	for _, arg := range manager.Spec.Template.Spec.Containers[0].Args {
@@ -274,14 +213,16 @@ func (f *Framework) ControllerManagerFlag(ctx context.Context, flag string) (str
 		}
 	}
 
-	return "", fmt.Errorf("the Deployment %s/%s has no flag %s", Namespace, ControllerManager, flag)
+	return "", fmt.Errorf("the Deployment %s/%s has no flag %s", sharedtypes.ReleaseNamespace, ControllerManager, flag)
 }
 
 // deleteBreakerStates deletes the ConfigMaps of the circuit breakers: with no policy, they are of deleted policies.
 func (f *Framework) deleteBreakerStates(ctx context.Context) error {
-	configMapClient := f.Clientset.CoreV1().ConfigMaps(Namespace)
+	configMapClient := f.Clientset.CoreV1().ConfigMaps(sharedtypes.ReleaseNamespace)
 
-	listOptions := metav1.ListOptions{LabelSelector: breaker.ConfigMapLabel + "=" + breaker.ConfigMapLabelValue}
+	listOptions := metav1.ListOptions{
+		LabelSelector: incidentv1alpha1.CircuitBreakerLabel + "=" + incidentv1alpha1.CircuitBreakerLabelValue,
+	}
 
 	configMaps, err := configMapClient.List(ctx, listOptions)
 	if err != nil {
@@ -289,7 +230,9 @@ func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 	}
 
 	for _, configMap := range configMaps.Items {
-		err := configMapClient.Delete(ctx, configMap.Name, metav1.DeleteOptions{})
+		err := retryTransient(func() error {
+			return configMapClient.Delete(ctx, configMap.Name, metav1.DeleteOptions{})
+		})
 		if client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("failed to delete the ConfigMap %s: %w", configMap.Name, err)
 		}
@@ -300,23 +243,28 @@ func (f *Framework) deleteBreakerStates(ctx context.Context) error {
 
 // Check returns an error when it finds no APIServer, ControllerManager of the mode, KWOK, AgentPod or APIService.
 func (f *Framework) Check(ctx context.Context) error {
-	deploymentClient := f.Clientset.AppsV1().Deployments(Namespace)
+	deploymentClient := f.Clientset.AppsV1().Deployments(sharedtypes.ReleaseNamespace)
 
 	if _, err := deploymentClient.Get(ctx, APIServer, getOptions); err != nil {
-		return fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, APIServer, err)
+		return fmt.Errorf("failed to read the Deployment %s/%s: %w", sharedtypes.ReleaseNamespace, APIServer, err)
 	}
 
 	manager, err := deploymentClient.Get(ctx, ControllerManager, getOptions)
 	if err != nil {
-		return fmt.Errorf("failed to read the Deployment %s/%s: %w", Namespace, ControllerManager, err)
+		return fmt.Errorf("failed to read the Deployment %s/%s: %w", sharedtypes.ReleaseNamespace, ControllerManager, err)
 	}
 
-	usesAPIServer := slices.Contains(manager.Spec.Template.Spec.Containers[0].Args, incidentsFlag)
+	usesAPIServer := false
+
+	for _, arg := range manager.Spec.Template.Spec.Containers[0].Args {
+		usesAPIServer = usesAPIServer || strings.HasPrefix(arg, apiServerURLFlag)
+	}
+
 	if usesAPIServer != f.IncidentsFromAPIServer {
 		return fmt.Errorf(
 			"the Deployment %s has %s: %t, the tests need %t",
 			ControllerManager,
-			incidentsFlag,
+			apiServerURLFlag,
 			usesAPIServer,
 			f.IncidentsFromAPIServer,
 		)
@@ -330,10 +278,10 @@ func (f *Framework) Check(ctx context.Context) error {
 	}
 
 	_, err = f.Clientset.CoreV1().
-		Pods(Namespace).
+		Pods(sharedtypes.ReleaseNamespace).
 		Get(ctx, AgentPod, getOptions)
 	if err != nil {
-		return fmt.Errorf("failed to read the pod %s/%s of the reports: %w", Namespace, AgentPod, err)
+		return fmt.Errorf("failed to read the pod %s/%s of the reports: %w", sharedtypes.ReleaseNamespace, AgentPod, err)
 	}
 
 	if !f.DatabaseAPI() {

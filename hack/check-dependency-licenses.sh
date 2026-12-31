@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # NVSentinel: scripts/check-dependency-licenses.sh
 #
-# Fails when a third-party Go dependency of the module has a license outside the allowed list of
-# .dependency-licenses.yaml, and no exception in that file covers it. Also fails on an exception that no package uses.
+# Fails when a third-party Go dependency has a license outside the allowed list of .dependency-licenses.yaml, and no
+# exception in that file covers it. Also fails on an exception that no package uses.
 # See .dependency-licenses.yaml for the policy.
 #
 # go-licenses reports the packages that the non-test code imports, so the check does not read the dependencies of the

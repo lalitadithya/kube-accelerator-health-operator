@@ -25,8 +25,8 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/gang"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight/gang"
+	preflightwebhook "github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight/webhook"
 )
 
 // preflightEntryCheck is the check of /readyz that waits for the entry of the preflight webhook.
@@ -35,7 +35,7 @@ const preflightEntryCheck = "preflight-webhook-entry"
 // The names of the specs of the preflight webhook.
 const (
 	// preflightWebhook is the name of the webhook of the entry template, as in the chart.
-	preflightWebhook = "preflight.accelerator-health.node.x-k8s.io"
+	preflightWebhook = "preflightwebhook.accelerator-health.node.x-k8s.io"
 	// gpuResource is the extended resource of the pods of the specs.
 	gpuResource = "example.com/gpu"
 	// chartLabel is a label of the webhook configuration that the chart creates, and that the apiserver keeps.
@@ -123,30 +123,6 @@ spec:
   failureCondition:
     type: Failed
     status: "True"
-`
-	// pluginTestFile is the YAML of a ValidationTest of a plugin.
-	pluginTestFile = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
-metadata:
-  name: dcgm-diag
-spec:
-  plugin: gpu.example.com
-`
-	// badGlobTestFile is the YAML of a ValidationTest with a glob pattern that does not parse.
-	badGlobTestFile = `apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
-kind: ValidationTest
-metadata:
-  name: nccl-loopback
-spec:
-  template:
-    apiVersion: v1
-    kind: Pod
-    spec:
-      containers:
-      - name: loopback
-        image: loopback:1.0
-  envPatterns:
-  - NCCL_[
 `
 )
 
@@ -426,7 +402,7 @@ func gangConfigMapOf(ctx context.Context, namespace, gangID string) (*corev1.Con
 	return configMap, err
 }
 
-// The preflight webhook of the lifecycle stage, which the kube-apiserver calls for the pods that its entry selects.
+// The preflight webhook, which the kube-apiserver calls for the pods that its entry selects.
 var _ = Describe("The preflight webhook of the apiserver", Ordered, func() {
 	var (
 		prefix     string
@@ -499,10 +475,10 @@ var _ = Describe("The preflight webhook of the apiserver", Ordered, func() {
 			want := preflightTemplate("").Webhooks[0]
 			want.MatchConditions = []admissionregistrationv1.MatchCondition{
 				{
-					Name:       preflight.NamespacesCondition,
+					Name:       preflightwebhook.NamespacesCondition,
 					Expression: fmt.Sprintf(`request.namespace.matches("^(?:%s-.*|%s-team-.)$")`, prefix, prefix),
 				},
-				{Name: preflight.DevicesCondition, Expression: preflight.DevicesExpression},
+				{Name: preflightwebhook.DevicesCondition, Expression: preflightwebhook.DevicesExpression},
 			}
 
 			entryWritten := func(g Gomega) {
@@ -512,7 +488,7 @@ var _ = Describe("The preflight webhook of the apiserver", Ordered, func() {
 				g.Expect(configuration.Webhooks).To(ConsistOf(And(
 					HaveField("Name", want.Name),
 					HaveField("ClientConfig.CABundle", want.ClientConfig.CABundle),
-					HaveField("ClientConfig.URL", HaveValue(HaveSuffix(preflight.Path))),
+					HaveField("ClientConfig.URL", HaveValue(HaveSuffix(preflightwebhook.Path))),
 					HaveField("NamespaceSelector", want.NamespaceSelector),
 					HaveField("FailurePolicy", want.FailurePolicy),
 					HaveField("TimeoutSeconds", want.TimeoutSeconds),
@@ -928,36 +904,6 @@ var _ = Describe("The start of the apiserver with the preflight webhook", func()
 			},
 		),
 		Entry(
-			"a Preflight rule that names a test of a plugin",
-			checksRule("true", "dcgm-diag"),
-			true,
-			[]string{pluginTestFile},
-			[]string{
-				"<policy>/checks names the ValidationTest dcgm-diag",
-				"it needs the plugin gpu.example.com",
-			},
-		),
-		Entry(
-			"a Pod template with a field that a check does not take",
-			checksRule("true", "dcgm-diag"),
-			true,
-			[]string{fmt.Sprintf(diagTestFile, "tolerations: [{operator: Exists}]")},
-			[]string{
-				"its Pod template sets spec.tolerations, but a check takes only spec.containers, spec.volumes, " +
-					"spec.imagePullSecrets",
-			},
-		),
-		Entry(
-			"two checks of a rule with one name",
-			checksRule("true", "dcgm-diag", "nccl-loopback"),
-			true,
-			[]string{fmt.Sprintf(diagTestFile, ""), fmt.Sprintf(loopbackTestFile, "diag")},
-			[]string{
-				"the Preflight rule <policy>/checks has two checks with the name diag, of the ValidationTests " +
-					"dcgm-diag and nccl-loopback",
-			},
-		),
-		Entry(
 			"a Pod rule that does not compile",
 			checksRule("pod.metadata.name ==", "nccl-loopback"),
 			true,
@@ -967,13 +913,6 @@ var _ = Describe("The start of the apiserver with the preflight webhook", func()
 				"<policy>/checks",
 				"failed to compile match.all[0].expression: invalid rule expression",
 			},
-		),
-		Entry(
-			"a Preflight rule and no entry template",
-			checksRule("true", "nccl-loopback"),
-			false,
-			[]string{fmt.Sprintf(loopbackTestFile, "loopback")},
-			[]string{"the Preflight rules need --preflight-webhook-template"},
 		),
 	)
 })

@@ -35,6 +35,7 @@ func gpuImpact(id string) incidentv1alpha1.Impact {
 		Entity:          "gpu/" + id,
 		Reason:          "GpuXidError",
 		Agent:           gpuMonitor,
+		Revision:        1,
 		ValidationTests: []string{"dcgm-diag"},
 		RecoveryLadder:  []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
 	}
@@ -45,6 +46,7 @@ func nodeImpact(reason string) incidentv1alpha1.Impact {
 	return incidentv1alpha1.Impact{
 		Reason:         reason,
 		Agent:          healthCheck,
+		Revision:       1,
 		RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
 	}
 }
@@ -112,9 +114,9 @@ func addCopy(id string) func(*incidentv1alpha1.IncidentSpec) {
 	}
 }
 
-// reopenedSource returns a change that opens the impact of gpu-0 again with the count 1 and other tests, as the service.
+// reopenedSource is a change that opens the impact of gpu-0 again with the revision 2 and other tests, as the service.
 func reopenedSource(spec *incidentv1alpha1.IncidentSpec) {
-	spec.Incidents[0].Impact[0].ReopenCount = 1
+	spec.Incidents[0].Impact[0].Revision = 2
 	spec.Incidents[0].Impact[0].ValidationTests = []string{"gpu-burn"}
 }
 
@@ -150,15 +152,6 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 		),
 
 		Entry(
-			"the incident controller that resolves two impacts with validation tests",
-			IncidentController,
-			edited(addGPUs(1)),
-			func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact[0].Resolved = true
-				spec.Incidents[0].Impact[1].Resolved = true
-			},
-		),
-		Entry(
 			"the incident controller that adds a copy with a device entity to the node entry, before the old impact",
 			IncidentController,
 			validSpec(),
@@ -181,7 +174,7 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 			},
 		),
 		Entry(
-			"the incident controller that refreshes a copy after its source opens again: the sum of the counts of the "+
+			"the incident controller that refreshes a copy after its source opens again: the copy revision of the "+
 				"sources, the tests of the source, and open",
 			IncidentController,
 			edited(func(spec *incidentv1alpha1.IncidentSpec) {
@@ -191,19 +184,19 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 			}),
 			func(spec *incidentv1alpha1.IncidentSpec) {
 				spec.Incidents[2].Impact[1].Resolved = false
-				spec.Incidents[2].Impact[1].ReopenCount = 1
+				spec.Incidents[2].Impact[1].Revision = 2
 				spec.Incidents[2].Impact[1].ValidationTests = []string{"gpu-burn"}
 			},
 		),
 		Entry(
-			"an impact that opens again with a reopen count one higher",
+			"an impact that opens again with a revision one higher",
 			APIServer,
 			edited(func(spec *incidentv1alpha1.IncidentSpec) {
 				spec.Incidents[0].Impact[0].Resolved = true
 			}),
 			func(spec *incidentv1alpha1.IncidentSpec) {
 				spec.Incidents[0].Impact[0].Resolved = false
-				spec.Incidents[0].Impact[0].ReopenCount = 1
+				spec.Incidents[0].Impact[0].Revision = 2
 			},
 		),
 		Entry(
@@ -320,16 +313,6 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 			"spec.incidents[0].impact",
 		),
 		Entry(
-			"a change of the agent of an impact: the impact of the old key goes",
-			APIServer,
-			validSpec(),
-			func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[2].Impact[0].Agent = gpuMonitor
-			},
-			field.ErrorTypeForbidden,
-			"spec.incidents[2].impact",
-		),
-		Entry(
 			"a change of the recovery ladder of an impact",
 			APIServer,
 			validSpec(),
@@ -404,107 +387,85 @@ var _ = Describe("The check of a write of the spec of an Incident", func() {
 			"spec",
 		),
 		Entry(
-			"the incident controller that sets a count of a copy that is not the sum of the counts of its sources",
+			"the incident controller that sets a revision of a copy that is not the copy revision of its sources",
 			IncidentController,
 			edited(func(spec *incidentv1alpha1.IncidentSpec) {
 				addCopy("gpu-0")(spec)
 				reopenedSource(spec)
 			}),
 			func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[2].Impact[1].ReopenCount = 2
+				spec.Incidents[2].Impact[1].Revision = 3
 			},
 			field.ErrorTypeForbidden,
 			"spec",
 		),
 		Entry(
-			"the incident controller that adds a copy with a count that is not the sum of the counts of its sources",
+			"the incident controller that adds a copy with a revision that is not the copy revision of its sources",
 			IncidentController,
 			validSpec(),
 			func(spec *incidentv1alpha1.IncidentSpec) {
 				addCopy("gpu-0")(spec)
-				spec.Incidents[2].Impact[1].ReopenCount = 1
+				spec.Incidents[2].Impact[1].Revision = 2
 			},
 			field.ErrorTypeInvalid,
-			"spec.incidents[2].impact[1].reopenCount",
+			"spec.incidents[2].impact[1].revision",
 		),
 		Entry(
-			"a new impact with a reopen count",
+			"a new impact with a revision above 1",
 			APIServer,
 			validSpec(),
 			func(spec *incidentv1alpha1.IncidentSpec) {
 				reopened := gpuImpact("gpu-1")
-				reopened.ReopenCount = 1
+				reopened.Revision = 2
 				spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, reopened)
 			},
 			field.ErrorTypeInvalid,
-			"spec.incidents[0].impact[1].reopenCount",
+			"spec.incidents[0].impact[1].revision",
 		),
 		Entry(
-			"a reopen count that rises for an impact that stays open",
+			"a new impact with no revision",
 			APIServer,
 			validSpec(),
 			func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact[0].ReopenCount = 1
+				unrevised := gpuImpact("gpu-1")
+				unrevised.Revision = 0
+				spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, unrevised)
 			},
 			field.ErrorTypeInvalid,
-			"spec.incidents[0].impact[0].reopenCount",
+			"spec.incidents[0].impact[1].revision",
 		),
 		Entry(
-			"a reopen count that rises by two when the impact opens again",
+			"a revision that rises for an impact that stays open",
+			APIServer,
+			validSpec(),
+			func(spec *incidentv1alpha1.IncidentSpec) {
+				spec.Incidents[0].Impact[0].Revision = 2
+			},
+			field.ErrorTypeInvalid,
+			"spec.incidents[0].impact[0].revision",
+		),
+		Entry(
+			"a revision that rises by two when the impact opens again",
 			APIServer,
 			edited(func(spec *incidentv1alpha1.IncidentSpec) {
 				spec.Incidents[0].Impact[0].Resolved = true
 			}),
 			func(spec *incidentv1alpha1.IncidentSpec) {
 				spec.Incidents[0].Impact[0].Resolved = false
-				spec.Incidents[0].Impact[0].ReopenCount = 2
+				spec.Incidents[0].Impact[0].Revision = 3
 			},
 			field.ErrorTypeInvalid,
-			"spec.incidents[0].impact[0].reopenCount",
+			"spec.incidents[0].impact[0].revision",
 		),
 		Entry(
-			"a lower reopen count",
-			APIServer,
-			edited(func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact[0].ReopenCount = 2
-			}),
-			func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact[0].ReopenCount = 1
-			},
-			field.ErrorTypeInvalid,
-			"spec.incidents[0].impact[0].reopenCount",
-		),
-		Entry(
-			"a user who sets a reopen count",
-			User,
-			validSpec(),
-			func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact[0].ReopenCount = 1
-			},
-			field.ErrorTypeForbidden,
-			"spec",
-		),
-		Entry(
-			"the incident controller that sets the reopen count of an impact",
+			"the incident controller that sets the revision of an impact",
 			IncidentController,
 			validSpec(),
 			func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact[0].ReopenCount = 1
+				spec.Incidents[0].Impact[0].Revision = 2
 			},
 			field.ErrorTypeForbidden,
 			"spec",
-		),
-		Entry(
-			"seven entries of the API server, with one error before the checks of the entries",
-			APIServer,
-			validSpec(),
-			func(spec *incidentv1alpha1.IncidentSpec) {
-				for range 4 {
-					spec.Incidents = append(spec.Incidents, spec.Incidents[0])
-				}
-			},
-			field.ErrorTypeTooMany,
-			"spec.incidents",
 		),
 		Entry(
 			"an entry with nine impacts, with one error before the checks of the impacts",

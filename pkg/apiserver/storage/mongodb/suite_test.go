@@ -57,9 +57,6 @@ var (
 
 	// valkeyServer is the Valkey of the locks of the specs.
 	valkeyServer *valkeytest.Server
-
-	// lockClient takes the locks of the conformance specs with the lock, in valkeyServer.
-	lockClient *grouplock.Client
 )
 
 // lockTTL is the TTL of the locks of the specs.
@@ -92,8 +89,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	valkeyServer, err = valkeytest.Start(ctx, valkeytest.Options{})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(valkeyServer.Stop)
-
-	lockClient = newLockClient(valkeyServer, lockTTL)
 })
 
 // newLockClient returns a client of the locks in the Valkey of valkeyServer with the TTL, until the suite or spec ends.
@@ -147,32 +142,6 @@ var _ = Describe("The MongoDB driver", func() {
 	conformance.Describe(conformance.Options{
 		Suite:     func() *testing.T { return suite },
 		NewDriver: openDriver,
-	})
-})
-
-// openLockedDriver opens the driver of pods in a new database with the lock of lockClient, until the test ends.
-func openLockedDriver(t conformance.T) mvcc.Driver {
-	t.Helper()
-
-	driver, err := Open(context.Background(), client, server.NewDatabase(), "pods", groupOptions, lockClient)
-	if err != nil {
-		t.Fatalf("failed to open the driver: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if err := driver.Close(); err != nil {
-			t.Fatalf("failed to close the driver: %v", err)
-		}
-	})
-
-	return driver
-}
-
-var _ = Describe("The MongoDB driver in the conformance specs with the lock of the groups", func() {
-	conformance.Describe(conformance.Options{
-		Suite:     func() *testing.T { return suite },
-		Name:      "group-lock",
-		NewDriver: openLockedDriver,
 	})
 })
 

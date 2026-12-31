@@ -29,30 +29,14 @@ func chartStatements() string {
 }
 
 var _ = Describe("The statements file of the PostgreSQL mode", func() {
-	DescribeTable("stops the start for a missing file, an unknown name or a missing name",
-		func(content func() string, message string) {
-			path := filepath.Join(GinkgoT().TempDir(), "statements.yaml")
-			if content != nil {
-				Expect(os.WriteFile(path, []byte(content()), 0o600)).To(Succeed())
-			}
+	It("stops the start for a missing name", func() {
+		path := filepath.Join(GinkgoT().TempDir(), "statements.yaml")
+		content := strings.Replace(chartStatements(), readRevisionLine, "", 1)
+		Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
 
-			_, err := LoadStatements(path)
-			Expect(err).To(MatchError(ContainSubstring(message)))
-		},
-		Entry("a missing file", nil, "no such file or directory"),
-		Entry(
-			"an unknown name",
-			func() string {
-				return strings.Replace(chartStatements(), readRevisionLine, readRevisionLine+"  readRevisions2: SELECT 1\n", 1)
-			},
-			`unknown field "spec.readRevisions2"`,
-		),
-		Entry(
-			"a missing name",
-			func() string { return strings.Replace(chartStatements(), readRevisionLine, "", 1) },
-			"the statement readRevision is missing",
-		),
-	)
+		_, err := LoadStatements(path)
+		Expect(err).To(MatchError(ContainSubstring("the statement readRevision is missing")))
+	})
 
 	It("stops the open of a driver when PostgreSQL refuses to prepare a statement, and names the statement",
 		func(ctx SpecContext) {

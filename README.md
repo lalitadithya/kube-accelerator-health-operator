@@ -41,8 +41,8 @@ The incident controller deletes the `Incident` of a released node, and each
 `Incident` with no activity for 14 days, but not a paused `Incident`. The node
 owns its `Incident`, so the garbage collector deletes the `Incident` of a
 deleted or replaced node. The deletion of an `Incident` leaves the quarantine of
-its node. The incident controller can also write each type of failure of an
-`Incident` as a Node condition, such as `NodeFailed`. A flag turns this on.
+its node. `kubectl get incidents` shows the progress of each step. The metrics
+of the incident controller show the open failures and the state of each node.
 
 ## Demo
 
@@ -118,7 +118,7 @@ kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"CRITICAL","remediationLadder":[{"scope":"NODE","suggestedAction":"REBOOT"}]}'
 
 # The pipeline cordons the node, evicts the training pod, and collects the logs of the node in a pod. Wait until it asks for the reboot.
-# The name of a request has a hash of the node and the entity that its step acts on, the action, and the occurrence: 1 for a first failure.
+# The name of a request has a hash of the node and the entity that its step acts on, the action, and the revision: 1 for a first failure.
 REBOOT=$(printf '%s' accelerator-health-worker/Node/accelerator-health-worker | openssl dgst -sha256 -r | cut -c1-16)-reboot-1
 kubectl wait --for=create remediationrequest/$REBOOT --timeout=5m
 kubectl get node accelerator-health-worker
@@ -234,7 +234,8 @@ NAME                                   NODE                         AGENT       
 ```
 
 The name of each report is a new UUIDv7, so the list is in the order of time. A report that a health check sends again
-gets a new IncidentReport.
+gets a new IncidentReport. In the demo, the reports are custom resources, so the incidentreport controller deletes each
+report one hour after its creation.
 
 ### 6. Clean up
 
@@ -262,8 +263,8 @@ the pipeline:
 
 - [Overview](docs/OVERVIEW.md): what the pipeline is, how it works, and its
   known limits.
-- [Integrations](docs/INTEGRATIONS.md): the quarantine marks, the Node
-  conditions, the plugins and the drain modes.
+- [Integrations](docs/INTEGRATIONS.md): the quarantine marks, the `Incident`s
+  and their metrics, the plugins and the drain modes.
 - [Write an Agent](docs/agents.md): report the failures of your hardware to the
   incident gRPC API.
 - [Write a Remediation Plugin](docs/remediation-plugin.md): do the recovery

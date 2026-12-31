@@ -15,80 +15,14 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/registry/generic"
-	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/apiserver/pkg/storage/storagebackend"
-	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
-	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
-)
-
-// storageName names MongoDB in the list metrics of the stores.
-const storageName = "mongodb"
-
-// revisionID is the ID of the document of the counter in <resource>_meta.
-const revisionID = "revision"
-
-// slotsID is the ID of the document of the slots in <resource>_meta, which no transaction writes.
-const slotsID = "slots"
-
-// sharedTimes is the number of the slots of cluster times in the document of the slots.
-const sharedTimes = 1024
-
-// slotRetryDelay is the wait of the recorder before it records the pending slots again, after a failed record.
-const slotRetryDelay = time.Second
-
-// The fields of the documents.
-const (
-	// fieldID is the ID of a document: the key of an entry in hex, or revisionID.
-	fieldID = "_id"
-
-	// fieldValue is the value of an entry, or of the counter.
-	fieldValue = "value"
-
-	// fieldRev is the mod revision of an entry, or the revision of a slot.
-	fieldRev = "rev"
-
-	// fieldCreateRev is the create revision of an entry.
-	fieldCreateRev = "createRev"
-
-	// fieldDeleted marks a tombstone.
-	fieldDeleted = "deleted"
-
-	// fieldTimes holds the slots of the cluster times in the document of the slots.
-	fieldTimes = "times"
-
-	// fieldAt is the cluster time of a slot.
-	fieldAt = "at"
-
-	// fieldCreatedAt is the time of the insert of an entry of the history: a BSON date that the TTL index reads.
-	fieldCreatedAt = "createdAt"
-)
-
-// matchStage is the stage of a pipeline of MongoDB that selects documents.
-const matchStage = "$match"
-
-// The suffixes of the names of the collections of a resource.
-const (
-	// metaSuffix ends the name of the collection of the counter.
-	metaSuffix = "_meta"
-
-	// objectsSuffix ends the name of the collection of the entries.
-	objectsSuffix = "_objects"
-)
-
-// The codes of the errors of MongoDB that the driver reads.
-const (
-	// codeNamespaceExists tells that a collection exists.
-	codeNamespaceExists = 48
-
-	// codeSnapshotTooOld tells that a read at a cluster time is older than the snapshot window of MongoDB.
-	codeSnapshotTooOld = 239
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // Driver is an mvcc.Driver on MongoDB for one resource.
@@ -142,59 +76,14 @@ type Driver struct {
 	background sync.WaitGroup
 }
 
-// slotTime is a revision and the cluster time of the state of exactly that revision.
-type slotTime struct {
-	// revision is the revision of the slot.
-	revision int64
-
-	// at is the cluster time of the state of exactly revision.
-	at bson.Timestamp
-}
-
 var _ mvcc.Driver = &Driver{}
 
-// object is the document of the current entry of a key in <resource>_objects, or of the tombstone of a delete.
-type object struct {
-	// Key is the ID of the document: the key of the entry in hex.
-	Key string `bson:"_id"`
-
-	// Value is the value of the entry.
-	Value []byte `bson:"value"`
-
-	// Rev is the mod revision of the entry.
-	Rev int64 `bson:"rev"`
-
-	// CreateRev is the create revision of the entry.
-	CreateRev int64 `bson:"createRev"`
-
-	// Deleted marks the tombstone of a delete: the last value, at the revision of the delete.
-	Deleted bool `bson:"deleted,omitempty"`
-}
-
-// entry returns the entry of an object.
-func (o *object) entry() (*mvcc.Entry, error) {
-	key, err := decodeKey(o.Key)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read the key of the entry: %w", err)
-	}
-
-	entry := &mvcc.Entry{
-		Key:            key,
-		Value:          nonNil(o.Value),
-		ModRevision:    o.Rev,
-		CreateRevision: o.CreateRev,
-	}
-
-	return entry, nil
-}
-
 // document returns the document of an entry of id. A deleted document is a tombstone.
-func document(id string, value []byte, revision, created int64, deleted bool) bson.D {
+func document(id string, value []byte, revision int64, deleted bool) bson.D {
 	doc := bson.D{
-		{Key: fieldID, Value: id},
+		{Key: sharedtypes.MongoDBIDField, Value: id},
 		{Key: fieldValue, Value: bson.Binary{Data: nonNil(value)}},
 		{Key: fieldRev, Value: revision},
-		{Key: fieldCreateRev, Value: created},
 	}
 	if deleted {
 		doc = append(doc, bson.E{Key: fieldDeleted, Value: true})
@@ -203,55 +92,21 @@ func document(id string, value []byte, revision, created int64, deleted bool) bs
 	return doc
 }
 
-// counterDocument is the document of the counter in <resource>_meta.
-type counterDocument struct {
-	// Value is the value of the counter: the current revision.
-	Value int64 `bson:"value"`
-}
-
-// timesDocument is the document of the slots in <resource>_meta, with the slots that a read asks for.
-type timesDocument struct {
-	// Times holds the slots, by their number in decimal.
-	Times map[string]sharedTime `bson:"times"`
-}
-
-// sharedTime is a slot of the document of the slots: the cluster time of the state of exactly a revision.
-type sharedTime struct {
-	// Rev is the revision of the slot.
-	Rev int64 `bson:"rev"`
-
-	// At is the cluster time of the state of exactly Rev.
-	At bson.Timestamp `bson:"at"`
-}
-
-// counterAndEntry is the result of the read of a Get: the value of the counter, and the document of the key or none.
-type counterAndEntry struct {
-	// Value is the value of the counter: the current revision.
-	Value int64 `bson:"value"`
-
-	// Entries holds the document of the key, or nothing for no entry.
-	Entries []object `bson:"entries"`
-}
-
 // counterFilter selects the document of the counter in <resource>_meta.
-var counterFilter = bson.D{{Key: fieldID, Value: revisionID}}
+var counterFilter = bson.D{{Key: sharedtypes.MongoDBIDField, Value: revisionID}}
 
 // slotsFilter selects the document of the slots in <resource>_meta.
-var slotsFilter = bson.D{{Key: fieldID, Value: slotsID}}
-
-// counterValue is the projection of a read of the value of the counter.
-var counterValue = bson.D{{Key: fieldValue, Value: 1}}
+var slotsFilter = bson.D{{Key: sharedtypes.MongoDBIDField, Value: slotsID}}
 
 // The projections of the reads of the documents of the entries.
 var (
 	// allFields reads each field of a document: no projection.
 	allFields bson.D
 
-	// entryRevisions reads the key and the revisions of an entry, with no value.
+	// entryRevisions reads the key and the mod revision of an entry, with no value.
 	entryRevisions = bson.D{
-		{Key: fieldID, Value: 1},
+		{Key: sharedtypes.MongoDBIDField, Value: 1},
 		{Key: fieldRev, Value: 1},
-		{Key: fieldCreateRev, Value: 1},
 	}
 )
 
@@ -291,52 +146,41 @@ func nonNil(value []byte) []byte {
 	return value
 }
 
-// NewDecorator returns a generic.StorageDecorator of the collections of each resource, its lock and the history TTL.
+// NewDecorator returns a generic.StorageDecorator of the collections of each resource, with the lock or nil.
 func NewDecorator(
+	client *mongo.Client,
+	database string,
+	groupOptions groupcommit.Options,
+	lockClient *grouplock.Client,
+) generic.StorageDecorator {
+	open := func(config *storagebackend.ConfigForResource, _ string) (mvcc.Driver, error) {
+		return Open(context.Background(), client, database, config.GroupResource.Resource, groupOptions, lockClient)
+	}
+
+	return mvcc.NewDecorator(storageName, open)
+}
+
+// NewHistoryDecorator returns a generic.StorageDecorator of the history: immutable entries, and the TTL index.
+func NewHistoryDecorator(
 	client *mongo.Client,
 	database string,
 	groupOptions groupcommit.Options,
 	lockClient *grouplock.Client,
 	history History,
 ) generic.StorageDecorator {
-	return func(
-		config *storagebackend.ConfigForResource,
-		resourcePrefix string,
-		keyFunc func(runtime.Object) (string, error),
-		newFunc func() runtime.Object,
-		newListFunc func() runtime.Object,
-		getAttrsFunc storage.AttrFunc,
-		triggerFuncs storage.IndexerFuncs,
-		indexers *toolscache.Indexers,
-	) (storage.Interface, factory.DestroyFunc, error) {
-		open := func() (mvcc.Driver, error) {
-			if config.GroupResource == history.Resource {
-				return OpenHistory(context.Background(), client, database, groupOptions, lockClient, history)
-			}
-
-			return Open(
-				context.Background(),
-				client,
-				database,
-				config.GroupResource.Resource,
-				groupOptions,
-				lockClient,
-			)
-		}
-
-		decorator := mvcc.NewDecorator(storageName, open)
-
-		return decorator(
-			config,
-			resourcePrefix,
-			keyFunc,
-			newFunc,
-			newListFunc,
-			getAttrsFunc,
-			triggerFuncs,
-			indexers,
+	open := func(config *storagebackend.ConfigForResource, _ string) (mvcc.Driver, error) {
+		return OpenHistory(
+			context.Background(),
+			client,
+			database,
+			config.GroupResource.Resource,
+			groupOptions,
+			lockClient,
+			history,
 		)
 	}
+
+	return mvcc.Immutable(mvcc.NewDecorator(storageName, open))
 }
 
 // Open returns the driver of resource with its committer and its lock or nil, and creates its collections when needed.
@@ -356,11 +200,12 @@ func OpenHistory(
 	ctx context.Context,
 	client *mongo.Client,
 	database string,
+	resource string,
 	groupOptions groupcommit.Options,
 	lockClient *grouplock.Client,
 	history History,
 ) (*Driver, error) {
-	return newDriver(ctx, client, database, history.Resource.Resource, groupOptions, lockClient, &history)
+	return newDriver(ctx, client, database, resource, groupOptions, lockClient, &history)
 }
 
 // newDriver returns the driver of resource in the database, with the lock and the history or nil, after the bootstrap.
@@ -380,9 +225,9 @@ func newDriver(
 	driver := &Driver{
 		client:     client,
 		resource:   resource,
-		meta:       mongoDatabase.Collection(resource + metaSuffix),
-		objects:    mongoDatabase.Collection(resource + objectsSuffix),
-		counter:    mongoDatabase.Collection(resource+metaSuffix, linearizableReads),
+		meta:       mongoDatabase.Collection(resource + sharedtypes.MetaSuffix),
+		objects:    mongoDatabase.Collection(resource + sharedtypes.ObjectsSuffix),
+		counter:    mongoDatabase.Collection(resource+sharedtypes.MetaSuffix, linearizableReads),
 		shared:     sharedTimes,
 		recordWake: make(chan struct{}, 1),
 		history:    history,
@@ -419,14 +264,15 @@ func newDriver(
 
 // bootstrap creates the collections, the counter at 1 and the document of the slots, when they do not exist.
 func (d *Driver) bootstrap(ctx context.Context) error {
-	for _, suffix := range []string{metaSuffix, objectsSuffix} {
+	for _, suffix := range []string{sharedtypes.MetaSuffix, sharedtypes.ObjectsSuffix} {
 		err := d.meta.Database().CreateCollection(ctx, d.resource+suffix)
+		if err != nil {
+			var commandErr mongo.CommandError
 
-		var commandErr mongo.CommandError
-
-		collectionExists := errors.As(err, &commandErr) && commandErr.Code == codeNamespaceExists
-		if err != nil && !collectionExists {
-			return fmt.Errorf("failed to create the collection %s: %w", d.resource+suffix, err)
+			collectionExists := errors.As(err, &commandErr) && commandErr.Code == codeNamespaceExists
+			if !collectionExists {
+				return fmt.Errorf("failed to create the collection %s: %w", d.resource+suffix, err)
+			}
 		}
 	}
 
@@ -485,12 +331,12 @@ func (d *Driver) snapshot(
 func readCounter(ctx context.Context, collection *mongo.Collection) (int64, error) {
 	var document counterDocument
 
-	err := collection.FindOne(ctx, counterFilter, options.FindOne().SetProjection(counterValue)).Decode(&document)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return 0, fmt.Errorf("the collection %s has no counter", collection.Name())
-	}
-
+	err := collection.FindOne(ctx, counterFilter).Decode(&document)
 	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return 0, fmt.Errorf("the collection %s has no counter", collection.Name())
+		}
+
 		return 0, fmt.Errorf("failed to find the counter in %s: %w", collection.Name(), err)
 	}
 
@@ -501,7 +347,7 @@ func readCounter(ctx context.Context, collection *mongo.Collection) (int64, erro
 func (d *Driver) Get(ctx context.Context, key string) (*mvcc.Entry, int64, error) {
 	var read counterAndEntry
 
-	matchKey := bson.D{{Key: matchStage, Value: bson.D{{Key: fieldID, Value: encodeKey(key)}}}}
+	matchKey := bson.D{{Key: matchStage, Value: bson.D{{Key: sharedtypes.MongoDBIDField, Value: encodeKey(key)}}}}
 	entryOfKey := bson.D{
 		{Key: "from", Value: d.objects.Name()},
 		{Key: "pipeline", Value: mongo.Pipeline{matchKey}},
@@ -509,7 +355,6 @@ func (d *Driver) Get(ctx context.Context, key string) (*mvcc.Entry, int64, error
 	}
 	pipeline := mongo.Pipeline{
 		{{Key: matchStage, Value: counterFilter}},
-		{{Key: "$project", Value: counterValue}},
 		{{Key: "$lookup", Value: entryOfKey}},
 	}
 

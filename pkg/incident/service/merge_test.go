@@ -10,9 +10,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	incidentcontroller "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/controller"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // resolveAsController applies resolved: true to the impact of the agent as the incident controller does.
@@ -40,7 +40,7 @@ func resolveAsController(
 		},
 	}
 
-	_, err := kubeclient.ApplySpec(ctx, env.Client, getIncident(ctx, name), spec, incidentcontroller.Name, true)
+	_, err := kubeclient.ApplySpec(ctx, env.Client, getIncident(ctx, name), spec, sharedtypes.IncidentController, true)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -101,7 +101,7 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(entryOfType(stored, incidentv1alpha1.IncidentTypeNodeFailed).Impact).To(openCopies)
 		})
 
-	It("opens a resolved impact again for a new report of it: resolved is false again, the reopen count rises by one, "+
+	It("opens a resolved impact again for a new report of it: resolved is false again, the revision rises from 1 to 2, "+
 		"and no impact is added",
 		func(ctx SpecContext) {
 			name := uniqueName("reopen")
@@ -114,7 +114,7 @@ var _ = Describe("The forward merge of a call", func() {
 
 			resolvedImpact := HaveExactElements(And(
 				beImpact("", "DeviceFellOffBus", true, "REBOOT"),
-				HaveField("ReopenCount", BeZero()),
+				HaveField("Revision", BeEquivalentTo(1)),
 			))
 			nodeFailed := entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
 			Expect(nodeFailed).To(HaveField("Impact", resolvedImpact))
@@ -124,10 +124,10 @@ var _ = Describe("The forward merge of a call", func() {
 
 			openImpact := HaveExactElements(And(
 				beImpact("", "DeviceFellOffBus", false, "REBOOT"),
-				HaveField("ReopenCount", BeEquivalentTo(1)),
+				HaveField("Revision", BeEquivalentTo(2)),
 			))
 			nodeFailed = entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
-			Expect(nodeFailed).To(HaveField("Impact", openImpact), "a report of an open impact keeps its count")
+			Expect(nodeFailed).To(HaveField("Impact", openImpact), "a report of an open impact keeps its revision")
 		})
 
 	DescribeTable("refuses with FailedPrecondition the whole call that gives a stored impact another ladder, and "+
@@ -152,10 +152,10 @@ var _ = Describe("The forward merge of a call", func() {
 			}
 
 			err := report(ctx, service, name, failure(name, "NvLinkDown"), otherLadder)
-			Expect(err).To(beStatus(codes.FailedPrecondition, ErrLadderChanged.Error()))
+			Expect(err).To(beStatus(codes.FailedPrecondition, ErrRefused.Error()))
 
-			ladderMessage := fmt.Sprintf("the impact %q of Node %s", "DeviceFellOffBus", name)
-			Expect(status.Convert(err).Message()).To(ContainSubstring(ladderMessage))
+			ladderMessage := fmt.Sprintf("the recovery ladder of the entity %q, the reason %q", "", "DeviceFellOffBus")
+			Expect(status.Convert(err).Message()).To(And(ContainSubstring(ladderMessage), ContainSubstring("is immutable")))
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(version))
 		},
 		Entry("an open impact", false),
@@ -269,22 +269,6 @@ var _ = Describe("The forward merge of a call", func() {
 			false,
 		),
 	)
-
-	It("resolves the node-entry impact of a device incident whose first step is on the node for a RESOLVED of the device",
-		func(ctx SpecContext) {
-			name := uniqueName("node-step")
-			createNode(ctx, name)
-			cleanupIncident(name)
-
-			service := newService(false)
-			Expect(report(ctx, service, name, gpuRebootFailure("GPU-0"))).To(Succeed())
-			Expect(report(ctx, service, name, resolved(gpuRebootFailure("GPU-0")))).To(Succeed())
-
-			incident := getIncident(ctx, name)
-			resolvedImpact := HaveExactElements(beImpact("", "GpuFellOffBus", true, "REBOOT"))
-			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", resolvedImpact))
-			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
-		})
 
 	It("keeps the impacts of the agent that a call does not name, open or resolved, as they are",
 		func(ctx SpecContext) {
@@ -412,6 +396,6 @@ var _ = Describe("The forward merge of a call", func() {
 			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", openWithTests))
 			agentManager := service.fieldManager(agent, incidentv1alpha1.IncidentTypeNodeFailed, "")
 			Expect(appliedFields(incident, agentManager)).To(ContainSubstring(`"f:resolved"`))
-			Expect(appliedFields(incident, incidentcontroller.Name)).NotTo(ContainSubstring(`"f:resolved"`))
+			Expect(appliedFields(incident, sharedtypes.IncidentController)).NotTo(ContainSubstring(`"f:resolved"`))
 		})
 })

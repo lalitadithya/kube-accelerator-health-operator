@@ -26,6 +26,12 @@ Your runner runs the test, and reports the outcome in the conditions of the obje
 
 The name of an object is `<request>-<group>-<attempt>`. The message of the condition becomes the message of the result.
 
+The `ValidationRequest` of a revalidation has `spec.incidentRef`: the `Incident` that started it. The API group of the
+reference is the group that serves the Incidents: `accelerator-health.node.x-k8s.io` when the Incidents are custom
+resources, and `api.accelerator-health.node.x-k8s.io` when the apiserver keeps them in its database. A request of new
+nodes or of a user has no reference. The owner reference of the object names its `ValidationRequest`. Get that
+request, and then its `Incident`, to read the failure of a revalidation.
+
 ## The ValidationTest of a Runner
 
 ```yaml
@@ -84,7 +90,7 @@ no `nodesPath`. See [ValidationTest Configuration](configuration/validation-test
 - **Report once**: set the success condition or the failure condition once, at the end of the test.
 - **Report the measurements in the status**: a `passIf` expression reads the `status` of the object, such as
   `status.busBandwidthGBps`. Write the measurements before the success condition, or in the same update. An update
-  that does not change the conditions starts no pass, so the controller reads the status at the change of the
+  that does not change the conditions starts no reconcile, so the controller reads the status at the change of the
   conditions.
 - **Handle a delete**: the validation controller deletes the object at the timeout, or when it ends the attempt early.
   Stop the test, and free the nodes.
@@ -120,7 +126,9 @@ rules:
 Without the rights to list and watch, the cache of the controller-manager cannot sync the kind. Then the
 controller-manager stops 2 minutes after the start of its controllers, with an error that names the kind.
 
-Your runner itself needs the rights to read the objects, and to write their status.
+Your runner itself needs the rights to read the objects, and to write their status. To read the `Incident` of a
+revalidation, it also needs `get` on `validationrequests` and on `incidents`. Give `get` on `incidents` in the group
+that serves the Incidents.
 
 ## Known Limits
 

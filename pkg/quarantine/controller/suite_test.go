@@ -1,17 +1,16 @@
 package controller
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // TestQuarantineController runs the specs of the package.
@@ -21,21 +20,29 @@ func TestQuarantineController(t *testing.T) {
 }
 
 // breakerNamespace is the namespace of the ConfigMaps of the circuit breakers, the namespace of the controller.
-const breakerNamespace = "quarantine-test"
+const breakerNamespace = sharedtypes.ReleaseNamespace
 
-// env is the envtest environment of the suite.
-var env *testenv.Environment
+// serviceAccount is the ServiceAccount of the controller in the chart.
+const serviceAccount = "quarantine-controller"
 
-var _ = BeforeSuite(func() {
+var (
+	// env is the envtest environment of the suite.
+	env *testenv.Environment
+	// controllerConfig is the configuration of the ServiceAccount of the controller, with the RBAC of the chart.
+	controllerConfig *rest.Config
+)
+
+var _ = BeforeSuite(func(ctx SpecContext) {
 	SetDefaultEventuallyTimeout(20 * time.Second)
 
 	var err error
 
 	env, err = testenv.Start()
 	Expect(err).NotTo(HaveOccurred())
+	Expect(env.InstallRBAC(ctx)).To(Succeed())
 
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: breakerNamespace}}
-	Expect(env.Client.Create(context.Background(), namespace)).To(Succeed())
+	controllerConfig, err = env.ControllerConfig(serviceAccount)
+	Expect(err).NotTo(HaveOccurred())
 })
 
 var _ = AfterSuite(func() {

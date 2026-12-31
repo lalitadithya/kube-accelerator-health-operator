@@ -16,11 +16,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// ResourceSliceNodeIndex is the field index of the ResourceSlices by the name of their node.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: resourceSliceNodeNameField
-const ResourceSliceNodeIndex = "spec.nodeName"
 
 // ResourceSliceWatch returns what the NewNode rules and the readiness criteria read of the ResourceSlices.
 func ResourceSliceWatch(newNodeRules []lifecyclepolicy.Rule, criteria *readiness.Criteria) celrule.ResourceSliceWatch {
@@ -89,7 +86,7 @@ func SetupResourceSliceIndex(
 		return nil
 	}
 
-	err := cache.IndexField(ctx, &resourcev1.ResourceSlice{}, ResourceSliceNodeIndex, resourceSliceNode)
+	err := cache.IndexField(ctx, &resourcev1.ResourceSlice{}, sharedtypes.ResourceSliceNodeIndex, resourceSliceNode)
 	if err != nil {
 		return fmt.Errorf("failed to index the ResourceSlices by node: %w", err)
 	}
@@ -97,26 +94,13 @@ func SetupResourceSliceIndex(
 	return nil
 }
 
-// resourceSliceNode returns the node of a ResourceSlice of one node, the value of ResourceSliceNodeIndex, or none.
+// resourceSliceNode returns the node of a ResourceSlice of one node, the value of its field index, or none.
 func resourceSliceNode(obj client.Object) []string {
 	if nodeName := ResourceSliceNodeName(obj); len(nodeName) != 0 {
 		return []string{nodeName}
 	}
 
 	return nil
-}
-
-// ResourceSlicesOf returns the ResourceSlices of the node, from the index of the cache of reader.
-// NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: listResourceSlicesForNode
-func ResourceSlicesOf(ctx context.Context, reader client.Reader, nodeName string) ([]resourcev1.ResourceSlice, error) {
-	var resourceSlices resourcev1.ResourceSliceList
-
-	err := reader.List(ctx, &resourceSlices, client.MatchingFields{ResourceSliceNodeIndex: nodeName})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list the ResourceSlices of node %s: %w", nodeName, err)
-	}
-
-	return resourceSlices.Items, nil
 }
 
 // ResourceSliceNodeName returns the node of a ResourceSlice of one node, or "".

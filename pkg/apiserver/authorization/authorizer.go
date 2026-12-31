@@ -14,11 +14,6 @@ type allObjectsFirst struct {
 	delegate authorizer.Authorizer
 }
 
-// allObjects are the attributes of a request on one object, with no name: all the objects of its resource.
-type allObjects struct {
-	authorizer.Attributes
-}
-
 // NewAllObjectsFirst returns delegate with a first check for all the objects, which allows each name when it allows.
 func NewAllObjectsFirst(delegate authorizer.Authorizer) authorizer.Authorizer {
 	return &allObjectsFirst{delegate: delegate}
@@ -59,9 +54,4 @@ func (a *allObjectsFirst) EvaluateConditions(
 	_ authorizer.ConditionsData,
 ) (authorizer.Decision, string, error) {
 	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
-}
-
-// GetName returns no name, which a SubjectAccessReview reads as all the objects of the resource.
-func (allObjects) GetName() string {
-	return ""
 }

@@ -3,17 +3,14 @@ package options
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// maxNewNodeBatchPeriod is the longest batch period of the new Nodes.
-const maxNewNodeBatchPeriod = time.Hour
 
 // NewNodeControllerOptions holds the options of the newnode controller.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions
@@ -33,7 +30,7 @@ func newNewNodeControllerOptions() *NewNodeControllerOptions {
 // AddFlags adds the flags of the newnode controller to fs.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.AddFlags
 func (o *NewNodeControllerOptions) AddFlags(fs *pflag.FlagSet) {
-	addControllerFlags(fs, NewNode, &o.Client, nil)
+	addControllerFlags(fs, sharedtypes.NewNodeController, &o.Client, nil)
 	fs.Var(
 		taintVar{value: &o.GateTaint},
 		"new-node-gate-taint",
@@ -57,7 +54,7 @@ func (o *NewNodeControllerOptions) AddFlags(fs *pflag.FlagSet) {
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *NewNodeControllerOptions) Validate() []error {
-	errs := validateController(NewNode, o.Client, nil)
+	errs := validateController(sharedtypes.NewNodeController, o.Client, nil)
 
 	if o.BatchPeriod < 0 || o.BatchPeriod > maxNewNodeBatchPeriod {
 		errs = append(errs, fmt.Errorf(
@@ -68,50 +65,6 @@ func (o *NewNodeControllerOptions) Validate() []error {
 	}
 
 	return errs
-}
-
-// taintVar is the value of a flag of one taint, in the form of the kubelet flag --register-with-taints.
-// Kubernetes: pkg/util/flag/flags.go: RegisterWithTaintsVar
-type taintVar struct {
-	// value is the taint of the flag, or nil with no taint.
-	value **corev1.Taint
-}
-
-// Set parses spec as key=value:effect or key:effect, with the effect NoSchedule or NoExecute, and "" as no taint.
-// Kubernetes: pkg/util/flag/flags.go: RegisterWithTaintsVar.Set
-func (t taintVar) Set(spec string) error {
-	if len(spec) == 0 {
-		*t.value = nil
-
-		return nil
-	}
-
-	taint, err := parseTaint(spec)
-	if err != nil {
-		return fmt.Errorf("failed to parse the taint: %w", err)
-	}
-
-	*t.value = &taint
-
-	return nil
-}
-
-// String returns the taint as key=value:effect, or "" with no taint.
-// Kubernetes: pkg/util/flag/flags.go: RegisterWithTaintsVar.String
-func (t taintVar) String() string {
-	if t.value == nil || *t.value == nil {
-		return ""
-	}
-
-	taint := *t.value
-
-	return fmt.Sprintf("%s=%s:%s", taint.Key, taint.Value, taint.Effect)
-}
-
-// Type returns the type of the value of the flag.
-// Kubernetes: pkg/util/flag/flags.go: RegisterWithTaintsVar.Type
-func (t taintVar) Type() string {
-	return "taint"
 }
 
 // parseTaint parses a taint of the form key=value:effect or key:effect, with the effect NoSchedule or NoExecute.

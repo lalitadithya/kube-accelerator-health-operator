@@ -21,46 +21,6 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// The fake nodes of KWOK, from kwok/node.yaml.
-const (
-	// KWOKLabel is the label that marks the KWOK nodes.
-	KWOKLabel = "type"
-	// KWOKLabelValue is the value of KWOKLabel on a KWOK node.
-	KWOKLabelValue = "kwok"
-	// KWOKTaintKey is the key of the taint that keeps the DaemonSets of the environment off the KWOK nodes.
-	KWOKTaintKey = "kwok.x-k8s.io/node"
-	// KWOKNodePrefix is the prefix of the names of the KWOK nodes.
-	KWOKNodePrefix = "kwok-node-"
-
-	// kwokNamespace is the namespace of the KWOK controller.
-	kwokNamespace = "kube-system"
-	// kwokController is the Deployment of the KWOK controller.
-	kwokController = "kwok-controller"
-)
-
-// TestLabelPrefix is the prefix of the node labels of the tests. The cleanup of a node removes each label with it.
-const TestLabelPrefix = "e2e.accelerator-health.node.x-k8s.io/"
-
-// Pool selects the nodes of a test.
-type Pool int
-
-const (
-	// KWOK selects the fake nodes of KWOK. Their pods do not run: KWOK sets their status.
-	KWOK Pool = iota
-
-	// Real selects the real worker nodes of the cluster. Their pods run.
-	Real
-)
-
-// String returns the name of the pool.
-func (p Pool) String() string {
-	if p == Real {
-		return "real"
-	}
-
-	return "KWOK"
-}
-
 // EnsureKWOKNodes creates the KWOK nodes 0 to count-1 that do not exist, and waits until each is Ready.
 func (f *Framework) EnsureKWOKNodes(ctx context.Context, count int) error {
 	names := make([]string, 0, count)
@@ -71,8 +31,10 @@ func (f *Framework) EnsureKWOKNodes(ctx context.Context, count int) error {
 
 	for _, name := range names {
 		err := f.Client.Get(ctx, types.NamespacedName{Name: name}, &corev1.Node{})
-		if apierrors.IsNotFound(err) {
-			err = f.CreateKWOKNode(ctx, name)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				err = f.CreateKWOKNode(ctx, name)
+			}
 		}
 
 		if err != nil {
@@ -87,6 +49,29 @@ func (f *Framework) EnsureKWOKNodes(ctx context.Context, count int) error {
 	}
 
 	return nil
+}
+
+// kwokSystemPods returns the phase of each kube-system pod on a KWOK node, by the names of the pod and the node.
+func (f *Framework) kwokSystemPods(ctx context.Context) (map[string]corev1.PodPhase, error) {
+	kwokNodes, err := f.Nodes(ctx, KWOK)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the KWOK nodes: %w", err)
+	}
+
+	pods := &corev1.PodList{}
+	if err := f.Client.List(ctx, pods, client.InNamespace(metav1.NamespaceSystem)); err != nil {
+		return nil, fmt.Errorf("failed to list the pods of %s: %w", metav1.NamespaceSystem, err)
+	}
+
+	phases := map[string]corev1.PodPhase{}
+
+	for _, pod := range pods.Items {
+		if slices.Contains(kwokNodes, pod.Spec.NodeName) {
+			phases[pod.Name+" on "+pod.Spec.NodeName] = pod.Status.Phase
+		}
+	}
+
+	return phases, nil
 }
 
 // kwokNodeTemplate is the fake KWOK node of the development environment. NODE_NAME stands for the name of the node.
@@ -160,15 +145,7 @@ func (f *Framework) Nodes(ctx context.Context, pool Pool) ([]string, error) {
 	return names, nil
 }
 
-// SelectNode returns a clean node of the pool, or fails the spec, and cleans the node after the spec.
-// NVSentinel: tests/helpers/kube.go: SelectTestNodeFromUnusedPool
-func (f *Framework) SelectNode(ctx context.Context, pool Pool) string {
-	ginkgo.GinkgoHelper()
-
-	return f.SelectNodes(ctx, pool, 1)[0]
-}
-
-// SelectNodes returns count clean nodes of the pool, as [Framework.SelectNode] returns one.
+// SelectNodes returns count clean nodes of the pool, or fails the spec, and cleans the nodes after the spec.
 // NVSentinel: tests/helpers/kube.go: SelectTestNodeFromUnusedPool
 func (f *Framework) SelectNodes(ctx context.Context, pool Pool, count int) []string {
 	ginkgo.GinkgoHelper()
@@ -247,10 +224,12 @@ func (f *Framework) NodeResidue(ctx context.Context, name string) (string, error
 	}
 
 	err := f.Client.Get(ctx, types.NamespacedName{Name: name}, &incidentv1alpha1.Incident{})
-	if err == nil {
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return "", fmt.Errorf("failed to read the Incident %s: %w", name, err)
+		}
+	} else {
 		residue = append(residue, "Incident")
-	} else if !apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("failed to read the Incident %s: %w", name, err)
 	}
 
 	slices.Sort(residue)
@@ -282,19 +261,11 @@ func (f *Framework) CleanupNode(ctx context.Context, name string) error {
 // cleanNodeObject uncordons the node and removes the test labels and taints, or creates a KWOK node that is gone again.
 func (f *Framework) cleanNodeObject(ctx context.Context, name string) error {
 	err := f.Client.Get(ctx, types.NamespacedName{Name: name}, &corev1.Node{})
-	if apierrors.IsNotFound(err) && strings.HasPrefix(name, KWOKNodePrefix) {
-		if err := f.CreateKWOKNode(ctx, name); err != nil {
-			return fmt.Errorf("failed to restore the KWOK node %s: %w", name, err)
-		}
-
-		if err := f.WaitForNodeReady(ctx, name); err != nil {
-			return fmt.Errorf("failed to restore the KWOK node %s: %w", name, err)
-		}
-
-		return nil
-	}
-
 	if err != nil {
+		if apierrors.IsNotFound(err) && strings.HasPrefix(name, KWOKNodePrefix) {
+			return f.restoreKWOKNode(ctx, name)
+		}
+
 		return fmt.Errorf("failed to read the node %s: %w", name, err)
 	}
 
@@ -310,6 +281,19 @@ func (f *Framework) cleanNodeObject(ctx context.Context, name string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("failed to restore the node %s: %w", name, err)
+	}
+
+	return nil
+}
+
+// restoreKWOKNode creates the KWOK node name again, and waits until it is ready.
+func (f *Framework) restoreKWOKNode(ctx context.Context, name string) error {
+	if err := f.CreateKWOKNode(ctx, name); err != nil {
+		return fmt.Errorf("failed to restore the KWOK node %s: %w", name, err)
+	}
+
+	if err := f.WaitForNodeReady(ctx, name); err != nil {
+		return fmt.Errorf("failed to restore the KWOK node %s: %w", name, err)
 	}
 
 	return nil
@@ -425,11 +409,15 @@ func (f *Framework) WaitForNodeReady(ctx context.Context, name string) error {
 		ctx,
 		func(ctx context.Context) (bool, error) {
 			node, err := f.GetNode(ctx, name)
-			if apierrors.IsNotFound(err) {
-				return false, nil
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					return false, nil
+				}
+
+				return false, err
 			}
 
-			return err == nil && nodeReady(node), err
+			return nodeReady(node), nil
 		},
 		"wait until the node %s is Ready",
 		name,
@@ -442,11 +430,15 @@ func (f *Framework) WaitForGone(ctx context.Context, obj client.Object) error {
 		ctx,
 		func(ctx context.Context) (bool, error) {
 			err := f.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)
-			if apierrors.IsNotFound(err) {
-				return true, nil
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					return true, nil
+				}
+
+				return false, err
 			}
 
-			return false, err
+			return false, nil
 		},
 		"wait until the %T %s is gone",
 		obj,

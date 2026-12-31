@@ -42,7 +42,7 @@ type PipelinePolicySpec struct {
 
 // NVSentinel: commons/pkg/ruleset/ruleset.go: RuleSet
 
-// PipelineRule is a rule of the stages of the pipeline: a match, a section for each stage that it decides, and a limit.
+// PipelineRule is a rule of the stages of the pipeline: a match, a policy for each stage that it decides, and a limit.
 // +kubebuilder:validation:XValidation:rule="(!has(self.match.all) || self.match.all.all(r, r.kind != 'Pod')) && (!has(self.match.any) || self.match.any.all(r, r.kind != 'Pod'))",message="match can use only Incident and Node rules"
 // +kubebuilder:validation:XValidation:rule="has(self.quarantine) || has(self.drain) || has(self.logCollection) || has(self.remediation) || has(self.revalidation)",message="set at least one of quarantine, drain, logCollection, remediation and revalidation"
 // +kubebuilder:validation:XValidation:rule="!has(self.circuitBreaker) || !self.circuitBreaker.enabled || (has(self.quarantine) && self.quarantine.enabled)",message="an enabled circuitBreaker needs an enabled quarantine in its rule"
@@ -57,7 +57,7 @@ type PipelineRule struct {
 	// +required
 	Name string `json:"name"`
 
-	// Priority orders the rules: for each stage, of the rules that match and have its section, the highest wins.
+	// Priority orders the rules: for each stage, of the rules that match and have its policy, the highest wins.
 	// +optional
 	Priority int32 `json:"priority,omitempty"`
 
@@ -65,43 +65,43 @@ type PipelineRule struct {
 	// +required
 	Match Match `json:"match"`
 
-	// Quarantine is the quarantine section: how the quarantine stage keeps new workloads off the node.
+	// Quarantine is the quarantine policy: how the quarantine stage keeps new workloads off the node.
 	// +optional
-	Quarantine *QuarantineSection `json:"quarantine,omitempty"`
+	Quarantine *QuarantinePolicy `json:"quarantine,omitempty"`
 
-	// CircuitBreaker is the circuit breaker of the rule: the limit of the quarantines of its quarantine section.
+	// CircuitBreaker is the circuit breaker of the rule: the limit of the quarantines of its quarantine policy.
 	// +optional
-	CircuitBreaker *CircuitBreaker `json:"circuitBreaker,omitempty"`
+	CircuitBreaker *CircuitBreakerPolicy `json:"circuitBreaker,omitempty"`
 
-	// Drain is the drain section: how the workloads leave the quarantined node.
+	// Drain is the drain policy: how the workloads leave the quarantined node.
 	// +optional
-	Drain *DrainSection `json:"drain,omitempty"`
+	Drain *DrainPolicy `json:"drain,omitempty"`
 
-	// LogCollection is the log collection section: whether the core collects the logs of the drained node.
+	// LogCollection is the log collection policy: whether the core collects the logs of the drained node.
 	// +optional
-	LogCollection *LogCollectionSection `json:"logCollection,omitempty"`
+	LogCollection *LogCollectionPolicy `json:"logCollection,omitempty"`
 
-	// Remediation is the remediation section: whether the core remediates the drained node.
+	// Remediation is the remediation policy: whether the core remediates the drained node.
 	// +optional
-	Remediation *RemediationSection `json:"remediation,omitempty"`
+	Remediation *RemediationPolicy `json:"remediation,omitempty"`
 
-	// Revalidation is the revalidation section: the tests that the node passes before it returns to service.
+	// Revalidation is the revalidation policy: the tests that the node passes before it returns to service.
 	// +optional
-	Revalidation *RevalidationSection `json:"revalidation,omitempty"`
+	Revalidation *RevalidationPolicy `json:"revalidation,omitempty"`
 }
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: QuarantineRuleSet
 
-// QuarantineSection is the quarantine of the entries of a rule: the cordon, the taint and the label of the node.
-// +kubebuilder:validation:XValidation:rule="self.enabled == (has(self.cordon) || has(self.taint) || has(self.label))",message="an enabled quarantine sets at least one of cordon, taint and label, and a disabled quarantine sets none of them"
+// QuarantinePolicy is the quarantine of the entries of a rule: the cordon, the taint and the label of the node.
+// +kubebuilder:validation:XValidation:rule="self.enabled == ((has(self.cordon) && self.cordon.enabled) || has(self.taint) || has(self.label))",message="an enabled quarantine sets at least one of an enabled cordon, taint and label, and a disabled quarantine sets none of them"
 //
 //nolint:lll // kubebuilder marker must stay on one line
-type QuarantineSection struct {
+type QuarantinePolicy struct {
 	// Enabled is true when the stage quarantines the node, and false when the rule keeps the node out of quarantine.
 	// +required
 	Enabled bool `json:"enabled"`
 
-	// Cordon marks the node unschedulable: an empty object, `cordon: {}`.
+	// Cordon marks the node unschedulable when its enabled is true: `cordon: {enabled: true}`.
 	// +optional
 	Cordon *Cordon `json:"cordon,omitempty"`
 
@@ -117,8 +117,12 @@ type QuarantineSection struct {
 	Label *QuarantineLabel `json:"label,omitempty"`
 }
 
-// Cordon marks a node unschedulable, and has no fields.
-type Cordon struct{}
+// Cordon marks a node unschedulable when it is enabled.
+type Cordon struct {
+	// Enabled is true when the quarantine marks the node unschedulable.
+	// +required
+	Enabled bool `json:"enabled"`
+}
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: Label
 
@@ -140,16 +144,16 @@ type QuarantineLabel struct {
 
 // NVSentinel: node-drainer/pkg/config/rule_sets.go: DrainRuleSet
 
-// DrainSection is the drain of the entries of a rule: how the workloads leave the quarantined node.
-// +kubebuilder:validation:XValidation:rule="self.enabled ? has(self.policies) : !has(self.policies)",message="an enabled drain sets policies, and a disabled drain sets no other field"
+// DrainPolicy is the drain of the entries of a rule: how the workloads leave the quarantined node.
+// +kubebuilder:validation:XValidation:rule="self.enabled ? has(self.podPolicies) : !has(self.podPolicies)",message="an enabled drain sets podPolicies, and a disabled drain sets no other field"
 //
 //nolint:lll // kubebuilder marker must stay on one line
-type DrainSection struct {
+type DrainPolicy struct {
 	// Enabled is true when the stage drains the node, and false when the rule stops the pipeline at the drain.
 	// +required
 	Enabled bool `json:"enabled"`
 
-	// Policies are the pod policies of the drain, in order.
+	// PodPolicies are the pod policies of the drain, in order.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	//nolint:lll // kubebuilder marker must stay on one line
@@ -157,7 +161,7 @@ type DrainSection struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(p, !has(p.timeout) || duration(p.timeout) >= duration('1m'))",message="a timeout must be at least 1m"
 	// +listType=atomic
 	// +optional
-	Policies []PodPolicy `json:"policies,omitempty"`
+	PodPolicies []PodPolicy `json:"podPolicies,omitempty"`
 }
 
 // NVSentinel: node-drainer/pkg/config/pod_policies.go: PodDrainPolicy
@@ -221,8 +225,8 @@ const (
 
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: ReconcilerConfig
 
-// LogCollectionSection is the log collection of the entries of a rule: a pod that collects the logs of the node.
-type LogCollectionSection struct {
+// LogCollectionPolicy is the log collection of the entries of a rule: a pod that collects the logs of the node.
+type LogCollectionPolicy struct {
 	// Enabled is true when the stage collects the logs of the node before its remediation.
 	// +required
 	Enabled bool `json:"enabled"`
@@ -230,11 +234,11 @@ type LogCollectionSection struct {
 
 // NVSentinel: fault-remediation/pkg/config/rule_sets.go: RemediationRuleSet
 
-// RemediationSection is the remediation of the entries of a rule.
+// RemediationPolicy is the remediation of the entries of a rule.
 // +kubebuilder:validation:XValidation:rule="self.enabled || !has(self.parameters)",message="a disabled remediation sets no other field"
 //
 //nolint:lll // kubebuilder marker must stay on one line
-type RemediationSection struct {
+type RemediationPolicy struct {
 	// Enabled is true when the stage remediates the node, and false when the pipeline stops at the remediation.
 	// +required
 	Enabled bool `json:"enabled"`
@@ -247,12 +251,12 @@ type RemediationSection struct {
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: ValidationRuleSet
 
-// RevalidationSection is the validation of the impacted entities after their remediation, when their impacts resolved.
+// RevalidationPolicy is the validation of the impacted entities after their remediation, when their impacts resolved.
 // +kubebuilder:validation:XValidation:rule="self.enabled || !has(self.tests)",message="a disabled revalidation names no test"
 //
 //nolint:lll // kubebuilder marker must stay on one line
-type RevalidationSection struct {
-	// Enabled is true when the remediation stage adds the tests of this section, and false when it adds none.
+type RevalidationPolicy struct {
+	// Enabled is true when the remediation stage adds the tests of this policy, and false when it adds none.
 	// +required
 	Enabled bool `json:"enabled"`
 
@@ -267,11 +271,19 @@ type RevalidationSection struct {
 
 // NVSentinel: fault-quarantine/pkg/config/config.go: CircuitBreaker
 
-// CircuitBreaker stops the quarantines of a rule when too many nodes of its pool fail at the same time.
+// The label of the ConfigMap of the breaker of a rule, circuit-breaker-<rule>.
+const (
+	// CircuitBreakerLabel is the label of the ConfigMap of each breaker, with CircuitBreakerLabelValue.
+	CircuitBreakerLabel = "accelerator-health.node.x-k8s.io/circuit-breaker"
+	// CircuitBreakerLabelValue is the value of CircuitBreakerLabel.
+	CircuitBreakerLabelValue = "true"
+)
+
+// CircuitBreakerPolicy stops the quarantines of a rule when too many nodes of its pool fail at the same time.
 // +kubebuilder:validation:XValidation:rule="self.enabled == (has(self.maxQuarantinedInWindow) || has(self.maxQuarantined))",message="an enabled circuitBreaker sets at least one of maxQuarantinedInWindow and maxQuarantined, and a disabled circuitBreaker sets neither"
 //
 //nolint:lll // kubebuilder marker must stay on one line
-type CircuitBreaker struct {
+type CircuitBreakerPolicy struct {
 	// Enabled is true when the breaker limits the quarantines of the rule, and false when the rule has no breaker.
 	// +required
 	Enabled bool `json:"enabled"`

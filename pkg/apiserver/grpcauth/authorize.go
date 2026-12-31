@@ -13,6 +13,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 
 	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
+	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
@@ -47,7 +48,7 @@ func NewAuthorizationInterceptor(reviewer *AccessReviewer) grpc.UnaryServerInter
 		}
 
 		authDecisions.WithLabelValues(string(authorized.Subresource)).Inc()
-		grpcaudit.AddAnnotation(ctx, grpcaudit.SubresourceAnnotation, string(authorized.Subresource))
+		grpcaudit.AddAnnotation(ctx, incidentv1alpha1.AuditSubresourceAnnotation, string(authorized.Subresource))
 		grpcaudit.AddAnnotation(ctx, grpcaudit.DecisionAnnotation, grpcaudit.DecisionAllow)
 
 		return handler(ContextWithCaller(ctx, authorized), req)
@@ -65,7 +66,7 @@ func authorize(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (*
 		return nil, err
 	}
 
-	grpcaudit.AddAnnotation(ctx, grpcaudit.AgentAnnotation, agent)
+	grpcaudit.AddAnnotation(ctx, incidentv1alpha1.AuditAgentAnnotation, agent)
 
 	nodeName, err := metadataNode(ctx)
 	if err != nil {
@@ -85,16 +86,18 @@ func authorize(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (*
 
 	switch nodeName {
 	case "":
-		authorized.Node, authorized.Subresource, err = tokenNode(ctx, reviewer, caller)
+		authorized.Subresource, err = authorizeTokenNode(ctx, reviewer, caller)
 	case caller.NodeName:
-		authorized.Node, authorized.Subresource, err = ownNode(ctx, reviewer, caller)
+		authorized.Subresource, err = authorizeOwnNode(ctx, reviewer, caller)
 	default:
-		authorized.Node, authorized.Subresource, err = otherNode(ctx, reviewer, caller, nodeName)
+		authorized.Subresource, err = authorizeOtherNode(ctx, reviewer, caller, nodeName)
 	}
 
 	if err != nil {
 		return nil, err
 	}
+
+	authorized.Node = callNode
 
 	return &authorized, nil
 }
@@ -120,39 +123,39 @@ func agentOf(username string) (string, error) {
 	return agent, nil
 }
 
-// ownNode returns the node of the token and the first subresource of ownNodeSubresources that allows the caller.
-func ownNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (string, Subresource, error) {
+// authorizeOwnNode returns the first subresource of ownNodeSubresources that allows the caller, or the refusal.
+func authorizeOwnNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (Subresource, error) {
 	subresource, err := firstAllowed(ctx, reviewer, caller, ownNodeSubresources)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 
 	if subresource == "" {
-		return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may not report", caller.Username)
+		return "", status.Errorf(codes.PermissionDenied, "the caller %q may not report", caller.Username)
 	}
 
-	return caller.NodeName, subresource, nil
+	return subresource, nil
 }
 
-// tokenNode returns the node of the token for a call that names no node, or the refusal: any-all needs a named node.
+// authorizeTokenNode returns the subresource of a call that names no node, or the refusal: any-all needs a named node.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.requireNodeNames
-func tokenNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (string, Subresource, error) {
+func authorizeTokenNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (Subresource, error) {
 	subresource, err := firstAllowed(ctx, reviewer, caller, tokenNodeSubresources)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 
 	if subresource != "" {
-		return caller.NodeName, subresource, nil
+		return subresource, nil
 	}
 
 	crossNode, err := reviewer.allowed(ctx, &caller.Identity, SubresourceAnyAll)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 
 	if crossNode {
-		return "", "", status.Errorf(
+		return "", status.Errorf(
 			codes.InvalidArgument,
 			"the caller %q may report for each node, so the call must name its node in the metadata key %s",
 			caller.Username,
@@ -160,7 +163,7 @@ func tokenNode(ctx context.Context, reviewer *AccessReviewer, caller *Caller) (s
 		)
 	}
 
-	return "", "", status.Errorf(codes.PermissionDenied, "the caller %q may not report", caller.Username)
+	return "", status.Errorf(codes.PermissionDenied, "the caller %q may not report", caller.Username)
 }
 
 // firstAllowed returns the first of the subresources that allows the caller, or empty for none.
@@ -184,21 +187,21 @@ func firstAllowed(
 	return "", nil
 }
 
-// otherNode returns the node of the metadata for a caller with any-all, or the refusal for another node.
+// authorizeOtherNode returns any-all for a caller with any-all, or the refusal of a call for another node.
 // NVSentinel: platform-connectors/pkg/auth/nodebinding.go: nodeBinder.validateBatch
-func otherNode(
+func authorizeOtherNode(
 	ctx context.Context,
 	reviewer *AccessReviewer,
 	caller *Caller,
 	nodeName string,
-) (string, Subresource, error) {
+) (Subresource, error) {
 	allowed, err := reviewer.allowed(ctx, &caller.Identity, SubresourceAnyAll)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 
 	if !allowed {
-		return "", "", status.Errorf(
+		return "", status.Errorf(
 			codes.PermissionDenied,
 			"the caller %q may report only for the node %q of its token, not for %q",
 			caller.Username,
@@ -207,7 +210,7 @@ func otherNode(
 		)
 	}
 
-	return nodeName, SubresourceAnyAll, nil
+	return SubresourceAnyAll, nil
 }
 
 // requireAttestedOrigin refuses a caller whose token the kube-apiserver did not bind to a scheduled pod.

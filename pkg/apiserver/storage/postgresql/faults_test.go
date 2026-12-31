@@ -13,6 +13,7 @@ import (
 	"k8s.io/apiserver/pkg/apis/example"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // shortTimeout is the timeout of a client that waits for the counter longer than its timeout.
@@ -48,7 +49,7 @@ func installFaults(ctx context.Context, schemaName string) {
 	createFunction := fmt.Sprintf(faultTrigger, quotedSchema, slowName, refusedName)
 	createTrigger := fmt.Sprintf(
 		"CREATE TRIGGER fault BEFORE INSERT ON %s FOR EACH ROW EXECUTE FUNCTION %s.fault()",
-		table(schemaName, objectsSuffix),
+		table(schemaName, sharedtypes.ObjectsSuffix),
 		quotedSchema,
 	)
 
@@ -124,20 +125,6 @@ var _ = Describe("The PostgreSQL driver with faults", func() {
 			expectNextWrite(ctx, store, watcher, start)
 		})
 
-	It("ends a write with an error when a statement of its transaction fails, and gives its revision to the next "+
-		"write: no gap",
-		func(ctx SpecContext) {
-			schemaName := server.NewSchema()
-			store, _ := newStore(ctx, client, schemaName)
-			start := createPod(ctx, store, "start")
-			watcher := watchFrom(ctx, store, start)
-			installFaults(ctx, schemaName)
-
-			Expect(tryCreate(ctx, store, refusedName)).To(MatchError(ContainSubstring("the trigger of the spec refuses")))
-
-			expectNextWrite(ctx, store, watcher, start)
-		})
-
 	It("ends the transaction of a frozen apiserver after its timeout, so that the counter holds no other write",
 		func(ctx SpecContext) {
 			schemaName := server.NewSchema()
@@ -158,27 +145,4 @@ var _ = Describe("The PostgreSQL driver with faults", func() {
 			Expect(tx.Commit()).NotTo(Succeed())
 		})
 
-	It("ends a write that waits for the counter longer than its timeout with an error, and writes nothing",
-		func(ctx SpecContext) {
-			schemaName := server.NewSchema()
-			store, driver := newStore(ctx, client, schemaName)
-			start := createPod(ctx, store, "start")
-			watcher := watchFrom(ctx, store, start)
-
-			tx, _ := heldWrite(ctx, schemaName, "/pods/ns/held")
-
-			shortClient, err := Connect(ctx, server.URI, clientOptions(server.SSLMode, shortTimeout))
-			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(func() { Expect(shortClient.Close()).To(Succeed()) })
-
-			waiting, _ := newStore(ctx, shortClient, schemaName)
-			Expect(tryCreate(ctx, waiting, "waiting")).To(HaveOccurred())
-
-			Expect(tx.Rollback()).To(Succeed())
-			expectNextWrite(ctx, store, watcher, start)
-
-			entry, _, err := driver.Get(ctx, "/pods/ns/waiting")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(entry).To(BeNil())
-		})
 })

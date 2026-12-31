@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -11,16 +10,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/klog/v2"
+
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
-// DefaultDatabaseProbePeriod is the time between two reads of the database for /readyz, and the timeout of a read.
-const DefaultDatabaseProbePeriod = 10 * time.Second
-
-// databaseProbeFailures is the number of the failed reads in a row that fail /readyz: a grace for a short failover.
-const databaseProbeFailures = 3
-
 // errNoRead is the error of the probe before its first read.
-var errNoRead = errors.New("no read of the database succeeded yet")
+var errNoRead = fmt.Errorf("no read of the database succeeded yet: %w", sharederrors.ErrNotReady)
 
 // databaseProbe reads the current revision of the database in each period, and fails after failed reads in a row.
 type databaseProbe struct {

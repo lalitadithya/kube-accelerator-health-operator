@@ -2,14 +2,19 @@
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: RemediationRequest
 metadata:
-  # The name has the first 16 hex digits of the SHA-256 of gpu-node-17/Node/gpu-node-17, the node and the entity of the step. Then it has the action and the occurrence: 1 for a first failure.
+  # The name has the first 16 hex digits of the SHA-256 of gpu-node-17/Node/gpu-node-17, the node and the entity of the step. Then it has the action and the revision: 1 for a first failure.
   name: 7c89ede6f1e1fb17-reboot-1
 spec:
+  # The Incident of the request. The API group is api.accelerator-health.node.x-k8s.io when the apiserver keeps the Incidents in its database.
+  incidentRef:
+    apiGroup: accelerator-health.node.x-k8s.io
+    kind: Incident
+    name: gpu-node-17
   impactSelector:
     kind: Node
     match: gpu-node-17
   recoveryAction: REBOOT
-  # The parameters of the remediation section of the PipelinePolicy rule that decided the remediation.
+  # The parameters of the remediation policy of the PipelinePolicy rule that decided the remediation.
   parameters:
     force: "false"
 status:

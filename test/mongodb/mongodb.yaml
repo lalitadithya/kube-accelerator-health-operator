@@ -54,7 +54,8 @@ spec:
         # Secret cannot set the owner, so this container copies the key file
         # for the user mongodb of the image (999).
         - name: keyfile
-          image: docker.io/library/mongo:8.0.17
+          # renovate: datasource=docker depName=docker.io/library/mongo
+          image: docker.io/library/mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71
           command:
             - install
             - -m
@@ -75,7 +76,8 @@ spec:
         # At the first start, the entrypoint of the image creates the user root
         # with the password of the Secret.
         - name: mongod
-          image: docker.io/library/mongo:8.0.17
+          # renovate: datasource=docker depName=docker.io/library/mongo
+          image: docker.io/library/mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71
           args:
             - --replSet
             - rs0
@@ -174,7 +176,8 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: init
-          image: docker.io/library/mongo:8.0.17
+          # renovate: datasource=docker depName=docker.io/library/mongo
+          image: docker.io/library/mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71
           env:
             - name: MONGODB_USERNAME
               valueFrom:

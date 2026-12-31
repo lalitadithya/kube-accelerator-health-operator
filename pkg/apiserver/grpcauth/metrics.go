@@ -6,21 +6,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
-)
 
-const (
-	// metricsNamespace is the namespace of the metrics of the package.
-	metricsNamespace = "accelerator_health"
-	// metricsSubsystem is the subsystem of the metrics of the package.
-	metricsSubsystem = "grpc"
-)
-
-// The results of a read of the cache of the verdicts, in the metric tokenCacheRequests.
-const (
-	// cacheHit is a read that finds a verdict.
-	cacheHit = "hit"
-	// cacheMiss is a read that finds no verdict.
-	cacheMiss = "miss"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 var (
@@ -28,8 +15,8 @@ var (
 	// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: authDecisions
 	authDecisions = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace: metricsNamespace,
-			Subsystem: metricsSubsystem,
+			Namespace: sharedtypes.MetricsNamespace,
+			Subsystem: sharedtypes.MetricsSubsystemGRPC,
 			Name:      "auth_decisions_total",
 			Help: "The requests that the gRPC API authorized, by the subresource of incidents that allows them: " +
 				"self-info, self-all or any-all.",
@@ -42,8 +29,8 @@ var (
 	// NVSentinel: platform-connectors/pkg/auth/nodebinding.go: authViolations
 	authRefusals = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace:      metricsNamespace,
-			Subsystem:      metricsSubsystem,
+			Namespace:      sharedtypes.MetricsNamespace,
+			Subsystem:      sharedtypes.MetricsSubsystemGRPC,
 			Name:           "auth_refusals_total",
 			Help:           "The requests that the authentication or the authorization of the gRPC API refused, by gRPC code.",
 			StabilityLevel: metrics.ALPHA,
@@ -54,8 +41,8 @@ var (
 	// tokenCacheRequests counts the reads of the cache of the verdicts, by result: hit or miss.
 	tokenCacheRequests = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace:      metricsNamespace,
-			Subsystem:      metricsSubsystem,
+			Namespace:      sharedtypes.MetricsNamespace,
+			Subsystem:      sharedtypes.MetricsSubsystemGRPC,
 			Name:           "token_cache_requests_total",
 			Help:           "The reads of the cache of the token verdicts of the gRPC API, by result: hit or miss.",
 			StabilityLevel: metrics.ALPHA,

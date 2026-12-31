@@ -19,27 +19,21 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// tracerName is the name of the tracer of the passes.
-const tracerName = "github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
-
-// ParentFunc returns the object of the pass of req, and the object whose annotation holds its trace context; or nils.
-type ParentFunc func(ctx context.Context, req reconcile.Request) (obj, carrier client.Object)
-
-// traced is a reconciler whose passes have a span, with a child span for each step.
+// traced is a reconciler whose reconciles have a span, with a child span for each step.
 type traced struct {
 	// name is the name of the controller, which starts the name of each span.
 	name string
-	// parentOf finds the object and the trace context of a pass, or is nil for a pass with neither.
+	// parentOf finds the object and the trace context of a reconcile, or is nil for a reconcile with neither.
 	parentOf ParentFunc
 	// ended reports whether the stage ended its work at the generation of the object, or is nil with no stage.
 	ended func(client.Object) bool
-	// versions holds the resourceVersion of the object with the trace context at the last pass of each request.
+	// versions holds the resourceVersion of the object with the trace context at the last reconcile of each request.
 	versions sync.Map
-	// reconciler runs the passes in the spans.
+	// reconciler runs the reconciles in the spans.
 	reconciler reconcile.Reconciler
 }
 
-// Traced returns reconciler with a span <name>.reconcile for each pass, a child of the annotation of its object.
+// Traced returns reconciler with a span <name>.reconcile for each reconcile, a child of the annotation of its object.
 func Traced[T any, PT interface {
 	*T
 	client.Object
@@ -51,7 +45,7 @@ func Traced[T any, PT interface {
 	}
 }
 
-// TracedStage returns reconciler as Traced, where a resync pass also needs the end of the stage conditionType.
+// TracedStage returns reconciler as Traced, where a resync reconcile also needs the end of the stage conditionType.
 func TracedStage(
 	name string,
 	conditionType string,
@@ -76,7 +70,7 @@ func TracedStage(
 	}
 }
 
-// TracedBy returns reconciler with a span <name>.reconcile for each pass, a child of parentOf or a new trace.
+// TracedBy returns reconciler with a span <name>.reconcile for each reconcile, a child of parentOf or a new trace.
 func TracedBy(name string, parentOf ParentFunc, reconciler reconcile.Reconciler) reconcile.Reconciler {
 	return &traced{
 		name:       name,
@@ -85,7 +79,7 @@ func TracedBy(name string, parentOf ParentFunc, reconciler reconcile.Reconciler)
 	}
 }
 
-// readObject returns the ParentFunc that reads the object of a pass with reader: the object holds its trace context.
+// readObject returns the ParentFunc that reads the reconciled object with reader: the object holds its trace context.
 func readObject[T any, PT interface {
 	*T
 	client.Object
@@ -100,7 +94,7 @@ func readObject[T any, PT interface {
 	}
 }
 
-// Reconcile runs a pass of the reconciler in its span, and ends the span of its last step with the error of the pass.
+// Reconcile runs the reconciler in its span, and ends the span of its last step with the error of the reconcile.
 func (t *traced) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	var obj, carrier client.Object
 	if t.parentOf != nil {
@@ -154,7 +148,7 @@ func (t *traced) Reconcile(ctx context.Context, req reconcile.Request) (reconcil
 	return result, err
 }
 
-// resync records the version of carrier, and reports whether the last pass of req saw it, after the end of the stage.
+// resync records the version of carrier, and reports if the last reconcile of req saw it, after the end of the stage.
 func (t *traced) resync(req reconcile.Request, carrier client.Object) bool {
 	last, found := t.versions.Swap(req.NamespacedName, carrier.GetResourceVersion())
 
@@ -165,7 +159,7 @@ func (t *traced) resync(req reconcile.Request, carrier client.Object) bool {
 func nodeOf(obj client.Object) string {
 	switch typed := obj.(type) {
 	case *incidentv1alpha1.Incident:
-		return incidentv1alpha1.NodeName(&typed.Spec)
+		return typed.Spec.NodeMeta.Name
 	case *corev1.Node:
 		return typed.Name
 	case *incidentv1alpha1.ValidationRequest:

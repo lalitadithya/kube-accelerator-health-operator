@@ -1,19 +1,15 @@
 package controller
 
 import (
-	"time"
+	"fmt"
 
 	"github.com/prometheus/client_golang/prometheus"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
-
-// labelNode is the label of the node of an Incident.
-const labelNode = "node"
 
 var (
 	// deletions counts the Incidents that a TTL rule deleted.
@@ -44,20 +40,29 @@ var (
 		[]string{labelNode},
 	)
 
-	// openFailureStart is the start of the failure of each node with an open entry.
-	openFailureStart = prometheus.NewGaugeVec(
+	// entryOpen is 1 for each entry type and reason of each node with an open impact.
+	entryOpen = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "accelerator_health_incident_open_failure_start_time_seconds",
-			Help: "The Unix time when the oldest open entry of the Incident of the node opened: the last transition of " +
-				"its Node condition, while the Incident has an open entry.",
+			Name: "accelerator_health_incident_entry_open",
+			Help: "1 for each entry type and impact reason of the Incident of the node with an open impact.",
 		},
-		[]string{labelNode},
+		[]string{labelNode, "type", "reason"},
+	)
+
+	// pipelineState is 1 for the state of the pipeline of each quarantined node.
+	pipelineState = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "accelerator_health_incident_state",
+			Help: "1 for the state of the pipeline of the node: the latest stage condition at the generation of " +
+				"Quarantined, while Quarantined is True.",
+		},
+		[]string{labelNode, "state"},
 	)
 )
 
 // init registers the metrics of the controller.
 func init() {
-	metrics.Registry.MustRegister(deletions, drainStart, remediationFailed, openFailureStart)
+	metrics.Registry.MustRegister(deletions, drainStart, remediationFailed, entryOpen, pipelineState)
 }
 
 // setDrainStart sets the gauge of a drain of the Incident that runs at its generation with no pause, or deletes it.
@@ -90,29 +95,48 @@ func setRemediationFailed(incident *incidentv1alpha1.Incident) {
 	remediationFailed.WithLabelValues(incident.Name).Set(float64(remediated.LastTransitionTime.Unix()))
 }
 
-// setOpenFailureStart sets the gauge of the oldest open entry of the Incident from the conditions of node, or deletes.
-func setOpenFailureStart(incident *incidentv1alpha1.Incident, node *corev1.Node) {
-	var openSince time.Time
+// setEntriesOpen sets the gauge of each entry type and reason of the Incident with an open impact, and deletes others.
+func setEntriesOpen(incident *incidentv1alpha1.Incident) {
+	entryOpen.DeletePartialMatch(prometheus.Labels{labelNode: incident.Name})
 
-	for _, condition := range ownConditions(node.Status.Conditions) {
-		openEarlier := openSince.IsZero() || condition.LastTransitionTime.Time.Before(openSince)
-		if condition.Status == corev1.ConditionTrue && openEarlier {
-			openSince = condition.LastTransitionTime.Time
+	for _, entry := range incident.Spec.Incidents {
+		for _, impact := range entry.Impact {
+			if !impact.Resolved {
+				entryOpen.WithLabelValues(incident.Name, string(entry.Type), impact.Reason).Set(1)
+			}
 		}
 	}
+}
 
-	if openSince.IsZero() || incidentv1alpha1.IncidentResolved(&incident.Spec) {
-		openFailureStart.DeleteLabelValues(incident.Name)
+// setState sets the gauge of the state of the pipeline of the Incident, and deletes the gauge of another state.
+func setState(incident *incidentv1alpha1.Incident) error {
+	pipelineState.DeletePartialMatch(prometheus.Labels{labelNode: incident.Name})
 
-		return
+	current, err := incidentv1alpha1.NodeStateOf(incident)
+	if err != nil {
+		return fmt.Errorf("failed to find the state of the pipeline: %w", err)
 	}
 
-	openFailureStart.WithLabelValues(incident.Name).Set(float64(openSince.Unix()))
+	if current != "" {
+		pipelineState.WithLabelValues(incident.Name, string(current)).Set(1)
+	}
+
+	return nil
+}
+
+// setGauges sets the gauges of the node of incident from incident.
+func setGauges(incident *incidentv1alpha1.Incident) error {
+	setDrainStart(incident)
+	setRemediationFailed(incident)
+	setEntriesOpen(incident)
+
+	return setState(incident)
 }
 
 // deleteGauges deletes the gauges of the node of an Incident that is gone.
 func deleteGauges(nodeName string) {
 	drainStart.DeleteLabelValues(nodeName)
 	remediationFailed.DeleteLabelValues(nodeName)
-	openFailureStart.DeleteLabelValues(nodeName)
+	entryOpen.DeletePartialMatch(prometheus.Labels{labelNode: nodeName})
+	pipelineState.DeletePartialMatch(prometheus.Labels{labelNode: nodeName})
 }

@@ -51,7 +51,7 @@ The apiserver writes each call into the `Incident` with the name of the node of 
 2. It reads the live `Incident`, or starts an empty one with four entries.
 3. A `RESOLVED` incident resolves the open impacts of its reason and entity that the agent opened.
 4. Each `CRITICAL` or `WARNING` incident adds or updates one impact for each entity, by the key entity, reason and
-   agent. A resolved impact that opens again gets a `reopenCount` one higher. A new impact starts at 0.
+   agent. A resolved impact that opens again gets a `revision` one higher. A new impact starts at 1.
 5. It drops the new impacts of an entry that no rule of the `PipelinePolicy`s selects. It never drops the end of a
    failure.
 6. It refuses the write when a check fails. It does not write when no impact changed.
@@ -71,9 +71,11 @@ the apiserver, the reply is `INTERNAL`.
 A refusal writes nothing, but the write is not one step. For a new node, the apiserver first creates an empty
 `Incident`. Then it sends one apply for each entry type and entity whose impacts the call changes. The incident
 controller deletes an `Incident` with no impact one minute after its creation, such as when a call ends before its first
-apply. A call writes its first impact well within that minute. When an apply fails, such as after a lost race, the reply
-is `UNAVAILABLE`, and the `Incident` keeps the earlier applies. The stages can act on them. The agent sends the whole
-call again, and the apiserver applies only the changes that the `Incident` still needs.
+apply. A call writes its first impact well within that minute.
+
+When an apply fails, such as after a lost race, the reply is `UNAVAILABLE`, and the `Incident` keeps the earlier
+applies. The stages can act on them. The agent sends the whole call again, and the apiserver applies only the changes
+that the `Incident` still needs.
 
 ### The Node of a Call
 
@@ -155,9 +157,9 @@ the steps 3 to 10:
   the database of the apiserver. See [Storage Modes](external-datastore.md).
 - In the database, the storage deletes the reports after the retention `apiserver.history.retention`
   (`--history-retention`), one week by default. See [Retention](#retention).
-- As custom resources, no component deletes the reports, and `--history-retention` does nothing. Keep the history
-  off in the CRD mode, or use the history mode. See
-  [The Cost of Reports as Custom Resources](#the-cost-of-reports-as-custom-resources).
+- As custom resources, the incidentreport controller of the controller-manager deletes each report one hour after its
+  creation. The flag `--history-retention` does not apply to them. Keep the history off in the CRD mode, or use the
+  history mode. See [The Cost of Reports as Custom Resources](#the-cost-of-reports-as-custom-resources).
 - A reader lists the reports, and watches them from the `resourceVersion` of the list. See
   [Write an Exporter](event-exporter.md).
 - In the database, a list with no `limit` gets all the reports, up to 1,000. With more reports, it gets
@@ -175,7 +177,8 @@ the steps 3 to 10:
 When the `IncidentReport`s are custom resources, as in the CRD mode, keep the history off. The history mode keeps them
 in a database, and the `Incident`s as custom resources. With
 the history on, each `Report` call also creates an `IncidentReport`. Each report has about 3 KB in etcd, and 16 to 20 KB
-in the memory of the kube-apiserver. No component deletes these reports, so etcd grows until you delete them.
+in the memory of the kube-apiserver. The incidentreport controller deletes each report one hour after its creation.
+Thus each report also costs a delete, and etcd keeps the reports of about one hour.
 
 A measurement of the CRD mode held 800 `Report` calls a second with the history, and at least 1,400 without it. After
 the rate of 1,200 calls a second with the history, etcd had 5.69 GiB and 2,046,882 keys. After the rate of 2,000 calls
@@ -191,7 +194,7 @@ the reports. See [Write an Exporter](event-exporter.md).
 | --- | --- | --- |
 | PostgreSQL | Each UTC week of the UUIDv7 names has a partition of the table of the reports. The apiserver drops a partition when its newest report is older than the retention. | The retention, plus up to one week. |
 | MongoDB | A TTL index deletes each report after the retention, from the time of its create. The TTL monitor of MongoDB runs each 60 seconds. | The retention, plus up to 60 seconds, and more when MongoDB is busy. |
-| CRD | No component deletes the reports. | Until you delete them. |
+| CRD | The incidentreport controller deletes each report one hour after its creation, with a UID precondition. The chart runs it with `apiserver.history.storage: crd`. | About one hour. |
 
 ### The Preflight Webhook
 

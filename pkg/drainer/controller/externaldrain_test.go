@@ -3,7 +3,9 @@ package controller
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -16,8 +18,8 @@ func externalPolicy(namespaces ...string) incidentv1alpha1.PodPolicy {
 var _ = Describe("A drain with the mode External", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_CustomDrain_ByNameOwnedOneAtATime
 	// NVSentinel: node-drainer/pkg/customdrain/client_integration_test.go: TestCustomDrainClient_Integration/StatusConditions
-	It("gives the pods of the mode External to a drain plugin in one DrainRequest of the Incident, evicts the other "+
-		"pods, and ends when the plugin completes the DrainRequest, with no move of a pod of the plugin",
+	It("gives the pods of the mode External to a drain plugin in one DrainRequest that refers to the Incident, evicts "+
+		"the other pods, and ends when the plugin completes the DrainRequest, with no move of a pod of the plugin",
 		func(ctx SpecContext) {
 			external := createNamespace(ctx)
 			createPolicy(ctx, drainRule(
@@ -32,7 +34,7 @@ var _ = Describe("A drain with the mode External", func() {
 			quarantine(ctx, node)
 			reconciler := newDrainer(ctx, nil)
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(waitResult))
+			Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(waitResult))
 			Expect(evicted(ctx, namespace, "app")).To(BeTrue())
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,
@@ -42,14 +44,9 @@ var _ = Describe("A drain with the mode External", func() {
 
 			drainRequest := onlyDrainRequest(ctx, node.Name)
 			Expect(drainRequest.Spec).To(Equal(incidentv1alpha1.DrainRequestSpec{
-				NodeName:          node.Name,
-				CheckName:         "DeviceFellOffBus",
-				RecommendedAction: "REBOOT",
-				HealthEventID:     node.Name,
-				EntitiesImpacted: []incidentv1alpha1.EntityImpacted{
-					{Type: incidentv1alpha1.EntityKindNode, Value: node.Name},
-				},
-				PodsToDrain: map[string][]string{external: {"slurm-worker"}},
+				IncidentRef: incidentRefOf(node.Name),
+				NodeName:    node.Name,
+				Pods:        map[string][]string{external: {"slurm-worker"}},
 			}))
 			Expect(metav1.GetControllerOf(drainRequest)).To(
 				And(HaveField("UID", incident.UID), HaveField("BlockOwnerDeletion", HaveValue(BeFalse()))),
@@ -63,7 +60,7 @@ var _ = Describe("A drain with the mode External", func() {
 			catchUp(ctx, node.Name)
 			endPod(ctx, namespace, "app")
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(waitResult))
+			Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(waitResult))
 			Expect(onlyDrainRequest(ctx, node.Name).UID).To(Equal(drainRequest.UID))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,
@@ -74,7 +71,7 @@ var _ = Describe("A drain with the mode External", func() {
 			By("the drain waits while DrainComplete is not True")
 			setDrainComplete(ctx, drainRequest, metav1.ConditionFalse)
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(waitResult))
+			Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(waitResult))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonInProgress,
@@ -83,7 +80,7 @@ var _ = Describe("A drain with the mode External", func() {
 
 			setDrainComplete(ctx, drainRequest, metav1.ConditionTrue)
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(waitResult))
+			Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(waitResult))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionTrue,
 				incidentv1alpha1.ReasonSucceeded,
@@ -106,14 +103,12 @@ var _ = Describe("A drain with the mode External", func() {
 			quarantine(ctx, node)
 			reconciler := newDrainer(ctx, gpuKinds())
 
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 
 			first := onlyDrainRequest(ctx, node.Name)
 			Expect(first.Spec).To(And(
-				HaveField("CheckName", gpuReason),
-				HaveField("RecommendedAction", "COMPONENT_RESET"),
-				HaveField("EntitiesImpacted", Equal([]incidentv1alpha1.EntityImpacted{{Type: "gpu", Value: "GPU-0"}})),
-				HaveField("PodsToDrain", Equal(map[string][]string{namespace: {"gpu-0"}})),
+				HaveField("IncidentRef", Equal(incidentRefOf(node.Name))),
+				HaveField("Pods", Equal(map[string][]string{namespace: {"gpu-0"}})),
 			))
 
 			updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
@@ -121,7 +116,7 @@ var _ = Describe("A drain with the mode External", func() {
 			})
 			catchUp(ctx, node.Name)
 
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 			Expect(onlyDrainRequest(ctx, node.Name).UID).To(
 				Equal(first.UID),
 				"the DrainRequest of the new plan waits while the DrainRequest of the older plan runs",
@@ -133,7 +128,7 @@ var _ = Describe("A drain with the mode External", func() {
 			))
 
 			setDrainComplete(ctx, first, metav1.ConditionTrue)
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 
 			drainRequests := drainRequestsOf(ctx, node.Name)
 			Expect(drainRequests).To(HaveLen(2))
@@ -143,11 +138,7 @@ var _ = Describe("A drain with the mode External", func() {
 				second = &drainRequests[1]
 			}
 
-			Expect(second.Spec.EntitiesImpacted).To(Equal([]incidentv1alpha1.EntityImpacted{
-				{Type: "gpu", Value: "GPU-0"},
-				{Type: "gpu", Value: "GPU-1"},
-			}))
-			Expect(second.Spec.PodsToDrain).To(HaveKeyWithValue(namespace, ConsistOf("gpu-0", "gpu-1")))
+			Expect(second.Spec.Pods).To(HaveKeyWithValue(namespace, ConsistOf("gpu-0", "gpu-1")))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonInProgress,
@@ -155,7 +146,7 @@ var _ = Describe("A drain with the mode External", func() {
 			))
 
 			setDrainComplete(ctx, second, metav1.ConditionTrue)
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionTrue,
@@ -177,10 +168,10 @@ var _ = Describe("A drain with the mode External", func() {
 			quarantine(ctx, node)
 			reconciler := newDrainer(ctx, gpuKinds())
 
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 			first := onlyDrainRequest(ctx, node.Name)
 			setDrainComplete(ctx, first, metav1.ConditionTrue)
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionTrue,
 				incidentv1alpha1.ReasonSucceeded,
@@ -189,11 +180,11 @@ var _ = Describe("A drain with the mode External", func() {
 
 			By("the failure of the GPU ends, and the GPU fails again")
 			updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
-				spec.Incidents[0].Impact[0].ReopenCount = 1
+				spec.Incidents[0].Impact[0].Revision = 2
 			})
 			catchUp(ctx, node.Name)
 
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 
 			drainRequests := drainRequestsOf(ctx, node.Name)
 			Expect(drainRequests).To(HaveLen(2), "the complete DrainRequest of the first failure does not count")
@@ -203,7 +194,7 @@ var _ = Describe("A drain with the mode External", func() {
 				second = &drainRequests[1]
 			}
 
-			Expect(second.Spec.PodsToDrain).To(Equal(map[string][]string{namespace: {"gpu-0"}}))
+			Expect(second.Spec.Pods).To(Equal(map[string][]string{namespace: {"gpu-0"}}))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonInProgress,
@@ -222,7 +213,7 @@ var _ = Describe("A drain with the mode External", func() {
 			quarantine(ctx, node)
 			reconciler := newDrainer(ctx, gpuKinds())
 
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 
 			first := onlyDrainRequest(ctx, node.Name)
 
@@ -235,7 +226,7 @@ var _ = Describe("A drain with the mode External", func() {
 			})
 			catchUp(ctx, node.Name)
 
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonInProgress,
@@ -244,7 +235,7 @@ var _ = Describe("A drain with the mode External", func() {
 			Expect(onlyDrainRequest(ctx, node.Name).UID).To(Equal(first.UID), "an empty pod list creates no DrainRequest")
 
 			setDrainComplete(ctx, first, metav1.ConditionTrue)
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionTrue,
@@ -269,9 +260,9 @@ var _ = Describe("A drain with the mode External", func() {
 			quarantine(ctx, node)
 			reconciler := newDrainer(ctx, nil)
 
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 			endPod(ctx, namespace, "app")
-			mustPass(ctx, reconciler, node.Name)
+			mustReconcile(ctx, reconciler, node.Name)
 
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionTrue,
@@ -282,10 +273,10 @@ var _ = Describe("A drain with the mode External", func() {
 
 			createPod(ctx, external, "late", node.Name)
 
-			Expect(mustPass(ctx, reconciler, node.Name)).To(Equal(waitResult))
+			Expect(mustReconcile(ctx, reconciler, node.Name)).To(Equal(waitResult))
 
 			drainRequest := onlyDrainRequest(ctx, node.Name)
-			Expect(drainRequest.Spec.PodsToDrain).To(Equal(map[string][]string{external: {"late"}}))
+			Expect(drainRequest.Spec.Pods).To(Equal(map[string][]string{external: {"late"}}))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonInProgress,
@@ -293,4 +284,17 @@ var _ = Describe("A drain with the mode External", func() {
 			))
 			Expect(evicted(ctx, external, "late")).To(BeFalse())
 		})
+
+	It("has a required incidentRef: the API server refuses a DrainRequest with no incidentRef", func(ctx SpecContext) {
+		drainRequest := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": incidentv1alpha1.GroupVersion.String(),
+			"kind":       "DrainRequest",
+			"metadata":   map[string]any{"name": uniqueName("no-ref"), "namespace": requestNamespace},
+			"spec":       map[string]any{"nodeName": "node-a"},
+		}}
+
+		err := env.Client.Create(ctx, drainRequest)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "the error %v", err)
+		Expect(err).To(MatchError(ContainSubstring("spec.incidentRef: Required value")))
+	})
 })

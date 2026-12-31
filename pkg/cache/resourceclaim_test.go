@@ -11,7 +11,9 @@ import (
 
 var _ = Describe("The transform of the ResourceClaims, which the drains read", func() {
 	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestResourceClaimTransform_FullClaim_RetainsDrainFieldsOnly
-	It("keeps only the identity, the DeviceClasses, and the request and driver of each result, needed by drainer",
+	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestResourceClaimTransform_UnallocatedClaim_KeepsAllocationNil
+	It("keeps only the identity, the DeviceClasses, and the request and driver of each result, needed by drainer, and "+
+		"keeps a claim that is not allocated unallocated",
 		func() {
 			claim := &resourcev1.ResourceClaim{
 				TypeMeta: metav1.TypeMeta{Kind: "ResourceClaim", APIVersion: "resource.k8s.io/v1"},
@@ -122,6 +124,31 @@ var _ = Describe("The transform of the ResourceClaims, which the drains read", f
 					},
 				},
 			}))
+
+			pending := &resourcev1.ResourceClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "workload"},
+				Spec: resourcev1.ResourceClaimSpec{
+					Devices: resourcev1.DeviceClaim{
+						Requests: []resourcev1.DeviceRequest{{
+							Name:    "gpu",
+							Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com"},
+						}},
+					},
+				},
+			}
+
+			transformed, err = resourceClaimTransform(pending)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(transformed).To(Equal(&resourcev1.ResourceClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "workload"},
+				Spec: resourcev1.ResourceClaimSpec{
+					Devices: resourcev1.DeviceClaim{
+						Requests: []resourcev1.DeviceRequest{{
+							Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com"},
+						}},
+					},
+				},
+			}), "an unallocated claim must stay unallocated in the cache")
 		})
 
 	It("keeps one result for each request and driver of a claim of 8 GPUs, as the drainer reads only these two fields",
@@ -193,29 +220,4 @@ var _ = Describe("The transform of the ResourceClaims, which the drains read", f
 				},
 			}))
 		})
-
-	// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestResourceClaimTransform_UnallocatedClaim_KeepsAllocationNil
-	It("keeps a claim that is not allocated unallocated", func() {
-		claim := &resourcev1.ResourceClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "workload"},
-			Spec: resourcev1.ResourceClaimSpec{
-				Devices: resourcev1.DeviceClaim{
-					Requests: []resourcev1.DeviceRequest{{
-						Name:    "gpu",
-						Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com"},
-					}},
-				},
-			},
-		}
-
-		transformed, err := resourceClaimTransform(claim)
-		Expect(err).NotTo(HaveOccurred())
-
-		cached, ok := transformed.(*resourcev1.ResourceClaim)
-		Expect(ok).To(BeTrue())
-		Expect(cached.Status.Allocation).To(BeNil(), "an unallocated claim must stay unallocated in the cache")
-		Expect(cached.Spec.Devices.Requests).To(Equal([]resourcev1.DeviceRequest{{
-			Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com"},
-		}}))
-	})
 })

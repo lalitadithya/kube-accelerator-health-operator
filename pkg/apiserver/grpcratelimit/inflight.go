@@ -8,9 +8,6 @@ import (
 	"google.golang.org/grpc/tap"
 )
 
-// DefaultMaxCallsInFlight is the default limit of the calls that each replica runs at one time.
-const DefaultMaxCallsInFlight = 500
-
 // NewInFlightTap returns a tap handle that refuses a call over limit with ResourceExhausted, before gRPC reads it.
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/server/filters/maxinflight.go: WithMaxInFlightLimit
 func NewInFlightTap(limit int) tap.ServerInHandle {

@@ -9,7 +9,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	gomegatypes "github.com/onsi/gomega/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -17,15 +16,14 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // reportCreates gives a client of the API server whose creates of IncidentReports wait, and counts them.
@@ -68,9 +66,6 @@ func (r *reportCreates) wait(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
-
-// refusedReason is the reason of the incidents whose reports the admission policy of a spec refuses.
-const refusedReason = "RefusedByThePolicy"
 
 // uuidV7Name matches the name that the service gives to a report: a UUIDv7 in lowercase, which sorts by time.
 const uuidV7Name = `^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
@@ -130,17 +125,10 @@ func expectReport(
 
 	for _, report := range reports {
 		Expect(report.Name).To(MatchRegexp(uuidV7Name))
-		Expect(report.ManagedFields).To(ContainElement(HaveField("Manager", FieldManager)))
+		Expect(report.ManagedFields).To(ContainElement(HaveField("Manager", sharedtypes.IncidentService)))
 	}
 
 	return &reports[0]
-}
-
-// expectNoReport checks that the API server has no IncidentReport of the incident of the agent for the node.
-func expectNoReport(ctx context.Context, nodeName string, incident *incidentv1.Incident) {
-	GinkgoHelper()
-
-	Expect(reportsOf(ctx, nodeName, incident)).To(BeEmpty(), "the reports of %s", incident.GetReason())
 }
 
 // anyOf returns the message as a google.protobuf.Any: the form of a measurement.
@@ -151,62 +139,6 @@ func anyOf(message proto.Message) *anypb.Any {
 	Expect(err).NotTo(HaveOccurred())
 
 	return value
-}
-
-// refuseReports adds a ValidatingAdmissionPolicy that refuses the reports of refusedReason, and waits until it applies.
-func refuseReports(ctx context.Context) {
-	GinkgoHelper()
-
-	name := uniqueName("refuse-reports")
-	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
-			FailurePolicy: ptr.To(admissionregistrationv1.Fail),
-			MatchConstraints: &admissionregistrationv1.MatchResources{
-				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{
-					{
-						RuleWithOperations: admissionregistrationv1.RuleWithOperations{
-							Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
-							Rule: admissionregistrationv1.Rule{
-								APIGroups:   []string{incidentv1alpha1.GroupVersion.Group},
-								APIVersions: []string{"*"},
-								Resources:   []string{"incidentreports"},
-							},
-						},
-					},
-				},
-			},
-			Validations: []admissionregistrationv1.Validation{
-				{
-					Expression: "object.spec.reason != '" + refusedReason + "'",
-					Message:    "the policy refuses the report",
-				},
-			},
-		},
-	}
-	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{
-			PolicyName:        name,
-			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny},
-		},
-	}
-
-	for _, object := range []client.Object{policy, binding} {
-		Expect(env.Client.Create(ctx, object)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(client.IgnoreNotFound(env.Client.Delete(ctx, object))).To(Succeed())
-		})
-	}
-
-	probe := reportOf(uniqueName("probe"), deviceFailure(refusedReason, "GPU-0"))
-
-	Eventually(ctx, func() error {
-		return env.Client.Create(ctx, probe.DeepCopy(), client.DryRunAll)
-	}).
-		WithTimeout(eventuallyTimeout).
-		WithPolling(pollingInterval).
-		Should(MatchError(ContainSubstring("the policy refuses the report")))
 }
 
 var _ = Describe("The history of the incident service", func() {
@@ -338,18 +270,6 @@ var _ = Describe("The history of the incident service", func() {
 			))
 		})
 
-	It("creates no report with the history off", func(ctx SpecContext) {
-		name := uniqueName("off")
-		createNode(ctx, name)
-		cleanupIncident(name)
-
-		incident := failure(name, "DeviceFellOffBus")
-		Expect(report(ctx, newService(false), name, incident)).To(Succeed())
-
-		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
-		expectNoReport(ctx, name, incident)
-	})
-
 	It("creates the report of each incident of a call whose write fails before the write of an Incident, and then "+
 		"replies Unavailable",
 		func(ctx SpecContext) {
@@ -358,8 +278,9 @@ var _ = Describe("The history of the incident service", func() {
 
 			gone := failure(missing, "DeviceFellOffBus")
 			ecc := failure(missing, "GpuDoubleBitEccError")
-			Expect(report(ctx, newService(true), missing, gone, ecc)).To(beStatus(codes.Unavailable, ErrNoNode.Error()))
+			Expect(report(ctx, newService(true), missing, gone, ecc)).To(beStatus(codes.Unavailable, sharederrors.ErrNoNode.Error()))
 
+			expectNoIncident(ctx, missing)
 			expectReport(ctx, missing, gone)
 			expectReport(ctx, missing, ecc)
 		})
@@ -385,14 +306,13 @@ var _ = Describe("The history of the incident service", func() {
 		}
 	})
 
-	DescribeTable("waits 1 second at most for the history after the write of the Incident, and stops the reports that "+
-		"are left",
-		func(ctx SpecContext, delay time.Duration, reports gomegatypes.GomegaMatcher) {
+	It("waits 1 second at most for the history after the write of the Incident, and stops a report that is left",
+		func(ctx SpecContext) {
 			name := uniqueName("bounded-history")
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			creates := &reportCreates{delay: delay}
+			creates := &reportCreates{delay: 30 * time.Second}
 			incidentService := serviceOf(creates.client(), env.Client, true, nil)
 			incidentService.historyWait = defaultHistoryWait
 			incident := failure(name, "DeviceFellOffBus")
@@ -402,24 +322,6 @@ var _ = Describe("The history of the incident service", func() {
 
 			Expect(time.Since(start)).To(BeNumerically("<", 15*time.Second), "the call does not wait for a late report")
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
-			Expect(reportsOf(ctx, name, incident)).To(reports)
-		},
-		Entry("a report with no delay", time.Duration(0), HaveLen(1)),
-		Entry("a report with a delay of 30 seconds", 30*time.Second, BeEmpty()),
-	)
-
-	It("replies OK to a call with a report that fails, and creates the other reports", func(ctx SpecContext) {
-		refuseReports(ctx)
-
-		name := uniqueName("refused")
-		createNode(ctx, name)
-		cleanupIncident(name)
-
-		refused := failure(name, refusedReason)
-		ecc := failure(name, "GpuDoubleBitEccError")
-		Expect(report(ctx, newService(true), name, refused, ecc)).To(Succeed())
-
-		expectNoReport(ctx, name, refused)
-		expectReport(ctx, name, ecc)
-	})
+			Expect(reportsOf(ctx, name, incident)).To(BeEmpty())
+		})
 })

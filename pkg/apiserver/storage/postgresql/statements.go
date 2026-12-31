@@ -23,18 +23,6 @@ var codecs = func() serializer.CodecFactory {
 	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
 
-// statementField is one statement of a PostgreSQLStatementsSpec: its name in the file, and its SQL in the spec.
-type statementField struct {
-	// name is the name of the statement in the file.
-	name string
-
-	// sql points to the SQL of the statement in its spec.
-	sql *string
-
-	// ddl tells that the statement changes the schema: PostgreSQL cannot PREPARE it.
-	ddl bool
-}
-
 // LoadStatements reads the PostgreSQLStatements of the YAML file at path, with a statement for each name.
 func LoadStatements(path string) (*incidentv1alpha1.PostgreSQLStatementsSpec, error) {
 	data, err := os.ReadFile(path)

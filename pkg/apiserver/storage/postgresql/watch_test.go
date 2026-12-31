@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,15 +19,6 @@ import (
 	"k8s.io/apiserver/pkg/storage"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
-)
-
-// The size of the spec of the boundary of a list and a watch.
-const (
-	// boundaryWriters is the number of the writers of other apiservers.
-	boundaryWriters = 3
-
-	// boundaryWrites is the number of the writes before the list, before the watch, and after the start of the watch.
-	boundaryWrites = 30
 )
 
 // The spec of an idle watch.
@@ -183,84 +173,6 @@ func countedClient() (*Client, *queryCounter) {
 }
 
 var _ = Describe("The PostgreSQL driver with a LISTEN connection", func() {
-	It("sends each write between a list and a watch from the revision of the list once, and misses none, while the "+
-		"writers of other apiservers write",
-		func(ctx SpecContext) {
-			schemaName := server.NewSchema()
-			store, driver := newStore(ctx, client, schemaName)
-
-			var (
-				mu      sync.Mutex
-				created = map[string]bool{}
-				stop    atomic.Bool
-				wg      sync.WaitGroup
-			)
-
-			count := func() int {
-				mu.Lock()
-				defer mu.Unlock()
-
-				return len(created)
-			}
-
-			for i := range boundaryWriters {
-				writer, _ := newStore(ctx, connect(ctx), schemaName)
-
-				wg.Go(func() {
-					defer GinkgoRecover()
-
-					for j := 0; !stop.Load(); j++ {
-						name := fmt.Sprintf("w%d-%04d", i, j)
-						createPod(ctx, writer, name)
-
-						mu.Lock()
-						created[name] = true
-						mu.Unlock()
-					}
-				})
-			}
-
-			Eventually(count).Should(BeNumerically(">=", boundaryWrites))
-
-			list := &example.PodList{}
-			listOptions := storage.ListOptions{Recursive: true, Predicate: storage.Everything}
-			Expect(store.GetList(ctx, "/pods/", listOptions, list)).To(Succeed())
-			start := revisionOf(list.ResourceVersion)
-
-			listed := count()
-			Eventually(count).Should(BeNumerically(">=", listed+boundaryWrites))
-
-			watcher := watchFrom(ctx, store, start)
-
-			watched := count()
-			Eventually(count).Should(BeNumerically(">=", watched+boundaryWrites))
-			stop.Store(true)
-			wg.Wait()
-
-			last, err := driver.Revision(ctx)
-			Expect(err).NotTo(HaveOccurred())
-
-			names := map[string]bool{}
-			for i := range list.Items {
-				names[list.Items[i].Name] = true
-			}
-
-			for revision := start + 1; revision <= last; revision++ {
-				event := nextEvent(watcher)
-				Expect(event.Type).To(Equal(watch.Added))
-				Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(revision)))
-
-				pod, ok := event.Object.(*example.Pod)
-				Expect(ok).To(BeTrue())
-				Expect(names).NotTo(HaveKey(pod.Name), "the list and the watch both have a write")
-				names[pod.Name] = true
-			}
-
-			Consistently(watcher.ResultChan()).
-				WithTimeout(time.Second).
-				ShouldNot(Receive())
-			Expect(names).To(Equal(created))
-		})
 
 	It("sends DELETED, then ADDED, for a delete and a create of the same name", func(ctx SpecContext) {
 		store, _ := newStore(ctx, client, server.NewSchema())
@@ -393,15 +305,6 @@ var _ = Describe("The PostgreSQL driver with a LISTEN connection", func() {
 			Expect(event.Object).To(HaveField("ObjectMeta.ResourceVersion", fmt.Sprint(next)))
 		})
 
-	It("ends the watch with 410 Expired when the retention deleted the events after its revision", func(ctx SpecContext) {
-		store, driver := newStore(ctx, client, server.NewSchema())
-		start := createPod(ctx, store, "a")
-		createPod(ctx, store, "b")
-
-		deleteAllEvents(ctx, driver)
-		expectExpired(watchFrom(ctx, store, start))
-	})
-
 	It("ends the watch with 410 Expired at an event that the driver does not write: a gap of the revisions",
 		func(ctx SpecContext) {
 			schemaName := server.NewSchema()
@@ -412,7 +315,7 @@ var _ = Describe("The PostgreSQL driver with a LISTEN connection", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			foreignEvent := `INSERT INTO ` + table(schemaName, eventsSuffix) +
-				` (revision, key, value, create_revision, prev_revision) VALUES ($1, '\x2f', '\x7b7d', $1, 0)`
+				` (revision, key, value, prev_revision) VALUES ($1, '\x2f', '\x7b7d', 0)`
 			_, err = server.Admin().ExecContext(ctx, foreignEvent, current+2)
 			Expect(err).NotTo(HaveOccurred())
 

@@ -24,7 +24,7 @@ func quarantineInputsDiffer(oldIncident, newIncident *incidentv1alpha1.Incident)
 		conditionType,
 		incidentv1alpha1.ConditionRemediated,
 	)
-	sectionChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.Quarantine, newIncident.Status.Quarantine)
+	statusChanged := !apiequality.Semantic.DeepEqual(oldIncident.Status.Quarantine, newIncident.Status.Quarantine)
 
-	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || sectionChanged
+	return stage.GenerationOrDeleteDiffers(oldIncident, newIncident) || conditionsChanged || statusChanged
 }

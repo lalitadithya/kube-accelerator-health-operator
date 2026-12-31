@@ -9,61 +9,32 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
-)
-
-// The namespace and the label of the metrics of the driver. The subsystem is storageName.
-const (
-	// metricsNamespace is the namespace of the metrics.
-	metricsNamespace = "accelerator_health"
-
-	// labelResource is the label of the resource.
-	labelResource = "resource"
-)
-
-// The reasons of the end of a watch, in the metric of the watch ends of mvcc.
-const (
-	// endTooOld is a watch from a revision before the kept events, or with a missed event.
-	endTooOld = "too_old"
-
-	// endOpenFailed is a LISTEN connection that did not open.
-	endOpenFailed = "open_failed"
-
-	// endConnectionLost is a watch that did not listen and read again within eventRetention after a failure.
-	endConnectionLost = "connection_lost"
-)
-
-// The tables of a resource, in the metric of the table sizes.
-const (
-	// tableObjects is the table of the current entries.
-	tableObjects = "objects"
-
-	// tableEvents is the table of the events.
-	tableEvents = "events"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 var (
 	// retentionFailures counts the deletes of the expired events that failed. The timer tries again.
 	retentionFailures = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace:      metricsNamespace,
+			Namespace:      sharedtypes.MetricsNamespace,
 			Subsystem:      storageName,
 			Name:           "retention_failures_total",
 			Help:           "The deletes of the expired events of the watches that failed, by resource. The timer tries again.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 
 	// tableSize is the size of the tables of each resource, with their indexes and their TOAST data.
 	tableSize = metrics.NewGaugeVec(
 		&metrics.GaugeOpts{
-			Namespace:      metricsNamespace,
+			Namespace:      sharedtypes.MetricsNamespace,
 			Subsystem:      storageName,
 			Name:           "table_size_bytes",
 			Help:           "The size of the tables of each resource with their indexes, by table: objects or events.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource, "table"},
+		[]string{sharedtypes.MetricsLabelResource, "table"},
 	)
 
 	// registerMetricsOnce adds the metrics to the registry once.
@@ -75,62 +46,62 @@ var (
 	// partitionsCreated counts the weekly partitions of the history that the rotations created.
 	partitionsCreated = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace:      metricsNamespace,
+			Namespace:      sharedtypes.MetricsNamespace,
 			Subsystem:      storageName,
 			Name:           "partitions_created_total",
 			Help:           "The weekly partitions of the history that the apiserver created, by resource.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 
 	// partitionsDropped counts the weekly partitions of the history that the rotations dropped after the retention.
 	partitionsDropped = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace:      metricsNamespace,
+			Namespace:      sharedtypes.MetricsNamespace,
 			Subsystem:      storageName,
 			Name:           "partitions_dropped_total",
 			Help:           "The weekly partitions of the history that the apiserver dropped after the retention, by resource.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 
 	// partitionFailures counts the rotations of the weekly partitions of the history that failed. The timer tries again.
 	partitionFailures = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace: metricsNamespace,
+			Namespace: sharedtypes.MetricsNamespace,
 			Subsystem: storageName,
 			Name:      "partition_failures_total",
 			Help: "The rotations of the weekly partitions of the history that failed, by resource. The timer tries " +
 				"again.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 
 	// partitionMisses counts the creates of the history that no weekly partition holds.
 	partitionMisses = metrics.NewCounterVec(
 		&metrics.CounterOpts{
-			Namespace:      metricsNamespace,
+			Namespace:      sharedtypes.MetricsNamespace,
 			Subsystem:      storageName,
 			Name:           "partition_misses_total",
 			Help:           "The creates of the history that failed because no weekly partition holds the key, by resource.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 
 	// oldestPartitionAge is the age of the start of the week of the oldest partition of the history.
 	oldestPartitionAge = metrics.NewGaugeVec(
 		&metrics.GaugeOpts{
-			Namespace:      metricsNamespace,
+			Namespace:      sharedtypes.MetricsNamespace,
 			Subsystem:      storageName,
 			Name:           "oldest_partition_age_seconds",
 			Help:           "The age of the start of the week of the oldest partition of the history, by resource.",
 			StabilityLevel: metrics.ALPHA,
 		},
-		[]string{labelResource},
+		[]string{sharedtypes.MetricsLabelResource},
 	)
 )
 
@@ -282,7 +253,7 @@ func RegisterMetrics() {
 
 // registerSeries adds the series of the counters of the resource at 0, after RegisterMetrics.
 func registerSeries(resource string) {
-	mvcc.RegisterWatchEnds(resource, endTooOld, endOpenFailed, endConnectionLost)
+	mvcc.RegisterWatchEnds(resource, sharedtypes.MetricsValueTooOld, sharedtypes.MetricsValueOpenFailed, endConnectionLost)
 	retentionFailures.WithLabelValues(resource)
 }
 

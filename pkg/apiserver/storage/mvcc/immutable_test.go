@@ -35,7 +35,7 @@ func (d *rangeCountingDriver) Range(ctx context.Context, request mvcc.RangeReque
 func immutableStore(driver mvcc.Driver) *mvcc.Store {
 	GinkgoHelper()
 
-	open := func() (mvcc.Driver, error) { return driver, nil }
+	open := func(*storagebackend.ConfigForResource, string) (mvcc.Driver, error) { return driver, nil }
 	decorator := mvcc.Immutable(mvcc.NewDecorator("mongodb", open))
 	resourceConfig := &storagebackend.ConfigForResource{
 		Config:        storagebackend.Config{Codec: codec},

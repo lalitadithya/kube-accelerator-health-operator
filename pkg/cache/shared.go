@@ -120,13 +120,12 @@ func shareIncident(incident *incidentv1alpha1.Incident) {
 	shareRemediation(incident.Status.Remediation)
 }
 
-// shareQuarantine shares the plan, the policy, the rule and the requests of the quarantine section, with its parts.
+// shareQuarantine shares the plan, the rule and the requests of the quarantine status, with its parts.
 func shareQuarantine(quarantine *incidentv1alpha1.QuarantineStatus) {
 	if quarantine == nil {
 		return
 	}
 
-	quarantine.Policy = share(quarantine.Policy)
 	quarantine.Rule = share(quarantine.Rule)
 	shareRequests(quarantine.Requests)
 
@@ -150,13 +149,13 @@ func shareQuarantine(quarantine *incidentv1alpha1.QuarantineStatus) {
 	}
 }
 
-// shareDrain shares the plan and the requests of the drain section, with the pod policies, but no device match.
+// shareDrain shares the plan and the requests of the drain status, with the pod policies, but no device match.
 func shareDrain(drain *incidentv1alpha1.DrainStatus) {
 	if drain == nil {
 		return
 	}
 
-	drain.Policy = share(drain.Policy)
+	drain.Rule = share(drain.Rule)
 	shareRequests(drain.Requests)
 
 	plan := drain.Plan
@@ -170,8 +169,8 @@ func shareDrain(drain *incidentv1alpha1.DrainStatus) {
 		shareSelector(&plan.Devices[i])
 	}
 
-	for i := range plan.Policies {
-		policy := &plan.Policies[i]
+	for i := range plan.PodPolicies {
+		policy := &plan.PodPolicies[i]
 		shareStrings(policy.Namespaces)
 		shareLabelSelector(policy.PodSelector)
 		shareStrings(policy.OwnerKinds)
@@ -195,26 +194,26 @@ func shareLabelSelector(selector *metav1.LabelSelector) {
 	}
 }
 
-// shareLogCollection shares the policy and the plan of the log collection section.
+// shareLogCollection shares the rule and the plan of the log collection status.
 func shareLogCollection(logCollection *incidentv1alpha1.LogCollectionStatus) {
 	if logCollection == nil {
 		return
 	}
 
-	logCollection.Policy = share(logCollection.Policy)
+	logCollection.Rule = share(logCollection.Rule)
 
 	if logCollection.Plan != nil {
 		logCollection.Plan.Type = share(logCollection.Plan.Type)
 	}
 }
 
-// shareRemediation shares the plan and the requests of the remediation section, but no target match.
+// shareRemediation shares the plan and the requests of the remediation status, but no target match.
 func shareRemediation(remediation *incidentv1alpha1.RemediationStatus) {
 	if remediation == nil {
 		return
 	}
 
-	remediation.Policy = share(remediation.Policy)
+	remediation.Rule = share(remediation.Rule)
 	shareRequests(remediation.Requests)
 
 	plan := remediation.Plan

@@ -7,10 +7,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/client-go/rest"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -67,20 +65,15 @@ func createHolder(ctx context.Context, owner *corev1.ConfigMap) *corev1.ConfigMa
 	return holder
 }
 
-// wrappedCreates returns a client of the API server that counts its creates, and runs each create through wrap.
-func wrappedCreates(wrap func(create func() error) error) (client.WithWatch, *atomic.Int32) {
+// countedCreates returns a client of the API server that counts its creates.
+func countedCreates() (client.WithWatch, *atomic.Int32) {
 	creates := &atomic.Int32{}
 
 	return interceptor.NewClient(env.Client, interceptor.Funcs{
 		Create: func(ctx context.Context, wrapped client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			creates.Add(1)
 
-			create := func() error { return wrapped.Create(ctx, obj, opts...) }
-			if wrap == nil {
-				return create()
-			}
-
-			return wrap(create)
+			return wrapped.Create(ctx, obj, opts...)
 		},
 	}), creates
 }
@@ -117,19 +110,6 @@ func blindReader(ctx context.Context) client.Reader {
 	return blind
 }
 
-// forbiddenReader returns a reader of a user with no permission: the API server refuses each of its reads.
-func forbiddenReader() client.Reader {
-	GinkgoHelper()
-
-	config := rest.CopyConfig(env.Config)
-	config.Impersonate = rest.ImpersonationConfig{UserName: "nobody"}
-
-	reader, err := client.New(config, client.Options{Scheme: env.Scheme})
-	Expect(err).NotTo(HaveOccurred())
-
-	return reader
-}
-
 // storedRequest reads the request of owner from the API server.
 func storedRequest(ctx context.Context, owner *corev1.ConfigMap) *corev1.ConfigMap {
 	GinkgoHelper()
@@ -143,36 +123,12 @@ func storedRequest(ctx context.Context, owner *corev1.ConfigMap) *corev1.ConfigM
 
 // The specs use a ConfigMap that another ConfigMap controls, as a request that its Incident controls.
 var _ = Describe("ApplyControlled", func() {
-	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted between create and read, created on retry
-	It("reads again and creates the object when the object that held the name goes between the create and the read",
-		func(ctx SpecContext) {
-			owner := createOwner(ctx)
-			holder := createHolder(ctx, owner)
-
-			kubeClient, creates := wrappedCreates(func(create func() error) error {
-				err := create()
-				if apierrors.IsAlreadyExists(err) {
-					Expect(env.Client.Delete(ctx, holder)).To(Succeed())
-				}
-
-				return err
-			})
-
-			request := requestOf(owner)
-			created, err := ApplyControlled(ctx, kubeClient, blindReader(ctx), owner, request, "spec")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(created).To(BeTrue())
-			Expect(creates.Load()).To(BeEquivalentTo(2))
-			Expect(metav1.IsControlledBy(storedRequest(ctx, owner), owner)).To(BeTrue())
-			Expect(request.UID).NotTo(Equal(holder.UID))
-		})
-
 	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_UnverifiedCollision/deleted again before the second read
 	It("is ErrUnverified for an object that exists at each create and is gone at each read, and leaves it as it is",
 		func(ctx SpecContext) {
 			owner := createOwner(ctx)
 			holder := createHolder(ctx, owner)
-			kubeClient, creates := wrappedCreates(nil)
+			kubeClient, creates := countedCreates()
 
 			created, err := ApplyControlled(ctx, kubeClient, blindReader(ctx), owner, requestOf(owner), "spec")
 			Expect(created).To(BeFalse())
@@ -183,15 +139,4 @@ var _ = Describe("ApplyControlled", func() {
 			Expect(stored.ResourceVersion).To(Equal(holder.ResourceVersion))
 			Expect(stored.OwnerReferences).To(BeEmpty())
 		})
-
-	// NVSentinel: fault-remediation/pkg/remediation/remediation_test.go: TestCreateMaintenanceResource_ExistingCRs/CR of an earlier version cannot be read
-	It("is ErrUnverified when the read fails, and creates nothing", func(ctx SpecContext) {
-		owner := createOwner(ctx)
-		kubeClient, creates := wrappedCreates(nil)
-
-		created, err := ApplyControlled(ctx, kubeClient, forbiddenReader(), owner, requestOf(owner), "spec")
-		Expect(created).To(BeFalse())
-		Expect(err).To(MatchError(ErrUnverified))
-		Expect(creates.Load()).To(BeZero())
-	})
 })

@@ -18,9 +18,6 @@ import (
 // Kubernetes: staging/src/k8s.io/apiserver/pkg/registry/rest/table.go: swaggerMetadataDescriptions
 var swaggerMetadataDescriptions = metav1.ObjectMeta{}.SwaggerDoc()
 
-// stringColumn is the type of each column of the table: kubectl prints the age as the server sends it.
-const stringColumn = "string"
-
 // columns are the columns of the table; kubectl get -o wide also prints the columns of priority 1.
 var columns = []metav1.TableColumnDefinition{
 	{

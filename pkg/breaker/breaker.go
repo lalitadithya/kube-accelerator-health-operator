@@ -4,7 +4,6 @@ package breaker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -13,12 +12,13 @@ import (
 	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // newSlidingWindowBreaker returns the CLOSED breaker of rule of policy, with an empty window and an empty pool.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: NewSlidingWindowBreaker
 func newSlidingWindowBreaker(policy string, rule *incidentv1alpha1.PipelineRule) (*slidingWindowBreaker, error) {
-	nodePool, err := newPool(policy, rule)
+	nodePool, err := newPool(rule)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the pool: %w", err)
 	}
@@ -44,7 +44,7 @@ func newSlidingWindowBreaker(policy string, rule *incidentv1alpha1.PipelineRule)
 
 	window := circuitBreaker.Window
 	if window == nil || window.Duration <= 0 {
-		return nil, errors.New("maxQuarantinedInWindow needs a window of at least 1s")
+		return nil, fmt.Errorf("maxQuarantinedInWindow needs a window of at least 1s: %w", sharederrors.ErrInvalid)
 	}
 
 	numBuckets := int((window.Duration + time.Second - 1) / time.Second)
@@ -165,15 +165,6 @@ func nodesOf(limit *intstr.IntOrString, totalNodes int) (int, error) {
 
 	return nodes, nil
 }
-
-// The bounds of the window limit of a breaker, in the label bound of its metric.
-// NVSentinel: fault-quarantine/pkg/breaker/breaker.go: boundFleetSize
-const (
-	// boundWindow is the bound maxQuarantinedInWindow.
-	boundWindow = "maxQuarantinedInWindow"
-	// boundFleetSize is the number of the nodes, when maxQuarantinedInWindow is more.
-	boundFleetSize = "fleetSize"
-)
 
 // tripThreshold returns the number of cordons in the window that the breaker allows and its bound, at most the nodes.
 // NVSentinel: fault-quarantine/pkg/breaker/breaker.go: slidingWindowBreaker.tripThreshold

@@ -18,31 +18,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
-)
-
-// FieldManager is the field manager of the API server: of the empty Incidents and of the IncidentReports.
-const FieldManager = "incident-service"
-
-// The errors of a write for a node whose Incident the service cannot write: the reply is Unavailable.
-var (
-	// ErrNoNode means that the Node of the incidents does not exist.
-	ErrNoNode = errors.New("the Node does not exist")
-	// ErrEarlierNode means that the Incident of the node belongs to an earlier Node with the same name.
-	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ErrEarlierNode
-	ErrEarlierNode = errors.New("the Incident belongs to an earlier Node with the same name")
-
-	// ErrDeleted means that the Incident of the call is deleted, and waits for its finalizers.
-	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer")
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // ErrRefused means that the check of the service refuses the Incident after the call: the reply is FailedPrecondition.
-var ErrRefused = errors.New("the Incident refuses the call")
-
-// ErrLadderChanged means that the call changes the recovery ladder of an impact: the reply is FailedPrecondition.
-var ErrLadderChanged = errors.New("the recovery ladder of an impact cannot change")
+var ErrRefused = fmt.Errorf("the Incident refuses the call: %w", sharederrors.ErrRefused)
 
 // IncidentService serves the IncidentServiceV1 gRPC API.
 type IncidentService struct {
@@ -82,7 +66,7 @@ type IncidentService struct {
 // WithReports sets the client that creates the IncidentReports, when they live elsewhere than the Incidents.
 func WithReports(reports client.Client) Option {
 	return func(incidentService *IncidentService) {
-		incidentService.reports = client.WithFieldOwner(reports, FieldManager)
+		incidentService.reports = client.WithFieldOwner(reports, sharedtypes.IncidentService)
 	}
 }
 
@@ -113,7 +97,7 @@ func NewIncidentService(
 
 	incidentService := &IncidentService{
 		historyWait: defaultHistoryWait,
-		client:      client.WithFieldOwner(apiClient, FieldManager),
+		client:      client.WithFieldOwner(apiClient, sharedtypes.IncidentService),
 		nodes:       nodes,
 		history:     history,
 		policies:    policies,
@@ -197,7 +181,7 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 // writeCode returns the code of a write that failed with err: Unavailable only for a failure that a retry can pass.
 func writeCode(err error) codes.Code {
 	switch {
-	case errors.Is(err, ErrRefused), errors.Is(err, ErrLadderChanged), apierrors.IsInvalid(err):
+	case errors.Is(err, sharederrors.ErrRefused), apierrors.IsInvalid(err):
 		return codes.FailedPrecondition
 	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
 		return codes.Internal

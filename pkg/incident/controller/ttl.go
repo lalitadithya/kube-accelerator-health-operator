@@ -14,16 +14,9 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// maxRequeueInterval is the longest wait before the next pass of an Incident that no TTL rule deletes.
-// NVSentinel: janitor/pkg/ttl/ttl.go: maxRequeueInterval
-const maxRequeueInterval = time.Hour
-
-// emptyIncidentAge is the age at the delete of an Incident with no impact: its call writes an impact well before.
-const emptyIncidentAge = time.Minute
-
-// expired is the check of case 2: no impact at one minute, a released resolved Incident, or no activity for the TTL.
+// expired reports whether the controller reaps incident: no impact at one minute, released and resolved, or inactive.
 func (r *Reconciler) expired(ctx context.Context, incident *incidentv1alpha1.Incident) bool {
-	logger := klog.FromContext(ctx).WithValues("node", incidentv1alpha1.NodeName(&incident.Spec))
+	logger := klog.FromContext(ctx).WithValues("node", incident.Spec.NodeMeta.Name)
 
 	empty := !hasImpact(&incident.Spec) && !r.clock.Now().Before(incident.CreationTimestamp.Add(emptyIncidentAge))
 	resolved := incidentv1alpha1.IncidentResolved(&incident.Spec)
@@ -46,22 +39,22 @@ func (r *Reconciler) expired(ctx context.Context, incident *incidentv1alpha1.Inc
 	return true
 }
 
-// deleteExpired is case 2: it deletes the version of the Incident that the pass read, or else waits for the TTL rule.
+// reap deletes the version of the Incident that the reconcile read, or else waits for the TTL rule.
 // NVSentinel: janitor/pkg/ttl/reconciler.go: Reconciler.Reconcile
-func (r *Reconciler) deleteExpired(ctx context.Context, cached *incidentv1alpha1.Incident) (reconcile.Result, error) {
+func (r *Reconciler) reap(ctx context.Context, cached *incidentv1alpha1.Incident) (reconcile.Result, error) {
 	logger := klog.FromContext(ctx)
 	uid := cached.UID
 	resourceVersion := cached.ResourceVersion
 
 	err := r.client.Delete(ctx, cached, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
-	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-		logger.V(4).Info("Did not delete the Incident: it changed or went after the read",
-			"node", cached.Name)
-
-		return reconcile.Result{RequeueAfter: r.ttlWait(cached)}, nil
-	}
-
 	if err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			logger.V(4).Info("Did not delete the Incident: it changed or went after the read",
+				"node", cached.Name)
+
+			return reconcile.Result{RequeueAfter: r.ttlWait(cached)}, nil
+		}
+
 		return reconcile.Result{}, fmt.Errorf("failed to delete the Incident %s: %w", cached.Name, err)
 	}
 
@@ -97,4 +90,15 @@ func (r *Reconciler) ttlWait(incident *incidentv1alpha1.Incident) time.Duration 
 	}
 
 	return min(max(deadline.Sub(r.clock.Now()), 0), maxRequeueInterval)
+}
+
+// hasImpact reports whether an entry of spec has an impact, open or resolved.
+func hasImpact(spec *incidentv1alpha1.IncidentSpec) bool {
+	for _, entry := range spec.Incidents {
+		if len(entry.Impact) > 0 {
+			return true
+		}
+	}
+
+	return false
 }

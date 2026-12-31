@@ -32,6 +32,7 @@ import (
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 const (
@@ -431,17 +432,21 @@ func (r *run) checkCache(ctx context.Context, apiserver *server) {
 
 	for range recheckAttempts {
 		digests, err := checker.CalculateDigests(ctx)
+		if err != nil {
+			if apierrors.IsResourceExpired(err) {
+				result = checkComparedAgain
 
-		switch {
-		case apierrors.IsResourceExpired(err):
-			result = checkComparedAgain
+				sleep(ctx, recheckDelay)
 
-			sleep(ctx, recheckDelay)
+				continue
+			}
 
-			continue
-		case err != nil:
-			result = checkSkipped
-		case digests.CacheDigest != digests.EtcdDigest || digests.DiffDetail != nil:
+			r.countCheck(apiserver.name, checkSkipped)
+
+			return
+		}
+
+		if digests.CacheDigest != digests.EtcdDigest || digests.DiffDetail != nil {
 			r.fail(fmt.Errorf(
 				"the cache of %s differs from its store at the revision %s: %+v",
 				apiserver.name,
@@ -655,7 +660,7 @@ func (r *run) watchReference(ctx context.Context) {
 
 // isTransient reports whether the reference watch can watch again after err: not after ErrTooOld or a decode error.
 func isTransient(err error) bool {
-	return !strings.Contains(err.Error(), mvcc.ErrTooOld.Error()) && !strings.Contains(err.Error(), "decode")
+	return !strings.Contains(err.Error(), sharederrors.ErrTooOld.Error()) && !strings.Contains(err.Error(), "decode")
 }
 
 // watchStorage records the sessions of a watch until ctx ends, and lists after a 410 of the cache or empty sessions.
@@ -679,7 +684,12 @@ func (r *run) watchStorage(ctx context.Context, name string, from storage.Interf
 			empty++
 		}
 
-		gone := apierrors.IsResourceExpired(err) || apierrors.IsGone(err)
+		gone := false
+
+		if err != nil {
+			gone = apierrors.IsResourceExpired(err) || apierrors.IsGone(err)
+		}
+
 		mustRelist := (relistOnGone && gone) || empty >= emptySessions
 
 		if ctx.Err() == nil && mustRelist {
@@ -851,28 +861,33 @@ func (r *run) write(ctx context.Context, apiserver *server, client string, rng *
 
 	operation.end = r.now()
 
-	switch {
-	case err == nil:
-		operation.outcome = outcomeDone
-		operation.revision = revisionOf(out.ResourceVersion)
-		r.written.Store(max(r.written.Load(), operation.revision))
+	if err != nil {
+		operation.err = err.Error()
 
-		switch operation.kind {
-		case opUpdate:
-			operation.prev = out.Labels[prevLabel]
-		case opDelete:
-			operation.prev = out.Labels[tokenLabel]
+		switch {
+		case storage.IsExist(err) || storage.IsNotFound(err):
+			operation.outcome = outcomeRefused
+		case r.backend.unsent(err):
+			operation.outcome = outcomeUnsent
 		default:
+			operation.outcome = outcomeUnknown
 		}
-	case storage.IsExist(err) || storage.IsNotFound(err):
-		operation.outcome = outcomeRefused
-		operation.err = err.Error()
-	case r.backend.unsent(err):
-		operation.outcome = outcomeUnsent
-		operation.err = err.Error()
+
+		r.record(operation)
+
+		return
+	}
+
+	operation.outcome = outcomeDone
+	operation.revision = revisionOf(out.ResourceVersion)
+	r.written.Store(max(r.written.Load(), operation.revision))
+
+	switch operation.kind {
+	case opUpdate:
+		operation.prev = out.Labels[prevLabel]
+	case opDelete:
+		operation.prev = out.Labels[tokenLabel]
 	default:
-		operation.outcome = outcomeUnknown
-		operation.err = err.Error()
 	}
 
 	r.record(operation)
@@ -958,15 +973,15 @@ func get(ctx context.Context, from storage.Interface, key, resourceVersion strin
 	pod := &example.Pod{}
 
 	err := from.Get(ctx, key, storage.GetOptions{ResourceVersion: resourceVersion}, pod)
+	if err != nil {
+		if storage.IsNotFound(err) {
+			return false, itemState{}, nil
+		}
 
-	switch {
-	case storage.IsNotFound(err):
-		return false, itemState{}, nil
-	case err != nil:
 		return false, itemState{}, err
-	default:
-		return true, itemState{revision: revisionOf(pod.ResourceVersion), token: pod.Labels[tokenLabel]}, nil
 	}
+
+	return true, itemState{revision: revisionOf(pod.ResourceVersion), token: pod.Labels[tokenLabel]}, nil
 }
 
 // getList lists the Pods of all the keys with the options.

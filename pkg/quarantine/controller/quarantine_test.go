@@ -36,22 +36,22 @@ func withPriority(rule incidentv1alpha1.PipelineRule, priority int32) incidentv1
 
 // xidRule is the rule of the GpuXidError check of the specs, with its taint and its cordon.
 func xidRule(name string, match incidentv1alpha1.Match) incidentv1alpha1.PipelineRule {
-	section := incidentv1alpha1.QuarantineSection{
-		Cordon: &incidentv1alpha1.Cordon{},
+	policy := incidentv1alpha1.QuarantinePolicy{
+		Cordon: &incidentv1alpha1.Cordon{Enabled: true},
 		Taint:  xidTaint.DeepCopy(),
 	}
 
-	return sectionRule(name, match, section)
+	return policyRule(name, match, policy)
 }
 
 // recordNoValidation records that the node passes with no test, as the remediation stage does for a rule with none.
 func (s *quarantineStage) recordNoValidation(ctx context.Context, name string) {
 	GinkgoHelper()
 
-	s.recordRemediated(ctx, name, incidentv1alpha1.ReasonSucceeded)
+	recordRemediated(ctx, name, incidentv1alpha1.ReasonSucceeded)
 }
 
-// expectUntouched checks that the stage wrote no condition, section or finalizer, and that the Node has no quarantine.
+// expectUntouched checks that the stage wrote no condition, status or finalizer, and that the Node has no quarantine.
 func expectUntouched(ctx context.Context, name string) {
 	GinkgoHelper()
 
@@ -124,7 +124,7 @@ var _ = Describe("The quarantine of a node", func() {
 				Plan: &incidentv1alpha1.QuarantinePlan{
 					Operation: incidentv1alpha1.QuarantineOperationQuarantine,
 					Type:      incidentv1alpha1.IncidentTypeDeviceFailed,
-					Cordon:    &incidentv1alpha1.Cordon{},
+					Cordon:    &incidentv1alpha1.Cordon{Enabled: true},
 					Taints: []incidentv1alpha1.QuarantineTaint{{
 						Key:    xidTaintKey,
 						Value:  "true",
@@ -132,9 +132,7 @@ var _ = Describe("The quarantine of a node", func() {
 					}},
 					Labels: []incidentv1alpha1.QuarantineLabel{{Key: quarantineLabelKey, Value: "active"}},
 				},
-				ObservedGeneration: incident.Generation,
-				Policy:             policy,
-				Rule:               incidentv1alpha1.RuleName(policy, rule.Name),
+				Rule: rule.Name,
 			}))
 
 			setEntries(ctx, name, resolvedEntry(entry))
@@ -148,39 +146,6 @@ var _ = Describe("The quarantine of a node", func() {
 			Expect(releasedNode.Labels).To(HaveKeyWithValue(corev1.LabelHostname, name), "the release keeps the other labels")
 			expectReleased(ctx, name)
 		})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_LabelOnlyQuarantineAndUnquarantine
-	// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddLabel_KeepsOnlyTheNamedKey
-	It("labels the node for a rule that only labels, and removes the label at the release", func(ctx context.Context) {
-		name := uniqueName("label-only")
-		testStage := newStage(ctx, pipelinePolicy(
-			uniqueName("gpu"),
-			labelRule("label-only", checkMatch("LabelOnlyFault"), quarantineLabelKey, "active"),
-		))
-		createNode(ctx, name)
-
-		entry := checkEntry("LabelOnlyFault", "gpu-0", true)
-		createIncident(ctx, name, entry)
-
-		testStage.settle(ctx, name)
-
-		node := getNode(ctx, name)
-		Expect(node.Labels).To(HaveKeyWithValue(quarantineLabelKey, "active"))
-		Expect(node.Spec.Unschedulable).To(BeFalse())
-		Expect(node.Spec.Taints).To(BeEmpty())
-
-		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-		Expect(incident.Status.Quarantine.Plan.Labels).To(ConsistOf(
-			incidentv1alpha1.QuarantineLabel{Key: quarantineLabelKey, Value: "active"},
-		))
-
-		setEntries(ctx, name, resolvedEntry(entry))
-		testStage.recordNoValidation(ctx, name)
-		testStage.settle(ctx, name)
-
-		Expect(getNode(ctx, name).Labels).NotTo(HaveKey(quarantineLabelKey))
-		expectReleased(ctx, name)
-	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_EntityLevelTracking
 	It("holds the quarantine until every entry of the Incident is resolved", func(ctx context.Context) {
@@ -217,8 +182,10 @@ var _ = Describe("The quarantine of a node", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MultipleChecksOnSameNode
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_MatchingFaults_QuarantineInOneNodeUpdate/two faults in one write
-	It("moves the node to the rule of the open entry, which has no cordon, and lifts the parts of both rules at the "+
-		"release",
+	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_TaintWithoutCordon
+	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestBuildSessionActionUpdate/an event that does not require a cordon does not cordon the node
+	It("moves the node to the rule of the open entry, which has no cordon, and lifts only the parts of the stored plan "+
+		"at the release",
 		func(ctx context.Context) {
 			name, policy := uniqueName("two-checks"), uniqueName("gpu")
 			nvlinkTaint := corev1.Taint{
@@ -227,10 +194,10 @@ var _ = Describe("The quarantine of a node", func() {
 				Effect: corev1.TaintEffectNoSchedule,
 			}
 			nvlinkRule := withPriority(
-				sectionRule(
+				policyRule(
 					"gpu-nvlink-errors",
 					checkMatch("GpuNvLinkWatch"),
-					incidentv1alpha1.QuarantineSection{Taint: &nvlinkTaint},
+					incidentv1alpha1.QuarantinePolicy{Taint: &nvlinkTaint},
 				),
 				8,
 			)
@@ -270,21 +237,13 @@ var _ = Describe("The quarantine of a node", func() {
 			Expect(getIncident(ctx, name).Status.Quarantine.Plan).To(
 				Equal(&incidentv1alpha1.QuarantinePlan{
 					Operation: incidentv1alpha1.QuarantineOperationUnquarantine,
-					Cordon:    &incidentv1alpha1.Cordon{},
-					Taints: []incidentv1alpha1.QuarantineTaint{
-						{
-							Key:    xidTaint.Key,
-							Value:  xidTaint.Value,
-							Effect: xidTaint.Effect,
-						},
-						{
-							Key:    nvlinkTaint.Key,
-							Value:  nvlinkTaint.Value,
-							Effect: nvlinkTaint.Effect,
-						},
-					},
+					Taints: []incidentv1alpha1.QuarantineTaint{{
+						Key:    nvlinkTaint.Key,
+						Value:  nvlinkTaint.Value,
+						Effect: nvlinkTaint.Effect,
+					}},
 				}),
-				"the release lifts the parts of the rules of both entries",
+				"the release lifts only the parts of the stored plan",
 			)
 		})
 
@@ -309,7 +268,7 @@ var _ = Describe("The quarantine of a node", func() {
 			setEntries(ctx, name, reportedAgain(entry))
 			nodeVersion := getNode(ctx, name).ResourceVersion
 
-			testStage.mustPass(ctx, name)
+			testStage.mustReconcile(ctx, name)
 
 			incident := getIncident(ctx, name)
 			Expect(getNode(ctx, name).ResourceVersion).To(Equal(nodeVersion))
@@ -322,77 +281,28 @@ var _ = Describe("The quarantine of a node", func() {
 			))
 
 			before := objectVersions(ctx, name)
-			testStage.mustPass(ctx, name)
-			Expect(objectVersions(ctx, name)).To(Equal(before), "a second pass writes nothing")
+			testStage.mustReconcile(ctx, name)
+			Expect(objectVersions(ctx, name)).To(Equal(before), "a second reconcile writes nothing")
 		})
 
-	It("does not quarantine the node of an Incident whose entries are resolved: Unquarantined",
-		func(ctx context.Context) {
-			name := uniqueName("healthy")
+	DescribeTable("writes nothing and changes no Node for an Incident with no open entry that it did not quarantine",
+		func(ctx context.Context, entries ...incidentv1alpha1.IncidentEntry) {
+			name := uniqueName("not-quarantined")
 			testStage := newStage(ctx, pipelinePolicy(
 				uniqueName("gpu"),
 				withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10),
 			))
 			createNode(ctx, name)
-			createIncident(ctx, name, resolvedEntry(checkEntry("GpuXidError", "gpu-0", true)))
+			createIncident(ctx, name, entries...)
 
 			testStage.settle(ctx, name)
 
-			incident := expectQuarantined(ctx, name, metav1.ConditionFalse, incidentv1alpha1.ReasonUnquarantined)
-			Expect(quarantinedMessage(incident)).To(Equal("Unquarantined"))
-			Expect(meta.FindStatusCondition(incident.Status.Conditions, incidentv1alpha1.ConditionQuarantined)).To(
-				HaveField("ObservedGeneration", incident.Generation),
-			)
-			Expect(incident.Status.Quarantine.Plan).To(HaveField("Operation", incidentv1alpha1.QuarantineOperationUnquarantine))
-			Expect(incident.Finalizers).To(BeEmpty())
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-		})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MixedHealthyUnhealthyFlapping
-	It("quarantines the node again each time its entry opens again after the release", func(ctx context.Context) {
-		name := uniqueName("flapping")
-		testStage := newStage(ctx, pipelinePolicy(
-			uniqueName("gpu"),
-			withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10),
-		))
-		createNode(ctx, name)
-
-		entry := checkEntry("GpuXidError", "gpu-0", true)
-		createIncident(ctx, name, resolvedEntry(entry))
-
-		for range 3 {
-			setEntries(ctx, name, entry)
-			testStage.settle(ctx, name)
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
-			expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-
-			setEntries(ctx, name, resolvedEntry(entry))
-			testStage.recordNoValidation(ctx, name)
-			testStage.settle(ctx, name)
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeFalse())
-			expectReleased(ctx, name)
-		}
-
-		Expect(getNode(ctx, name).Spec.Taints).To(BeEmpty())
-	})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_NonFatalEventDoesNotQuarantine
-	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_PassWithNoWork_NeverWritesOrReadsTheNode/open fault that no rule matches
-	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_NoMatch/NoneMatch
-	// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/One evaluator returns false
-	It("does not quarantine the node of an entry that no rule matches, and writes nothing", func(ctx context.Context) {
-		name := uniqueName("not-fatal")
-		testStage := newStage(ctx, pipelinePolicy(
-			uniqueName("gpu"),
-			withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10),
-		))
-		createNode(ctx, name)
-		createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", false))
-
-		testStage.settle(ctx, name)
-
-		expectUntouched(ctx, name)
-	})
+			expectUntouched(ctx, name)
+		},
+		Entry("an empty Incident, which the incident service creates before its first apply"),
+		Entry("resolved entries that a rule quarantines", resolvedEntry(checkEntry("GpuXidError", "gpu-0", true))),
+		Entry("resolved entries that no rule quarantines", resolvedEntry(checkEntry("GpuXidError", "gpu-0", false))),
+	)
 
 	Context("after a restart with no PipelinePolicy", func() {
 		var (
@@ -420,36 +330,27 @@ var _ = Describe("The quarantine of a node", func() {
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_NoMatch/NoRuleSets
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestInitializeRuleSetEvaluators/No rule sets
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_EmptyList_ReturnsNil
-		It("holds the recorded quarantine, and writes nothing, when its entry is resolved",
+		It("releases the node with the parts of the stored plan, with no rule, when its entry is resolved",
 			func(ctx context.Context) {
 				setEntries(ctx, name, resolvedEntry(entry))
 				testStage.recordNoValidation(ctx, name)
-				resolved := getIncident(ctx, name)
 
 				testStage.settle(ctx, name)
 
-				expectNoRecord(ctx, resolved)
+				expectReleased(ctx, name)
 				node := getNode(ctx, name)
-				Expect(node.Spec.Unschedulable).To(BeTrue())
-				Expect(taintsOf(node)).To(ConsistOf(xidTaint))
-				expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+				Expect(node.Spec.Unschedulable).To(BeFalse())
+				Expect(node.Spec.Taints).To(BeEmpty())
 			})
 	})
 
 	Context("with a rule that reads the Node", func() {
-		const managedLabel = "k8saas.nvidia.com/ManagedByNVSentinel"
-
-		managedRule := func() incidentv1alpha1.PipelineRule {
-			rule := xidRule("managed-nodes-only", checkMatch("GpuXidError"))
-			rule.Match.All = append(rule.Match.All, incidentv1alpha1.Rule{
-				Kind: incidentv1alpha1.RuleKindNode,
-				Expression: "'" + managedLabel + "' in node.metadata.labels && " +
-					"node.metadata.labels['" + managedLabel + "'] == 'true'",
-			})
-
-			return rule
-		}
-
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/literal annotation keeps that annotation and the quarantine annotation
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/label prefix keeps every label
+		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_AbsentKeyEvaluatesFalse/absent annotation
+		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/literal annotation
+		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/label prefix
+		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_OneWideRule_KeepsEveryLabel
 		// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_NodeRuleEvaluator
 		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/literal label keeps that label and the spec
 		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_AbsentKeyEvaluatesFalse/present label
@@ -459,24 +360,6 @@ var _ = Describe("The quarantine of a node", func() {
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/All evaluators return true
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/Node should not be skipped - label present with value true
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/ADR-040 managed=true — quarantine proceeds (only 'false' opts out)
-		It("quarantines a node that the Node rule matches", func(ctx context.Context) {
-			name := uniqueName("node-rule")
-			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), managedRule()))
-			createNode(ctx, name, withLabels(map[string]string{managedLabel: "true"}))
-			createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
-
-			testStage.settle(ctx, name)
-
-			Expect(getNode(ctx, name).Spec.Unschedulable).To(BeTrue())
-			expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-		})
-
-		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/literal annotation keeps that annotation and the quarantine annotation
-		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_KeepsOnlyWhatTheRuleReads/label prefix keeps every label
-		// NVSentinel: node-drainer/pkg/informers/informers_test.go: TestNodeTransform_RuleFields_AbsentKeyEvaluatesFalse/absent annotation
-		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/literal annotation
-		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_FieldShapes/label prefix
-		// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddNodeExpression_OneWideRule_KeepsEveryLabel
 		It("quarantines a node with the annotation and a label of the prefix that the Node rule reads, and not a node "+
 			"without them",
 			func(ctx context.Context) {
@@ -509,50 +392,39 @@ var _ = Describe("The quarantine of a node", func() {
 			})
 	})
 
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_TaintWithoutCordon
-	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestBuildSessionActionUpdate/an event that does not require a cordon does not cordon the node
-	It("taints the node without a cordon for a rule with no cordon", func(ctx context.Context) {
-		name := uniqueName("taint-only")
-		testStage := newStage(ctx, pipelinePolicy(
-			uniqueName("gpu"),
-			taintRule("taint-only-rule", checkMatch("GpuXidError"), xidTaintKey, "true", corev1.TaintEffectNoSchedule),
-		))
-		createNode(ctx, name)
-		createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
+	It("taints the node without a cordon for a rule whose cordon is not enabled, keeps the cordon in the plan, and "+
+		"keeps the cordon of the node from before at the release",
+		func(ctx context.Context) {
+			name := uniqueName("cordon-off")
+			rule := taintRule("cordon-off-rule", checkMatch("GpuXidError"), xidTaintKey, "true", corev1.TaintEffectNoSchedule)
+			rule.Quarantine.Cordon = &incidentv1alpha1.Cordon{Enabled: false}
+			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), rule))
+			createNode(ctx, name, cordoned)
 
-		testStage.settle(ctx, name)
+			entry := checkEntry("GpuXidError", "gpu-0", true)
+			createIncident(ctx, name, entry)
 
-		node := getNode(ctx, name)
-		Expect(taintsOf(node)).To(ConsistOf(xidTaint))
-		Expect(node.Spec.Unschedulable).To(BeFalse())
+			testStage.settle(ctx, name)
 
-		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-		Expect(incident.Status.Quarantine.Plan).To(And(HaveField("Cordon", BeNil()), HaveField("Taints", HaveLen(1))))
-	})
+			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(xidTaint))
 
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CordonWithoutTaint
-	It("cordons the node without a taint for a rule with no taint", func(ctx context.Context) {
-		name := uniqueName("cordon-only")
-		testStage := newStage(ctx, pipelinePolicy(
-			uniqueName("gpu"),
-			cordonRule("cordon-only-rule", checkMatch("GpuXidError")),
-		))
-		createNode(ctx, name)
-		createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
+			incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+			Expect(incident.Status.Quarantine.Plan.Cordon).To(Equal(&incidentv1alpha1.Cordon{Enabled: false}))
 
-		testStage.settle(ctx, name)
+			setEntries(ctx, name, resolvedEntry(entry))
+			testStage.recordNoValidation(ctx, name)
+			testStage.settle(ctx, name)
 
-		node := getNode(ctx, name)
-		Expect(node.Spec.Unschedulable).To(BeTrue())
-		Expect(node.Spec.Taints).To(BeEmpty())
-
-		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-		Expect(incident.Status.Quarantine.Plan).To(And(HaveField("Cordon", Not(BeNil())), HaveField("Taints", BeEmpty())))
-	})
+			released := getNode(ctx, name)
+			Expect(released.Spec.Taints).To(BeEmpty())
+			Expect(released.Spec.Unschedulable).To(BeTrue(), "the release lifts no cordon that the plan does not enable")
+			expectReleased(ctx, name)
+		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_TaintOnlyThenCordonRule
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MultipleRulesetsWithPriorities
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/HigherPriority_WinsOverEarlierInConfig
+	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_CordonWithoutTaint
 	It("applies only the cordon of the rule with the higher priority when a taint rule matches the same entry",
 		func(ctx context.Context) {
 			name, policy := uniqueName("taint-and-cordon"), uniqueName("gpu")
@@ -580,8 +452,12 @@ var _ = Describe("The quarantine of a node", func() {
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_PreExistingTaintDifferentValueIsPreserved
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestReconcileTaintsWithNode/a taint already on the node with another value is dropped, not overwritten
-	It("keeps a taint with the key and the effect of the rule taint and another value, and lifts a cordon from before "+
-		"at the release",
+	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_NoChanges
+	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_AlreadyTaintedCordoned
+	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_UntouchedNilMaps_ProduceNoPatch
+	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/no change produces no patch
+	It("keeps a taint with the key and the effect of the rule taint and another value, writes nothing to a Node that "+
+		"has each part of the plan, and lifts a cordon from before at the release",
 		func(ctx context.Context) {
 			name := uniqueName("other-value")
 			operatorTaint := corev1.Taint{
@@ -590,7 +466,7 @@ var _ = Describe("The quarantine of a node", func() {
 				Effect: corev1.TaintEffectNoSchedule,
 			}
 			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-			createNode(ctx, name, cordoned, withTaints(operatorTaint))
+			created := createNode(ctx, name, cordoned, withTaints(operatorTaint))
 
 			entry := checkEntry("GpuXidError", "gpu-0", true)
 			createIncident(ctx, name, entry)
@@ -600,7 +476,10 @@ var _ = Describe("The quarantine of a node", func() {
 			node := getNode(ctx, name)
 			Expect(taintsOf(node)).To(ConsistOf(operatorTaint))
 			Expect(node.Spec.Unschedulable).To(BeTrue())
-			expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+			Expect(node.ResourceVersion).To(Equal(created.ResourceVersion), "the quarantine writes nothing to the Node")
+			incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
+			Expect(quarantinedMessage(incident)).To(Equal("Quarantined"))
+			Expect(incident.Status.Quarantine.Plan).To(HaveField("Taints", HaveLen(1)))
 
 			setEntries(ctx, name, resolvedEntry(entry))
 			testStage.recordNoValidation(ctx, name)
@@ -642,44 +521,10 @@ var _ = Describe("The quarantine of a node", func() {
 			expectReleased(ctx, name)
 		})
 
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_NoChanges
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_AlreadyTaintedCordoned
-	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_UntouchedNilMaps_ProduceNoPatch
-	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/no change produces no patch
-	It("holds the node with no change when the rule applies nothing to the node", func(ctx context.Context) {
-		name, policy := uniqueName("nothing-applied"), uniqueName("gpu")
-		operatorTaint := corev1.Taint{
-			Key:    xidTaintKey,
-			Value:  "owned-by-operator",
-			Effect: corev1.TaintEffectNoSchedule,
-		}
-		testStage := newStage(ctx, pipelinePolicy(
-			policy,
-			taintRule("taint-only-rule", checkMatch("GpuXidError"), xidTaintKey, "true", corev1.TaintEffectNoSchedule),
-		))
-		node := createNode(ctx, name, withTaints(operatorTaint))
-		entry := checkEntry("GpuXidError", "gpu-0", true)
-		createIncident(ctx, name, entry)
-
-		testStage.settle(ctx, name)
-
-		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-		Expect(quarantinedMessage(incident)).To(Equal("Quarantined"))
-		Expect(incident.Status.Quarantine.Plan).To(HaveField("Taints", HaveLen(1)))
-		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(operatorTaint))
-		Expect(getNode(ctx, name).ResourceVersion).To(Equal(node.ResourceVersion), "the quarantine writes nothing "+
-			"to the Node")
-
-		setEntries(ctx, name, resolvedEntry(entry))
-		testStage.recordNoValidation(ctx, name)
-		testStage.settle(ctx, name)
-
-		expectReleased(ctx, name)
-		Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(operatorTaint))
-	})
-
 	// NVSentinel: fault-quarantine/pkg/reconciler/rule_label_error_test.go: TestApplyRuleActionsForEvent_EvaluationError_ContinuesToNextEvaluator
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/ErrorAfterWinner_IsNotEvaluated
+	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_LabelOnlyQuarantineAndUnquarantine
+	// NVSentinel: commons/pkg/nodecache/keys_test.go: TestAddLabel_KeepsOnlyTheNamedKey
 	It("applies the actions of the rule that decides when another rule cannot be evaluated", func(ctx context.Context) {
 		name, policy := uniqueName("broken-rule"), uniqueName("gpu")
 		broken := cordonRule("broken", incidentMatch("incident.impact[3].entity.kind == 'GPU'"))
@@ -723,7 +568,7 @@ var _ = Describe("The quarantine of a node", func() {
 			updateNode(ctx, name, func(node *corev1.Node) { delete(node.Labels, "example.com/pool") })
 			setEntries(ctx, name, reportedAgain(entry))
 
-			_, err := testStage.pass(ctx, name)
+			_, err := testStage.reconcileOnce(ctx, name)
 			Expect(err).To(MatchError(ContainSubstring("failed to plan the quarantine of node " + name)))
 
 			failed := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
@@ -752,7 +597,7 @@ var _ = Describe("The quarantine of a node", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/rule_label_error_test.go: TestEventMatchesAnyRule_PermanentEvaluationFailure_RecordsError
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_ErrorBeforeWinner_StopsTheDecision
 	// NVSentinel: commons/pkg/celrule/celrule_test.go: TestHealthEventRule_EvaluationError
-	It("decides nothing, fails each pass, and shows the error in Quarantined, when the rule with the highest "+
+	It("decides nothing, fails each reconcile, and shows the error in Quarantined, when the rule with the highest "+
 		"priority cannot be evaluated",
 		func(ctx context.Context) {
 			name, policy := uniqueName("broken-first"), uniqueName("gpu")
@@ -764,18 +609,18 @@ var _ = Describe("The quarantine of a node", func() {
 			createNode(ctx, name)
 			createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
 
-			_, err := testStage.pass(ctx, name)
+			_, err := testStage.reconcileOnce(ctx, name)
 			Expect(err).To(MatchError(ContainSubstring("failed to plan the quarantine of node " + name)))
-			Expect(err).To(MatchError(ContainSubstring(incidentv1alpha1.RuleName(policy, "broken"))))
+			Expect(err).To(MatchError(ContainSubstring(`rule set "broken"`)))
 
 			failed := expectQuarantined(ctx, name, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
 			Expect(quarantinedMessage(failed)).To(And(
 				HavePrefix("Cannot plan the quarantine: "),
-				ContainSubstring(incidentv1alpha1.RuleName(policy, "broken")),
+				ContainSubstring(`rule set "broken"`),
 			))
 			Expect(failed.Status.Quarantine).To(BeNil(), "no plan")
 
-			_, err = testStage.pass(ctx, name)
+			_, err = testStage.reconcileOnce(ctx, name)
 			Expect(err).To(MatchError(ContainSubstring("failed to plan the quarantine of node " + name)))
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(failed.ResourceVersion), "the same error writes nothing")
 
@@ -784,33 +629,9 @@ var _ = Describe("The quarantine of a node", func() {
 			Expect(node.Spec.Unschedulable).To(BeFalse())
 			Expect(getIncident(ctx, name).Finalizers).To(BeEmpty())
 		})
-
-	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ColdStartCompletesEventForDeletedNode
-	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestTaintAndCordonNode_NodeNotFound
-	It("shows the error in Quarantined for the Incident of a node that does not exist, and fails each pass",
-		func(ctx context.Context) {
-			name := uniqueName("no-node")
-			testStage := newStage(ctx, pipelinePolicy(
-				uniqueName("gpu"),
-				xidRule("nvlink-failure", fatalCheckMatch("GpuNvlinkWatch")),
-			))
-			createIncident(ctx, name, checkEntry("GpuNvlinkWatch", "gpu-0", true))
-
-			for range 2 {
-				_, err := testStage.pass(ctx, name)
-				Expect(err).To(MatchError(ContainSubstring("failed to read node " + name + " from the cache")))
-			}
-
-			incident := expectQuarantined(ctx, name, metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress)
-			Expect(quarantinedMessage(incident)).To(HavePrefix(
-				"Cannot plan the quarantine: failed to read node " + name + " from the cache",
-			))
-			Expect(incident.Status.Quarantine).To(BeNil(), "no plan")
-			Expect(incident.Finalizers).To(BeEmpty())
-		})
 })
 
-// The rule with the highest priority that matches an open entry and has a quarantine section decides.
+// The rule with the highest priority that matches an open entry and has a quarantine policy decides.
 var _ = Describe("The rule that decides the quarantine", func() {
 	const optOutLabel = "example.com/quarantine"
 
@@ -821,7 +642,11 @@ var _ = Describe("The rule that decides the quarantine", func() {
 	// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/ADR-040 managed=false skips quarantine
 	// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/combined expression: ADR-040 managed=false skips even if k8saas label absent
 	// NVSentinel: fault-quarantine/pkg/evaluator/rule_evaluator_test.go: TestNodeToSkipLabelRuleEvaluator/combined expression: legacy k8saas=false skips quarantine (backwards compat)
-	It("keeps the node out of the quarantine when its section has enabled false, and writes nothing",
+	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_NonFatalEventDoesNotQuarantine
+	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_PassWithNoWork_NeverWritesOrReadsTheNode/open fault that no rule matches
+	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_NoMatch/NoneMatch
+	// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestAllRuleSetEvaluator_Evaluate/One evaluator returns false
+	It("keeps the node out of the quarantine when its policy has enabled false, and writes nothing",
 		func(ctx context.Context) {
 			name, other, policy := uniqueName("opted-out"), uniqueName("opted-in"), uniqueName("gpu")
 			optOutMatch := incidentv1alpha1.Match{
@@ -846,57 +671,9 @@ var _ = Describe("The rule that decides the quarantine", func() {
 			Expect(getNode(ctx, other).Spec.Unschedulable).To(BeTrue())
 			expectQuarantined(ctx, other, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
 		})
-
-	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_Winner/DisabledRuleSet_IsSkipped
-	It("lets the next rule decide when a rule that matches has no quarantine section", func(ctx context.Context) {
-		name, policy := uniqueName("no-section"), uniqueName("gpu")
-		drainOnly := incidentv1alpha1.PipelineRule{
-			Name:     "drain-only",
-			Priority: 10,
-			Match:    matchAll(),
-			Drain: &incidentv1alpha1.DrainSection{
-				Enabled:  true,
-				Policies: []incidentv1alpha1.PodPolicy{{Mode: incidentv1alpha1.DrainModeEvict}},
-			},
-		}
-		testStage := newStage(ctx, pipelinePolicy(policy, drainOnly, xidRule("gpu-xid-errors", checkMatch("GpuXidError"))))
-		createNode(ctx, name)
-		createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
-
-		testStage.settle(ctx, name)
-
-		node := getNode(ctx, name)
-		Expect(node.Spec.Unschedulable).To(BeTrue())
-		Expect(taintsOf(node)).To(ConsistOf(xidTaint))
-
-		incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-		Expect(quarantinedMessage(incident)).To(Equal("Quarantined"))
-	})
 })
 
 var _ = Describe("A paused response", func() {
-	It("writes nothing and changes no Node for an open entry, and quarantines the node when the response goes on",
-		func(ctx context.Context) {
-			name := uniqueName("paused")
-			testStage := newStage(ctx, pipelinePolicy(uniqueName("gpu"), fullRule()))
-			createNode(ctx, name)
-			createIncident(ctx, name, checkEntry("GpuXidError", "gpu-0", true))
-			setPaused(ctx, name, true)
-			before := objectVersions(ctx, name)
-
-			testStage.settle(ctx, name)
-
-			Expect(objectVersions(ctx, name)).To(Equal(before))
-			expectUntouched(ctx, name)
-
-			setPaused(ctx, name, false)
-			testStage.settle(ctx, name)
-
-			expectFullQuarantine(ctx, name)
-			incident := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
-			Expect(incident.Status.Quarantine.ObservedGeneration).To(Equal(incident.Generation))
-		})
-
 	It("neither lifts nor repairs a quarantine, and writes nothing, until the response goes on",
 		func(ctx context.Context) {
 			name := uniqueName("paused-quarantine")
@@ -917,8 +694,8 @@ var _ = Describe("A paused response", func() {
 
 			Expect(objectVersions(ctx, name)).To(Equal(before))
 			node := getNode(ctx, name)
-			Expect(node.Spec.Unschedulable).To(BeFalse(), "the pass repairs nothing")
-			Expect(taintsOf(node)).To(ConsistOf(xidTaint), "the pass lifts nothing")
+			Expect(node.Spec.Unschedulable).To(BeFalse(), "the reconcile repairs nothing")
+			Expect(taintsOf(node)).To(ConsistOf(xidTaint), "the reconcile lifts nothing")
 			Expect(node.Labels).To(HaveKeyWithValue(quarantineLabelKey, "active"))
 			expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
 

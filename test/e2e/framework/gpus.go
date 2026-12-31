@@ -17,24 +17,6 @@ import (
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
-// The GPUs of the real nodes: the simulated GPUs of the example DRA driver.
-const (
-	// GPU is the device kind of a GPU in an incident: the component kind, in lowercase letters.
-	GPU = "gpu"
-
-	// GPUDeviceClass is the DeviceClass of the GPUs of the example DRA driver.
-	GPUDeviceClass = "gpu.example.com"
-
-	// GPUDriver is the DRA driver of the GPUs, which is the key of the GPUs in the annotation of the node-agent.
-	GPUDriver = "gpu.example.com"
-
-	// ComponentReset is the action that resets a device.
-	ComponentReset = "COMPONENT_RESET"
-
-	// gpuClaim is the name of the ResourceClaimTemplate of [Framework.CreateGPUPods], and of its request.
-	gpuClaim = "gpu"
-)
-
 // NewGPUIncident returns a builder of a critical failure of the GPU of the node, with one step: [ComponentReset].
 func NewGPUIncident(nodeName, gpu string) *IncidentBuilder {
 	return NewIncident(nodeName).
@@ -70,8 +52,10 @@ func (f *Framework) CreateGPUClaimTemplate(ctx context.Context, namespace string
 		},
 	}
 
-	if err := f.Client.Create(ctx, template); !apierrors.IsAlreadyExists(err) {
-		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	if err := f.Client.Create(ctx, template); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		}
 	}
 
 	return gpuClaim
@@ -114,7 +98,7 @@ func (f *Framework) PodGPU(ctx context.Context, namespace, name string) string {
 		pod, err := f.GetPod(ctx, namespace, name)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		value, ok := pod.Annotations[devices.PodDeviceAnnotationName]
+		value, ok := pod.Annotations[incidentv1alpha1.PodDeviceAnnotationName]
 		g.Expect(ok).To(gomega.BeTrue(), "the node-agent did not annotate the pod %s/%s", namespace, name)
 
 		annotation := devices.DeviceAnnotation{}

@@ -1,0 +1,59 @@
+# Dependabot updates the actions, the Go modules and the base images of the Dockerfiles each week. Renovate updates
+# the versions of .versions.yaml and the other images (.github/renovate.json5). Both wait three days after a release.
+version: 2
+updates:
+  # "/" covers .github/workflows. The composite actions need their own folder.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      kubernetes:
+        patterns:
+          - k8s.io/*
+          - sigs.k8s.io/*
+      grpc-protobuf:
+        patterns:
+          - google.golang.org/grpc*
+          - google.golang.org/protobuf*
+          - google.golang.org/genproto*
+      go-dependencies:
+        update-types:
+          - minor
+          - patch
+        exclude-patterns:
+          - k8s.io/*
+          - sigs.k8s.io/*
+          - google.golang.org/grpc*
+          - google.golang.org/protobuf*
+          - google.golang.org/genproto*
+
+  # The Dockerfiles pin their base images by digest. These updates also change a digest when its tag gets a new build.
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /test/health-check-client
+      - /test/e2e/prebuilt
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      docker:
+        patterns:
+          - "*"

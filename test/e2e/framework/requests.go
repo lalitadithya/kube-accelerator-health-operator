@@ -8,6 +8,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -17,7 +18,17 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
-// RemediationRequestName returns the name of the RemediationRequest of action on entity of node, at occurrence 1.
+// IncidentRef returns the reference of a request to the Incident name, in the API group that serves the Incidents.
+func (f *Framework) IncidentRef(name string) corev1.TypedObjectReference {
+	group := incidentv1alpha1.GroupVersion.Group
+	if f.IncidentsFromAPIServer {
+		group = incidentv1alpha1.APIGroupName
+	}
+
+	return corev1.TypedObjectReference{APIGroup: &group, Kind: incidentv1alpha1.IncidentKind, Name: name}
+}
+
+// RemediationRequestName returns the name of the RemediationRequest of action on entity of node, at revision 1.
 func RemediationRequestName(nodeName string, entity incidentv1alpha1.EntitySelector, action string) string {
 	return remediationrequests.RequestName(nodeName, entity, action, 1)
 }
@@ -106,7 +117,7 @@ func (f *Framework) RemediationRequestsOfIncident(
 	for _, remediationRequest := range list.Items {
 		owner := metav1.GetControllerOf(&remediationRequest)
 
-		controlledByIncident := owner != nil && owner.Kind == "Incident" && owner.Name == nodeName
+		controlledByIncident := owner != nil && owner.Kind == incidentv1alpha1.IncidentKind && owner.Name == nodeName
 		if controlledByIncident {
 			found = append(found, remediationRequest)
 		}
@@ -131,7 +142,7 @@ func (f *Framework) DrainRequestsOfIncident(
 	for _, drainRequest := range list.Items {
 		owner := metav1.GetControllerOf(&drainRequest)
 
-		controlledByIncident := owner != nil && owner.Kind == "Incident" && owner.Name == nodeName
+		controlledByIncident := owner != nil && owner.Kind == incidentv1alpha1.IncidentKind && owner.Name == nodeName
 		if controlledByIncident {
 			found = append(found, drainRequest)
 		}

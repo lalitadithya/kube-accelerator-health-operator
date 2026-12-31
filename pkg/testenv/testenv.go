@@ -1,17 +1,20 @@
 package testenv
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/controller-manager/pkg/clientbuilder"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,17 +23,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-)
-
-// DefaultKubernetesVersion is the version of the envtest API server that Start uses when KUBEBUILDER_ASSETS is empty.
-const DefaultKubernetesVersion = "1.37.0"
-
-// The native PodGroups of Kubernetes, which the API server of envtest serves.
-const (
-	// nativePodGroupGate is the feature gate of the PodGroups and of the field schedulingGroup of a pod.
-	nativePodGroupGate = "GenericWorkload"
-	// nativePodGroupVersion is the API version of the PodGroups.
-	nativePodGroupVersion = "scheduling.k8s.io/v1beta1"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // Environment is a running API server, with the clients of the tests.
@@ -43,16 +36,22 @@ type Environment struct {
 	Client client.WithWatch
 	// Clientset is the typed clientset of the built-in types.
 	Clientset kubernetes.Interface
+	// ManagerConfig is the configuration of the ServiceAccount of the controller-manager, after InstallRBAC.
+	ManagerConfig *rest.Config
 
 	// env runs the API server and etcd.
 	env *envtest.Environment
+	// chart is the folder of the chart of the repository.
+	chart string
+	// controllerClients gives the configuration of the ServiceAccount of each controller, after InstallRBAC.
+	controllerClients clientbuilder.ControllerClientBuilder
 }
 
 // Start starts an API server and etcd, and installs the CRDs of the chart of the repository: two directories above.
 func Start() (*Environment, error) {
 	_, file, _, ok := goruntime.Caller(0)
 	if !ok {
-		return nil, errors.New("failed to find the source file of package testenv")
+		return nil, fmt.Errorf("failed to find the source file of package testenv: %w", sharederrors.ErrNotFound)
 	}
 
 	root := filepath.Join(filepath.Dir(file), "..", "..")
@@ -86,6 +85,7 @@ func Start() (*Environment, error) {
 		Config: config,
 		Scheme: scheme,
 		env:    env,
+		chart:  chart,
 	}
 
 	if environment.Client, err = client.NewWithWatch(config, client.Options{Scheme: scheme}); err != nil {
@@ -116,6 +116,28 @@ func (e *Environment) AddUser(name string, groups ...string) (*envtest.Authentic
 	}
 
 	return user, nil
+}
+
+// EventReasons returns the reasons of the Events of eventType on the object name of namespace.
+func (e *Environment) EventReasons(ctx context.Context, namespace, name, eventType string) ([]string, error) {
+	events := &corev1.EventList{}
+
+	err := e.Client.List(
+		ctx,
+		events,
+		client.InNamespace(namespace),
+		client.MatchingFields{"involvedObject.name": name, "type": eventType},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the Events of %s: %w", name, err)
+	}
+
+	reasons := make([]string, 0, len(events.Items))
+	for _, event := range events.Items {
+		reasons = append(reasons, event.Reason)
+	}
+
+	return reasons, nil
 }
 
 // ManagerOptions returns the options of a manager of the controllers under test.

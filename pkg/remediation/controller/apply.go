@@ -14,34 +14,15 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// move is what apply does with the old steps, the steps of the stored plan, before the new steps.
-type move int
-
-// The moves of apply.
-const (
-	// moveNone runs the new steps after each active old step that they lack: no stored plan, or the same type.
-	moveNone move = iota
-	// moveCancel cancels the old steps first, and waits for each active one that the new steps do not have: a higher type.
-	moveCancel
-	// moveFinish finishes the old steps first: a lower type, or no new plan.
-	moveFinish
-	// moveFollow follows the active old steps, and starts no step: no new plan, and an open entry of a higher type.
-	moveFollow
-)
-
-// moveOf returns the move from oldPlan to newPlan, from their types and from the open entry of spec.
-func moveOf(oldPlan, newPlan *incidentv1alpha1.RemediationPlan, spec *incidentv1alpha1.IncidentSpec) move {
+// finishesFirst reports whether the old steps end first: a lower type, or no new plan and no open higher entry.
+func finishesFirst(oldPlan, newPlan *incidentv1alpha1.RemediationPlan, spec *incidentv1alpha1.IncidentSpec) bool {
 	switch {
 	case oldPlan == nil:
-		return moveNone
-	case newPlan == nil && higherEntryOpen(spec, oldPlan.Type):
-		return moveFollow
-	case newPlan == nil || stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type):
-		return moveFinish
-	case stage.TypeRank(newPlan.Type) > stage.TypeRank(oldPlan.Type):
-		return moveCancel
+		return false
+	case newPlan == nil:
+		return !higherEntryOpen(spec, oldPlan.Type)
 	default:
-		return moveNone
+		return stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type)
 	}
 }
 
@@ -52,37 +33,41 @@ func higherEntryOpen(spec *incidentv1alpha1.IncidentSpec, entryType incidentv1al
 	return entry != nil && stage.TypeRank(entry.Type) > stage.TypeRank(entryType)
 }
 
-// apply handles the old steps by moveOf, then runs the new steps; true: the pass stays on the old plan.
+// apply finishes the old steps first, or cancels them and runs newPlan; true: the reconcile stays on the old plan.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRecords
 func (r *Reconciler) apply(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	newPlan *incidentv1alpha1.RemediationPlan,
 ) (metav1.Condition, []incidentv1alpha1.StageRequest, bool, time.Duration, error) {
-	oldPlan, _ := storedPlan(incident)
+	oldPlan := storedPlan(incident)
 
-	switch moveOf(oldPlan, newPlan, &incident.Spec) {
-	case moveFollow:
-		condition, err := r.follow(ctx, incident, oldPlan)
-
-		return condition, nil, true, 0, err
-	case moveCancel, moveNone:
-		condition, canStop, err := r.cancelLadders(ctx, incident, oldPlan, newPlan)
-		if err != nil {
-			return metav1.Condition{}, nil, true, 0, fmt.Errorf("failed to cancel the old steps: %w", err)
-		}
-
-		if !canStop {
-			return condition, nil, true, 0, nil
-		}
-	case moveFinish:
+	if finishesFirst(oldPlan, newPlan, &incident.Spec) {
 		condition, requests, requeueAfter, err := r.pursue(ctx, incident, oldPlan)
 		if err != nil {
 			return metav1.Condition{}, nil, true, 0, fmt.Errorf("failed to run the old steps: %w", err)
 		}
 
-		if newPlan == nil || condition.Reason != reasonSucceeded {
+		oldStepsRun := newPlan == nil || condition.Reason != incidentv1alpha1.ReasonSucceeded
+		if oldStepsRun {
 			return condition, requests, true, requeueAfter, nil
+		}
+	} else {
+		condition, canStop, err := r.cancelLadders(ctx, incident, oldPlan, newPlan)
+		if err != nil {
+			return metav1.Condition{}, nil, true, 0, fmt.Errorf("failed to cancel the old steps: %w", err)
+		}
+
+		switch {
+		case !canStop:
+			return condition, nil, true, 0, nil
+		case newPlan == nil:
+			return incidentv1alpha1.StageCondition(
+				incident,
+				conditionType,
+				incidentv1alpha1.ReasonInProgress,
+				"Waiting for the stages before the remediation of the entry of a higher type",
+			), nil, true, 0, nil
 		}
 	}
 
@@ -92,25 +77,6 @@ func (r *Reconciler) apply(
 	}
 
 	return condition, requests, false, requeueAfter, nil
-}
-
-// follow returns Remediated that waits for an active old step, or for the stages before the entry of a higher type.
-func (r *Reconciler) follow(
-	ctx context.Context,
-	incident *incidentv1alpha1.Incident,
-	oldPlan *incidentv1alpha1.RemediationPlan,
-) (metav1.Condition, error) {
-	condition, canStop, err := r.cancelLadders(ctx, incident, oldPlan, nil)
-	if err != nil {
-		return metav1.Condition{}, fmt.Errorf("failed to follow the old steps: %w", err)
-	}
-
-	if !canStop {
-		return condition, nil
-	}
-
-	return remediatedCondition(incident, reasonRunning, "Waiting for the stages before the remediation of the entry "+
-		"of a higher type"), nil
 }
 
 // cancelLadders reports whether each old step whose request the steps of newPlan lack can stop, else Remediated.
@@ -144,11 +110,19 @@ func (r *Reconciler) cancelLadders(
 
 			switch step := step.(type) {
 			case *steps.Remediate:
-				return remediatedCondition(incident, reasonRunning, "Waiting for the RemediationRequest "+step.Name+
-					" of the old steps to end"), false, nil
+				return incidentv1alpha1.StageCondition(
+					incident,
+					conditionType,
+					incidentv1alpha1.ReasonInProgress,
+					"Waiting for the RemediationRequest "+step.Name+" of the old steps to end",
+				), false, nil
 			case *steps.Validate:
-				return remediatedCondition(incident, reasonRunning, "Waiting for the ValidationRequest "+step.Name+
-					" of the old steps to end"), false, nil
+				return incidentv1alpha1.StageCondition(
+					incident,
+					conditionType,
+					incidentv1alpha1.ReasonInProgress,
+					"Waiting for the ValidationRequest "+step.Name+" of the old steps to end",
+				), false, nil
 			}
 		}
 	}
@@ -194,7 +168,12 @@ func (r *Reconciler) pursue(
 ) (metav1.Condition, []incidentv1alpha1.StageRequest, time.Duration, error) {
 	ladders := r.calculateLadders(incident, plan)
 	if len(ladders) == 0 {
-		return remediatedCondition(incident, reasonFailed, "The entry of the plan names no impacted entity"),
+		return incidentv1alpha1.StageCondition(
+				incident,
+				conditionType,
+				incidentv1alpha1.ReasonFailed,
+				"The entry of the plan names no impacted entity",
+			),
 			nil, 0, nil
 	}
 
@@ -220,7 +199,7 @@ func (r *Reconciler) pursue(
 			return metav1.Condition{}, nil, 0, fmt.Errorf("failed to run the active ladder: %w", err)
 		}
 
-		if condition.Reason == reasonRunning {
+		if condition.Reason == incidentv1alpha1.ReasonInProgress {
 			return condition, requests, requeueAfter, nil
 		}
 
@@ -275,7 +254,12 @@ func runLadders(
 
 		switch {
 		case result.State == steps.Running:
-			return remediatedCondition(incident, reasonRunning, result.Message), result.Requests,
+			return incidentv1alpha1.StageCondition(
+					incident,
+					conditionType,
+					incidentv1alpha1.ReasonInProgress,
+					result.Message,
+				), result.Requests,
 				result.RequeueAfter, nil
 		case result.State == steps.Failed:
 			failedMessages = append(failedMessages, result.Message)
@@ -288,17 +272,34 @@ func runLadders(
 
 	switch {
 	case len(failedMessages) > 0:
-		return remediatedCondition(incident, reasonFailed, strings.Join(failedMessages, "; ")), nil, 0, nil
+		return incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonFailed,
+			strings.Join(failedMessages, "; "),
+		), nil, 0, nil
 	case len(validated) == 0:
-		return remediatedCondition(incident, reasonSucceeded, "Remediated with no test: "+
-			stage.DeviceNames(untested)), nil, 0, nil
+		return incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonSucceeded,
+			"Remediated with no test: "+stage.DeviceNames(untested),
+		), nil, 0, nil
 	case len(untested) == 0:
-		return remediatedCondition(incident, reasonSucceeded, "Remediated and validated: "+
-			stage.DeviceNames(validated)), nil, 0, nil
+		return incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonSucceeded,
+			"Remediated and validated: "+stage.DeviceNames(validated),
+		), nil, 0, nil
 	}
 
-	return remediatedCondition(incident, reasonSucceeded, "Remediated and validated: "+stage.DeviceNames(validated)+
-		"; remediated with no test: "+stage.DeviceNames(untested)), nil, 0, nil
+	return incidentv1alpha1.StageCondition(
+		incident,
+		conditionType,
+		incidentv1alpha1.ReasonSucceeded,
+		"Remediated and validated: "+stage.DeviceNames(validated)+"; remediated with no test: "+stage.DeviceNames(untested),
+	), nil, 0, nil
 }
 
 // walk runs a ladder from its first step, and reports whether the ladder ends at a passed Validate with tests.

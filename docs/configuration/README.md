@@ -75,12 +75,10 @@ kubectl get incidents -o json | jq '[.items[] | select(.status.quarantine.plan) 
 
 ### 3. Delete the Incidents and Uninstall the Release
 
-With a Node write on, the incident controller keeps a finalizer on each `Incident` while the `Node` has its conditions
-or its state label. Thus delete the `Incident`s while the controller-manager runs, and wait until they are gone:
+Delete the `Incident`s, and check that none stays:
 
 ```bash
 kubectl delete incidents --all
-kubectl wait --for=delete incidents --all --timeout=5m
 kubectl get incidents
 ```
 
@@ -90,14 +88,6 @@ release:
 
 ```bash
 helm uninstall kube-accelerator-health-operator --namespace kube-accelerator-health-operator
-```
-
-When the controller-manager stops first, the `Incident`s keep their finalizer. When they are custom resources, their
-CRD then stays in the state `Terminating`. To end it, remove the finalizer of each `Incident` that stays. Then
-remove the conditions and the label from the `Node`s yourself:
-
-```bash
-kubectl get incidents -o name | xargs -r -n 1 kubectl patch --type merge -p '{"metadata":{"finalizers":null}}'
 ```
 
 ### 4. Remove the Marks of the Quarantines
@@ -272,9 +262,9 @@ No component writes a status into a policy.
 - [Authentication](authentication.md): the tokens, the `Role`s and the `NetworkPolicy` of the callers.
 - [Controller-manager](controller-manager.md): the controllers, their clients and the leader election.
 - [PipelinePolicy](pipeline-policy.md): the rules of the stages.
-- [Quarantine](quarantine.md): the quarantine section and the circuit breaker of a rule.
-- [Drain](drainer.md): the drain section, the pod policies and the device kinds.
-- [Remediation](remediation.md): the remediation and revalidation sections, the cool-down and the action priority.
+- [Quarantine](quarantine.md): the quarantine policy and the circuit breaker of a rule.
+- [Drain](drainer.md): the drain policy, the pod policies and the device kinds.
+- [Remediation](remediation.md): the remediation and revalidation policies, the cool-down and the action priority.
 - [Lifecycle](lifecycle.md): the `LifecyclePolicy`, the new nodes and the readiness criteria.
 - [ValidationTest](validation-tests.md): the files of the tests.
 - [Preflight](preflight.md): the `Preflight` rules, the gangs and the webhook.

@@ -5,6 +5,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // requestEnds counts each end of a RemediationRequest once when the watch of the leader sees it, else never.
@@ -25,8 +26,8 @@ func init() {
 // registerRequestEnds adds 0 for each result of each action of actions to the counter of the ends of the requests.
 func registerRequestEnds(actions []string) {
 	for _, action := range actions {
-		requestEnds.WithLabelValues(action, string(remediationrequests.StateSucceeded))
-		requestEnds.WithLabelValues(action, string(remediationrequests.StateFailed))
+		requestEnds.WithLabelValues(action, string(sharedtypes.RequestStateSucceeded))
+		requestEnds.WithLabelValues(action, string(sharedtypes.RequestStateFailed))
 		requestEnds.WithLabelValues(action, string(remediationrequests.StateRefused))
 	}
 }

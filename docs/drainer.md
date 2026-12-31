@@ -2,7 +2,7 @@
 
 ## Overview
 
-The drain stage moves the workloads off a quarantined node. It follows the drain section of the `PipelinePolicy`: a
+The drain stage moves the workloads off a quarantined node. It follows the drain policy of the `PipelinePolicy`: a
 list of pod policies, each with a mode. A mode says how the pods of the policy leave the node.
 
 ### Why Do You Need This?
@@ -16,18 +16,18 @@ The quarantine keeps new pods off the node. But the pods on the node continue to
 ## How It Works
 
 The drain controller acts on an `Incident` with `Quarantined` `True` at its generation. It skips a deleted or a paused
-`Incident`. For a new generation, it makes a plan:
+`Incident`. For a new generation, or with no stored plan, it makes a plan:
 
 1. It selects the open entry of the highest type, as the quarantine stage does.
-2. It finds the top rule of the `PipelinePolicy`s with a drain section that matches this entry and the `Node`.
+2. It finds the top rule of the `PipelinePolicy`s with a drain policy that matches this entry and the `Node`.
 3. For a node entry, the plan drains the whole node. For a device entry, the plan drains only the pods of the devices
    of the entry, also of the devices whose impacts resolved: a partial drain.
-4. With no open entry, the plan is empty. After an older plan, `Drained` gets the reason `Stopped`.
-5. With no rule, or with `enabled: false`, the stage does not write, and the later stages do not start.
-6. When the plan fails, `Drained` becomes `False` with the reason `Failed` and the error. For example, a drain rule
-   can fail to evaluate. The next pass plans again.
+4. With no rule, or with `enabled: false`, the stage does not write, and the later stages do not start.
+5. When the plan fails, the stage keeps its stored plan. `Drained` keeps its status, its reason and its generation,
+   and shows the error. With no `Drained`, it becomes `False` with the reason `Failed`. For example, a drain rule can
+   fail to evaluate. The next reconcile plans again.
 
-Then, on each pass, the controller runs the next step of the plan:
+Then, on each reconcile, the controller runs the next step of the plan:
 
 1. It lists the pods of the node. Each pod gets the mode of the first pod policy that selects it.
 2. It moves the pods of one mode at a time: `Evict`, then `DeleteAfterTimeout` with the shortest timeout first, then
@@ -48,13 +48,13 @@ The drain ignores these pods:
 - In a drain of the whole node: a pod that is not ready for longer than the NotReady limit. The flag
   `--drainer-not-ready-timeout` sets this limit: 5 minutes by default.
 
-No pass waits. A change of a pod or of a `DrainRequest`, or a time limit, starts the next pass. One pass reads the
-clock once. When a step fails, the message of `Drained` shows the error, and the controller tries again with a
+No reconcile waits. A change of a pod or of a `DrainRequest`, or a time limit, starts the next reconcile. One reconcile
+reads the clock once. When a step fails, the message of `Drained` shows the error, and the controller tries again with a
 backoff. The message lists the errors in the order of the pods. A refusal of a `PodDisruptionBudget` is a wait, not a
 failure: see [Evictions and PodDisruptionBudgets](#evictions-and-poddisruptionbudgets).
 
-A change of a `Node` label that a drain rule reads also starts a pass. This pass is only for a quarantined `Incident`
-of the node with no plan yet. Thus a node that gets the label of a drain rule later drains then.
+A change of a `Node` label that a drain rule reads also starts a reconcile. This reconcile is only for a quarantined
+`Incident` of the node with no plan yet. Thus a node that gets the label of a drain rule later drains then.
 
 ### Drain Modes
 
@@ -65,12 +65,12 @@ of the node with no plan yet. Thus a node that gets the label of a drain rule la
 | `WaitForCompletion` | Waits with no time limit until the pods exit. | Jobs that must end by themselves. |
 | `External` | Gives the pods to a drain plugin in a `DrainRequest`, and waits for the plugin. | Workloads of a scheduler of their own, such as Slurm. |
 | `Skip` | Leaves the pods on the node. The drain does not wait for them. | Pods that can stay on a failed node. |
-| `EvictionRequest` | Not supported yet. A drain section with this mode stops the start. | |
+| `EvictionRequest` | Not supported yet. A drain policy with this mode stops the start. | |
 
 The timeout of `DeleteAfterTimeout` counts from the first step of the drain, and is at least `1m`. The `Incident` keeps
 the start in `status.drain.startedAt`, also across a restart. A new plan starts the timeout again, for example a drain
-that widens to the whole node. A new impact or a repeated failure of the entry also gives a new plan. Thus a drain that starts late, after a pause or after a circuit breaker, gives the pods
-the whole timeout.
+that widens to the whole node. A new impact or a repeated failure of the entry also gives a new plan. Thus a drain that
+starts late, after a pause or after a circuit breaker, gives the pods the whole timeout.
 
 While the drain waits for this timeout, the message of `Drained` names the pods to delete, at most 5. It also gives the
 time of the delete.
@@ -115,7 +115,7 @@ A pod policy selects pods with all of its selectors. The first pod policy that s
 ```yaml
 drain:
   enabled: true
-  policies:
+  podPolicies:
   - namespaces: ["inference-*"]
     mode: Evict
   - namespaces: ["training-*"]
@@ -182,10 +182,10 @@ The mode `Evict` uses the Eviction API. A `PodDisruptionBudget` can refuse an ev
 budget:
 
 - `Drained` stays `False` with the reason `InProgress`, and its message names each refused eviction.
-- The other evictions of the pass go on.
-- The pass runs again after at most 5 seconds, as `kubectl drain` does, or at an earlier time limit of the drain.
+- The other evictions of the reconcile go on.
+- The reconcile runs again after at most 5 seconds, as `kubectl drain` does, or at an earlier time limit of the drain.
 
-Another failure of an eviction, also next to a refusal, fails the pass. Then the controller tries again with a
+Another failure of an eviction, also next to a refusal, fails the reconcile. Then the controller tries again with a
 backoff. The metric `accelerator_health_drainer_pod_evictions_total` counts the evictions by result: `pdb_blocked` for a
 refusal of a `PodDisruptionBudget`, and `throttled` for another `429`, such as the flow control of the kube-apiserver.
 
@@ -199,11 +199,10 @@ plan back.
 
 ### Circuit Breakers
 
-The drain checks the [circuit breakers](circuit-breaker.md) of the policy of its rule before each step. While a breaker
-of the policy is `TRIPPED`, the drain moves no pod. A drain that runs, or a drain of a changed `Incident`, waits:
-`Drained` becomes `False` with the reason `InProgress` and the message `Waiting for a circuit breaker`. A drain that
-ended keeps its condition. The drain goes on after the reset of the breaker and a restart. The `Incident` keeps the
-policy of the drain in `status.drain.policy`.
+The drain checks the [circuit breaker](circuit-breaker.md) of its rule before each step. While that breaker is
+`TRIPPED`, the reconcile stops with one log line: the drain moves no pod and does not write, so `Drained` stays as it
+is. The drain goes on after the reset of the breaker and a restart. The `Incident` keeps the rule of the drain in
+`status.drain.rule`.
 
 ## Known Limits
 

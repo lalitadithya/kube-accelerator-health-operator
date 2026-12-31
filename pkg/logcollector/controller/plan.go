@@ -13,7 +13,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan makes the LogCollectionPlan of the selected entry of spec and the policy of its rule: nil with no rule on.
+// plan makes the LogCollectionPlan of the selected entry of spec and its rule: nil with no rule on.
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: FaultRemediationReconciler.runLogCollector
 func (r *Reconciler) plan(
 	ctx context.Context,
@@ -26,7 +26,7 @@ func (r *Reconciler) plan(
 		return nil, "", nil
 	}
 
-	name := incidentv1alpha1.NodeName(spec)
+	name := spec.NodeMeta.Name
 
 	node := &corev1.Node{}
 	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
@@ -38,22 +38,22 @@ func (r *Reconciler) plan(
 		return nil, "", fmt.Errorf("failed to evaluate the log collection rules: %w", err)
 	}
 
-	if rule.Section == nil || !rule.Section.Enabled {
+	if rule.Policy == nil || !rule.Policy.Enabled {
 		logger.V(2).Info("No rule turns the log collection on", "node", name, "entryType", entry.Type)
 
 		return nil, "", nil
 	}
 
 	plan := &incidentv1alpha1.LogCollectionPlan{
-		Type:       entry.Type,
-		Occurrence: stage.EntryOccurrence(entry),
+		Type:     entry.Type,
+		Revision: stage.EntryRevision(entry),
 	}
 
 	logger.V(2).Info("Planned the log collection",
 		"node", name,
 		"entryType", entry.Type,
-		"occurrence", plan.Occurrence,
+		"revision", plan.Revision,
 		"rule", rule.Name)
 
-	return plan, rule.Policy, nil
+	return plan, rule.Name, nil
 }

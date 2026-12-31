@@ -10,19 +10,10 @@ import (
 	"github.com/valkey-io/valkey-go"
 	"k8s.io/component-base/metrics"
 	"k8s.io/klog/v2"
+
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
 )
-
-// queuePoll is the timeout of the wait of a waiter for its wake-up in Valkey, after which it tries again.
-const queuePoll = 50 * time.Millisecond
-
-// valkeyTick is the step in which Valkey ends a blocked command at its timeout: 1/hz, with the default hz of 10.
-const valkeyTick = 100 * time.Millisecond
-
-// wakeTimeout is the longest wait of a client for the end of the wait of a wake-up.
-const wakeTimeout = queuePoll + valkeyTick + commandTimeout
-
-// staleTime is the time with no try after which the first waiter leaves the queue: twice the gap of a live waiter.
-const staleTime = 2 * wakeTimeout
 
 // Lock is the lock of the groups of one resource in all apiservers.
 type Lock struct {
@@ -47,9 +38,6 @@ type Lock struct {
 	// wakePrefix starts the key of the list that wakes a waiter.
 	wakePrefix string
 
-	// waitDuration observes the wait of each group for the lock.
-	waitDuration metrics.ObserverMetric
-
 	// holdDuration observes the time of each hold, from the take to the release.
 	holdDuration metrics.ObserverMetric
 
@@ -61,18 +49,6 @@ type Lock struct {
 
 	// expired counts the releases that found the lock of another holder, or no lock: the TTL ended the hold.
 	expired metrics.CounterMetric
-}
-
-// Hold is one hold of a lock, from its take to its release.
-type Hold struct {
-	// lock is the lock of the hold.
-	lock *Lock
-
-	// token is the value of the key of the lock while the hold has it.
-	token string
-
-	// acquired is the time of the take.
-	acquired time.Time
 }
 
 // Acquire waits in the queue until it has the lock, or until ctx ends or its deadline passes. An error gives no hold.
@@ -89,13 +65,11 @@ func (l *Lock) Acquire(ctx context.Context) (*Hold, error) {
 
 	err := l.waitInQueue(ctx, token)
 
-	deadline, hasDeadline := ctx.Deadline()
-	deadlinePassed := hasDeadline && !time.Now().Before(deadline)
-	ctxEnded := ctx.Err() != nil || deadlinePassed
+	ctxEnded := groupcommit.Ended(ctx)
 
 	switch {
 	case err == nil:
-		l.waitDuration.Observe(time.Since(started).Seconds())
+		mvcc.ObserveLockWait(l.resource, started)
 
 		hold := &Hold{
 			lock:     l,
@@ -208,39 +182,5 @@ func (l *Lock) leave(ctx context.Context, token string) {
 	if err := leaveScript.Exec(ctx, l.client.valkey, keys, args).Error(); err != nil {
 		l.client.skip()
 		klog.V(2).InfoS("Failed to leave the queue of a lock in Valkey", "resource", l.resource, "err", err)
-	}
-}
-
-// Release frees the lock if the hold has it, and wakes the next waiter. After a failure, Valkey frees it at its TTL.
-func (h *Hold) Release(ctx context.Context) {
-	lock := h.lock
-	lock.holdDuration.Observe(time.Since(h.acquired).Seconds())
-
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
-	defer cancel()
-
-	keys := []string{
-		lock.key,
-		lock.queueKey,
-	}
-	args := []string{
-		h.token,
-		lock.wakePrefix,
-		strconv.FormatInt(lock.client.ttl.Milliseconds(), 10),
-	}
-
-	released, err := releaseScript.Exec(ctx, lock.client.valkey, keys, args).AsInt64()
-
-	switch {
-	case err != nil:
-		lock.client.skip()
-		lock.releaseFailures.Inc()
-		klog.ErrorS(err, "Failed to release the lock of a group in Valkey: Valkey frees it at its TTL",
-			"resource", lock.resource)
-	case released == 0:
-		lock.expired.Inc()
-		klog.V(2).InfoS("The lock of a group expired before its release: another group could start in the hold",
-			"resource", lock.resource,
-			"hold", time.Since(h.acquired))
 	}
 }

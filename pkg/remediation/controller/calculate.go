@@ -12,22 +12,11 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 )
 
-// maxSteps is the most recovery steps of the merged ladder of an entity: the limit of the ladder of one report.
-const maxSteps = 16
-
 // scopes are the scopes of the recovery steps, from the narrowest to the widest.
 var scopes = []incidentv1alpha1.ScopeType{
 	incidentv1alpha1.ScopeDevice,
 	incidentv1alpha1.ScopeNode,
 	incidentv1alpha1.ScopeNodeGroup,
-}
-
-// ladder is one entity of a plan with the steps of its merged recovery ladder, in order.
-type ladder struct {
-	// entity is the entity of the ladder.
-	entity incidentv1alpha1.EntitySelector
-	// steps are a Remediate, a CoolOff and a Validate for each recovery step, up to an Escalate or a Fail.
-	steps []steps.Step
 }
 
 // calculateLadders returns the ladder of each entity of plan, in the order of the plan, or none for no plan.
@@ -56,7 +45,7 @@ func (r *Reconciler) ladderSteps(
 	plan *incidentv1alpha1.RemediationPlan,
 	planned *incidentv1alpha1.RemediationTarget,
 ) []steps.Step {
-	nodeName := incidentv1alpha1.NodeName(&incident.Spec)
+	nodeName := incident.Spec.NodeMeta.Name
 	entityName := planned.Entity.Kind + " " + planned.Entity.Match
 	nodeEntity := incidentv1alpha1.EntitySelector{Kind: incidentv1alpha1.EntityKindNode, Match: nodeName}
 
@@ -103,7 +92,7 @@ func (r *Reconciler) ladderSteps(
 			return append(ladderSteps, widerStep(incident, plan.Type, planned, recoveryStep))
 		}
 
-		requestName := remediationrequests.RequestName(nodeName, planned.Entity, recoveryStep.Action, planned.Occurrence)
+		requestName := remediationrequests.RequestName(nodeName, planned.Entity, recoveryStep.Action, planned.Revision)
 		if errs := validation.IsDNS1123Subdomain(requestName); len(errs) > 0 {
 			message := fmt.Sprintf(
 				"The action %s of %s gives no valid request name: %s",

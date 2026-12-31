@@ -37,6 +37,14 @@ The names of the controllers of the controller-manager. The ServiceAccount of a 
 */}}
 {{- define "kube-accelerator-health-operator.controllers" -}}
 quarantine drainer logcollector remediation validation newnode newnodegate preflight incident
+{{- if include "kube-accelerator-health-operator.reportReaper" . }} incidentreport{{ end }}
+{{- end }}
+
+{{/*
+"true" when the incidentreport controller runs: the history stores its IncidentReports as custom resources.
+*/}}
+{{- define "kube-accelerator-health-operator.reportReaper" -}}
+{{- if and .Values.apiserver.history.enabled (eq .Values.apiserver.history.storage "crd") }}true{{ end }}
 {{- end }}
 
 {{/*

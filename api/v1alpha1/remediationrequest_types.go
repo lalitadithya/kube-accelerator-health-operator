@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -49,6 +50,10 @@ type RemediationRequest struct {
 // RemediationRequestSpec is the remediation that the core asks for.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
 type RemediationRequestSpec struct {
+	// IncidentRef is the Incident of the remediation: the group that serves the Incidents, the kind Incident, the name.
+	// +required
+	IncidentRef corev1.TypedObjectReference `json:"incidentRef"`
+
 	// ImpactSelector selects the entity to remediate: a node, or a device of the node.
 	// +required
 	ImpactSelector EntitySelector `json:"impactSelector"`
@@ -59,7 +64,7 @@ type RemediationRequestSpec struct {
 	// +required
 	RecoveryAction string `json:"recoveryAction"`
 
-	// Parameters are the parameters of the remediation section of the rule that decided the remediation.
+	// Parameters are the parameters of the remediation policy of the rule that decided the remediation.
 	// +kubebuilder:validation:MaxProperties=32
 	// +optional
 	Parameters map[string]string `json:"parameters,omitempty"`

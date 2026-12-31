@@ -6,7 +6,7 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// AddRequests returns stored with each request of added: a higher count of a stored key in place, else at the end.
+// AddRequests returns stored with each request of added: a higher revision of a stored key in place, else at the end.
 func AddRequests(stored, added []incidentv1alpha1.StageRequest) []incidentv1alpha1.StageRequest {
 	requests := slices.Clone(stored)
 
@@ -18,7 +18,7 @@ func AddRequests(stored, added []incidentv1alpha1.StageRequest) []incidentv1alph
 		switch {
 		case storedIndex < 0:
 			requests = append(requests, request)
-		case request.ReopenCount > requests[storedIndex].ReopenCount:
+		case request.Revision > requests[storedIndex].Revision:
 			requests[storedIndex] = request
 		}
 	}

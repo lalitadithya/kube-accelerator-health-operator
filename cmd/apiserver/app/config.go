@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -16,10 +15,8 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	auditinternal "k8s.io/apiserver/pkg/apis/audit"
 	"k8s.io/apiserver/pkg/audit"
-	"k8s.io/apiserver/pkg/authorization/authorizer"
-	"k8s.io/apiserver/pkg/registry/generic"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -39,7 +36,6 @@ import (
 	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
@@ -51,16 +47,10 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight"
+	preflightwebhook "github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight/webhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
 )
-
-// openAPITitle is the title of the OpenAPI documents of the apiserver.
-const openAPITitle = "API server of the accelerator health pipeline"
-
-// serviceName is the service.name of the spans of the apiserver.
-const serviceName = "accelerator-health-apiserver"
 
 // Config is the configuration of the apiserver: the generic API server, the gRPC server and the clients.
 type Config struct {
@@ -89,55 +79,13 @@ type Config struct {
 	Overrides *override.Overrides
 
 	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
-	Preflight *preflight.Webhook
+	Preflight *preflightwebhook.Webhook
 
 	// IncidentWebhook checks the writes of the Incidents and the IncidentReports of custom resources, or is nil.
 	IncidentWebhook *incidentwebhook.Webhook
 
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
 	Tracer componenttracing.TracerProvider
-}
-
-// completedConfig is the Config after Complete.
-type completedConfig struct {
-	// Options are the completed options of the apiserver.
-	Options apiserveroptions.CompletedOptions
-
-	// APIServer is the completed configuration of the generic API server.
-	APIServer server.CompletedConfig
-
-	// GRPC is the completed configuration of the gRPC server of the incident service.
-	GRPC grpcserver.CompletedConfig
-
-	// Client reads the policies, and writes the webhook entry and the custom resources, with no cache.
-	Client client.Client
-
-	// Nodes is the cache of the names and the UIDs of the Nodes, which the incident service reads.
-	Nodes ctrlcache.Cache
-
-	// Reviews creates the TokenReviews and the SubjectAccessReviews of the callers of the incident gRPC API.
-	Reviews kubernetes.Interface
-
-	// Policies are the PipelinePolicies at the start, for the skips of the incident service.
-	Policies *pipelinepolicy.Policies
-
-	// Overrides are the override rules of the incident service at the start, or nil for none.
-	Overrides *override.Overrides
-
-	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
-	Preflight *preflight.Webhook
-
-	// IncidentWebhook checks the writes of the Incidents and the IncidentReports of custom resources, or is nil.
-	IncidentWebhook *incidentwebhook.Webhook
-
-	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
-	Tracer componenttracing.TracerProvider
-}
-
-// CompletedConfig is the Config after Complete.
-type CompletedConfig struct {
-	// Only this package can create the private pointer, so a CompletedConfig comes from Complete.
-	*completedConfig
 }
 
 // Complete fills in the fields that have no value.
@@ -197,13 +145,9 @@ func NewConfig(ctx context.Context, opts apiserveroptions.CompletedOptions) (_ *
 		return nil, fmt.Errorf("failed to create the webhooks: %w", err)
 	}
 
-	secure := opts.RecommendedOptions.SecureServing
-	opts.GRPC.CertFile = secure.ServerCert.CertKey.CertFile
-	opts.GRPC.KeyFile = secure.ServerCert.CertKey.KeyFile
-	opts.GRPC.CipherSuites = secure.CipherSuites
-	opts.GRPC.MinTLSVersion = secure.MinTLSVersion
+	secure := opts.RecommendedOptions.SecureServing.SecureServingOptions
 
-	if err = opts.GRPC.ApplyTo(ctx, &config.GRPC.SecureServing); err != nil {
+	if err = opts.GRPC.ApplyTo(ctx, secure, &config.GRPC.SecureServing); err != nil {
 		return nil, fmt.Errorf("failed to apply the serving options of the gRPC API: %w", err)
 	}
 
@@ -253,7 +197,7 @@ func newPreflightWebhook(
 	opts apiserveroptions.CompletedOptions,
 	reader client.Reader,
 	tests map[string]*incidentv1alpha1.ValidationTest,
-) (*preflight.Webhook, error) {
+) (*preflightwebhook.Webhook, error) {
 	policies, err := lifecyclepolicy.Load(ctx, reader)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the LifecyclePolicies: %w", err)
@@ -264,12 +208,12 @@ func newPreflightWebhook(
 	var template *admissionregistrationv1.MutatingWebhookConfiguration
 
 	if opts.PreflightWebhookTemplate != "" {
-		if template, err = preflight.ReadTemplate(opts.PreflightWebhookTemplate); err != nil {
+		if template, err = preflightwebhook.ReadTemplate(opts.PreflightWebhookTemplate); err != nil {
 			return nil, fmt.Errorf("failed to read --preflight-webhook-template: %w", err)
 		}
 	}
 
-	webhook, err := preflight.NewWebhook(ctx, policies, tests, template, opts.IncidentRelaySocket)
+	webhook, err := preflightwebhook.NewWebhook(ctx, policies, tests, template, opts.IncidentRelaySocket)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check the Preflight rules: %w", err)
 	}
@@ -309,12 +253,10 @@ func (c *Config) newIncidentWebhook(ctx context.Context) (*incidentwebhook.Webho
 	klog.InfoS("The webhook of the Incidents takes the writes of this user as the writes of the incident service",
 		"user", username)
 
-	return incidentwebhook.New(username, c.APIServer.ExtraConfig.IncidentController), nil
-}
+	extra := c.APIServer.ExtraConfig
 
-// tokenReviewTimeout is the longest time of one TokenReview or SubjectAccessReview call: client-go sets no timeout.
-// NVSentinel: platform-connectors/pkg/auth/validator.go: tokenReviewTimeout
-const tokenReviewTimeout = 10 * time.Second
+	return incidentwebhook.New(username, extra.IncidentController, extra.IncidentControllerUser), nil
+}
 
 // newClient creates the clients of the kube-apiserver, and the Node cache, which starts with the server.
 func (c *Config) newClient() error {
@@ -407,8 +349,6 @@ func NewAPIServerConfig(
 	storageShutdown := make(chan struct{})
 
 	extra := server.ExtraConfig{
-		ServeIncidents:      opts.IncidentsInDatabase(),
-		ServeReports:        opts.ReportsInDatabase(),
 		Clock:               clock.RealClock{},
 		Disconnect:          func() {},
 		ShutdownStorage:     sync.OnceFunc(func() { close(storageShutdown) }),
@@ -418,6 +358,7 @@ func NewAPIServerConfig(
 
 	if namespace, name, found := strings.Cut(opts.IncidentControllerServiceAccount, ":"); found {
 		extra.IncidentController = namespace + "/" + name
+		extra.IncidentControllerUser = serviceaccount.MakeUsername(namespace, name)
 	}
 
 	if extra.AuditPolicy, err = applyAudit(opts, &config.Config); err != nil {
@@ -426,9 +367,9 @@ func NewAPIServerConfig(
 
 	switch {
 	case opts.MongoDB():
-		extra.Storage, extra.Disconnect, err = mongoDBStorage(ctx, opts, config.TracerProvider, storageShutdown)
+		err = mongoDBStorage(ctx, opts, config.TracerProvider, storageShutdown, &extra)
 	case opts.PostgreSQL():
-		extra.Storage, extra.Disconnect, err = postgreSQLStorage(ctx, opts, storageShutdown)
+		err = postgreSQLStorage(ctx, opts, storageShutdown, &extra)
 	}
 
 	if err != nil {
@@ -463,34 +404,27 @@ func applyAudit(
 	return policy, nil
 }
 
-// noRESTAudit is the audit policy of an apiserver with no database, which writes no event for its API: it serves none.
-type noRESTAudit struct{}
-
-// EvaluatePolicyRule returns the level None for each request.
-func (noRESTAudit) EvaluatePolicyRule(authorizer.Attributes) audit.RequestAuditConfig {
-	return audit.RequestAuditConfig{Level: auditinternal.LevelNone}
-}
-
-// mongoDBStorage returns the storages of the resources on one client of MongoDB, and a function that disconnects it.
+// mongoDBStorage sets in extra the storages of the resources in the database on one client of MongoDB.
 func mongoDBStorage(
 	ctx context.Context,
 	opts apiserveroptions.CompletedOptions,
 	tracerProvider trace.TracerProvider,
 	shutdown <-chan struct{},
-) (generic.StorageDecorator, func(), error) {
+	extra *server.ExtraConfig,
+) error {
 	client, err := connectMongoDB(ctx, opts, tracerProvider)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create the client of MongoDB: %w", err)
+		return fmt.Errorf("failed to create the client of MongoDB: %w", err)
 	}
 
 	lockClient, err := newLockClient(opts)
 	if err != nil {
 		lockErr := fmt.Errorf("failed to create the client of the lock: %w", err)
 
-		return nil, nil, errors.Join(lockErr, mongodb.Disconnect(client))
+		return errors.Join(lockErr, mongodb.Disconnect(client))
 	}
 
-	disconnect := func() {
+	extra.Disconnect = func() {
 		if err := mongodb.Disconnect(client); err != nil {
 			klog.ErrorS(err, "Failed to disconnect from MongoDB")
 		}
@@ -508,13 +442,19 @@ func mongoDBStorage(
 		ShutdownDelay: opts.GenericServerRunOptions.ShutdownDelayDuration,
 	}
 
-	history := mongodb.History{
-		Resource:  incidentreport.Resource,
-		Retention: opts.HistoryRetention,
-		Clock:     clock.RealClock{},
+	if opts.IncidentsInDatabase() {
+		extra.IncidentStorage = mongodb.NewDecorator(client, opts.MongoDBDatabase, groupOptions, lockClient)
 	}
 
-	return mongodb.NewDecorator(client, opts.MongoDBDatabase, groupOptions, lockClient, history), disconnect, nil
+	if opts.ReportsInDatabase() {
+		history := mongodb.History{
+			Retention: opts.HistoryRetention,
+			Clock:     clock.RealClock{},
+		}
+		extra.ReportStorage = mongodb.NewHistoryDecorator(client, opts.MongoDBDatabase, groupOptions, lockClient, history)
+	}
+
+	return nil
 }
 
 // newLockClient returns the client of the lock in the Valkey of --valkey-address, or nil with no address.
@@ -578,18 +518,19 @@ func connectMongoDB(
 	return client, nil
 }
 
-// postgreSQLStorage returns the storages of the resources on one client of PostgreSQL, and a function that closes it.
+// postgreSQLStorage sets in extra the storages of the resources in the database on one client of PostgreSQL.
 func postgreSQLStorage(
 	ctx context.Context,
 	opts apiserveroptions.CompletedOptions,
 	shutdown <-chan struct{},
-) (generic.StorageDecorator, func(), error) {
+	extra *server.ExtraConfig,
+) error {
 	client, err := connectPostgreSQL(ctx, opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create the client of PostgreSQL: %w", err)
+		return fmt.Errorf("failed to create the client of PostgreSQL: %w", err)
 	}
 
-	closeClient := func() {
+	extra.Disconnect = func() {
 		if err := client.Close(); err != nil {
 			klog.ErrorS(err, "Failed to close the client of PostgreSQL")
 		}
@@ -603,13 +544,19 @@ func postgreSQLStorage(
 		ShutdownDelay: opts.GenericServerRunOptions.ShutdownDelayDuration,
 	}
 
-	history := postgresql.History{
-		Resource:  incidentreport.Resource,
-		Retention: opts.HistoryRetention,
-		Clock:     clock.RealClock{},
+	if opts.IncidentsInDatabase() {
+		extra.IncidentStorage = postgresql.NewDecorator(client, opts.PostgreSQLSchema, groupOptions)
 	}
 
-	return postgresql.NewDecorator(client, opts.PostgreSQLSchema, groupOptions, history), closeClient, nil
+	if opts.ReportsInDatabase() {
+		history := postgresql.History{
+			Retention: opts.HistoryRetention,
+			Clock:     clock.RealClock{},
+		}
+		extra.ReportStorage = postgresql.NewHistoryDecorator(client, opts.PostgreSQLSchema, groupOptions, history)
+	}
+
+	return nil
 }
 
 // connectPostgreSQL connects to the PostgreSQL of --postgresql-uri-file; its errors never show the connection string.

@@ -16,20 +16,6 @@ import (
 	"k8s.io/klog/v2"
 )
 
-const (
-	// Ratio is the part of the memory limit of the cgroup that the soft memory limit takes.
-	Ratio = 0.9
-
-	// CgroupRoot is the mount point of the cgroup file system in a container.
-	CgroupRoot = "/sys/fs/cgroup"
-
-	// Interval is the time between two reads of the memory limit of the cgroup.
-	Interval = 30 * time.Second
-
-	// v1Unlimited is the lowest value of memory.limit_in_bytes of cgroup v1 that means no limit.
-	v1Unlimited = int64(1) << 62
-)
-
 // Start sets the soft memory limit from the cgroup under root now and after each interval, unless GOMEMLIMIT is set.
 func Start(ctx context.Context, root string, interval time.Duration) {
 	logger := klog.FromContext(ctx)
@@ -87,15 +73,17 @@ func update(logger klog.Logger, root string, last int64) int64 {
 // Limit returns the memory limit in bytes of the cgroup under root, version 2 or 1, or 0 for no limit.
 func Limit(root string) (int64, error) {
 	data, err := os.ReadFile(filepath.Join(root, "memory.max"))
-	if errors.Is(err, fs.ErrNotExist) {
-		data, err = os.ReadFile(filepath.Join(root, "memory", "memory.limit_in_bytes"))
-	}
-
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			data, err = os.ReadFile(filepath.Join(root, "memory", "memory.limit_in_bytes"))
+		}
 	}
 
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+
 		return 0, fmt.Errorf("failed to read the memory limit of the cgroup: %w", err)
 	}
 

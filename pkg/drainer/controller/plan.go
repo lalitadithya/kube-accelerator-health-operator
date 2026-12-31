@@ -12,49 +12,50 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan makes the DrainPlan of the selected entry of spec and the policy of its rule: nil with none, off with no rule.
+// plan makes the DrainPlan of the selected entry of spec and its rule: off with no open entry or no rule.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.decideFault
 // NVSentinel: commons/pkg/drain/drain.go: PartialDrainEntity
 func (r *Reconciler) plan(
 	ctx context.Context,
 	spec *incidentv1alpha1.IncidentSpec,
-) (plan *incidentv1alpha1.DrainPlan, policy string, enabled bool, err error) {
+) (plan *incidentv1alpha1.DrainPlan, ruleName string, enabled bool, err error) {
 	logger := klog.FromContext(ctx)
+	name := spec.NodeMeta.Name
 
 	entry := stage.SelectedEntry(spec)
 	if entry == nil {
-		return nil, "", true, nil
-	}
+		logger.V(2).Info("Skipped the reconcile: no entry is open", "node", name)
 
-	name := incidentv1alpha1.NodeName(spec)
+		return nil, "", false, nil
+	}
 
 	node := &corev1.Node{}
 	if err = r.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
 		return nil, "", false, fmt.Errorf("failed to read node %s from the cache: %w", name, err)
 	}
 
-	section, policy, err := r.evaluator.PlanSection(ctx, entry, node)
+	policy, ruleName, err := r.evaluator.PlanPolicy(ctx, entry, node)
 	if err != nil {
-		return nil, "", false, fmt.Errorf("failed to find the drain section of the entry: %w", err)
+		return nil, "", false, fmt.Errorf("failed to find the drain policy of the entry: %w", err)
 	}
 
-	if section == nil {
+	if policy == nil {
 		return nil, "", false, nil
 	}
 
 	plan = &incidentv1alpha1.DrainPlan{
-		Type:       entry.Type,
-		Devices:    stage.DrainScope(entry),
-		Policies:   section.DeepCopy().Policies,
-		Occurrence: stage.EntryOccurrence(entry),
+		Type:        entry.Type,
+		Devices:     stage.DrainScope(entry),
+		PodPolicies: policy.DeepCopy().PodPolicies,
+		Revision:    stage.EntryRevision(entry),
 	}
 
 	logger.V(2).Info("Planned the drain",
 		"node", name,
 		"entryType", entry.Type,
 		"devices", plan.Devices,
-		"occurrence", plan.Occurrence,
-		"policy", policy)
+		"revision", plan.Revision,
+		"rule", ruleName)
 
-	return plan, policy, true, nil
+	return plan, ruleName, true, nil
 }

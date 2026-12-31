@@ -18,6 +18,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // transactionOptions are the options of the transaction of a group: snapshot reads, majority writes, on the primary.
@@ -26,46 +27,8 @@ var transactionOptions = options.Transaction().
 	SetWriteConcern(writeconcern.Majority()).
 	SetReadPreference(readpref.Primary())
 
-// The error labels of MongoDB that the transaction of a group reads.
-const (
-	// labelTransientTransaction tells that the transaction aborted, and that it can run again.
-	labelTransientTransaction = "TransientTransactionError"
-
-	// labelUnknownCommitResult tells that a commit can have run, and that it can run again.
-	labelUnknownCommitResult = "UnknownTransactionCommitResult"
-)
-
-// The waits before a run of the transaction of a group after a transient error: a random part of the wait.
-const (
-	// firstRetryWait is the wait before the second run.
-	firstRetryWait = 5 * time.Millisecond
-
-	// maxRetryWait is the longest wait before a run.
-	maxRetryWait = 500 * time.Millisecond
-)
-
-// written is the result of the transaction of a group: the revisions of the writes that passed, and the time before.
-type written struct {
-	// first is the revision of the first write that passed.
-	first int64
-
-	// count is the number of the writes that passed. Their revisions start at first.
-	count int64
-
-	// from is the operation time of the increment: the state of exactly first-1.
-	from bson.Timestamp
-}
-
 // Write implements mvcc.Driver: the committer writes it in a group, whose transaction reads the entry that it replaces.
 func (d *Driver) Write(ctx context.Context, key string, value []byte, expected int64) (int64, error) {
-	if expected == 0 && value == nil {
-		return 0, errors.New("a create needs a value")
-	}
-
-	if len(value) > mvcc.MaxValueSize {
-		return 0, mvcc.ErrTooLarge
-	}
-
 	return d.committer.Write(ctx, key, value, expected)
 }
 
@@ -130,21 +93,26 @@ func (d *Driver) runTransaction(
 
 	for {
 		committed, err := d.tryTransaction(ctx, session, group)
+		if err != nil {
+			runAgain := hasErrorLabel(err, labelTransientTransaction) && !groupcommit.Ended(ctx)
+			if !runAgain {
+				return written{}, err
+			}
 
-		runAgain := hasErrorLabel(err, labelTransientTransaction) && !groupcommit.Ended(ctx)
-		if !runAgain {
-			return committed, err
+			transactionRetries.WithLabelValues(d.resource).Inc()
+
+			select {
+			case <-ctx.Done():
+				return written{}, fmt.Errorf("failed to run the transaction again before the deadline of the group: %w", err)
+			case <-time.After(rand.N(retryWait)): //nolint:gosec // The wait of a retry needs no secure random number.
+			}
+
+			retryWait = min(retryWait+retryWait/2, maxRetryWait)
+
+			continue
 		}
 
-		transactionRetries.WithLabelValues(d.resource).Inc()
-
-		select {
-		case <-ctx.Done():
-			return written{}, fmt.Errorf("failed to run the transaction again before the deadline of the group: %w", err)
-		case <-time.After(rand.N(retryWait)): //nolint:gosec // The wait of a retry needs no secure random number.
-		}
-
-		retryWait = min(retryWait+retryWait/2, maxRetryWait)
+		return committed, nil
 	}
 }
 
@@ -167,16 +135,16 @@ func (d *Driver) tryTransaction(
 
 	for {
 		err := session.CommitTransaction(ctx)
-		commitAgain := hasErrorLabel(err, labelUnknownCommitResult) && !isMaxTimeMSExpired(err) && !groupcommit.Ended(ctx)
+		if err != nil {
+			commitAgain := hasErrorLabel(err, labelUnknownCommitResult) && !isMaxTimeMSExpired(err) && !groupcommit.Ended(ctx)
+			if commitAgain {
+				continue
+			}
 
-		switch {
-		case err == nil:
-			return committed, nil
-		case commitAgain:
-			continue
-		default:
 			return written{}, fmt.Errorf("failed to commit the transaction: %w", err)
 		}
+
+		return committed, nil
 	}
 }
 
@@ -200,9 +168,7 @@ func (d *Driver) writeGroup(ctx context.Context, group *groupcommit.Group) (writ
 	}
 
 	count := int64(len(passed))
-	incrementedValue := options.FindOneAndUpdate().
-		SetReturnDocument(options.After).
-		SetProjection(counterValue)
+	incrementedValue := options.FindOneAndUpdate().SetReturnDocument(options.After)
 
 	var counter counterDocument
 
@@ -242,7 +208,12 @@ func (d *Driver) storedEntries(ctx context.Context, group *groupcommit.Group) (m
 		projection = allFields
 	}
 
-	entries, err := d.find(ctx, bson.D{{Key: fieldID, Value: bson.D{{Key: "$in", Value: ids}}}}, 0, projection)
+	entries, err := d.find(
+		ctx,
+		bson.D{{Key: sharedtypes.MongoDBIDField, Value: bson.D{{Key: "$in", Value: ids}}}},
+		0,
+		projection,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find the documents of the keys: %w", err)
 	}
@@ -270,19 +241,19 @@ func (d *Driver) writeDocuments(ctx context.Context, passed []*groupcommit.Write
 
 		switch {
 		case write.Replaced == nil:
-			created := document(id, write.Value, revision, revision, false)
+			created := document(id, write.Value, revision, false)
 			if d.history != nil {
 				created = append(created, bson.E{Key: fieldCreatedAt, Value: d.history.Clock.Now()})
 			}
 
 			models = append(models, mongo.NewInsertOneModel().SetDocument(created))
 		case write.Value != nil:
-			updated := document(id, write.Value, revision, write.Replaced.CreateRevision, false)
+			updated := document(id, write.Value, revision, false)
 			models = append(models, replaceEntry(id, write.Replaced, updated))
 		default:
-			tombstone := document(id, write.Replaced.Value, revision, write.Replaced.CreateRevision, true)
+			tombstone := document(id, write.Replaced.Value, revision, true)
 			deleteTombstone := mongo.NewDeleteOneModel().
-				SetFilter(bson.D{{Key: fieldID, Value: id}, {Key: fieldRev, Value: revision}})
+				SetFilter(bson.D{{Key: sharedtypes.MongoDBIDField, Value: id}, {Key: fieldRev, Value: revision}})
 			models = append(models, replaceEntry(id, write.Replaced, tombstone), deleteTombstone)
 		}
 
@@ -305,7 +276,7 @@ func (d *Driver) writeDocuments(ctx context.Context, passed []*groupcommit.Write
 // replaceEntry returns the replace of the document of the stored entry by replacement, while it has its mod revision.
 func replaceEntry(id string, stored *mvcc.Entry, replacement bson.D) mongo.WriteModel {
 	return mongo.NewReplaceOneModel().
-		SetFilter(bson.D{{Key: fieldID, Value: id}, {Key: fieldRev, Value: stored.ModRevision}}).
+		SetFilter(bson.D{{Key: sharedtypes.MongoDBIDField, Value: id}, {Key: fieldRev, Value: stored.ModRevision}}).
 		SetReplacement(replacement)
 }
 

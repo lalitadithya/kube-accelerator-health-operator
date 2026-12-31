@@ -13,7 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/apis/example"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // The waits and the values of the specs of the groups.
@@ -110,7 +111,7 @@ func holdRows(ctx context.Context, query string, args ...any) (release func()) {
 func startBlocker(ctx context.Context, driver *Driver, schemaName string) (<-chan writeResult, func()) {
 	GinkgoHelper()
 
-	release := holdRows(ctx, "SELECT revision FROM "+table(schemaName, metaSuffix)+" FOR UPDATE")
+	release := holdRows(ctx, "SELECT revision FROM "+table(schemaName, sharedtypes.MetaSuffix)+" FOR UPDATE")
 	blocker := startWrite(ctx, driver, "/pods/ns/blocker", podValue("blocker"), 0)
 
 	waitsForLock := func() (int, error) {
@@ -153,7 +154,7 @@ func installSlowCommit(ctx context.Context, schemaName, name string, seconds int
 	createTrigger := fmt.Sprintf(
 		"CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON %s DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "+
 			"EXECUTE FUNCTION %s.slow_commit()",
-		table(schemaName, objectsSuffix),
+		table(schemaName, sharedtypes.ObjectsSuffix),
 		quotedSchema,
 	)
 
@@ -197,7 +198,7 @@ var _ = Describe("The groups of writes of the PostgreSQL driver", func() {
 			blocked := receive(blocker)
 			Expect(blocked.err).NotTo(HaveOccurred())
 			Expect(receive(first).revision).To(Equal(blocked.revision + 1))
-			Expect(receive(refused).err).To(MatchError(mvcc.ErrConflict))
+			Expect(receive(refused).err).To(MatchError(sharederrors.ErrConflict))
 			Expect(receive(second).revision).To(Equal(blocked.revision + 2))
 
 			Expect(commitsOf(ctx, schemaName, blocked.revision+1, blocked.revision+2)).To(Equal(1), "one commit")
@@ -224,12 +225,12 @@ var _ = Describe("The groups of writes of the PostgreSQL driver", func() {
 			Expect(receive(deleted).revision).To(Equal(blocked.revision + 1))
 			Expect(receive(created).revision).To(Equal(blocked.revision + 2))
 			Expect(receive(firstUpdate).revision).To(Equal(blocked.revision + 3))
-			Expect(receive(secondUpdate).err).To(MatchError(mvcc.ErrConflict))
+			Expect(receive(secondUpdate).err).To(MatchError(sharederrors.ErrConflict))
 			Expect(commitsOf(ctx, schemaName, blocked.revision+1, blocked.revision+3)).To(Equal(1), "one commit")
 
 			entry, _, err := driver.Get(ctx, "/pods/ns/recreated")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(entry.CreateRevision).To(Equal(blocked.revision + 2))
+			Expect(entry.ModRevision).To(Equal(blocked.revision + 2))
 
 			nextEvent(watcher)
 			Expect(nextEvent(watcher).Type).To(Equal(watch.Deleted))
@@ -254,7 +255,7 @@ var _ = Describe("The groups of writes of the PostgreSQL driver", func() {
 			release()
 
 			Expect(receive(blocker).err).NotTo(HaveOccurred())
-			Expect(receive(refused).err).To(MatchError(mvcc.ErrConflict))
+			Expect(receive(refused).err).To(MatchError(sharederrors.ErrConflict))
 			Consistently(late).
 				WithTimeout(lateCommit*time.Second/4).
 				ShouldNot(Receive(), "the commit of the group still runs")
@@ -315,7 +316,7 @@ var _ = Describe("The groups of writes of the PostgreSQL driver", func() {
 			stored := write(ctx, driver, "/pods/ns/held", podValue("held"), 0)
 			releaseEntry := holdRows(
 				ctx,
-				"SELECT key FROM "+table(schemaName, objectsSuffix)+" WHERE key = $1 FOR UPDATE",
+				"SELECT key FROM "+table(schemaName, sharedtypes.ObjectsSuffix)+" WHERE key = $1 FOR UPDATE",
 				[]byte("/pods/ns/held"),
 			)
 

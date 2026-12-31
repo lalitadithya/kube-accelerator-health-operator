@@ -18,20 +18,16 @@ type ClientConfiguration struct {
 type QuarantineControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
 	ConcurrentReconciles int
-	// NormalEventQPS is the most `Normal` Events that the controller writes each second.
-	NormalEventQPS float32
 }
 
 // DrainerControllerConfiguration is the configuration of the drainer.
 type DrainerControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
 	ConcurrentReconciles int
-	// NormalEventQPS is the most `Normal` Events that the controller writes each second.
-	NormalEventQPS float32
 	// DeviceConfig is the YAML file of the DeviceConfiguration of the node-agent.
 	DeviceConfig string
 	// Namespace is the namespace of the DrainRequests.
@@ -46,10 +42,8 @@ type DrainerControllerConfiguration struct {
 type LogCollectorControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
 	ConcurrentReconciles int
-	// NormalEventQPS is the most `Normal` Events that the controller writes each second.
-	NormalEventQPS float32
 	// PodFile is the YAML file of the pod that collects the logs of a node: a v1 Pod.
 	PodFile string
 	// Namespace is the namespace of the pods that collect the logs.
@@ -60,10 +54,8 @@ type LogCollectorControllerConfiguration struct {
 type RemediationControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
 	ConcurrentReconciles int
-	// NormalEventQPS is the most `Normal` Events that the controller writes each second.
-	NormalEventQPS float32
 	// CoolDown is the longest wait for the impacts of an entity to resolve after the success of its RemediationRequest.
 	CoolDown time.Duration
 	// ActionPriority is the order of the recovery actions in a merged ladder, the first action first.
@@ -74,7 +66,7 @@ type RemediationControllerConfiguration struct {
 type ValidationControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
 	ConcurrentReconciles int
 	// TestNamespace is the namespace of the test objects of the validation tests.
 	TestNamespace string
@@ -96,7 +88,7 @@ type NewNodeControllerConfiguration struct {
 type NewNodeGateControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
 	ConcurrentReconciles int
 }
 
@@ -104,7 +96,7 @@ type NewNodeGateControllerConfiguration struct {
 type PreflightControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
 	ConcurrentReconciles int
 }
 
@@ -112,12 +104,16 @@ type PreflightControllerConfiguration struct {
 type IncidentControllerConfiguration struct {
 	// Client is the rate limit of the client of the controller.
 	Client ClientConfiguration
-	// ConcurrentReconciles is the number of passes that the controller runs at the same time.
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
 	ConcurrentReconciles int
 	// IncidentTTL is the time with no activity before the delete of an Incident whose response is not paused.
 	IncidentTTL time.Duration
-	// NodeConditions turns on the conditions of the entry types of the Incidents on their Nodes.
-	NodeConditions bool
-	// NodeStateLabel turns on the state label of the pipeline on the Nodes of the Incidents.
-	NodeStateLabel bool
+}
+
+// IncidentReportControllerConfiguration is the configuration of the incidentreport controller.
+type IncidentReportControllerConfiguration struct {
+	// Client is the rate limit of the client of the controller.
+	Client ClientConfiguration
+	// ConcurrentReconciles is the number of reconciles that the controller runs at the same time.
+	ConcurrentReconciles int
 }

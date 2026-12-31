@@ -18,7 +18,7 @@ import (
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
 		v1alpha1.AttemptStatus{}.OpenAPIModelName():              schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AttemptStatus(ref),
-		v1alpha1.CircuitBreaker{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreaker(ref),
+		v1alpha1.CircuitBreakerPolicy{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreakerPolicy(ref),
 		v1alpha1.ConditionMatch{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ConditionMatch(ref),
 		v1alpha1.Cordon{}.OpenAPIModelName():                     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(ref),
 		v1alpha1.DeviceConfiguration{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceConfiguration(ref),
@@ -26,13 +26,12 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.DeviceKind{}.OpenAPIModelName():                 schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceKind(ref),
 		v1alpha1.DeviceSource{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DeviceSource(ref),
 		v1alpha1.DrainPlan{}.OpenAPIModelName():                  schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan(ref),
+		v1alpha1.DrainPolicy{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPolicy(ref),
 		v1alpha1.DrainRequest{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequest(ref),
 		v1alpha1.DrainRequestList{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestList(ref),
 		v1alpha1.DrainRequestSpec{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestSpec(ref),
 		v1alpha1.DrainRequestStatus{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequestStatus(ref),
-		v1alpha1.DrainSection{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSection(ref),
 		v1alpha1.DrainStatus{}.OpenAPIModelName():                schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStatus(ref),
-		v1alpha1.EntityImpacted{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntityImpacted(ref),
 		v1alpha1.EntitySelector{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntitySelector(ref),
 		v1alpha1.GangDiscovery{}.OpenAPIModelName():              schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GangDiscovery(ref),
 		v1alpha1.GroupVersionResource{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_GroupVersionResource(ref),
@@ -51,7 +50,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.LifecyclePolicySpec{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecyclePolicySpec(ref),
 		v1alpha1.LifecycleRule{}.OpenAPIModelName():              schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LifecycleRule(ref),
 		v1alpha1.LogCollectionPlan{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollectionPlan(ref),
-		v1alpha1.LogCollectionSection{}.OpenAPIModelName():       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollectionSection(ref),
+		v1alpha1.LogCollectionPolicy{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollectionPolicy(ref),
 		v1alpha1.LogCollectionStatus{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollectionStatus(ref),
 		v1alpha1.Match{}.OpenAPIModelName():                      schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Match(ref),
 		v1alpha1.NodeMeta{}.OpenAPIModelName():                   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_NodeMeta(ref),
@@ -68,7 +67,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.PostgreSQLStatementsSpec{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQLStatementsSpec(ref),
 		v1alpha1.QuarantineLabel{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineLabel(ref),
 		v1alpha1.QuarantinePlan{}.OpenAPIModelName():             schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantinePlan(ref),
-		v1alpha1.QuarantineSection{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineSection(ref),
+		v1alpha1.QuarantinePolicy{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantinePolicy(ref),
 		v1alpha1.QuarantineStatus{}.OpenAPIModelName():           schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineStatus(ref),
 		v1alpha1.QuarantineTaint{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineTaint(ref),
 		v1alpha1.ReadinessConfiguration{}.OpenAPIModelName():     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReadinessConfiguration(ref),
@@ -76,15 +75,15 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.ReadinessCriterion{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReadinessCriterion(ref),
 		v1alpha1.RecoveryStep{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RecoveryStep(ref),
 		v1alpha1.RemediationPlan{}.OpenAPIModelName():            schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationPlan(ref),
+		v1alpha1.RemediationPolicy{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationPolicy(ref),
 		v1alpha1.RemediationRequest{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequest(ref),
 		v1alpha1.RemediationRequestList{}.OpenAPIModelName():     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestList(ref),
 		v1alpha1.RemediationRequestSpec{}.OpenAPIModelName():     schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestSpec(ref),
 		v1alpha1.RemediationRequestStatus{}.OpenAPIModelName():   schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationRequestStatus(ref),
-		v1alpha1.RemediationSection{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationSection(ref),
 		v1alpha1.RemediationStatus{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationStatus(ref),
 		v1alpha1.RemediationTarget{}.OpenAPIModelName():          schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationTarget(ref),
 		v1alpha1.ReportImpact{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImpact(ref),
-		v1alpha1.RevalidationSection{}.OpenAPIModelName():        schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationSection(ref),
+		v1alpha1.RevalidationPolicy{}.OpenAPIModelName():         schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationPolicy(ref),
 		v1alpha1.Rule{}.OpenAPIModelName():                       schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Rule(ref),
 		v1alpha1.SkippedStatus{}.OpenAPIModelName():              schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_SkippedStatus(ref),
 		v1alpha1.StageRequest{}.OpenAPIModelName():               schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_StageRequest(ref),
@@ -237,11 +236,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_AttemptSt
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreaker(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_CircuitBreakerPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "CircuitBreaker stops the quarantines of a rule when too many nodes of its pool fail at the same time.",
+				Description: "CircuitBreakerPolicy stops the quarantines of a rule when too many nodes of its pool fail at the same time.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
@@ -313,8 +312,19 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Cordon(re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Cordon marks a node unschedulable, and has no fields.",
+				Description: "Cordon marks a node unschedulable when it is enabled.",
 				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"enabled": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Enabled is true when the quarantine marks the node unschedulable.",
+							Default:     false,
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"enabled"},
 			},
 		},
 	}
@@ -487,7 +497,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainPlan is the drain that the stage planned from one entry and the drain section of its rule.",
+				Description: "DrainPlan is the drain that the stage planned from one entry and the drain policy of its rule.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"type": {
@@ -515,14 +525,14 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan
 							},
 						},
 					},
-					"policies": {
+					"podPolicies": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
 								"x-kubernetes-list-type": "atomic",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Policies are the pod policies of the drain section of the rule, in order.",
+							Description: "PodPolicies are the pod policies of the drain policy of the rule, in order.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -533,9 +543,9 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan
 							},
 						},
 					},
-					"occurrence": {
+					"revision": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Occurrence is the number of times the impacts of the entry opened: one for each impact, one for each reopen.",
+							Description: "Revision is the sum of the revisions of the impacts of the entry, so a repeated failure gets a higher revision.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -545,6 +555,48 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPlan
 		},
 		Dependencies: []string{
 			v1alpha1.EntitySelector{}.OpenAPIModelName(), v1alpha1.PodPolicy{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DrainPolicy is the drain of the entries of a rule: how the workloads leave the quarantined node.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"enabled": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Enabled is true when the stage drains the node, and false when the rule stops the pipeline at the drain.",
+							Default:     false,
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"podPolicies": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "PodPolicies are the pod policies of the drain, in order.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.PodPolicy{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"enabled"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.PodPolicy{}.OpenAPIModelName()},
 	}
 }
 
@@ -650,9 +702,16 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainRequestSpec is the drain that the core asks for, and the failure that causes it.",
+				Description: "DrainRequestSpec is the drain that the core asks for, and the Incident that causes it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"incidentRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IncidentRef is the Incident of the drain: the group that serves the Incidents, the kind Incident, and the name.",
+							Default:     map[string]interface{}{},
+							Ref:         ref("k8s.io/api/core/v1.TypedObjectReference"),
+						},
+					},
 					"nodeName": {
 						SchemaProps: spec.SchemaProps{
 							Description: "NodeName is the node to drain.",
@@ -661,79 +720,9 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 							Format:      "",
 						},
 					},
-					"checkName": {
+					"pods": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CheckName is the check that found the failure: the reason of the failure in the Incident.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"recommendedAction": {
-						SchemaProps: spec.SchemaProps{
-							Description: "RecommendedAction is the remediation after the drain: the first step of the recovery ladder of the Incident.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"errorCode": {
-						SchemaProps: spec.SchemaProps{
-							Description: "ErrorCode are the error codes of the failure.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
-						},
-					},
-					"healthEventID": {
-						SchemaProps: spec.SchemaProps{
-							Description: "HealthEventID identifies the failure: the name of the Incident.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"entitiesImpacted": {
-						SchemaProps: spec.SchemaProps{
-							Description: "EntitiesImpacted are the entities that the failure impacts: the selectors of the impacts of the Incident.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.EntityImpacted{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-					"metadata": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Metadata is more data about the failure, as key and value pairs.",
-							Type:        []string{"object"},
-							AdditionalProperties: &spec.SchemaOrBool{
-								Allows: true,
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
-						},
-					},
-					"reason": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Reason describes the failure.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"podsToDrain": {
-						SchemaProps: spec.SchemaProps{
-							Description: "PodsToDrain are the pods that the plugin drains, by namespace: the pods with the mode External.",
+							Description: "Pods are the pods that the plugin drains, by namespace: the pods with the mode External.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -754,11 +743,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 						},
 					},
 				},
-				Required: []string{"nodeName"},
+				Required: []string{"incidentRef", "nodeName"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.EntityImpacted{}.OpenAPIModelName()},
+			"k8s.io/api/core/v1.TypedObjectReference"},
 	}
 }
 
@@ -798,71 +787,22 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainRequ
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "DrainSection is the drain of the entries of a rule: how the workloads leave the quarantined node.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"enabled": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage drains the node, and false when the rule stops the pipeline at the drain.",
-							Default:     false,
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
-					"policies": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "Policies are the pod policies of the drain, in order.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(v1alpha1.PodPolicy{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
-				},
-				Required: []string{"enabled"},
-			},
-		},
-		Dependencies: []string{
-			v1alpha1.PodPolicy{}.OpenAPIModelName()},
-	}
-}
-
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "DrainStatus is the drain of the node of a quarantined Incident: its plan, and the generation of its apply.",
+				Description: "DrainStatus is the drain of the node of a quarantined Incident: its plan, its policy, its start and its requests.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Plan is the drain plan of the generation, or empty when no entry is open after an older plan.",
+							Description: "Plan is the drain plan of the generation of the condition Drained.",
 							Ref:         ref(v1alpha1.DrainPlan{}.OpenAPIModelName()),
 						},
 					},
-					"observedGeneration": {
+					"rule": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident of the plan and of the condition Drained.",
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-					"policy": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Policy is the PipelinePolicy of the rule of the plan.",
+							Description: "Rule is the PipelinePolicy rule of the plan, whose circuit breaker pauses the stage.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -896,33 +836,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_DrainStat
 		},
 		Dependencies: []string{
 			v1alpha1.DrainPlan{}.OpenAPIModelName(), v1alpha1.StageRequest{}.OpenAPIModelName(), v1.Time{}.OpenAPIModelName()},
-	}
-}
-
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_EntityImpacted(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "EntityImpacted is one entity that a failure impacts.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"type": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Type is the kind of the entity, such as GPU or Node.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"value": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Value identifies the entity of its kind, such as the PCI address of a GPU or the name of a node.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-				},
-			},
-		},
 	}
 }
 
@@ -1138,9 +1051,9 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Impact(re
 							Format:      "",
 						},
 					},
-					"reopenCount": {
+					"revision": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ReopenCount is the number of times the impact opened again after its end.",
+							Description: "Revision is 1 when the impact opens first, and grows by one each time the impact opens again after its end.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -1620,6 +1533,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_IncidentS
 						},
 					},
 				},
+				Required: []string{"nodeMeta"},
 			},
 		},
 		Dependencies: []string{
@@ -1911,7 +1825,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollec
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "LogCollectionPlan is the log collection that the stage planned from one entry and the log collection section.",
+				Description: "LogCollectionPlan is the log collection that the stage planned from one entry and the log collection policy.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"type": {
@@ -1922,9 +1836,9 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollec
 							Format:      "",
 						},
 					},
-					"occurrence": {
+					"revision": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Occurrence is the number of times the impacts of the entry opened: one for each impact, one for each reopen.",
+							Description: "Revision is the sum of the revisions of the impacts of the entry, so a repeated failure gets a higher revision.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -1936,11 +1850,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollec
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollectionSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollectionPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "LogCollectionSection is the log collection of the entries of a rule: a pod that collects the logs of the node.",
+				Description: "LogCollectionPolicy is the log collection of the entries of a rule: a pod that collects the logs of the node.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
@@ -1962,25 +1876,18 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_LogCollec
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "LogCollectionStatus is the log collection of a drained Incident: its plan, and the generation of its apply.",
+				Description: "LogCollectionStatus is the log collection of a drained Incident: its plan and its policy.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Plan is the log collection plan of the generation, or empty when no rule turns the log collection on.",
+							Description: "Plan is the log collection plan of the generation of the condition LogCollected, or empty with no rule on.",
 							Ref:         ref(v1alpha1.LogCollectionPlan{}.OpenAPIModelName()),
 						},
 					},
-					"observedGeneration": {
+					"rule": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident of the plan and of the condition LogCollected.",
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-					"policy": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Policy is the PipelinePolicy of the rule of the plan.",
+							Description: "Rule is the PipelinePolicy rule of the plan, whose circuit breaker pauses the stage.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2331,7 +2238,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "PipelineRule is a rule of the stages of the pipeline: a match, a section for each stage that it decides, and a limit.",
+				Description: "PipelineRule is a rule of the stages of the pipeline: a match, a policy for each stage that it decides, and a limit.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -2344,7 +2251,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 					},
 					"priority": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Priority orders the rules: for each stage, of the rules that match and have its section, the highest wins.",
+							Description: "Priority orders the rules: for each stage, of the rules that match and have its policy, the highest wins.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -2358,38 +2265,38 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 					},
 					"quarantine": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Quarantine is the quarantine section: how the quarantine stage keeps new workloads off the node.",
-							Ref:         ref(v1alpha1.QuarantineSection{}.OpenAPIModelName()),
+							Description: "Quarantine is the quarantine policy: how the quarantine stage keeps new workloads off the node.",
+							Ref:         ref(v1alpha1.QuarantinePolicy{}.OpenAPIModelName()),
 						},
 					},
 					"circuitBreaker": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CircuitBreaker is the circuit breaker of the rule: the limit of the quarantines of its quarantine section.",
-							Ref:         ref(v1alpha1.CircuitBreaker{}.OpenAPIModelName()),
+							Description: "CircuitBreaker is the circuit breaker of the rule: the limit of the quarantines of its quarantine policy.",
+							Ref:         ref(v1alpha1.CircuitBreakerPolicy{}.OpenAPIModelName()),
 						},
 					},
 					"drain": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Drain is the drain section: how the workloads leave the quarantined node.",
-							Ref:         ref(v1alpha1.DrainSection{}.OpenAPIModelName()),
+							Description: "Drain is the drain policy: how the workloads leave the quarantined node.",
+							Ref:         ref(v1alpha1.DrainPolicy{}.OpenAPIModelName()),
 						},
 					},
 					"logCollection": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LogCollection is the log collection section: whether the core collects the logs of the drained node.",
-							Ref:         ref(v1alpha1.LogCollectionSection{}.OpenAPIModelName()),
+							Description: "LogCollection is the log collection policy: whether the core collects the logs of the drained node.",
+							Ref:         ref(v1alpha1.LogCollectionPolicy{}.OpenAPIModelName()),
 						},
 					},
 					"remediation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Remediation is the remediation section: whether the core remediates the drained node.",
-							Ref:         ref(v1alpha1.RemediationSection{}.OpenAPIModelName()),
+							Description: "Remediation is the remediation policy: whether the core remediates the drained node.",
+							Ref:         ref(v1alpha1.RemediationPolicy{}.OpenAPIModelName()),
 						},
 					},
 					"revalidation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Revalidation is the revalidation section: the tests that the node passes before it returns to service.",
-							Ref:         ref(v1alpha1.RevalidationSection{}.OpenAPIModelName()),
+							Description: "Revalidation is the revalidation policy: the tests that the node passes before it returns to service.",
+							Ref:         ref(v1alpha1.RevalidationPolicy{}.OpenAPIModelName()),
 						},
 					},
 				},
@@ -2397,7 +2304,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PipelineR
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.CircuitBreaker{}.OpenAPIModelName(), v1alpha1.DrainSection{}.OpenAPIModelName(), v1alpha1.LogCollectionSection{}.OpenAPIModelName(), v1alpha1.Match{}.OpenAPIModelName(), v1alpha1.QuarantineSection{}.OpenAPIModelName(), v1alpha1.RemediationSection{}.OpenAPIModelName(), v1alpha1.RevalidationSection{}.OpenAPIModelName()},
+			v1alpha1.CircuitBreakerPolicy{}.OpenAPIModelName(), v1alpha1.DrainPolicy{}.OpenAPIModelName(), v1alpha1.LogCollectionPolicy{}.OpenAPIModelName(), v1alpha1.Match{}.OpenAPIModelName(), v1alpha1.QuarantinePolicy{}.OpenAPIModelName(), v1alpha1.RemediationPolicy{}.OpenAPIModelName(), v1alpha1.RevalidationPolicy{}.OpenAPIModelName()},
 	}
 }
 
@@ -2682,7 +2589,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_PostgreSQ
 					},
 					"readGroupEntries": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ReadGroupEntries reads the mod revision and the create revision of the entries of the keys $1.",
+							Description: "ReadGroupEntries reads the mod revisions of the entries of the keys $1.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2832,7 +2739,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "QuarantinePlan is the quarantine that the stage planned from the entries and the quarantine sections of their rules.",
+				Description: "QuarantinePlan is the quarantine that the stage planned from the entries and the quarantine policies of their rules.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"operation": {
@@ -2852,7 +2759,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 					},
 					"cordon": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Cordon cordons the node: an empty object, `cordon: {}`.",
+							Description: "Cordon cordons the node when its enabled is true, as the cordon of the quarantine policy.",
 							Ref:         ref(v1alpha1.Cordon{}.OpenAPIModelName()),
 						},
 					},
@@ -2901,11 +2808,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantineSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_QuarantinePolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "QuarantineSection is the quarantine of the entries of a rule: the cordon, the taint and the label of the node.",
+				Description: "QuarantinePolicy is the quarantine of the entries of a rule: the cordon, the taint and the label of the node.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
@@ -2918,7 +2825,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 					},
 					"cordon": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Cordon marks the node unschedulable: an empty object, `cordon: {}`.",
+							Description: "Cordon marks the node unschedulable when its enabled is true: `cordon: {enabled: true}`.",
 							Ref:         ref(v1alpha1.Cordon{}.OpenAPIModelName()),
 						},
 					},
@@ -2947,32 +2854,18 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Quarantin
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "QuarantineStatus is the quarantine of an Incident: its plan, and the generation of its apply.",
+				Description: "QuarantineStatus is the quarantine of an Incident: its plan, its policy, its rule and its requests.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Plan is the quarantine plan of the generation.",
+							Description: "Plan is the quarantine plan of the generation of the condition Quarantined.",
 							Ref:         ref(v1alpha1.QuarantinePlan{}.OpenAPIModelName()),
-						},
-					},
-					"observedGeneration": {
-						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident of the plan and of the condition Quarantined.",
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-					"policy": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Policy is the PipelinePolicy of the rule of the plan, whose circuit breakers pause the stage.",
-							Type:        []string{"string"},
-							Format:      "",
 						},
 					},
 					"rule": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Rule is the rule of the plan as policy/rule, whose circuit breaker counts the quarantine.",
+							Description: "Rule is the PipelinePolicy rule of the plan, whose circuit breaker counts the quarantine and pauses the stage.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -3211,7 +3104,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 					},
 					"parameters": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Parameters are the parameters of the remediation section of the rule, for the RemediationRequests.",
+							Description: "Parameters are the parameters of the remediation policy of the rule, for the RemediationRequests.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -3231,7 +3124,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Tests are the ValidationTests of the revalidation section of the rule, for the ValidationRequests.",
+							Description: "Tests are the ValidationTests of the revalidation policy of the rule, for the ValidationRequests.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3248,6 +3141,43 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 		},
 		Dependencies: []string{
 			v1alpha1.RemediationTarget{}.OpenAPIModelName()},
+	}
+}
+
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RemediationPolicy is the remediation of the entries of a rule.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"enabled": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Enabled is true when the stage remediates the node, and false when the pipeline stops at the remediation.",
+							Default:     false,
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"parameters": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Parameters are the parameters of the RemediationRequest, for the remediation plugin.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"enabled"},
+			},
+		},
 	}
 }
 
@@ -3357,6 +3287,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 				Description: "RemediationRequestSpec is the remediation that the core asks for.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"incidentRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IncidentRef is the Incident of the remediation: the group that serves the Incidents, the kind Incident, the name.",
+							Default:     map[string]interface{}{},
+							Ref:         ref("k8s.io/api/core/v1.TypedObjectReference"),
+						},
+					},
 					"impactSelector": {
 						SchemaProps: spec.SchemaProps{
 							Description: "ImpactSelector selects the entity to remediate: a node, or a device of the node.",
@@ -3374,7 +3311,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 					},
 					"parameters": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Parameters are the parameters of the remediation section of the rule that decided the remediation.",
+							Description: "Parameters are the parameters of the remediation policy of the rule that decided the remediation.",
 							Type:        []string{"object"},
 							AdditionalProperties: &spec.SchemaOrBool{
 								Allows: true,
@@ -3388,11 +3325,11 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 						},
 					},
 				},
-				Required: []string{"impactSelector", "recoveryAction"},
+				Required: []string{"incidentRef", "impactSelector", "recoveryAction"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.EntitySelector{}.OpenAPIModelName()},
+			v1alpha1.EntitySelector{}.OpenAPIModelName(), "k8s.io/api/core/v1.TypedObjectReference"},
 	}
 }
 
@@ -3432,43 +3369,6 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "RemediationSection is the remediation of the entries of a rule.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"enabled": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the stage remediates the node, and false when the pipeline stops at the remediation.",
-							Default:     false,
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
-					"parameters": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Parameters are the parameters of the RemediationRequest, for the remediation plugin.",
-							Type:        []string{"object"},
-							AdditionalProperties: &spec.SchemaOrBool{
-								Allows: true,
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
-						},
-					},
-				},
-				Required: []string{"enabled"},
-			},
-		},
-	}
-}
-
 func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RemediationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3478,20 +3378,13 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 				Properties: map[string]spec.Schema{
 					"plan": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Plan is the remediation and the validation that the stage planned for the generation.",
+							Description: "Plan is the remediation and the validation that the stage planned for the generation of the condition Remediated.",
 							Ref:         ref(v1alpha1.RemediationPlan{}.OpenAPIModelName()),
 						},
 					},
-					"observedGeneration": {
+					"rule": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ObservedGeneration is the generation of the Incident of the plan and of the condition Remediated.",
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-					"policy": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Policy is the PipelinePolicy of the rule of the plan.",
+							Description: "Rule is the PipelinePolicy rule of the plan, whose circuit breaker pauses the stage.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -3573,9 +3466,9 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Remediati
 							},
 						},
 					},
-					"occurrence": {
+					"revision": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Occurrence is the number of times the impacts of the entity opened: one for each impact, one for each reopen.",
+							Description: "Revision is the sum of the revisions of the impacts of the entity, so a repeated failure gets a higher revision.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -3639,16 +3532,16 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_ReportImp
 	}
 }
 
-func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_RevalidationPolicy(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RevalidationSection is the validation of the impacted entities after their remediation, when their impacts resolved.",
+				Description: "RevalidationPolicy is the validation of the impacted entities after their remediation, when their impacts resolved.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Enabled is true when the remediation stage adds the tests of this section, and false when it adds none.",
+							Description: "Enabled is true when the remediation stage adds the tests of this policy, and false when it adds none.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -3819,9 +3712,9 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_StageRequ
 							Format:      "",
 						},
 					},
-					"reopenCount": {
+					"revision": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ReopenCount is the reopen count of the impact at the request.",
+							Description: "Revision is the revision of the impact at the request.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -4104,6 +3997,12 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 							Format:      "",
 						},
 					},
+					"incidentRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IncidentRef is the Incident that started the request, or empty for a request of no Incident, such as NewNode.",
+							Ref:         ref("k8s.io/api/core/v1.TypedObjectReference"),
+						},
+					},
 					"priorityClassName": {
 						SchemaProps: spec.SchemaProps{
 							Description: "PriorityClassName is the PriorityClass of the test pods.",
@@ -4149,7 +4048,7 @@ func schema_lalitadithya_kube_accelerator_health_operator_api_v1alpha1_Validatio
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.ValidationTarget{}.OpenAPIModelName()},
+			v1alpha1.ValidationTarget{}.OpenAPIModelName(), "k8s.io/api/core/v1.TypedObjectReference"},
 	}
 }
 

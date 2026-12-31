@@ -19,9 +19,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 )
 
-// controllerConfig returns the client configuration of the controller with the ServiceAccount account, as the
-// controller-manager makes it in the database mode: kube-apiserver, the token of the account, and the route to
-// testServer.
+// controllerConfig returns the database-mode controller config of account: kube-apiserver, its token, testServer route.
 func controllerConfig(testServer *apiservertesting.TestServer, account string) *rest.Config {
 	GinkgoHelper()
 

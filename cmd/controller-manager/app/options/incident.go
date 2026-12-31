@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // IncidentControllerOptions holds the options of the incident controller.
@@ -31,32 +32,19 @@ func newIncidentControllerOptions() *IncidentControllerOptions {
 // AddFlags adds the flags of the incident controller to fs.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.AddFlags
 func (o *IncidentControllerOptions) AddFlags(fs *pflag.FlagSet) {
-	addControllerFlags(fs, Incident, &o.Client, &o.ConcurrentReconciles)
+	addControllerFlags(fs, sharedtypes.IncidentController, &o.Client, &o.ConcurrentReconciles)
 	fs.DurationVar(
 		&o.IncidentTTL,
 		"incident-ttl",
 		o.IncidentTTL,
 		"Set the time with no activity before the delete of an Incident whose response is not paused.",
 	)
-	fs.BoolVar(
-		&o.NodeConditions,
-		"incident-node-conditions",
-		o.NodeConditions,
-		"Write a condition for each entry type of an Incident to its Node.",
-	)
-	fs.BoolVar(
-		&o.NodeStateLabel,
-		"incident-node-state-label",
-		o.NodeStateLabel,
-		"Write the state of the pipeline of an Incident to a label of its Node.",
-	)
 }
 
 // Validate checks the options and returns each error that it finds.
 // Kubernetes: cmd/kube-controller-manager/app/options/deploymentcontroller.go: DeploymentControllerOptions.Validate
 func (o *IncidentControllerOptions) Validate() []error {
-	errs := validateController(Incident, o.Client, &o.ConcurrentReconciles)
-	errs = append(errs, validateEvents(Incident, o.Client, 0)...)
+	errs := validateController(sharedtypes.IncidentController, o.Client, &o.ConcurrentReconciles)
 
 	if o.IncidentTTL < minIncidentTTL {
 		errs = append(errs, fmt.Errorf("--incident-ttl must be at least %s, got %s", minIncidentTTL, o.IncidentTTL))
@@ -64,6 +52,3 @@ func (o *IncidentControllerOptions) Validate() []error {
 
 	return errs
 }
-
-// minIncidentTTL is the shortest --incident-ttl. A shorter TTL can delete an Incident before the stages act on it.
-const minIncidentTTL = time.Minute

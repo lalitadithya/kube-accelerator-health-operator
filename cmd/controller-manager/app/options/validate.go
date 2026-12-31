@@ -1,7 +1,6 @@
 package options
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -11,6 +10,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	componentbasevalidation "k8s.io/component-base/config/validation"
+
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // Validate checks the options and returns every error that it finds.
@@ -27,8 +29,10 @@ func (o CompletedOptions) Validate() []error {
 	}
 
 	if o.UseServiceAccountCredentials && o.ServiceAccountNamespace == "" {
-		errs = append(errs, errors.New("--service-account-namespace is required outside a pod with "+
-			"--use-service-account-credentials"))
+		errs = append(errs, fmt.Errorf(
+			"--service-account-namespace is required outside a pod with --use-service-account-credentials: %w",
+			sharederrors.ErrInvalid,
+		))
 	}
 
 	errs = append(errs, o.validateAPIServer()...)
@@ -44,51 +48,43 @@ func (o CompletedOptions) Validate() []error {
 	errs = append(errs, o.NewNodeGate.Validate()...)
 	errs = append(errs, o.Preflight.Validate()...)
 	errs = append(errs, o.Incident.Validate()...)
+	errs = append(errs, o.IncidentReport.Validate()...)
 
-	if o.IsControllerEnabled(Drainer) {
+	if o.IsControllerEnabled(sharedtypes.DrainerController) {
 		errs = append(errs, validateNamespace("--drain-request-namespace", o.Drainer.Namespace)...)
 	}
 
-	if o.IsControllerEnabled(LogCollector) {
+	if o.IsControllerEnabled(sharedtypes.LogCollectorController) {
 		if o.LogCollector.PodFile == "" {
-			errs = append(errs, errors.New("--log-collector-pod-file is required with the logcollector controller"))
+			errs = append(errs, fmt.Errorf(
+				"--log-collector-pod-file is required with the logcollector controller: %w",
+				sharederrors.ErrInvalid,
+			))
 		}
 
 		errs = append(errs, validateNamespace("--log-collector-namespace", o.LogCollector.Namespace)...)
 	}
 
-	if o.IsControllerEnabled(Validation) {
+	if o.IsControllerEnabled(sharedtypes.ValidationController) {
 		errs = append(errs, validateNamespace("--test-namespace", o.Validation.TestNamespace)...)
 	}
 
 	return append(errs, o.validateLeaderElection()...)
 }
 
-// validateAPIServer checks that --apiserver-url and --apiserver-ca-file come with --incidents-from-apiserver only.
+// validateAPIServer checks that --apiserver-url and --apiserver-ca-file come together.
 func (o CompletedOptions) validateAPIServer() []error {
-	var errs []error
-
-	flags := []struct {
-		name  string
-		value string
-	}{
-		{name: "--apiserver-url", value: o.APIServerURL},
-		{name: "--apiserver-ca-file", value: o.APIServerCAFile},
+	missingCA := o.APIServerURL != "" && o.APIServerCAFile == ""
+	if missingCA {
+		return []error{fmt.Errorf("--apiserver-ca-file is required with --apiserver-url: %w", sharederrors.ErrInvalid)}
 	}
 
-	for _, flag := range flags {
-		missing := o.IncidentsFromAPIServer && flag.value == ""
-		if missing {
-			errs = append(errs, fmt.Errorf("%s is required with --incidents-from-apiserver", flag.name))
-		}
-
-		unused := !o.IncidentsFromAPIServer && flag.value != ""
-		if unused {
-			errs = append(errs, fmt.Errorf("%s needs --incidents-from-apiserver", flag.name))
-		}
+	unusedCA := o.APIServerURL == "" && o.APIServerCAFile != ""
+	if unusedCA {
+		return []error{fmt.Errorf("--apiserver-ca-file needs --apiserver-url: %w", sharederrors.ErrInvalid)}
 	}
 
-	return errs
+	return nil
 }
 
 // validateControllers checks that --controllers names controllers, runs one, and runs the quarantine with its stages.
@@ -109,9 +105,14 @@ func (o CompletedOptions) validateControllers() []error {
 		errs = append(errs, fmt.Errorf("--controllers %q runs no controller", strings.Join(o.Controllers, ",")))
 	}
 
-	quarantineOff := !o.IsControllerEnabled(Quarantine)
+	quarantineOff := !o.IsControllerEnabled(sharedtypes.QuarantineController)
+	stagesAfterQuarantine := []string{
+		sharedtypes.DrainerController,
+		sharedtypes.LogCollectorController,
+		sharedtypes.RemediationController,
+	}
 
-	for _, name := range []string{Drainer, LogCollector, Remediation} {
+	for _, name := range stagesAfterQuarantine {
 		needsQuarantine := quarantineOff && o.IsControllerEnabled(name)
 		if needsQuarantine {
 			errs = append(errs, fmt.Errorf("--controllers: the %s controller needs the quarantine controller", name))
@@ -144,7 +145,10 @@ func (o CompletedOptions) validateLeaderElection() []error {
 
 	leaderElection := o.LeaderElection
 	if leaderElection.ResourceNamespace == "" {
-		errs = append(errs, errors.New("--leader-elect-resource-namespace is required outside a pod with --leader-elect"))
+		errs = append(errs, fmt.Errorf(
+			"--leader-elect-resource-namespace is required outside a pod with --leader-elect: %w",
+			sharederrors.ErrInvalid,
+		))
 		leaderElection.ResourceNamespace = "reported"
 	}
 

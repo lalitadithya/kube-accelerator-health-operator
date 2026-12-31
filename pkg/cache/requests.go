@@ -62,7 +62,7 @@ func drainRequestTransform(obj any) (any, error) {
 	}, nil
 }
 
-// validationRequestTransform keeps of a ValidationRequest each field but its labels, other annotations, managed fields.
+// validationRequestTransform keeps a ValidationRequest but labels, other annotations, managed fields and incidentRef.
 func validationRequestTransform(obj any) (any, error) {
 	validationRequest, ok := obj.(*incidentv1alpha1.ValidationRequest)
 	if !ok {
@@ -75,6 +75,7 @@ func validationRequestTransform(obj any) (any, error) {
 	kept.Labels = nil
 	kept.Annotations = tracing.OnlyAnnotation(validationRequest.Annotations)
 	kept.ManagedFields = nil
+	kept.Spec.IncidentRef = nil
 
 	shareValidationRequest(&kept)
 

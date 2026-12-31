@@ -14,15 +14,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mvcc"
-)
-
-// The default caps of a group.
-const (
-	// DefaultMaxWrites is the default of Options.MaxWrites.
-	DefaultMaxWrites = 256
-
-	// DefaultMaxBytes is the default of Options.MaxBytes: the largest value that the API accepts.
-	DefaultMaxBytes = mvcc.MaxValueSize
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
 // ErrStopping is a 503 that a driver returns with no wrap: the committer stops, and did not send the write.
@@ -34,30 +26,6 @@ var ErrStopping error = &apierrors.StatusError{
 		Message: "the apiserver stops, and did not send the write to the database",
 		Details: &metav1.StatusDetails{RetryAfterSeconds: 1},
 	},
-}
-
-// Options are the settings of the committers of a process.
-type Options struct {
-	// MaxWrites is the most writes of a group.
-	MaxWrites int
-
-	// MaxBytes is the most bytes of the values of a group. A group always takes its first write.
-	MaxBytes int
-
-	// Timeout is the longest time of a write: its wait in the queue and the commit of its group.
-	Timeout time.Duration
-
-	// Shutdown closes at the start of the shutdown of the process, or is nil.
-	Shutdown <-chan struct{}
-
-	// ShutdownDelay is the time after the start of the shutdown in which the committer still commits.
-	ShutdownDelay time.Duration
-}
-
-// Writer is the part of a driver that writes a group in one transaction.
-type Writer interface {
-	// WriteGroup commits the writes of the group that pass Check, and returns the first revision, or 0 for no write.
-	WriteGroup(ctx context.Context, group *Group) (int64, error)
 }
 
 // Committer queues the writes of one resource of a process, and commits them in groups, one group at a time.
@@ -123,6 +91,14 @@ func New(resource string, writer Writer, options Options) *Committer {
 
 // Write queues a write of value at key, or a delete for nil, and returns its revision after the commit of its group.
 func (c *Committer) Write(ctx context.Context, key string, value []byte, expected int64) (int64, error) {
+	if expected == 0 && value == nil {
+		return 0, fmt.Errorf("a create needs a value: %w", sharederrors.ErrInvalid)
+	}
+
+	if len(value) > mvcc.MaxValueSize {
+		return 0, mvcc.ErrTooLarge
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, c.options.Timeout)
 	defer cancel()
 

@@ -11,6 +11,7 @@ import (
 	testingclock "k8s.io/utils/clock/testing"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
@@ -166,7 +167,7 @@ var _ = Describe("The tokens of the secondary limits in the incident service", f
 		send := throughLimits(newService(false))
 
 		for range 3 {
-			Expect(send(ctx, agent, name, failure(name, "DeviceFellOffBus"))).To(beStatus(codes.Unavailable, ErrNoNode.Error()))
+			Expect(send(ctx, agent, name, failure(name, "DeviceFellOffBus"))).To(beStatus(codes.Unavailable, sharederrors.ErrNoNode.Error()))
 		}
 
 		createNode(ctx, name)
