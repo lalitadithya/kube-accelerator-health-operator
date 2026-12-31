@@ -45,10 +45,10 @@ const (
 	// DefaultKWOKNodes is the default number of KWOK nodes.
 	DefaultKWOKNodes = 10
 
-	// IncidentsEnv is the variable of the Tiltfile with the storage of the Incidents: crd, mongodb or postgresql.
+	// IncidentsEnv is the variable of the Tiltfile with the storage of the Incidents: crd or mongodb.
 	IncidentsEnv = "INCIDENTS_STORAGE"
 
-	// HistoryEnv is the variable of the Tiltfile with the storage of the IncidentReports, by default that of IncidentsEnv.
+	// HistoryEnv is the variable of the Tiltfile with the storage of the reports: IncidentsEnv by default, or postgresql.
 	HistoryEnv = "HISTORY_STORAGE"
 
 	// APIServer is the Deployment of the apiserver.

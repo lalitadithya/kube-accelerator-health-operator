@@ -1,21 +1,5 @@
 package validation
 
-// MaxIncidentEntries is the most entries of an Incident: one for each entry type.
-const MaxIncidentEntries = 6
-
-// The writers of the spec of an Incident.
-const (
-	// APIServer is the API server: its incident service writes the entries, and keeps responsePaused.
-	APIServer Writer = "APIServer"
-	// User is each other identity, which changes only responsePaused.
-	User Writer = "User"
-	// IncidentController is the incident controller, which writes the copies and resolves the impacts with tests.
-	IncidentController Writer = "IncidentController"
-)
-
-// Writer is the writer of the spec of an Incident, as the identity of the request shows it.
-type Writer string
-
 // The limits of a report.
 const (
 	// MaxNameLength is the limit of the node, the entity ID, the entity name and a test name: a DNS subdomain.

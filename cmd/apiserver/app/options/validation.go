@@ -8,8 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/postgresql"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
@@ -50,13 +49,6 @@ func (s CompletedOptions) Validate() []error {
 
 	if s.HistoryRetention <= 0 {
 		errs = append(errs, fmt.Errorf("--history-retention must be positive, got %s", s.HistoryRetention))
-	}
-
-	if s.IncidentWebhookEnabled && s.IncidentsInDatabase() {
-		errs = append(errs, fmt.Errorf(
-			"--incident-webhook-enabled needs --incidents-storage=crd: the apiserver checks the Incidents of its database: %w",
-			sharederrors.ErrInvalid,
-		))
 	}
 
 	return errs
@@ -119,9 +111,10 @@ func (s CompletedOptions) validatePlaces() []error {
 func (s CompletedOptions) validateDatabaseUse() []error {
 	var errs []error
 
-	if s.IncidentsInDatabase() && !s.Database() {
+	if s.IncidentsInDatabase() && !s.MongoDB() {
 		errs = append(errs, fmt.Errorf(
-			"--incidents-storage=database needs --mongodb-uri-file or --postgresql-uri-file: %w",
+			"--incidents-storage=database needs --mongodb-uri-file: PostgreSQL keeps only the IncidentReports of "+
+				"--history-storage=database: %w",
 			sharederrors.ErrInvalid,
 		))
 	}
@@ -399,12 +392,6 @@ func (s CompletedOptions) validateAuth() []error {
 			s.AuthorizationNamespace,
 			strings.Join(problems, ", "),
 		))
-	}
-
-	if s.IncidentControllerServiceAccount != "" {
-		if _, err := grpcauth.ServiceAccountUsername(s.IncidentControllerServiceAccount); err != nil {
-			errs = append(errs, fmt.Errorf("failed to parse --incident-controller-service-account: %w", err))
-		}
 	}
 
 	if s.TokenCacheSize <= 0 {

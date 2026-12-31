@@ -11,7 +11,7 @@ import (
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 
-// errNotLoaded is the error of Stops, Admit, Release and Forget before a load ends.
+// errNotLoaded is the error of Stops, Admit, Unquarantine and Forget before a load ends.
 var errNotLoaded = fmt.Errorf("the circuit breakers are not loaded: %w", sharederrors.ErrNotReady)
 
 var (
@@ -98,8 +98,8 @@ func Admit(ctx context.Context, rule, nodeName string) (bool, error) {
 	return true, nil
 }
 
-// Release removes the quarantined slot of nodeName from the breaker of rule, under the write lock.
-func Release(ctx context.Context, rule, nodeName string) error {
+// Unquarantine removes the quarantined slot of nodeName from the breaker of rule, under the write lock.
+func Unquarantine(ctx context.Context, rule, nodeName string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -108,7 +108,7 @@ func Release(ctx context.Context, rule, nodeName string) error {
 	}
 
 	if breaker := state.rules[rule]; breaker != nil {
-		breaker.release(ctx, nodeName)
+		breaker.removeSlot(ctx, nodeName)
 	}
 
 	return nil
@@ -124,7 +124,7 @@ func Forget(ctx context.Context, nodeName string) error {
 	}
 
 	for _, breaker := range state.rules {
-		breaker.release(ctx, nodeName)
+		breaker.removeSlot(ctx, nodeName)
 	}
 
 	return nil

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"maps"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -16,13 +15,12 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/ratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 )
@@ -38,7 +36,7 @@ var entryTypes = []incidentv1alpha1.IncidentType{
 	incidentv1alpha1.IncidentTypeNodeDegraded,
 }
 
-// processIncidents writes a call that changes impacts: the merge into the live Incident, the write checks, the applies.
+// processIncidents writes the full state of each reason that a call names into the Incident of the node.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.applyNode
 func (s *IncidentService) processIncidents(
 	ctx context.Context,
@@ -46,113 +44,90 @@ func (s *IncidentService) processIncidents(
 	agent string,
 	incidents []*incidentv1.Incident,
 ) error {
-	opened, resolved := s.impactsOf(ctx, nodeName, agent, incidents)
-	if !changesImpacts(opened, resolved) {
+	unresolved, named := s.convertCall(ctx, nodeName, agent, incidents)
+	if len(named) == 0 {
 		incidentWrites.WithLabelValues(writeUnchanged).Inc()
 
 		return nil
 	}
 
-	liveIncident := &incidentv1alpha1.Incident{}
-
-	err := s.client.Get(ctx, client.ObjectKey{Name: nodeName}, liveIncident)
+	live, err := s.readIncident(ctx, nodeName)
 	if err != nil {
-		switch {
-		case apierrors.IsNotFound(err) && !opensImpacts(opened):
-			incidentWrites.WithLabelValues(writeUnchanged).Inc()
-
-			return nil
-		case apierrors.IsNotFound(err):
-			liveIncident = s.emptyIncident(nodeName)
-		default:
-			return fmt.Errorf("failed to read the Incident: %w", err)
-		}
+		return fmt.Errorf("failed to read the Incident: %w", err)
 	}
 
-	original := liveIncident.DeepCopy()
-	open := s.openReasons(opened)
+	merged := live.DeepCopy()
+	changes := changeMarks{}
 
-	for i, live := range liveIncident.Spec.Incidents {
-		entry := s.resolveImpacts(agent, original, live, open, resolved)
-
-		merged := s.addImpacts(entry, opened[live.Type])
-		if !s.shouldSkipEntry(ctx, merged, opened[live.Type]) {
-			entry = merged
-		}
-
-		liveIncident.Spec.Incidents[i] = entry
+	if err := s.mergeUnresolved(merged, unresolved, changes); err != nil {
+		return fmt.Errorf("failed to merge the unresolved impacts: %w", err)
 	}
 
-	if err := s.writeChanges(ctx, agent, original, liveIncident, incidents); err != nil {
+	if err := s.mergeResolved(merged, agent, unresolved, named, incidents, changes); err != nil {
+		return fmt.Errorf("failed to resolve the impacts: %w", err)
+	}
+
+	s.skipUnselected(ctx, live, merged, unresolved, changes)
+
+	if err := s.writeChanges(ctx, agent, live, merged, changes, incidents); err != nil {
 		return fmt.Errorf("failed to write the changes of the call: %w", err)
 	}
 
 	return nil
 }
 
-// impactsOf returns the impacts that a call opens, by entry type and field manager, and resolves, by reason.
+// convertCall returns the unresolved impacts of a call, in an entry of each type, and the reasons that the call names.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/batch.go: batch.apply
-func (s *IncidentService) impactsOf(
+func (s *IncidentService) convertCall(
 	ctx context.Context,
 	nodeName string,
 	agent string,
 	incidents []*incidentv1.Incident,
-) (map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact, map[string][]incidentv1alpha1.Impact) {
-	resolved := map[string][]incidentv1alpha1.Impact{}
-	opened := map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact{
-		incidentv1alpha1.IncidentTypeDeviceFailed:   {},
-		incidentv1alpha1.IncidentTypeDeviceDegraded: {},
-		incidentv1alpha1.IncidentTypeNodeFailed:     {},
-		incidentv1alpha1.IncidentTypeNodeDegraded:   {},
+) ([]incidentv1alpha1.IncidentEntry, []string) {
+	unresolved := make([]incidentv1alpha1.IncidentEntry, 0, len(entryTypes))
+	for _, entryType := range entryTypes {
+		unresolved = append(unresolved, incidentv1alpha1.IncidentEntry{Type: entryType})
 	}
+
+	var named []string
 
 	for _, incident := range incidents {
 		if s.shouldSkip(ctx, incident) {
 			continue
 		}
 
+		if !slices.Contains(named, incident.GetReason()) {
+			named = append(named, incident.GetReason())
+		}
+
+		if incident.GetStatus() == incidentv1.IncidentStatus_RESOLVED {
+			continue
+		}
+
 		for _, reported := range incident.GetImpact() {
-			entity := convert.Entity(nodeName, reported)
-
-			if incident.GetStatus() == incidentv1.IncidentStatus_RESOLVED {
-				reason := incident.GetReason()
-				resolved[reason] = append(resolved[reason], incidentv1alpha1.Impact{
-					Entity:   s.deviceEntity(entity),
-					Reason:   reason,
-					Agent:    agent,
-					Resolved: true,
-				})
-
-				continue
-			}
-
-			entryType, impact := s.impactOf(agent, incident, entity)
-			manager := s.fieldManager(agent, entryType, impact.Entity)
-			opened[entryType][manager] = s.put(opened[entryType][manager], impact)
+			entryType, impact := s.impactOf(agent, incident, convert.Entity(nodeName, reported))
+			unresolvedEntry := &unresolved[slices.Index(entryTypes, entryType)]
+			unresolvedEntry.Impact, _ = s.put(unresolvedEntry.Impact, impact)
 		}
 	}
 
-	return opened, resolved
+	return unresolved, named
 }
 
-// opensImpacts reports whether a call opens an impact: with no Incident, a call that opens none changes nothing.
-func opensImpacts(opened map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact) bool {
-	for _, managers := range opened {
-		if len(managers) > 0 {
-			return true
+// readIncident returns the live Incident of the node, or the empty Incident of the node when the node has none.
+func (s *IncidentService) readIncident(ctx context.Context, nodeName string) (*incidentv1alpha1.Incident, error) {
+	live := &incidentv1alpha1.Incident{}
+
+	err := s.client.Get(ctx, client.ObjectKey{Name: nodeName}, live)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return s.emptyIncident(nodeName), nil
 		}
+
+		return nil, err
 	}
 
-	return false
-}
-
-// changesImpacts reports whether a call opens or resolves an impact. A call of only INFO and dry runs does neither.
-// NVSentinel: platform-connectors/pkg/connectors/nodehealth/connector.go: remediable
-func changesImpacts(
-	opened map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact,
-	resolved map[string][]incidentv1alpha1.Impact,
-) bool {
-	return len(resolved) > 0 || opensImpacts(opened)
+	return live, nil
 }
 
 // shouldSkip reports whether the service skips an incident, and logs the skip: an INFO, or a dry run.
@@ -173,7 +148,7 @@ func (s *IncidentService) shouldSkip(ctx context.Context, incident *incidentv1.I
 	}
 }
 
-// impactOf returns the entry type and the CR impact of the entity of an open incident of the agent.
+// impactOf returns the entry type and the CR impact of the entity of a CRITICAL or WARNING incident of the agent.
 func (s *IncidentService) impactOf(
 	agent string,
 	incident *incidentv1.Incident,
@@ -235,93 +210,137 @@ func (s *IncidentService) fieldManager(agent string, entryType incidentv1alpha1.
 	return managerPrefix + hex.EncodeToString(sum[:])[:16]
 }
 
-// put returns the impacts with the open impact of its key: in the old place with its revision, plus one after an end.
+// put returns the impacts with the unresolved impact at its key, with a new revision after a resolve, and a change.
 func (s *IncidentService) put(
 	impacts []incidentv1alpha1.Impact,
 	impact incidentv1alpha1.Impact,
-) []incidentv1alpha1.Impact {
-	for i, stored := range impacts {
-		sameKey := stored.Entity == impact.Entity && stored.Reason == impact.Reason && stored.Agent == impact.Agent
-		if !sameKey {
+) ([]incidentv1alpha1.Impact, bool) {
+	stored := impactIndex(impacts, &impact)
+	if stored < 0 {
+		return append(impacts, impact), true
+	}
+
+	impact.Revision = impacts[stored].Revision
+	if impacts[stored].Resolved {
+		impact.Revision++
+	}
+
+	changed := !apiequality.Semantic.DeepEqual(impacts[stored], impact)
+	impacts[stored] = impact
+
+	return impacts, changed
+}
+
+// mergeUnresolved checks each unresolved impact of the call, merges it into its entry, and marks a change: loop 1.
+func (s *IncidentService) mergeUnresolved(
+	merged *incidentv1alpha1.Incident,
+	unresolved []incidentv1alpha1.IncidentEntry,
+	changes changeMarks,
+) error {
+	for _, unresolvedEntry := range unresolved {
+		if len(unresolvedEntry.Impact) == 0 {
 			continue
 		}
 
-		impact.Revision = stored.Revision
-		if stored.Resolved {
-			impact.Revision++
+		entry := findEntry(merged, unresolvedEntry.Type)
+		if entry == nil {
+			return fmt.Errorf("%w: the Incident has no entry %s", ErrRefused, unresolvedEntry.Type)
 		}
 
-		impacts[i] = impact
+		for _, impact := range unresolvedEntry.Impact {
+			stored := impactIndex(entry.Impact, &impact)
+			ladderChanged := stored >= 0 && !slices.Equal(entry.Impact[stored].RecoveryLadder, impact.RecoveryLadder)
+			overCap := stored < 0 && s.impactCount(merged) >= incidentv1alpha1.MaxEntities
 
-		return impacts
-	}
+			switch {
+			case ladderChanged:
+				return fmt.Errorf(
+					"%w: the recovery ladder of the entity %q, the reason %q and the agent %q is immutable",
+					ErrRefused,
+					impact.Entity,
+					impact.Reason,
+					impact.Agent,
+				)
+			case overCap:
+				return fmt.Errorf(
+					"%w: the call adds the impact of the entity %q and the reason %q, and an Incident has at most %d impacts",
+					ErrRefused,
+					impact.Entity,
+					impact.Reason,
+					incidentv1alpha1.MaxEntities,
+				)
+			}
 
-	return append(impacts, impact)
-}
-
-// openReasons returns the reasons of the impacts that the call opens: the reasons in the maps of the types.
-func (s *IncidentService) openReasons(
-	opened map[incidentv1alpha1.IncidentType]map[string][]incidentv1alpha1.Impact,
-) []string {
-	var open []string
-
-	for _, managers := range opened {
-		for _, impacts := range managers {
-			for _, impact := range impacts {
-				if !slices.Contains(open, impact.Reason) {
-					open = append(open, impact.Reason)
-				}
+			var changed bool
+			if entry.Impact, changed = s.put(entry.Impact, impact); changed {
+				changes.mark(unresolvedEntry.Type, &impact)
 			}
 		}
 	}
 
-	return open
+	return nil
 }
 
-// resolveImpacts returns the live entry with each open impact of the agent that the resolved map resolves.
-func (s *IncidentService) resolveImpacts(
+// impactCount returns the number of the impacts of the Incident, with no copy of the incident controller.
+func (s *IncidentService) impactCount(incident *incidentv1alpha1.Incident) int {
+	count := 0
+
+	for _, entry := range incident.Spec.Incidents {
+		for _, impact := range entry.Impact {
+			if impact.Agent != incidentv1alpha1.CopyAgent {
+				count++
+			}
+		}
+	}
+
+	return count
+}
+
+// mergeResolved resolves and marks each unresolved impact of the agent of a named reason that the call lacks: loop 1.
+func (s *IncidentService) mergeResolved(
+	merged *incidentv1alpha1.Incident,
 	agent string,
-	original *incidentv1alpha1.Incident,
-	live incidentv1alpha1.IncidentEntry,
-	open []string,
-	resolved map[string][]incidentv1alpha1.Impact,
-) incidentv1alpha1.IncidentEntry {
-	entry := *live.DeepCopy()
+	unresolved []incidentv1alpha1.IncidentEntry,
+	named []string,
+	incidents []*incidentv1.Incident,
+	changes changeMarks,
+) error {
+	for i := range merged.Spec.Incidents {
+		entry := &merged.Spec.Incidents[i]
 
-	for j, impact := range entry.Impact {
-		openOfAgent := impact.Agent == agent && !impact.Resolved
-		if openOfAgent && s.resolves(original, live.Type, impact, open, resolved) {
-			entry.Impact[j].Resolved = true
-		}
-	}
+		for j := range entry.Impact {
+			impact := &entry.Impact[j]
 
-	return entry
-}
+			unresolvedOfNamedReason := impact.Agent == agent && !impact.Resolved && slices.Contains(named, impact.Reason)
+			if !unresolvedOfNamedReason || unresolvedInCall(unresolved, impact) {
+				continue
+			}
 
-// resolves reports whether a RESOLVED ends an impact: by entity, or by reason in a node entry if no device has it open.
-func (s *IncidentService) resolves(
-	original *incidentv1alpha1.Incident,
-	entryType incidentv1alpha1.IncidentType,
-	impact incidentv1alpha1.Impact,
-	open []string,
-	resolved map[string][]incidentv1alpha1.Impact,
-) bool {
-	if s.deviceEntry(entryType) {
-		for _, end := range resolved[impact.Reason] {
-			if end.Entity == impact.Entity {
-				return true
+			if len(impact.ValidationTests) == 0 {
+				impact.Resolved = true
+				changes.mark(entry.Type, impact)
+
+				continue
+			}
+
+			if s.namesInResolved(merged.Name, incidents, impact) {
+				return fmt.Errorf(
+					"%w: a RESOLVED report for the impact %q of %q, which has validation tests",
+					ErrRefused,
+					impact.Reason,
+					impact.Entity,
+				)
 			}
 		}
-
-		return false
 	}
 
-	if slices.Contains(open, impact.Reason) {
-		return false
-	}
+	return nil
+}
 
-	for _, end := range resolved[impact.Reason] {
-		if !s.openIn(original, end, deviceTypes...) {
+// unresolvedInCall reports whether an unresolved impact of the call has the key of the impact.
+func unresolvedInCall(unresolved []incidentv1alpha1.IncidentEntry, impact *incidentv1alpha1.Impact) bool {
+	for _, unresolvedEntry := range unresolved {
+		if impactIndex(unresolvedEntry.Impact, impact) >= 0 {
 			return true
 		}
 	}
@@ -329,35 +348,66 @@ func (s *IncidentService) resolves(
 	return false
 }
 
-// addImpacts returns the entry with each impact that the call provides, by its key: in the old place, or at the end.
-func (s *IncidentService) addImpacts(
-	entry incidentv1alpha1.IncidentEntry,
-	provided map[string][]incidentv1alpha1.Impact,
-) incidentv1alpha1.IncidentEntry {
-	merged := *entry.DeepCopy()
+// namesInResolved reports whether the RESOLVED incident of the reason of the impact names its node or device entity.
+func (s *IncidentService) namesInResolved(
+	nodeName string,
+	incidents []*incidentv1.Incident,
+	impact *incidentv1alpha1.Impact,
+) bool {
+	for _, incident := range incidents {
+		resolvedOfReason := incident.GetStatus() == incidentv1.IncidentStatus_RESOLVED &&
+			!incident.GetDryRun() &&
+			incident.GetReason() == impact.Reason
+		if !resolvedOfReason {
+			continue
+		}
 
-	for _, manager := range slices.Sorted(maps.Keys(provided)) {
-		for _, impact := range provided[manager] {
-			merged.Impact = s.put(merged.Impact, impact)
+		for _, reported := range incident.GetImpact() {
+			if s.deviceEntity(convert.Entity(nodeName, reported)) == impact.Entity {
+				return true
+			}
 		}
 	}
 
-	return merged
+	return false
 }
 
-// shouldSkipEntry reports whether the entry drops the impacts of the call, and logs it: no rule selects the entry.
-func (s *IncidentService) shouldSkipEntry(
+// skipUnselected reverts the unresolved impacts of the call in each entry that no rule selects, and keeps the resolves.
+func (s *IncidentService) skipUnselected(
 	ctx context.Context,
-	merged incidentv1alpha1.IncidentEntry,
-	provided map[string][]incidentv1alpha1.Impact,
-) bool {
+	live *incidentv1alpha1.Incident,
+	merged *incidentv1alpha1.Incident,
+	unresolved []incidentv1alpha1.IncidentEntry,
+	changes changeMarks,
+) {
+	for _, unresolvedEntry := range unresolved {
+		if len(unresolvedEntry.Impact) == 0 {
+			continue
+		}
+
+		entry := findEntry(merged, unresolvedEntry.Type)
+		if !s.shouldSkipEntry(ctx, entry) {
+			continue
+		}
+
+		liveImpacts := findEntry(live, unresolvedEntry.Type).Impact
+
+		for _, impact := range unresolvedEntry.Impact {
+			entry.Impact = revertUnresolved(entry.Impact, liveImpacts, &impact)
+			changes.unmark(unresolvedEntry.Type, &impact)
+		}
+	}
+}
+
+// shouldSkipEntry reports whether the merged entry drops the unresolved impacts of the call, and logs it: no rule.
+func (s *IncidentService) shouldSkipEntry(ctx context.Context, merged *incidentv1alpha1.IncidentEntry) bool {
 	logger := klog.FromContext(ctx)
 
-	if len(provided) == 0 || s.policies == nil {
+	if s.policies == nil {
 		return false
 	}
 
-	policies, err := pipelinepolicy.MatchingPolicies(ctx, s.policies, &merged)
+	policies, err := pipelinepolicy.MatchingPolicies(ctx, s.policies, merged)
 	if err != nil {
 		logger.Error(err, "A rule of the PipelinePolicies failed to evaluate: the entry keeps the impacts of the call",
 			"entryType", merged.Type)
@@ -375,41 +425,52 @@ func (s *IncidentService) shouldSkipEntry(
 	return true
 }
 
-// checkWrite refuses the merged Incident: deleted, a RESOLVED for an impact with tests, or a failed check of the spec.
-func (s *IncidentService) checkWrite(original, merged *incidentv1alpha1.Incident) error {
-	if original.DeletionTimestamp != nil {
-		return sharederrors.ErrDeleted
+// revertUnresolved returns the impacts with the impact of the key of unresolved as it is live, or with none when new.
+func revertUnresolved(
+	impacts []incidentv1alpha1.Impact,
+	liveImpacts []incidentv1alpha1.Impact,
+	unresolved *incidentv1alpha1.Impact,
+) []incidentv1alpha1.Impact {
+	merged := impactIndex(impacts, unresolved)
+	live := impactIndex(liveImpacts, unresolved)
+
+	if live < 0 {
+		return slices.Delete(impacts, merged, merged+1)
 	}
 
-	for _, entry := range merged.Spec.Incidents {
-		for _, impact := range entry.Impact {
-			resolvedWithTests := len(impact.ValidationTests) > 0 && impact.Resolved
-			if resolvedWithTests && s.openIn(original, impact, entry.Type) {
-				return fmt.Errorf(
-					"%w: a RESOLVED report for the impact %q of %q, which has validation tests",
-					ErrRefused,
-					impact.Reason,
-					impact.Entity,
-				)
-			}
+	impacts[merged] = liveImpacts[live]
+
+	return impacts
+}
+
+// findEntry returns the entry of the type of the Incident, or nil.
+func findEntry(
+	incident *incidentv1alpha1.Incident,
+	entryType incidentv1alpha1.IncidentType,
+) *incidentv1alpha1.IncidentEntry {
+	for i := range incident.Spec.Incidents {
+		if incident.Spec.Incidents[i].Type == entryType {
+			return &incident.Spec.Incidents[i]
 		}
-	}
-
-	errs := incidentvalidation.ValidateIncidentSpec(
-		&merged.Spec,
-		&original.Spec,
-		incidentvalidation.APIServer,
-		s.incidentController,
-	)
-	if len(errs) > 0 {
-		return fmt.Errorf("%w: %w", ErrRefused, errs.ToAggregate())
 	}
 
 	return nil
 }
 
-// openIn reports whether an entry of the types of the Incident has the impact open: its entity, reason and agent.
-func (s *IncidentService) openIn(
+// impactIndex returns the index of the impact with the key of key in impacts: the entity, the reason and the agent.
+func impactIndex(impacts []incidentv1alpha1.Impact, key *incidentv1alpha1.Impact) int {
+	for i := range impacts {
+		sameKey := impacts[i].Entity == key.Entity && impacts[i].Reason == key.Reason && impacts[i].Agent == key.Agent
+		if sameKey {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// unresolvedIn reports whether an entry of the types of the Incident has the impact, by its key, unresolved.
+func (s *IncidentService) unresolvedIn(
 	incident *incidentv1alpha1.Incident,
 	impact incidentv1alpha1.Impact,
 	ofTypes ...incidentv1alpha1.IncidentType,
@@ -419,37 +480,32 @@ func (s *IncidentService) openIn(
 			continue
 		}
 
-		for _, stored := range entry.Impact {
-			sameKey := stored.Entity == impact.Entity && stored.Reason == impact.Reason && stored.Agent == impact.Agent
-			if sameKey && !stored.Resolved {
-				return true
-			}
+		stored := impactIndex(entry.Impact, &impact)
+		if stored >= 0 && !entry.Impact[stored].Resolved {
+			return true
 		}
 	}
 
 	return false
 }
 
-// writeChanges checks the merged Incident, and then writes each manager whose impacts the merge changed.
+// writeChanges creates an absent Incident, and applies the field manager of each marked impact: loop 2.
 func (s *IncidentService) writeChanges(
 	ctx context.Context,
 	agent string,
-	original *incidentv1alpha1.Incident,
+	live *incidentv1alpha1.Incident,
 	merged *incidentv1alpha1.Incident,
+	changes changeMarks,
 	incidents []*incidentv1.Incident,
 ) error {
-	if err := s.checkWrite(original, merged); err != nil {
-		return fmt.Errorf("failed to check the merged Incident: %w", err)
-	}
-
-	applies := s.changedManagers(agent, original, merged)
+	applies := changes.applies(agent, merged)
 	if len(applies) == 0 {
 		incidentWrites.WithLabelValues(writeUnchanged).Inc()
 
 		return nil
 	}
 
-	created := original.ResourceVersion == ""
+	created := live.ResourceVersion == ""
 	target := merged.DeepCopy()
 
 	if created {
@@ -459,8 +515,6 @@ func (s *IncidentService) writeChanges(
 		}
 
 		target = empty
-	} else if err := s.checkNode(ctx, merged); err != nil {
-		return fmt.Errorf("failed to check the Node of the Incident: %w", err)
 	}
 
 	ctx, span := s.startWrite(ctx, target, created)
@@ -471,118 +525,29 @@ func (s *IncidentService) writeChanges(
 		return fmt.Errorf("failed to apply the changes: %w", err)
 	}
 
-	result := writeUpdated
-	if created {
-		result = writeCreated
-	}
-
-	incidentWrites.WithLabelValues(result).Inc()
-
-	changed := s.changedImpacts(original, merged, agent, incidents)
-	grpcratelimit.ReservationsFromContext(ctx).Commit(changed...)
-	impactChanges.Add(float64(len(changed)))
-
-	logger := klog.FromContext(ctx)
-	logger.V(2).Info("Applied the call to the Incident", "applies", len(applies))
+	klog.FromContext(ctx).V(2).Info("Applied the call to the Incident", "applies", len(applies))
+	s.recordWrite(ctx, live, merged, agent, incidents)
 
 	return nil
-}
-
-// changedManagers returns an entry with all the impacts of each manager whose impacts the merge changed, in order.
-func (s *IncidentService) changedManagers(
-	agent string,
-	original *incidentv1alpha1.Incident,
-	merged *incidentv1alpha1.Incident,
-) []incidentv1alpha1.IncidentEntry {
-	var applies []incidentv1alpha1.IncidentEntry
-
-	for _, entry := range merged.Spec.Incidents {
-		var entities []string
-
-		for _, impact := range entry.Impact {
-			if impact.Agent == agent && !slices.Contains(entities, impact.Entity) {
-				entities = append(entities, impact.Entity)
-			}
-		}
-
-		for _, entity := range entities {
-			impacts := s.impactsOn(merged, agent, entry.Type, entity)
-			if !s.sameImpacts(s.impactsOn(original, agent, entry.Type, entity), impacts) {
-				applies = append(applies, incidentv1alpha1.IncidentEntry{Type: entry.Type, Impact: impacts})
-			}
-		}
-	}
-
-	return applies
-}
-
-// impactsOn returns the impacts of the agent on the entity in the entry of the type of the Incident.
-func (s *IncidentService) impactsOn(
-	incident *incidentv1alpha1.Incident,
-	agent string,
-	entryType incidentv1alpha1.IncidentType,
-	entity string,
-) []incidentv1alpha1.Impact {
-	var impacts []incidentv1alpha1.Impact
-
-	for _, entry := range incident.Spec.Incidents {
-		for _, impact := range entry.Impact {
-			if entry.Type == entryType && impact.Entity == entity && impact.Agent == agent {
-				impacts = append(impacts, impact)
-			}
-		}
-	}
-
-	return impacts
-}
-
-// sameImpacts reports whether two lists have the same impacts, one for each reason, in any order.
-func (s *IncidentService) sameImpacts(live, desired []incidentv1alpha1.Impact) bool {
-	if len(live) != len(desired) {
-		return false
-	}
-
-	for _, impact := range desired {
-		matched := false
-
-		for _, stored := range live {
-			if stored.Reason == impact.Reason {
-				matched = apiequality.Semantic.DeepEqual(stored, impact)
-
-				break
-			}
-		}
-
-		if !matched {
-			return false
-		}
-	}
-
-	return true
 }
 
 // createIncident creates the empty Incident of the node, which its Node owns, with the UID of the Node, and returns it.
 // NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.write
 func (s *IncidentService) createIncident(ctx context.Context, nodeName string) (*incidentv1alpha1.Incident, error) {
-	uid, err := s.nodeUID(ctx, nodeName)
+	nodeUID, err := s.nodeUID(ctx, nodeName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get the UID of the Node: %w", err)
 	}
 
 	created := s.emptyIncident(nodeName)
-	created.Spec.NodeMeta.UID = uid
+	created.Spec.NodeMeta.UID = nodeUID
 	created.OwnerReferences = []metav1.OwnerReference{
 		{
 			APIVersion: corev1.SchemeGroupVersion.String(),
 			Kind:       "Node",
 			Name:       nodeName,
-			UID:        uid,
+			UID:        nodeUID,
 		},
-	}
-
-	errs := incidentvalidation.ValidateIncidentSpec(&created.Spec, nil, incidentvalidation.APIServer, s.incidentController)
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("%w: %w", ErrRefused, errs.ToAggregate())
 	}
 
 	err = s.client.Create(ctx, created)
@@ -598,27 +563,6 @@ func (s *IncidentService) createIncident(ctx context.Context, nodeName string) (
 	logger.V(2).Info("Created the empty Incident", "incident", created.Name)
 
 	return created, nil
-}
-
-// checkNode returns ErrEarlierNode when the Node of the Incident has another UID.
-// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: Writer.checkNode
-// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ownerError
-func (s *IncidentService) checkNode(ctx context.Context, incident *incidentv1alpha1.Incident) error {
-	uid, err := s.nodeUID(ctx, incident.Name)
-	if err != nil {
-		return fmt.Errorf("failed to get the UID of the Node: %w", err)
-	}
-
-	if incident.Spec.NodeMeta.UID != uid {
-		return fmt.Errorf(
-			"the Incident has the UID %s, and the Node has the UID %s: %w",
-			incident.Spec.NodeMeta.UID,
-			uid,
-			sharederrors.ErrEarlierNode,
-		)
-	}
-
-	return nil
 }
 
 // nodeUID returns the UID of the Node from the metadata that nodes reads, or ErrNoNode when nodes has no such Node.
@@ -663,6 +607,26 @@ func (s *IncidentService) applyManagers(
 	}
 
 	return nil
+}
+
+// recordWrite counts a write, and commits the tokens of the secondary limits of the impacts that it changed.
+func (s *IncidentService) recordWrite(
+	ctx context.Context,
+	live *incidentv1alpha1.Incident,
+	merged *incidentv1alpha1.Incident,
+	agent string,
+	incidents []*incidentv1.Incident,
+) {
+	result := writeUpdated
+	if live.ResourceVersion == "" {
+		result = writeCreated
+	}
+
+	incidentWrites.WithLabelValues(result).Inc()
+
+	changed := s.changedImpacts(live, merged, agent, incidents)
+	ratelimit.ReservationsFromContext(ctx).Commit(changed...)
+	impactChanges.Add(float64(len(changed)))
 }
 
 // emptyIncident returns the empty Incident of the node in memory: its nodeMeta with no UID, and four empty entries.

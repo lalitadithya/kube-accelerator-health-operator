@@ -5,8 +5,8 @@ import (
 	"slices"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/authn"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
@@ -25,7 +25,7 @@ var nodeTypes = []incidentv1alpha1.IncidentType{
 // RequestImpacts returns the keys of the impacts of a call that the validation accepted, in order and with no repeat.
 func (s *IncidentService) RequestImpacts(ctx context.Context, req any) []string {
 	call, _ := req.(*incidentv1.Incidents)
-	caller := grpcauth.CallerFromContext(ctx)
+	caller := authn.CallerFromContext(ctx)
 
 	var keys []string
 
@@ -56,7 +56,7 @@ func (s *IncidentService) impactKey(
 	return nodeName + "/" + selector.Kind + "/" + selector.Match + "/" + reason + "/" + agent
 }
 
-// changedImpacts returns the keys of the impacts of the call whose own impact of the agent opened or ended.
+// changedImpacts returns the keys of the impacts of the call whose own impact of the agent changed its resolved state.
 func (s *IncidentService) changedImpacts(
 	original *incidentv1alpha1.Incident,
 	merged *incidentv1alpha1.Incident,
@@ -78,7 +78,7 @@ func (s *IncidentService) changedImpacts(
 			key := s.impactKey(nodeName, entity, incident.GetReason(), agent)
 			own, ownTypes := s.ownImpact(original, agent, incident, entity)
 
-			changed := s.openIn(original, own, ownTypes...) != s.openIn(merged, own, ownTypes...)
+			changed := s.unresolvedIn(original, own, ownTypes...) != s.unresolvedIn(merged, own, ownTypes...)
 			if changed && !slices.Contains(keys, key) {
 				keys = append(keys, key)
 			}
@@ -88,7 +88,7 @@ func (s *IncidentService) changedImpacts(
 	return keys
 }
 
-// ownImpact returns the impact of the agent for an entity of incident, and its entries, as the merge and resolves do.
+// ownImpact returns the impact of the agent for an entity of incident, and its entries, for each status but INFO.
 func (s *IncidentService) ownImpact(
 	original *incidentv1alpha1.Incident,
 	agent string,
@@ -106,7 +106,7 @@ func (s *IncidentService) ownImpact(
 		Reason: incident.GetReason(),
 		Agent:  agent,
 	}
-	if impact.Entity != "" && s.openIn(original, impact, deviceTypes...) {
+	if impact.Entity != "" && s.unresolvedIn(original, impact, deviceTypes...) {
 		return impact, deviceTypes
 	}
 

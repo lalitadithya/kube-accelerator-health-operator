@@ -128,11 +128,14 @@ jobs:
             exit 1
           fi
 
-      # The lean environment of E2E_CI=1 keeps the Incidents as custom resources: no database. When the first attempt
-      # fails, for example on the download of a chart, a second attempt starts.
+      # The lean environment of E2E_CI=1 keeps the Incidents as custom resources: no database. An attempt can fail, for
+      # example on the download of a chart. Then the next attempt starts after a pause of 60 seconds, up to 3 attempts.
       - name: Deploy
         run: |
-          for attempt in 1 2; do
+          for attempt in 1 2 3; do
+            if [ "${attempt}" -gt 1 ]; then
+              sleep 60
+            fi
             if make e2e-env E2E_CI=1 E2E_BIN_DIR="${RUNNER_TEMP}/bin" E2E_ENV_TIMEOUT=30m 2>&1 |
               tee "${RUNNER_TEMP}/logs/e2e-env-${attempt}.log"; then
               exit 0

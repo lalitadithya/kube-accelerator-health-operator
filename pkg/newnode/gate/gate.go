@@ -42,17 +42,13 @@ type Reconciler struct {
 	criteria *readiness.Criteria
 }
 
-// NewReconciler returns the reconciler of the gate taint with the readiness criteria, or with none for nil.
+// NewReconciler returns the reconciler of the gate taint with the readiness criteria.
 func NewReconciler(
 	kubeClient client.Client,
 	apiReader client.Reader,
 	gate *corev1.Taint,
 	criteria *readiness.Criteria,
 ) *Reconciler {
-	if criteria == nil {
-		criteria = &readiness.Criteria{}
-	}
-
 	return &Reconciler{
 		client:    kubeClient,
 		apiReader: apiReader,
@@ -127,11 +123,7 @@ func (r *Reconciler) traceParent(ctx context.Context, req reconcile.Request) (cl
 
 // follows reports whether obj is a Node with the gate taint, or with the condition NewNodeValidated Unknown.
 func (r *Reconciler) follows(obj client.Object) bool {
-	node, ok := obj.(*corev1.Node)
-	if !ok {
-		return false
-	}
-
+	node := obj.(*corev1.Node)
 	condition := newnodenode.ValidatedCondition(node)
 	gated := newnodenode.HasTaint(node, r.gate)
 	conditionUnknown := condition != nil && condition.Status == corev1.ConditionUnknown
@@ -184,11 +176,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	ctx = tracing.Step(ctx, tracing.StepDecide)
 
-	released := r.planGateRemoval(node)
+	withoutGate := r.planGateRemoval(node)
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 
-	condition, requeueAfter, applyErr := r.applyGateRemoval(ctx, node, validationRequestName, released)
+	condition, requeueAfter, applyErr := r.applyGateRemoval(ctx, node, validationRequestName, withoutGate)
 	if applyErr != nil {
 		applyErr = fmt.Errorf("failed to apply the removal of the gate taint: %w", applyErr)
 		condition = resultCondition(

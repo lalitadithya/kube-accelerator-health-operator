@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
@@ -129,8 +130,8 @@ func storages(ctx context.Context, clientset kubernetes.Interface) (bool, bool, 
 			historyMode = incidentsMode
 		}
 
-		incidents, incidentsErr := inDatabase(IncidentsEnv, incidentsMode)
-		reports, reportsErr := inDatabase(HistoryEnv, historyMode)
+		incidents, incidentsErr := inDatabase(IncidentsEnv, incidentsMode, []string{"mongodb"})
+		reports, reportsErr := inDatabase(HistoryEnv, historyMode, []string{"mongodb", "postgresql"})
 
 		return incidents, reports, errors.Join(incidentsErr, reportsErr)
 	}
@@ -152,16 +153,23 @@ func storages(ctx context.Context, clientset kubernetes.Interface) (bool, bool, 
 	return slices.Contains(args, incidentsDatabaseFlag), slices.Contains(args, historyDatabaseFlag), nil
 }
 
-// inDatabase reports whether the mode of the variable name is a database: mongodb or postgresql.
-func inDatabase(name, mode string) (bool, error) {
-	switch mode {
-	case "crd":
+// inDatabase reports whether the mode of the variable name is one of databases, and fails for a mode that is not crd.
+func inDatabase(name, mode string, databases []string) (bool, error) {
+	if mode == "crd" {
 		return false, nil
-	case "mongodb", "postgresql":
+	}
+
+	if slices.Contains(databases, mode) {
 		return true, nil
 	}
 
-	return false, fmt.Errorf("%s must be crd, mongodb or postgresql, not %q", name, mode)
+	return false, fmt.Errorf(
+		"%s must be one of crd, %s, not %q: %w",
+		name,
+		strings.Join(databases, ", "),
+		mode,
+		sharederrors.ErrInvalid,
+	)
 }
 
 // Setup connects to the cluster in BeforeSuite and prepares it for the policies of a suite, or fails the suite.

@@ -63,8 +63,8 @@ apiserver-gen: deepcopy openapi ## Generate the deepcopy functions and the OpenA
 # The target fails when the API linter reports a type outside apimachinery and the API, or an IncidentReport type.
 openapi: ## Generate the OpenAPI definitions of the API of the apiserver, and the OpenAPI model names of its types
 	report=$$(mktemp) && \
-	$(OPENAPI_GEN) --go-header-file /dev/null --output-dir pkg/apiserver/generated/openapi \
-		--output-pkg $(MODULE)/pkg/apiserver/generated/openapi --output-file zz_generated.openapi.go \
+	$(OPENAPI_GEN) --go-header-file /dev/null --output-dir pkg/aggregatedapi/generated/openapi \
+		--output-pkg $(MODULE)/pkg/aggregatedapi/generated/openapi --output-file zz_generated.openapi.go \
 		--output-model-name-file zz_generated.model_name.go --report-filename "$$report" \
 		$(addprefix --readonly-pkg ,$(OPENAPI_BASE_PKGS)) $(OPENAPI_BASE_PKGS) $(API_VERSIONS) && \
 	! grep -v -e ',k8s.io/apimachinery/' -e ',$(API_VERSIONS),' "$$report" && \
@@ -101,12 +101,12 @@ test: ## Run the tests against the API server of envtest, and the storage tests 
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./... $(NO_BENCHMARK)
 
 benchmark: ## Run the benchmarks of the MongoDB and PostgreSQL drivers against their containers, and print the writes per second
-	go test -count=1 -v ./pkg/apiserver/storage/mongodb/ ./pkg/apiserver/storage/postgresql/ \
+	go test -count=1 -v ./pkg/aggregatedapi/storage/mongodb/ ./pkg/aggregatedapi/storage/postgresql/ \
 		-args -ginkgo.label-filter=benchmark -ginkgo.v
 
-robustness: ## Run the storage layer on containers of MongoDB and PostgreSQL, with and without the lock in Valkey, with failures, and check the history of each run
+robustness: ## Run the storage layer on containers of MongoDB, with and without the lock in Valkey, with failures, and check the history of each run
 	ROBUSTNESS_ROUNDS=$(ROBUSTNESS_ROUNDS) go test -count=1 -v -timeout $(ROBUSTNESS_GO_TIMEOUT) \
-		./pkg/apiserver/storage/robustness/ -args -ginkgo.label-filter=robustness -ginkgo.v \
+		./pkg/aggregatedapi/storage/robustness/ -args -ginkgo.label-filter=robustness -ginkgo.v \
 		-ginkgo.timeout=$(ROBUSTNESS_TIMEOUT)
 
 mongodb-test-clean: ## Remove the containers of MongoDB that a killed test run left, with their volumes, and no other container
@@ -121,7 +121,7 @@ valkey-test-clean: ## Remove the containers of Valkey that a killed test run lef
 # The coverage of each statement that a test runs, with no generated code and no code that only the tests use.
 MODULE := $(shell go list -m)
 COVERAGE_PROFILE ?= coverage.out
-TEST_ONLY_PKGS := pkg/testenv|test|pkg/apiserver/storage/mongodb/mongodbtest|pkg/apiserver/storage/postgresql/postgresqltest|pkg/apiserver/storage/grouplock/valkeytest|cmd/apiserver/app/testing
+TEST_ONLY_PKGS := pkg/testenv|test|pkg/aggregatedapi/storage/mongodb/mongodbtest|pkg/aggregatedapi/storage/postgresql/postgresqltest|pkg/aggregatedapi/storage/grouplock/valkeytest|cmd/apiserver/app/testing
 
 coverage: ## Run the tests, print the coverage of each package and the total, and write coverage.html
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \

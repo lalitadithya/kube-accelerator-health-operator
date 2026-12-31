@@ -8,7 +8,7 @@ The incident controller ends the `Incident`s. It does these jobs:
   matches.
 - It resolves the impacts with validation tests after the remediation and its tests succeed.
 - It copies the impacts of an escalation into the node entry.
-- It shows the open failures and the state of the pipeline of each node in two gauges.
+- It shows the unresolved failures and the state of the pipeline of each node in two gauges.
 
 The controller does not write to the `Node`s.
 
@@ -18,7 +18,7 @@ The controller does not write to the `Node`s.
   they work in each storage mode.
 - **One record for each failure**: an `Incident` goes after its node returns to service, so the next failure starts
   clean.
-- **Tests that end a failure**: an agent that cannot judge the health of an entity names a test. The incident
+- **Tests that resolve an impact**: an agent that cannot judge the health of an entity names a test. The incident
   controller resolves the impact after the remediation and its tests succeed.
 
 ## How It Works
@@ -27,7 +27,7 @@ Each reconcile plans the first action that applies to one `Incident`, and then a
 starts the next reconcile, so the actions run in this order:
 
 1. **Reap**: delete the `Incident`. It has no impact one minute after its creation, or a TTL rule matches.
-2. **Resolve**: `Remediated` is `Succeeded` at the generation of the `Incident`. Resolve the open impacts with
+2. **Resolve**: `Remediated` is `Succeeded` at the generation of the `Incident`. Resolve the unresolved impacts with
    validation tests.
 3. **Escalate**: a copy differs from its `Escalation` requests. Apply the copies, and keep them in sync with their
    sources.
@@ -45,7 +45,7 @@ gone, it deletes them. The gauges need no kube-state-metrics, and they work in e
 
 | Gauge | Labels | Series |
 | --- | --- | --- |
-| `accelerator_health_incident_entry_open` | `node`, `type`, `reason` | The value 1 for each entry type and impact reason with an open impact. Two open reasons give two series. |
+| `accelerator_health_incident_entry_unresolved` | `node`, `type`, `reason` | The value 1 for each entry type and impact reason with an unresolved impact. Two unresolved reasons give two series. |
 | `accelerator_health_incident_state` | `node`, `state` | The value 1 for the state of the pipeline on the node, while `Quarantined` is `True`. |
 
 The state comes from the stage conditions at the generation of `Quarantined`, the latest stage first:
@@ -54,10 +54,10 @@ The state comes from the stage conditions at the generation of `Quarantined`, th
 | --- | --- |
 | `quarantined` | The quarantine stage quarantined the node. No later stage started, or the drain stopped. |
 | `draining` | The drain moves the pods. |
-| `drain-succeeded` | The drain ended. The pod of the log collection can run. |
+| `drain-succeeded` | `Drained` is `Succeeded`. The pod of the log collection can run. |
 | `drain-failed` | The drain cannot run. |
 | `log-collecting` | The pod of the log collection runs, or the stage tries again after an error. |
-| `log-collection-succeeded` | The log collection ended. |
+| `log-collection-succeeded` | `LogCollected` is `Succeeded`. |
 | `remediating` | The remediation or its validation runs. |
 | `remediation-succeeded` | The remediation succeeded, and its tests passed, if it had tests. |
 | `remediation-failed` | The remediation failed. |
@@ -66,8 +66,8 @@ A node with no quarantine has no series of the state. The state follows the cond
 transitions. Rarely, it shows an earlier stage while the remediation ends older steps.
 
 ```promql
-# The nodes with an open failure
-accelerator_health_incident_entry_open == 1
+# The nodes with an unresolved failure
+accelerator_health_incident_entry_unresolved == 1
 
 # The nodes that drain
 accelerator_health_incident_state{state="draining"} == 1
@@ -87,7 +87,7 @@ The controller deletes an `Incident` in these cases:
 | Rule | When |
 | --- | --- |
 | No impact | No entry has an impact one minute after the creation of the `Incident`, also with a pause. The incident service creates such an `Incident` before the first apply of a call. The call writes its first impact well within that minute. A call that ends first leaves it. |
-| Release | Each impact has `resolved: true`, and the quarantine stage released the node: `Quarantined` has the reason `Unquarantined`. |
+| Unquarantine | Each impact has `resolved: true`, and the quarantine stage unquarantined the node: `Quarantined` has the reason `Unquarantined`. |
 | No activity | No stage condition changed for the TTL, 14 days by default. A paused `Incident` does not expire. |
 
 Each delete has the UID and the `resourceVersion` of the `Incident` that the reconcile read. Thus it never deletes an
@@ -102,42 +102,31 @@ The metric `accelerator_health_ttl_incident_deletions_total` counts the deletes 
 ### Resolve with Tests
 
 An impact with validation tests has no `RESOLVED` from its agent. When `Remediated` becomes `True`, the controller
-resolves each open impact with tests of the selected entry. After an escalation, it also resolves the sources of an open
-copy with tests. A copy then resolves with its sources.
+resolves each unresolved impact with tests of the selected entry. After an escalation, it also resolves the sources of
+an unresolved copy with tests. A copy then resolves with its sources.
 
 ### Escalation Copies
 
-The remediation of a device can record an `Escalation` request. Then the controller copies the open impact into the
-node entry of the same severity:
+The remediation of a device can record an `Escalation` request. Then the controller copies the unresolved impact into
+the node entry of the same severity:
 
-- The copy has the entity and the reason of its source, and the agent of the incident controller.
+- The copy has the entity and the reason of its source, and the agent `incident-controller`. The agent of a report is
+  always `namespace/name`, so no report has this agent.
 - The copy has the steps of the ladder that do not act on a device.
-- The copy is open while one of its sources is open. Only a request with the current revision of its source counts.
-  A request of an earlier failure leaves the copy resolved. Thus a repeated failure first gets the steps of its device.
-- The revision of the copy is 1, plus one for each reopen of its sources. A new escalation of a repeated failure gives
-  the copy this revision and the tests of the source. The apiserver lets the incident controller change these fields only
-  then.
-
-The incident controller finds its own agent at its start, with a `SelfSubjectReview`. To copy impacts, it must run as a
-service account.
+- The copy is unresolved while one of its sources is unresolved. Only a request with the current revision of its source
+  counts. A request of an earlier failure leaves the copy resolved. Thus a repeated failure first gets the steps of its
+  device.
+- The revision of the copy is 1, plus one for each new revision of its sources. A new escalation of a repeated failure
+  gives the copy this revision and the tests of the source.
 
 ### The Other Writer of the Spec
 
-The apiserver writes the impacts of an `Incident`, and a user writes only `spec.responsePaused`. The incident controller
-is the one other writer of the spec. The apiserver must know its service account in each storage mode:
+The apiserver writes the impacts of the agents. The incident controller is the other writer of the spec: it resolves
+impacts, and adds copies. RBAC decides who may write an `Incident`. The incident service knows a copy by its agent
+`incident-controller`:
 
-- The incident service tells the copies of the incident controller from the impacts of the agents.
-- The apiserver lets the incident controller resolve impacts and add copies. For the `Incident`s of custom resources,
-  its webhook does this when it is on.
-
-The chart sets the flag `--incident-controller-service-account` of the apiserver to the account of the incident
-controller:
-
-- `<namespace>:incident-controller` with `controllerManager.useServiceAccountCredentials: true`, the default.
-- `<namespace>:controller-manager` with `controllerManager.useServiceAccountCredentials: false`.
-
-When you run the apiserver with no chart, set this flag. Else the apiserver refuses the writes of the incident
-controller as the writes of a user. After an escalation, it also refuses the reports of the node.
+- A copy does not count in the 8 impacts of an `Incident`.
+- A call of an agent never resolves a copy, because a copy has another agent.
 
 ## Configuration
 

@@ -17,7 +17,7 @@ exporter of its own. It keeps its data in Kubernetes objects, and an exporter re
 | --- | --- | --- |
 | `IncidentReport`s | Each incident of each call, as the agent sent it, after the override rules. Turn the history on. | List, then watch from the `resourceVersion` of the list. |
 | `Incident`s | The current failures of each node, and the progress of each stage. | Watch in each mode. |
-| Metrics | The open failures and the state of the pipeline of each node: `accelerator_health_incident_entry_open` and `accelerator_health_incident_state`. | Query your Prometheus. |
+| Metrics | The unresolved failures and the state of the pipeline of each node: `accelerator_health_incident_entry_unresolved` and `accelerator_health_incident_state`. | Query your Prometheus. |
 | Events | The `Warning` Events of the failed reconciles. The Events of the condition changes of the stages and of the validation. They are on the object of the reconcile, and a sample at scale. | Watch the Events of the namespace `default`. The Events of a gang ConfigMap are in its namespace. |
 
 The API group of the `Incident`s and the `IncidentReport`s depends on the storage mode. See
@@ -27,7 +27,7 @@ The API group of the `Incident`s and the `IncidentReport`s depends on the storag
 | --- | --- | --- |
 | CRD | `accelerator-health.node.x-k8s.io` | `accelerator-health.node.x-k8s.io` |
 | History | `accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
-| Database: MongoDB or PostgreSQL | `api.accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
+| Database: MongoDB | `api.accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
 
 ## How It Works
 
@@ -86,10 +86,10 @@ watch cache of the reports:
 
 To send the changes of the failures, watch the `Incident`s:
 
-- An impact with `resolved: false` is an open failure of its entity.
+- An impact with `resolved: false` is an unresolved failure of its entity.
 - The conditions of the status tell the progress of each stage.
-- The incident controller deletes an `Incident` after the release of its node. Send the end of the failures before the
-  delete, or keep the last state that you read.
+- The incident controller deletes an `Incident` after the unquarantine of its node. Send the resolve of the impacts
+  before the delete, or keep the last state that you read.
 
 ## Example Format
 

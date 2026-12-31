@@ -29,10 +29,8 @@ func ResourceSliceWatch(newNodeRules []lifecyclepolicy.Rule, criteria *readiness
 		}
 	}
 
-	if criteria != nil {
-		for _, criterion := range criteria.Items {
-			expressions = append(expressions, criterion.Expression)
-		}
+	for _, criterion := range criteria.Items {
+		expressions = append(expressions, criterion.Expression)
 	}
 
 	watch, err := celrule.WatchResourceSlices(expressions)

@@ -12,7 +12,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan makes the DrainPlan of the selected entry of spec and its rule: off with no open entry or no rule.
+// plan makes the DrainPlan of the selected entry of spec and its rule: off with no unresolved entry or no rule.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.decideFault
 // NVSentinel: commons/pkg/drain/drain.go: PartialDrainEntity
 func (r *Reconciler) plan(
@@ -24,7 +24,7 @@ func (r *Reconciler) plan(
 
 	entry := stage.SelectedEntry(spec)
 	if entry == nil {
-		logger.V(2).Info("Skipped the reconcile: no entry is open", "node", name)
+		logger.V(2).Info("Skipped the reconcile: no entry has an unresolved impact", "node", name)
 
 		return nil, "", false, nil
 	}

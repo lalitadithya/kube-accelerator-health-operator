@@ -11,5 +11,5 @@
 // the ResourceSlice events and the cache.
 //
 // The cache of the controller-manager keeps the Node fields that a criterion reads, but never the managed fields. So a
-// criterion that reads the managed fields reads a field outside the cache, and Criterion.Uncached names that field.
+// criterion that reads the managed fields stops the start, as a NewNode rule on them does.
 package readiness

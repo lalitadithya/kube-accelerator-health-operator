@@ -62,7 +62,7 @@ var _ = Describe("Flow F2: a GPU device", func() {
 	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: GPUReset CR is created and completes
 	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Can send healthy event
 	// NVSentinel: tests/gpu_reset_test.go: TestGPUReset: Node is uncordoned
-	It("quarantines the node of a failed GPU, drains only the pod of the GPU, resets the GPU, and releases the node "+
+	It("quarantines the node of a failed GPU, drains only the pod of the GPU, resets the GPU, and unquarantines the node "+
 		"with no test",
 		func(ctx SpecContext) {
 			nodeName := selectFlowNodes(ctx, "f2", framework.Real, 1)[0]
@@ -104,7 +104,7 @@ var _ = Describe("Flow F2: a GPU device", func() {
 			Expect(incident.Status.Drain).NotTo(BeNil())
 			Expect(incident.Status.Drain).To(HaveField("Plan.Devices", ConsistOf(gpuSelector)))
 
-			By("the reset of the GPU, and the wait for the end of the failure")
+			By("the reset of the GPU, and the wait for the resolve of the impact")
 
 			remediationRequestName := framework.RemediationRequestName(nodeName, gpuSelector, framework.ComponentReset)
 			remediationRequest := f.WaitForRemediationRequest(ctx, remediationRequestName)
@@ -130,12 +130,12 @@ var _ = Describe("Flow F2: a GPU device", func() {
 
 			f2ExpectResetPlan(ctx, nodeName, gpuSelector)
 
-			By("the release with no test after the end of the failure")
+			By("the unquarantine with no test after the resolve of the impact")
 			f.Report(ctx, framework.NewGPUIncident(nodeName, gpuID).WithReason(f2Reason).Resolved())
 
-			released := waitForRelease(ctx, nodeName, states)
+			unquarantined := waitForUnquarantine(ctx, nodeName, states)
 			remediatedReason := incidentv1alpha1.ConditionReason(
-				released.Status.Conditions,
+				unquarantined.Status.Conditions,
 				incidentv1alpha1.ConditionRemediated,
 			)
 			Expect(remediatedReason).To(Equal(incidentv1alpha1.ReasonSucceeded))

@@ -68,7 +68,7 @@ func (s *CoolOff) Execute(ctx context.Context) (result Result, err error) {
 		return Result{}, fmt.Errorf("the RemediationRequest %s did not succeed, so its cool-down has no start", s.Name)
 	}
 
-	if !impactOpen(&s.Incident.Spec, s.Type, s.Entity) {
+	if !impactUnresolved(&s.Incident.Spec, s.Type, s.Entity) {
 		return s.record(ctx, remediationRequest, true)
 	}
 
@@ -115,7 +115,7 @@ func (s *CoolOff) record(
 	if !resolved {
 		condition.Status, condition.Reason = metav1.ConditionFalse, incidentv1alpha1.ReasonCoolOffFailure
 		condition.Message = fmt.Sprintf(
-			"The impacts of %s stayed open for the cool-down of %s after the RemediationRequest %s",
+			"The impacts of %s stayed unresolved for the cool-down of %s after the RemediationRequest %s",
 			entityName(s.Entity),
 			s.CoolDown,
 			s.Name,
@@ -143,7 +143,7 @@ func (s *CoolOff) Cancel(context.Context) (bool, error) {
 	return true, nil
 }
 
-// IsActive reports that a CoolOff is never active: a CoolOff waits for no request of its own.
-func (s *CoolOff) IsActive(context.Context) (bool, error) {
+// IsRunning reports that a CoolOff never runs: a CoolOff waits for no request of its own.
+func (s *CoolOff) IsRunning(context.Context) (bool, error) {
 	return false, nil
 }

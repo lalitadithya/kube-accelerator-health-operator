@@ -29,9 +29,9 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/authn"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/validation"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
@@ -210,8 +210,8 @@ func expectNoReports(ctx context.Context, nodeName string) {
 	Expect(list.Items).NotTo(ContainElement(HaveField("Spec.Node", nodeName)))
 }
 
-// openImpacts returns the open impacts of the Incident of the node in envtest.
-func openImpacts(ctx context.Context, nodeName string) []incidentv1alpha1.Impact {
+// unresolvedImpacts returns the unresolved impacts of the Incident of the node in envtest.
+func unresolvedImpacts(ctx context.Context, nodeName string) []incidentv1alpha1.Impact {
 	GinkgoHelper()
 
 	incident := &incidentv1alpha1.Incident{}
@@ -309,7 +309,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 				"four parts":          "eyJh.eyJz.c2ln.c2ln",
 				"a plus sign":         "eyJh.ey+z.c2ln",
 				"an empty part":       "eyJh..c2ln",
-				"more than the limit": bearer("eyJh.eyJz." + strings.Repeat("c", grpcauth.MaxTokenLength)),
+				"more than the limit": bearer("eyJh.eyJz." + strings.Repeat("c", authn.MaxTokenLength)),
 			} {
 				Expect(full.reportAs(ctx, token, node.Name, nodeFailure(node.Name))).To(haveCode(codes.Unauthenticated), kind)
 			}
@@ -351,7 +351,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			Expect(status.Code(err)).To(Equal(code), "%v", err)
 
 			if code == codes.OK && state != incidentv1.IncidentStatus_INFO {
-				Expect(openImpacts(ctx, nodeName)).To(ConsistOf(agentImpact(agent, incident.GetReason())))
+				Expect(unresolvedImpacts(ctx, nodeName)).To(ConsistOf(agentImpact(agent, incident.GetReason())))
 			} else {
 				expectNoIncident(ctx, nodeName)
 			}
@@ -464,7 +464,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 	)
 
 	It("refuses a critical or warning incident with no action with InvalidArgument, and accepts it as INFO or "+
-		"RESOLVED, also in a call with two open incidents of one reason on two GPUs and a dry run",
+		"RESOLVED, also in a call with two unresolved incidents of one reason on two GPUs and a dry run",
 		func(ctx SpecContext) {
 			node := newNode(ctx)
 			noAction := nodeFailure(node.Name)
@@ -500,7 +500,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			node := newNode(ctx)
 
 			var call []*incidentv1.Incident
-			for i := range grpcvalidation.MaxIncidents + 1 {
+			for i := range incidentvalidation.MaxIncidents + 1 {
 				call = append(call, infoIncident(fmt.Sprintf("GpuTemperature%d", i), deviceIDs[:1]))
 			}
 
@@ -510,14 +510,14 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			Expect(err).To(haveCode(codes.InvalidArgument))
 			Expect(status.Convert(err).Message()).To(Equal(fmt.Sprintf(
 				"the call has %d incidents, and a call can have at most %d",
-				grpcvalidation.MaxIncidents+1,
-				grpcvalidation.MaxIncidents,
+				incidentvalidation.MaxIncidents+1,
+				incidentvalidation.MaxIncidents,
 			)))
 			expectNoReports(ctx, node.Name)
 
 			call = nil
-			for i := range grpcvalidation.MaxIncidents {
-				call = append(call, infoIncident(fmt.Sprintf("GpuTemperature%d", i), deviceIDs[:grpcvalidation.MaxImpacts]))
+			for i := range incidentvalidation.MaxIncidents {
+				call = append(call, infoIncident(fmt.Sprintf("GpuTemperature%d", i), deviceIDs[:incidentvalidation.MaxImpacts]))
 			}
 
 			Expect(full.report(ctx, node.Name, call...)).To(Succeed())
@@ -617,7 +617,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 			"an incident with more than 10 impacts",
 			func(string) *incidentv1.Incident {
 				incident := gpuFailure("GpuXidError", "GPU-0")
-				for _, id := range deviceIDs[:grpcvalidation.MaxImpacts] {
+				for _, id := range deviceIDs[:incidentvalidation.MaxImpacts] {
 					incident.Impact = append(incident.Impact, gpuFailure("GpuXidError", id).Impact...)
 				}
 
@@ -629,7 +629,7 @@ var _ = Describe("The incident gRPC API of the apiserver", Ordered, func() {
 		Entry(
 			"a measurement whose encoded value is over its limit, which the apiserver does not convert",
 			func(string) *incidentv1.Incident {
-				value, err := anypb.New(wrapperspb.String(strings.Repeat("x", grpcvalidation.MaxEncodedMeasurementBytes)))
+				value, err := anypb.New(wrapperspb.String(strings.Repeat("x", incidentvalidation.MaxEncodedMeasurementBytes)))
 				Expect(err).NotTo(HaveOccurred())
 
 				incident := gpuFailure("GpuXidError", "GPU-1")
@@ -705,7 +705,7 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 			Expect(full.report(ctx, node.Name, withReason(nodeFailure(node.Name), "GpuXidError"))).To(Succeed())
 			Expect(full.report(ctx, node.Name, withReason(nodeFailure(node.Name), "NvLinkDown"))).
 				To(haveCode(codes.ResourceExhausted))
-			Expect(openImpacts(ctx, node.Name)).To(ConsistOf(
+			Expect(unresolvedImpacts(ctx, node.Name)).To(ConsistOf(
 				agentImpact(agent, "DeviceFellOffBus"),
 				agentImpact(agent, "GpuXidError"),
 			))
@@ -740,7 +740,7 @@ var _ = Describe("The primary rate limits of the incident gRPC API of the apiser
 			Expect(full.report(ctx, node.Name, info)).To(haveCode(codes.ResourceExhausted))
 			Expect(full.report(ctx, node.Name, withReason(info, "GpuTemperatureHigh"), nodeFailure(node.Name))).To(Succeed())
 			Expect(full.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
-			Expect(openImpacts(ctx, node.Name)).To(ConsistOf(agentImpact(agent, "DeviceFellOffBus")))
+			Expect(unresolvedImpacts(ctx, node.Name)).To(ConsistOf(agentImpact(agent, "DeviceFellOffBus")))
 		},
 	)
 
@@ -779,15 +779,15 @@ var _ = Describe("The secondary rate limits of the incident gRPC API of the apis
 		func(ctx SpecContext) {
 			node := newNode(ctx)
 			failure := nodeFailure(node.Name)
-			recovered := nodeFailure(node.Name)
-			recovered.Status = incidentv1.IncidentStatus_RESOLVED
+			resolvedIncident := nodeFailure(node.Name)
+			resolvedIncident.Status = incidentv1.IncidentStatus_RESOLVED
 
-			for _, incident := range []*incidentv1.Incident{failure, failure, failure, recovered} {
+			for _, incident := range []*incidentv1.Incident{failure, failure, failure, resolvedIncident} {
 				Expect(full.report(ctx, node.Name, incident)).To(Succeed())
 			}
 
 			Expect(full.report(ctx, node.Name, failure)).To(haveCode(codes.ResourceExhausted))
-			Expect(openImpacts(ctx, node.Name)).To(BeEmpty())
+			Expect(unresolvedImpacts(ctx, node.Name)).To(BeEmpty())
 		},
 	)
 
@@ -795,17 +795,17 @@ var _ = Describe("The secondary rate limits of the incident gRPC API of the apis
 		func(ctx SpecContext) {
 			node := newNode(ctx)
 			failure := nodeFailure(node.Name)
-			recovered := nodeFailure(node.Name)
-			recovered.Status = incidentv1.IncidentStatus_RESOLVED
+			resolvedIncident := nodeFailure(node.Name)
+			resolvedIncident.Status = incidentv1.IncidentStatus_RESOLVED
 
 			gpu := gpuFailure("GpuFellOffBus", "GPU-0")
 			gpu.RemediationLadder = []*incidentv1.RemediationStep{{Scope: incidentv1.ScopeType_NODE, SuggestedAction: "REBOOT"}}
-			gpuRecovered := gpuFailure("GpuFellOffBus", "GPU-0")
-			gpuRecovered.Status = incidentv1.IncidentStatus_RESOLVED
-			gpuRecovered.RemediationLadder = nil
+			gpuResolved := gpuFailure("GpuFellOffBus", "GPU-0")
+			gpuResolved.Status = incidentv1.IncidentStatus_RESOLVED
+			gpuResolved.RemediationLadder = nil
 
 			Expect(full.report(ctx, node.Name, failure)).To(Succeed())
-			Expect(full.report(ctx, node.Name, recovered)).To(Succeed())
+			Expect(full.report(ctx, node.Name, resolvedIncident)).To(Succeed())
 			Expect(full.report(ctx, node.Name, failure, gpu)).To(haveCode(codes.ResourceExhausted))
 
 			info := nodeFailure(node.Name)
@@ -813,11 +813,11 @@ var _ = Describe("The secondary rate limits of the incident gRPC API of the apis
 			dryRun := nodeFailure(node.Name)
 			dryRun.DryRun = true
 
-			for _, incident := range []*incidentv1.Incident{info, dryRun, gpu, gpuRecovered} {
+			for _, incident := range []*incidentv1.Incident{info, dryRun, gpu, gpuResolved} {
 				Expect(full.report(ctx, node.Name, incident)).To(Succeed())
 			}
 
-			Expect(openImpacts(ctx, node.Name)).To(BeEmpty())
+			Expect(unresolvedImpacts(ctx, node.Name)).To(BeEmpty())
 		},
 	)
 })
@@ -859,7 +859,7 @@ var _ = Describe("The certificate of the apiserver", Ordered, func() {
 			}
 			node := newNode(ctx)
 			Expect(rotated.report(ctx, node.Name, nodeFailure(node.Name))).To(Succeed())
-			Expect(openImpacts(ctx, node.Name)).To(ConsistOf(agentImpact(agent, "DeviceFellOffBus")))
+			Expect(unresolvedImpacts(ctx, node.Name)).To(ConsistOf(agentImpact(agent, "DeviceFellOffBus")))
 		},
 	)
 })

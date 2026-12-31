@@ -154,7 +154,7 @@ spec:
                 x-kubernetes-list-type: atomic
               status:
                 description: Status is CRITICAL for a failure, WARNING for a degradation,
-                  RESOLVED for their end, or INFO for an information.
+                  RESOLVED to resolve them, or INFO for an information.
                 enum:
                 - CRITICAL
                 - WARNING
@@ -162,8 +162,8 @@ spec:
                 - INFO
                 type: string
               validationTests:
-                description: ValidationTests are the names of the tests that confirm
-                  the recovery.
+                description: ValidationTests are the names of the tests whose pass
+                  resolves the impacts.
                 items:
                   maxLength: 253
                   minLength: 1

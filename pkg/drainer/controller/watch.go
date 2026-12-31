@@ -23,8 +23,8 @@ import (
 
 // incidentOfPod returns the requests of the Incidents of the node of a pod, from the index of their nodeMeta.
 func (r *Reconciler) incidentOfPod(ctx context.Context, obj client.Object) []reconcile.Request {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok || pod.Spec.NodeName == "" {
+	pod := obj.(*corev1.Pod)
+	if pod.Spec.NodeName == "" {
 		return nil
 	}
 

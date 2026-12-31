@@ -22,7 +22,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
+	incidentaudit "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/audit"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
@@ -209,7 +209,7 @@ var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailur
 				HaveField("Annotations", Equal(map[string]string{
 					incidentv1alpha1.AuditAgentAnnotation:       agent,
 					incidentv1alpha1.AuditSubresourceAnnotation: "self-all",
-					grpcaudit.DecisionAnnotation:                grpcaudit.DecisionAllow,
+					incidentaudit.DecisionAnnotation:            incidentaudit.DecisionAllow,
 				})),
 				HaveField("RequestObject", BeNil()),
 				HaveField("ResponseObject", BeNil()),
@@ -236,7 +236,7 @@ var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailur
 				HaveField("ResponseStatus.Message", ContainSubstring("may report only for the node %q of its token", own.Name)),
 				HaveField("Annotations", Equal(map[string]string{
 					incidentv1alpha1.AuditAgentAnnotation: agent,
-					grpcaudit.DecisionAnnotation:          grpcaudit.DecisionForbid,
+					incidentaudit.DecisionAnnotation:      incidentaudit.DecisionForbid,
 				})),
 			))
 		},
@@ -256,7 +256,7 @@ var _ = Describe("The audit of the incident gRPC API", Ordered, ContinueOnFailur
 				HaveField("Annotations", Equal(map[string]string{
 					incidentv1alpha1.AuditAgentAnnotation:       agent,
 					incidentv1alpha1.AuditSubresourceAnnotation: "self-info",
-					grpcaudit.DecisionAnnotation:                grpcaudit.DecisionForbid,
+					incidentaudit.DecisionAnnotation:            incidentaudit.DecisionForbid,
 				})),
 			))
 		},

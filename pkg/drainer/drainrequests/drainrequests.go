@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -64,7 +65,7 @@ func Find(
 	return running, false, nil
 }
 
-// Create applies the DrainRequest name for podsToDrain, with the reference to incident, which controls it.
+// Create creates the DrainRequest name for podsToDrain, which incident controls, or returns it when it exists.
 // NVSentinel: node-drainer/pkg/reconciler/nodestore_loop.go: Reconciler.createCustomDrain
 // NVSentinel: node-drainer/pkg/customdrain/client.go: Client.CreateDrainCR
 func Create(
@@ -101,22 +102,20 @@ func Create(
 		return nil, fmt.Errorf("failed to set the owner of the DrainRequest %s: %w", name, err)
 	}
 
-	created, err := kubeclient.ApplyControlled(
-		ctx,
-		kubeClient,
-		kubeClient,
-		incident,
-		drainRequest,
-		sharedtypes.DrainerController,
-	)
+	err = kubeclient.Create(ctx, kubeClient, drainRequest, sharedtypes.DrainerController)
 	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			logger.V(2).Info("Found the DrainRequest at its create, before the cache has it",
+				"node", drainRequest.Spec.NodeName,
+				"drainRequest", name)
+
+			return drainRequest, nil
+		}
+
 		return nil, fmt.Errorf("failed to create the DrainRequest %s: %w", name, err)
 	}
 
-	logger.V(2).Info("Created the DrainRequest",
-		"node", drainRequest.Spec.NodeName,
-		"drainRequest", name,
-		"created", created)
+	logger.V(2).Info("Created the DrainRequest", "node", drainRequest.Spec.NodeName, "drainRequest", name)
 
 	return drainRequest, nil
 }

@@ -35,16 +35,8 @@ func keptFieldsChanged(oldObject, newObject client.Object) bool {
 		return changedBeyondVersion(oldTyped, newObject)
 	}
 
-	if oldObject == nil || newObject == nil {
-		return true
-	}
-
-	oldCopy, oldIsObject := oldObject.DeepCopyObject().(client.Object)
-	newCopy, newIsObject := newObject.DeepCopyObject().(client.Object)
-
-	if !oldIsObject || !newIsObject {
-		return true
-	}
+	oldCopy := oldObject.DeepCopyObject().(client.Object)
+	newCopy := newObject.DeepCopyObject().(client.Object)
 
 	oldCopy.SetResourceVersion("")
 	newCopy.SetResourceVersion("")

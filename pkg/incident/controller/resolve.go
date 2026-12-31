@@ -14,7 +14,7 @@ import (
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
-// resolvable reports whether to resolve: Remediated Succeeded at the generation, no pause, and an open impact to end.
+// resolvable reports whether to resolve: Remediated Succeeded at the generation, no pause, and an unresolved impact.
 func (r *Reconciler) resolvable(incident *incidentv1alpha1.Incident) bool {
 	noSelectedEntry := stage.SelectedEntry(&incident.Spec) == nil
 	remediated := stage.Reports(incident, incidentv1alpha1.ConditionRemediated, incidentv1alpha1.ReasonSucceeded)
@@ -43,17 +43,17 @@ func (r *Reconciler) resolves(
 	selectedType := stage.SelectedEntry(&incident.Spec).Type
 
 	switch {
-	case len(impact.ValidationTests) == 0 || r.isCopy(impact):
+	case len(impact.ValidationTests) == 0 || impact.Agent == incidentv1alpha1.CopyAgent:
 		return false
 	case entryType == selectedType:
 		return true
 	}
 
-	copied := findImpact(incident.Spec.Incidents, selectedType, impact.Entity, impact.Reason, r.agent)
+	copied := findImpact(incident.Spec.Incidents, selectedType, impact.Entity, impact.Reason, incidentv1alpha1.CopyAgent)
 	escalatesToSelected := incidentv1alpha1.CopyType(entryType) == selectedType
-	openCopyWithTests := copied != nil && !copied.Resolved && len(copied.ValidationTests) > 0
+	unresolvedCopyWithTests := copied != nil && !copied.Resolved && len(copied.ValidationTests) > 0
 
-	if !escalatesToSelected || !openCopyWithTests {
+	if !escalatesToSelected || !unresolvedCopyWithTests {
 		return false
 	}
 
@@ -69,12 +69,7 @@ func (r *Reconciler) resolves(
 	return slices.Contains(stageRequests(&incident.Status), escalationRequest)
 }
 
-// isCopy reports whether impact is a copy of the controller: its agent is the agent of the controller.
-func (r *Reconciler) isCopy(impact *incidentv1alpha1.Impact) bool {
-	return r.agent != "" && impact.Agent == r.agent
-}
-
-// resolve applies resolved to the impacts that it ends, on the read version.
+// resolve applies resolved to the impacts that it resolves, on the read version.
 func (r *Reconciler) resolve(ctx context.Context, incident *incidentv1alpha1.Incident) error {
 	logger := klog.FromContext(ctx)
 	nodeName := incident.Spec.NodeMeta.Name
@@ -88,7 +83,7 @@ func (r *Reconciler) resolve(ctx context.Context, incident *incidentv1alpha1.Inc
 		return fmt.Errorf("failed to resolve the impacts of the entry %s of node %s: %w", entryType, nodeName, err)
 	}
 
-	logger.V(2).Info("Resolved the impacts that the validation ended",
+	logger.V(2).Info("Resolved the impacts with validation tests: Remediated is Succeeded",
 		"node", nodeName,
 		"entryType", entryType)
 
@@ -103,7 +98,7 @@ func (r *Reconciler) resolvedEntries(incident *incidentv1alpha1.Incident) []inci
 		var resolved []incidentv1alpha1.Impact
 
 		for _, impact := range entry.Impact {
-			keepResolved := impact.Resolved && len(impact.ValidationTests) > 0 && !r.isCopy(&impact)
+			keepResolved := impact.Resolved && len(impact.ValidationTests) > 0 && impact.Agent != incidentv1alpha1.CopyAgent
 			if keepResolved || r.resolves(incident, entry.Type, &impact) {
 				resolved = append(resolved, incidentv1alpha1.Impact{
 					Entity:   impact.Entity,

@@ -29,8 +29,8 @@ The apiserver serves its metrics at `/metrics` on its secure port, `10250`.
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_incident_service_incidents_received_total` | Counter | | The incidents of the valid calls, after the override rules. |
-| `accelerator_health_incident_service_incident_writes_total` | Counter | `result` | The writes of the `Incident` of a call: `created`, `updated`, `unchanged`, `no_node`, `earlier_node`, `deleted`, `invalid` or `error`. |
-| `accelerator_health_incident_service_impact_changes_total` | Counter | | The impacts whose state a write changed: an impact that opened, or that resolved. |
+| `accelerator_health_incident_service_incident_writes_total` | Counter | `result` | The writes of the `Incident` of a call: `created`, `updated`, `unchanged`, `no_node`, `invalid` or `error`. |
+| `accelerator_health_incident_service_impact_changes_total` | Counter | | The impacts whose state a write changed: an impact that became unresolved, or that resolved. |
 | `accelerator_health_incident_service_lost_reports_total` | Counter | `reason` | The `IncidentReport`s that the history did not create: `cancelled`, `late` or `failed`. |
 | `accelerator_health_incident_service_overrides_applied_total` | Counter | `rule`, `field` | The fields that the override rules changed, by rule and field: `status` or `recoveryLadder`. |
 | `accelerator_health_incident_service_override_evaluation_errors_total` | Counter | | The evaluations of the override rules that failed. Each fails its call. |
@@ -119,7 +119,7 @@ controllers, so only the leader has the values of the controller metrics.
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
 | `accelerator_health_stage_transitions_total` | Counter | `stage`, `condition`, `status`, `reason` | The changes of the condition of a stage, by stage, condition, status and reason. |
-| `accelerator_health_incident_recovery_duration_seconds` | Histogram | | The time from the creation of an `Incident` to the release of the quarantine of its node. A release with no quarantine before it adds no sample. |
+| `accelerator_health_incident_unquarantine_duration_seconds` | Histogram | | The time from the creation of an `Incident` to the unquarantine of its node. A release with no quarantine before it adds no sample. |
 | `accelerator_health_rule_set_matches_total` | Counter | `stage`, `rule_set` | The decisions that a rule won, by stage and rule. |
 | `accelerator_health_rule_set_errors_total` | Counter | `stage`, `rule_set` | The evaluations of a rule that failed, by stage and rule. The stage `circuit-breaker` counts the failed matches of the breakers, by the name of the rule of the breaker. |
 
@@ -164,10 +164,10 @@ The watch of the leader counts each end once. An end at a change of the leader c
 
 | Metric | Type | Labels | Description |
 | --- | --- | --- | --- |
-| `accelerator_health_ttl_incident_deletions_total` | Counter | | The `Incident`s that the incident controller deleted: with no impact one minute after the creation, after the release, or after the TTL. |
+| `accelerator_health_ttl_incident_deletions_total` | Counter | | The `Incident`s that the incident controller deleted: with no impact one minute after the creation, after the unquarantine, or after the TTL. |
 | `accelerator_health_incident_drain_start_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Drained` of the node, while its drain runs: `Drained` is `InProgress` and `Quarantined` is `True` at the generation of the `Incident`, with no pause. |
 | `accelerator_health_incident_remediation_failed_time_seconds` | Gauge | `node` | The Unix time of the last transition of `Remediated` of the node, while `Remediated` has the reason `Failed` and `Quarantined` is `True`: the quarantine stage holds the node. |
-| `accelerator_health_incident_entry_open` | Gauge | `node`, `type`, `reason` | 1 for each entry type and impact reason of the `Incident` of the node with an open impact. Two open reasons give two series. |
+| `accelerator_health_incident_entry_unresolved` | Gauge | `node`, `type`, `reason` | 1 for each entry type and impact reason of the `Incident` of the node with an unresolved impact. Two unresolved reasons give two series. |
 | `accelerator_health_incident_state` | Gauge | `node`, `state` | 1 for the state of the pipeline on the node: the latest stage condition at the generation of `Quarantined`, while `Quarantined` is `True`. The node has no series with no quarantine. |
 
 The controller sets the gauges of a node at the end of each reconcile, from the `Incident`. It deletes them with the
@@ -294,8 +294,8 @@ port `metrics` of the node-agent. See [Authentication](configuration/authenticat
 ## Example Queries
 
 ```promql
-# The nodes with an open failure
-accelerator_health_incident_entry_open == 1
+# The nodes with an unresolved failure
+accelerator_health_incident_entry_unresolved == 1
 
 # The number of the nodes in each state of the pipeline
 sum by (state) (accelerator_health_incident_state)

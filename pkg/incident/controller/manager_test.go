@@ -8,8 +8,8 @@ import (
 )
 
 var _ = Describe("The incident controller in a manager, with the rules of the chart", func() {
-	It("resolves the open impacts with validation tests of the selected entry, deletes the Incident of the released "+
-		"node, and keeps the Incident of an open one",
+	It("resolves the unresolved impacts with validation tests of the selected entry, deletes the Incident of the "+
+		"unquarantinednode, and keeps the Incident of a node with an unresolved impact",
 		func(ctx SpecContext) {
 			name := uniqueName("resolve")
 			node := createNode(ctx, name)
@@ -25,8 +25,8 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 			want := before.Spec.DeepCopy()
 			want.Incidents[1].Impact[0].Resolved = true
 
-			open := uniqueName("open")
-			createIncident(ctx, open, createNode(ctx, open).UID, openNodeEntry(open))
+			unresolved := uniqueName("unresolved")
+			createIncident(ctx, unresolved, createNode(ctx, unresolved).UID, unresolvedNodeEntry(unresolved))
 
 			var counted writes
 
@@ -62,8 +62,8 @@ var _ = Describe("The incident controller in a manager, with the rules of the ch
 
 			setEntries(ctx, name, resolved(deviceFailed), resolved(nodeFailed))
 			recordQuarantine(ctx, name, incidentv1alpha1.ReasonUnquarantined)
-			Eventually(func() bool { return gone(ctx, name) }).Should(BeTrue(), "the Incident of the released node")
+			Eventually(func() bool { return gone(ctx, name) }).Should(BeTrue(), "the Incident of the unquarantined node")
 
-			Expect(gone(ctx, open)).To(BeFalse(), "the Incident of the open node")
+			Expect(gone(ctx, unresolved)).To(BeFalse(), "the Incident of the node with an unresolved impact")
 		})
 })

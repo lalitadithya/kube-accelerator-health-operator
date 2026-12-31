@@ -7,7 +7,7 @@ trips. The breaker trips when the quarantine stage would quarantine too many nod
 pauses. The other rules go on, also the other rules of its policy:
 
 - Each new quarantine of the rule waits.
-- A quarantine of the rule that holds stays as it is. The stage does not release it, also when its failure ended.
+- A quarantine of the rule that holds stays as it is. The stage does not unquarantine it, also when its impact resolved.
 - The drain, the log collection and the remediation of the rule wait.
 
 The breaker does not reset by itself. Reset it only after you find and correct the cause. See
@@ -46,8 +46,8 @@ kubectl get incidents -o json | jq -r --arg rule <rule> '.items[]
   | .metadata.name'
 ```
 
-A refused quarantine writes no status. Thus the `Incident`s of a new quarantine that waits have an open entry and no
-condition `Quarantined`. This command lists them:
+A refused quarantine writes no status. Thus the `Incident`s of a new quarantine that waits have an unresolved entry and
+no condition `Quarantined`. This command lists them:
 
 ```bash
 kubectl get incidents -o json | jq -r '.items[]
@@ -67,7 +67,7 @@ and not count:
 - A node that an operator cordons does not count.
 
 To keep the slot of a node, do not delete its `Incident`. Set `spec.responsePaused: true`, and keep the `Incident`
-until you release the node yourself.
+until you unquarantine the node yourself.
 
 ### 3. Find the Cause
 
@@ -81,12 +81,12 @@ Ask these questions:
 
 - Do all the nodes report the same reason and the same agent? A bug in the agent can be the cause.
 - Do the nodes share a rack, a zone or a node pool? A shared part can be the cause.
-- Did the failures end by themselves? A short problem of the infrastructure can be the cause.
+- Did the impacts resolve by themselves? A short problem of the infrastructure can be the cause.
 
-This query counts the nodes with an open failure, by entry type and reason:
+This query counts the nodes with an unresolved failure, by entry type and reason:
 
 ```promql
-sum by (type, reason) (accelerator_health_incident_entry_open)
+sum by (type, reason) (accelerator_health_incident_entry_unresolved)
 ```
 
 ### 4. Correct the Cause
@@ -108,8 +108,8 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/controlle
 
 ### 6. Check the Result
 
-After the restart, the paused work of the rule goes on. The quarantine stage releases each node whose failures ended.
-Each window starts empty, so the nodes that wait get their quarantine up to `maxQuarantinedInWindow`.
+After the restart, the paused work of the rule goes on. The quarantine stage unquarantines each node whose impacts
+resolved. Each window starts empty, so the nodes that wait get their quarantine up to `maxQuarantinedInWindow`.
 
 ```bash
 kubectl -n kube-accelerator-health-operator get configmap circuit-breaker-<rule> -o yaml

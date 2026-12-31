@@ -2,7 +2,7 @@
 
 ## Overview
 
-The quarantine stage is the first protection of the pipeline against a failed node. When an `Incident` has an open
+The quarantine stage is the first protection of the pipeline against a failed node. When an `Incident` has an unresolved
 entry, the stage keeps new workloads off its node. It cordons the node, taints it, labels it, or does all three, as the
 `PipelinePolicy` says.
 
@@ -21,11 +21,13 @@ The quarantine stage stops new work on the node. The drain stage then moves the 
 The quarantine controller reads each `Incident`. It skips a deleted `Incident`, and an `Incident` with
 `spec.responsePaused: true`. For a new generation of the `Incident`, or with no stored plan, it makes a plan:
 
-1. It selects the open entry of the highest type: `NodeFailed`, then `NodeDegraded`, `DeviceFailed`, `DeviceDegraded`.
+1. It selects the unresolved entry of the highest type: `NodeFailed`, then `NodeDegraded`, `DeviceFailed`,
+   `DeviceDegraded`.
 2. It finds the top rule of the `PipelinePolicy`s with a quarantine policy that matches this entry and the `Node`.
 3. With `enabled: true`, the plan is `Quarantine` with the cordon, the taint and the label of the policy.
-4. With no open entry, the plan is `Unquarantine` with the parts of the stored plan: the release of the node. The
-   release evaluates no rule. An `Incident` with no `Quarantined` has nothing to release, so the stage does not write.
+4. With no unresolved entry, the plan is `Unquarantine` with the parts of the stored plan: the unquarantine of the node.
+   The unquarantine evaluates no rule. An `Incident` with no `Quarantined` has nothing to unquarantine, so the stage
+   does not write.
 5. With no rule, or with `enabled: false`, the stage does not write, and the later stages do not start.
 
 Then the controller applies the plan to the `Node` with one merge patch:
@@ -55,10 +57,10 @@ is `False` with the reason `InProgress`.
 - When `Remediated` is `Failed`, the stage holds the node. The message is `Holding the node: the remediation failed`.
 - Else, the stage lifts the quarantine. `Quarantined` becomes `False` with the reason `Unquarantined`.
 
-The release lifts the enabled cordon, each taint and each label of the stored plan. It lifts them also when the node
-had them before the quarantine. A cordon with `enabled: false` adds no cordon, and the release lifts no cordon for it.
-If you cordon nodes for maintenance, quarantine with a taint, not with a cordon. Then the release removes only the
-taint of the quarantine.
+The unquarantine lifts the enabled cordon, each taint and each label of the stored plan. It lifts them also when the
+node had them before the quarantine. A cordon with `enabled: false` adds no cordon, and the unquarantine lifts no cordon
+for it. If you cordon nodes for maintenance, quarantine with a taint, not with a cordon. Then the unquarantine removes
+only the taint of the quarantine.
 
 ### Rule-Based Decisions with CEL
 
@@ -74,7 +76,7 @@ Examples:
   `'example.com/pool' in node.metadata.labels && node.metadata.labels['example.com/pool'] == 'training'`.
 - Read an impact: `incident.impact.exists(i, i.reason == 'GpuXidError')`.
 
-The release reads no rule: it lifts the parts of the stored plan. Thus a rule that does not match a resolved entry
+The unquarantine reads no rule: it lifts the parts of the stored plan. Thus a rule that does not match a resolved entry
 cannot keep a node quarantined.
 
 See [PipelinePolicy Configuration](configuration/pipeline-policy.md) for the variables.
@@ -127,7 +129,7 @@ not act on it. See [Stop the Response](cancelling-breakfix.md).
 
 ### One Rule Decides
 
-The top rule that matches decides the whole quarantine. The stage does not join the parts of two rules. The release
+The top rule that matches decides the whole quarantine. The stage does not join the parts of two rules. The unquarantine
 lifts only the parts of the stored plan.
 
 ### Escalation
@@ -154,13 +156,13 @@ node.metadata.labels.exists(k, k.startsWith('example.com/'))      # keeps all th
 
 Before each new quarantine, the stage asks the [circuit breaker](circuit-breaker.md) of its rule. This includes a node
 that already has the parts of the plan, such as the cordon of an operator. The `Incident` keeps the rule of the
-quarantine in `status.quarantine.rule` until the release.
+quarantine in `status.quarantine.rule` until the unquarantine.
 
 While the breaker of a rule is `TRIPPED`, the stage pauses all the work of that rule. The other rules go on, also the
 other rules of its policy. The reconcile stops with one log line, and the stage writes no status:
 
 - A new quarantine waits. The `Incident` gets no `Quarantined` condition.
-- A quarantine that holds stays as it is. The stage does not repair, grow or release it. Thus `Quarantined` stays
+- A quarantine that holds stays as it is. The stage does not repair, grow or unquarantine it. Thus `Quarantined` stays
   `True`.
 
 The work goes on after the reset of the breaker and a restart.
@@ -173,12 +175,12 @@ uncordon the node yourself, and remove the taint and the label of the quarantine
 ### Optimistic Locking
 
 Each patch of a `Node` has the `resourceVersion` of the cached `Node`. A patch from a stale `Node` gets a conflict, and
-the controller runs the reconcile again. Thus a stale cache cannot write its gaps over the live `Node`. A release that
-finds nothing to lift in the cached `Node` sends no patch. When the cache gets a part of the quarantine later, the
+the controller runs the reconcile again. Thus a stale cache cannot write its gaps over the live `Node`. An unquarantine
+that finds nothing to lift in the cached `Node` sends no patch. When the cache gets a part of the quarantine later, the
 `Node` event starts a reconcile, and the reconcile lifts the part.
 
 ## Related Documentation
 
 - [Circuit Breakers](circuit-breaker.md) stop the quarantines when too many nodes fail.
 - [Integrations](INTEGRATIONS.md) shows how your systems find a quarantined node.
-- [Incident Controller](incident-controller.md) shows the open failures and the state of each node in its gauges.
+- [Incident Controller](incident-controller.md) shows the unresolved failures and the state of each node in its gauges.

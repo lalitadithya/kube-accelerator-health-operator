@@ -15,9 +15,9 @@ var _ = Describe("The Incidents of the apiserver, through the watch cache", func
 	It("serves a streamed list: an ADDED event for each Incident, then a BOOKMARK with the annotation "+
 		"k8s.io/initial-events-end",
 		func(ctx SpecContext) {
-			incidentsClient := apiServerClient(incidentsAdmin)
+			adminClient := incidentsClient(incidentsAdmin)
 			for _, name := range []string{"streamed-list-a", "streamed-list-b"} {
-				createIncident(ctx, incidentsClient, name)
+				createIncident(ctx, adminClient, name)
 			}
 
 			listOptions := &client.ListOptions{
@@ -28,7 +28,7 @@ var _ = Describe("The Incidents of the apiserver, through the watch cache", func
 				},
 			}
 
-			watcher, err := incidentsClient.Watch(ctx, &incidentv1alpha1.IncidentList{}, listOptions)
+			watcher, err := adminClient.Watch(ctx, &incidentv1alpha1.IncidentList{}, listOptions)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(watcher.Stop)
 

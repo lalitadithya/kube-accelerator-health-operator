@@ -103,7 +103,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 
 	It("lists on one replica, with no resourceVersion, an Incident that the other replica wrote just before",
 		func(ctx SpecContext) {
-			created := createIncident(ctx, apiServerClient(first), "node-replicas-consistent-list")
+			created := createIncident(ctx, incidentsClient(first), "node-replicas-consistent-list")
 
 			list := &incidentv1alpha1.IncidentList{}
 			Expect(incidentsClient(second).List(ctx, list)).To(Succeed())
@@ -113,7 +113,7 @@ var _ = Describe("Two replicas of the apiserver on MongoDB", Ordered, func() {
 	)
 
 	It("serves on each replica the Incidents that the other replica writes", func(ctx SpecContext) {
-		created := createIncident(ctx, apiServerClient(first), "node-replicas-incident")
+		created := createIncident(ctx, incidentsClient(first), "node-replicas-incident")
 
 		cacheGetOptions := &client.GetOptions{Raw: &metav1.GetOptions{ResourceVersion: "0"}}
 		servedBySecond := func() error {
@@ -140,11 +140,11 @@ var _ = Describe("An apiserver on the database of an apiserver that stopped", fu
 
 			stopped, stoppedConfig := startReplica(ctx, database, "apiserver-stopped-admin")
 			written := newIncident("node-restart")
-			Expect(apiServerClient(stoppedConfig).Create(ctx, written)).To(Succeed())
+			Expect(incidentsClient(stoppedConfig).Create(ctx, written)).To(Succeed())
 			Expect(stopped.Stop()).To(Succeed())
 
 			_, restartedConfig := startReplica(ctx, database, "apiserver-restarted-admin")
-			restartedClient := apiServerClient(restartedConfig)
+			restartedClient := incidentsClient(restartedConfig)
 			served := getIncident(ctx, restartedClient, written.Name)
 			Expect(served).To(And(
 				HaveField("UID", written.UID),

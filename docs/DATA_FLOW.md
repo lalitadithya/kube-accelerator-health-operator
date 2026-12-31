@@ -1,6 +1,6 @@
 # Data Flow
 
-This document shows how data moves through the pipeline: from the report of a failure to the release of the node.
+This document shows how data moves through the pipeline: from the report of a failure to the unquarantine of the node.
 
 ## Overview
 
@@ -140,7 +140,7 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 
 **What it captures:**
 
-- A failure, a degradation, or the end of one, on a device or on its node.
+- A failure, a degradation, or the resolve of one, on a device or on its node.
 
 **What it sends:**
 
@@ -172,7 +172,8 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 3. Checks each incident of the call, and applies the rate limits.
 4. Applies the override rules.
 5. Creates an `IncidentReport` for each incident, when the history is on.
-6. Merges each incident that is not `INFO` or a dry run into the `Incident` of the node.
+6. Merges the call into the `Incident` of the node, as the full state of each reason that the call names. An `INFO`
+   incident or a dry run names no reason.
 
 **What it writes:**
 
@@ -182,7 +183,7 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 
 **What it reads:**
 
-- An `Incident` with an open entry, the cached `Node`, and the quarantine policy of the top rule.
+- An `Incident` with an unresolved entry, the cached `Node`, and the quarantine policy of the top rule.
 
 **What it writes:**
 
@@ -221,7 +222,7 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 
 **What it writes:**
 
-- A `RemediationRequest` for each recovery step, and a `ValidationRequest` after the failure ends.
+- A `RemediationRequest` for each recovery step, and a `ValidationRequest` after the impact resolves.
 - `status.remediation` and the condition `Remediated`.
 
 ### 8. Incident Controller
@@ -232,13 +233,14 @@ This call reports a failure of one GPU. Its ladder resets the GPU first, and the
 
 **What it writes:**
 
-- The resolve of the impacts that a passed validation ends.
+- The resolve of the impacts with tests after a passed validation.
 - The copies of the impacts of an escalation in the node entry.
 - The delete of an `Incident` with no impact one minute after its creation.
-- The delete of an `Incident` after the release of its node.
+- The delete of an `Incident` after the unquarantine of its node.
 - The delete of an `Incident` with no activity for 14 days, but not of a paused `Incident`.
 
-It writes no `Node`. At the end of each reconcile, it sets the gauges of the node: the open failures and the state.
+It writes no `Node`. At the end of each reconcile, it sets the gauges of the node: the unresolved failures and the
+state.
 
 ---
 
@@ -265,7 +267,7 @@ sequenceDiagram
     Q->>INC: status.quarantine, Quarantined=True
 
     INC-->>IC: watch event
-    IC->>IC: gauges of the node: entry NodeFailed open, state quarantined
+    IC->>IC: gauges of the node: entry NodeFailed unresolved, state quarantined
 ```
 
 ### Scenario 2: the Full Flow
@@ -287,7 +289,7 @@ sequenceDiagram
     AS->>ST: impact resolved
     ST->>LC: ValidationRequest (the tests of the rule)
     LC->>ST: phase Succeeded
-    ST->>ST: Remediated=True, release the node
+    ST->>ST: Remediated=True, unquarantine the node
     ST->>ST: the incident controller deletes the Incident
 ```
 
@@ -369,10 +371,11 @@ spec:
 ### Incident to Metrics
 
 At the end of each reconcile, the incident controller sets the gauges of the node from the `Incident`. Each entry type
-and reason with an open impact gives a series. While `Quarantined` is `True`, the gauge of the state has one series:
+and reason with an unresolved impact gives a series. While `Quarantined` is `True`, the gauge of the state has one
+series:
 
 ```text
-accelerator_health_incident_entry_open{node="gpu-node-17",reason="GpuXidError",type="DeviceFailed"} 1
+accelerator_health_incident_entry_unresolved{node="gpu-node-17",reason="GpuXidError",type="DeviceFailed"} 1
 accelerator_health_incident_state{node="gpu-node-17",state="quarantined"} 1
 ```
 
@@ -403,7 +406,7 @@ its impacts. Thus a repeated failure gets a new request.
 
 ### Incident to ValidationRequest
 
-After the failure of the entity ends, the remediation stage tests it with a `ValidationRequest` of the same name:
+After the impacts of the entity resolve, the remediation stage tests it with a `ValidationRequest` of the same name:
 
 ```yaml
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
@@ -461,8 +464,8 @@ spec:
 - **CRD mode**: the Incidents and the IncidentReports are custom resources. The pipeline needs no database.
 - **History mode**: the Incidents are custom resources, and the IncidentReports are in MongoDB or PostgreSQL. Only the
   apiserver connects to the database.
-- **Database mode**: the Incidents and the IncidentReports are in MongoDB or PostgreSQL. Only the apiserver connects to
-  the database. The controllers read the Incidents through the apiserver. See [Storage Modes](external-datastore.md).
+- **Database mode**: the Incidents and the IncidentReports are in MongoDB. Only the apiserver connects to the database.
+  The controllers read the Incidents through the apiserver. See [Storage Modes](external-datastore.md).
 
 ---
 

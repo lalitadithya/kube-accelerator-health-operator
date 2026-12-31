@@ -2,7 +2,7 @@
 
 // Package flows holds the end-to-end flows. Each flow is one spec that goes from the report of a failure to the
 // end of its Incident: the quarantine, the drain, the log collection, the remediation, the validation and the
-// release. The flows of new nodes and of the preflight checks end in their own way.
+// unquarantine. The flows of new nodes and of the preflight checks end in their own way.
 //
 // The flows share one set of policies and ValidationTests. The suite applies it, and restarts the processes one time,
 // because they read the policies only when they start. A rule of a flow selects only the nodes with the label of the

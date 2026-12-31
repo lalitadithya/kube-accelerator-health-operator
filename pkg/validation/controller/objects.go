@@ -237,7 +237,7 @@ func (r *Reconciler) renderTestGroupObject(
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	group *incidentv1alpha1.TestGroupStatus,
 ) (*unstructured.Unstructured, error) {
-	validationTest, _ := r.testOf(group)
+	validationTest, _ := r.Tests.Get(group.Tests[0])
 
 	var (
 		testObject *unstructured.Unstructured

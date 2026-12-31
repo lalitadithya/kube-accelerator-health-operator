@@ -17,8 +17,8 @@ the pipeline: the quarantine marks, the `Incident`s and their metrics, the plugi
 
 ### [DATA_FLOW.md](DATA_FLOW.md): Architecture
 
-**For developers and architects**. It is a 15-minute read. It shows how an incident moves from an agent to the release
-of the node. It has sequence diagrams, and the change of the data at each step.
+**For developers and architects**. It is a 15-minute read. It shows how an incident moves from an agent to the
+unquarantine of the node. It has sequence diagrams, and the change of the data at each step.
 
 ### [METRICS.md](METRICS.md): Observability Reference
 
@@ -39,8 +39,8 @@ The parts of the pipeline, in the order of the flow:
 - [Drain](drainer.md): the stage that moves the workloads off the node.
 - [Log Collection](log-collection.md): the stage that collects the logs of the node.
 - [Remediation](remediation.md): the stage that repairs and tests the node, with the recovery ladder.
-- [Incident Controller](incident-controller.md): the TTL of the `Incident`s, and the gauges of the open failures and of
-  the state of each node.
+- [Incident Controller](incident-controller.md): the TTL of the `Incident`s, and the gauges of the unresolved failures
+  and of the state of each node.
 - [Validation](validation.md): the tests of the `ValidationRequest`s, and the gate of the new nodes.
 - [Preflight](preflight.md): the checks of the pods of a workload before they start.
 
@@ -48,7 +48,8 @@ The parts of the pipeline, in the order of the flow:
 
 - [Runbooks](runbooks/README.md): the symptoms, the checks and the fix of each alert of the pipeline.
 - [Stop the Response](cancelling-breakfix.md): pause an `Incident`, delete it, or keep nodes out of the response.
-- [Storage Modes](external-datastore.md): the CRD, history and database modes, with MongoDB or PostgreSQL.
+- [Storage Modes](external-datastore.md): the CRD, history and database modes, and the three setups that the pipeline
+  supports.
 - [Audit Logs](audit-logging.md): the audit events of the apiserver.
 - [Traces](tracing.md): the OpenTelemetry traces of the pipeline.
 - [Incident Data Model](incident-data-model.md): the fields of the incident gRPC API and of the `Incident`.

@@ -15,10 +15,7 @@ import (
 
 // incidentOfPod returns the request of the Incident of the node of a log collector pod: the name of the node.
 func incidentOfPod(_ context.Context, obj client.Object) []reconcile.Request {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return nil
-	}
+	pod := obj.(*corev1.Pod)
 
 	collectorOnNode := pod.Labels[incidentv1alpha1.LogCollectorLabel] == incidentv1alpha1.LogCollectorLabelValue &&
 		pod.Spec.NodeName != ""

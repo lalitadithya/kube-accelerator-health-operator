@@ -102,20 +102,6 @@ func expressionRule(name, expression string) incidentv1alpha1.PipelineRule {
 	}
 }
 
-// entryOfType returns the entry of the type of the Incident, or nil.
-func entryOfType(
-	incident *incidentv1alpha1.Incident,
-	entryType incidentv1alpha1.IncidentType,
-) *incidentv1alpha1.IncidentEntry {
-	for i := range incident.Spec.Incidents {
-		if incident.Spec.Incidents[i].Type == entryType {
-			return &incident.Spec.Incidents[i]
-		}
-	}
-
-	return nil
-}
-
 var _ = Describe("The skips of the incident path", func() {
 	// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_OnlyTheInputTheRulesRead_IsRequired
 	It("keep an incident that a rule of any stage selects, also a rule with only a policy of another stage",
@@ -164,7 +150,7 @@ var _ = Describe("The skips of the incident path", func() {
 		service := serviceOf(env.Client, env.Client, false, policies)
 		Expect(report(ctx, service, name, failure(name, "GpuXidError"))).To(Succeed())
 
-		Expect(report(ctx, service, name, recovery(name, "GpuXidError"), failure(name, "NvLinkDown"))).To(Succeed())
+		Expect(report(ctx, service, name, resolvedReport(name, "GpuXidError"), failure(name, "NvLinkDown"))).To(Succeed())
 
 		Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("NvLinkDown"))
 	})
@@ -212,14 +198,14 @@ var _ = Describe("The skips of the incident path", func() {
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("GpuDoubleBitEccError"))
 		})
 
-	It("keep the impact of a node entry open for a RESOLVED incident when they drop an open incident of its reason "+
-		"in the same call",
+	It("resolve the impact of a node entry that the call does not list as CRITICAL or WARNING, also when they drop the "+
+		"unresolved impact of its reason in another entry",
 		func(ctx SpecContext) {
 			goneExpression := "incident.type == 'NodeFailed' && incident.impact.exists(i, i.reason == 'GpuFellOffBus')"
 			createPolicy(ctx, expressionRule("gone", goneExpression))
 			policies := loadPolicies(ctx)
 
-			name := uniqueName("dropped-open")
+			name := uniqueName("dropped-unresolved")
 			createNode(ctx, name)
 			cleanupIncident(name)
 
@@ -230,10 +216,10 @@ var _ = Describe("The skips of the incident path", func() {
 				To(Succeed())
 
 			incident := getIncident(ctx, name)
-			openImpact := HaveExactElements(beImpact("", "GpuFellOffBus", false, "REBOOT"))
+			resolvedImpact := HaveExactElements(beImpact("", "GpuFellOffBus", true, "REBOOT"))
 
-			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
-			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", openImpact))
+			Expect(findEntry(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
+			Expect(findEntry(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", resolvedImpact))
 		})
 
 	It("take no token of the secondary limits for a dropped incident", func(ctx SpecContext) {
@@ -251,7 +237,7 @@ var _ = Describe("The skips of the incident path", func() {
 		}
 
 		Expect(send(ctx, agent, name, failure(name, "GpuXidError"))).To(Succeed())
-		Expect(send(ctx, agent, name, recovery(name, "GpuXidError"))).To(Succeed())
+		Expect(send(ctx, agent, name, resolvedReport(name, "GpuXidError"))).To(Succeed())
 		Expect(send(ctx, agent, name, failure(name, "GpuXidError"))).To(beExhausted(agent, name, "GpuXidError"))
 	})
 })
@@ -287,11 +273,11 @@ var _ = Describe("The drops of the incident path, on the merged entries", func()
 			createPolicy(ctx, reasonRule("xid", "GpuXidError"))
 			service := serviceOf(env.Client, env.Client, false, loadPolicies(ctx))
 
-			Expect(report(ctx, service, name, recovery(name, "UnknownCheck"), warning(failure(name, "NvLinkDown")))).
+			Expect(report(ctx, service, name, resolvedReport(name, "UnknownCheck"), warning(failure(name, "NvLinkDown")))).
 				To(Succeed())
 
 			resolvedImpact := HaveExactElements(beImpact("", "UnknownCheck", true, "REBOOT"))
-			nodeDegraded := entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeDegraded)
+			nodeDegraded := findEntry(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeDegraded)
 			Expect(nodeDegraded).To(HaveField("Impact", resolvedImpact))
 		})
 
@@ -325,19 +311,19 @@ var _ = Describe("The drops of the incident path, on the merged entries", func()
 			service := serviceOf(env.Client, env.Client, false, policies)
 
 			Expect(report(ctx, service, name, deviceFailure("GpuXidError", "gpu-0"))).To(Succeed())
-			Expect(report(ctx, service, name, deviceFailure("GpuXidError", "gpu-1"))).To(Succeed())
+			Expect(report(ctx, service, name, deviceFailure("GpuXidError", "gpu-0", "gpu-1"))).To(Succeed())
 
 			Expect(report(ctx, service, name, failure(name, "UnknownCheck"))).To(Succeed())
 
 			incident := getIncident(ctx, name)
-			gpus := entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)
+			gpus := findEntry(incident, incidentv1alpha1.IncidentTypeDeviceFailed)
 			Expect(gpus).NotTo(BeNil())
 			Expect(gpus.Impact).To(HaveLen(2))
 			Expect(pipelinepolicy.MatchingPolicies(ctx, policies, gpus)).To(ConsistOf(policy.Name))
-			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", BeEmpty()))
+			Expect(findEntry(incident, incidentv1alpha1.IncidentTypeNodeFailed)).To(HaveField("Impact", BeEmpty()))
 		})
 
-	It("drop an open incident of a type that no rule selects, also when an impact of another type has its reason",
+	It("drop an unresolved incident of a type that no rule selects, also when an impact of another type has its reason",
 		func(ctx SpecContext) {
 			createPolicy(ctx, expressionRule("degraded", "incident.type == 'DeviceDegraded'"))
 			policies := loadPolicies(ctx)
@@ -351,9 +337,9 @@ var _ = Describe("The drops of the incident path, on the merged entries", func()
 			Expect(report(ctx, service, name, deviceFailure("GpuEccError", "gpu-0"))).To(Succeed())
 
 			incident := getIncident(ctx, name)
-			openImpact := HaveExactElements(And(HaveField("Reason", "GpuEccError"), HaveField("Resolved", false)))
-			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceDegraded)).To(HaveField("Impact", openImpact))
-			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
+			unresolvedImpact := HaveExactElements(And(HaveField("Reason", "GpuEccError"), HaveField("Resolved", false)))
+			Expect(findEntry(incident, incidentv1alpha1.IncidentTypeDeviceDegraded)).To(HaveField("Impact", unresolvedImpact))
+			Expect(findEntry(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", BeEmpty()))
 		})
 })
 
@@ -395,11 +381,11 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 
 			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
 
-			end := dryRun(recovery(name, "DeviceFellOffBus"))
-			Expect(report(ctx, service, name, end)).To(Succeed())
+			resolvedDryRun := dryRun(resolvedReport(name, "DeviceFellOffBus"))
+			Expect(report(ctx, service, name, resolvedDryRun)).To(Succeed())
 
 			Expect(incidentReasonsOf(getIncident(ctx, name))).To(ConsistOf("DeviceFellOffBus"))
-			Expect(expectReport(ctx, name, end).Spec.Status).To(Equal(incidentv1alpha1.ReportStatusResolved))
+			Expect(expectReport(ctx, name, resolvedDryRun).Spec.Status).To(Equal(incidentv1alpha1.ReportStatusResolved))
 		})
 
 	It("leave the INFO and the dry-run incidents out of the merged entries", func(ctx SpecContext) {
@@ -418,7 +404,7 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 	})
 })
 
-// incidentReasonsOf returns the reasons of the open impacts of the Incident.
+// incidentReasonsOf returns the reasons of the unresolved impacts of the Incident.
 func incidentReasonsOf(incident *incidentv1alpha1.Incident) []string {
 	var reasons []string
 

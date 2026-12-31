@@ -124,13 +124,13 @@ func waitForQuarantine(ctx context.Context, nodeName string) {
 	Expect(condition.Message).To(Equal("Quarantined"))
 }
 
-// waitForRelease waits for the delete of the Incident after the release, checks the node, and returns its last version.
-func waitForRelease(ctx context.Context, nodeName string, states *framework.StateRecorder) *incidentv1alpha1.Incident {
+// waitForUnquarantine waits for the delete of the Incident after the unquarantine, checks the node, and returns its last version.
+func waitForUnquarantine(ctx context.Context, nodeName string, states *framework.StateRecorder) *incidentv1alpha1.Incident {
 	GinkgoHelper()
 
-	released := states.WaitForDeletion(ctx)
+	unquarantined := states.WaitForDeletion(ctx)
 	quarantinedReason := incidentv1alpha1.ConditionReason(
-		released.Status.Conditions,
+		unquarantined.Status.Conditions,
 		incidentv1alpha1.ConditionQuarantined,
 	)
 	Expect(quarantinedReason).To(Equal(incidentv1alpha1.ReasonUnquarantined))
@@ -140,7 +140,7 @@ func waitForRelease(ctx context.Context, nodeName string, states *framework.Stat
 	Expect(node.Spec.Unschedulable).To(BeFalse(), "the release did not uncordon the node %s", nodeName)
 	Expect(node.Spec.Taints).NotTo(ContainElement(HaveField("Key", quarantineTaint.Key)))
 
-	return released
+	return unquarantined
 }
 
 // drainStatus returns the drain status of the Incident of the node.

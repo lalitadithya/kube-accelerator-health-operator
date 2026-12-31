@@ -36,7 +36,7 @@ func (b *IncidentBuilder) DryRun() *IncidentBuilder {
 	return b
 }
 
-// Resolved makes the incident the end of a failure: the status RESOLVED, with no recovery ladder.
+// Resolved makes the incident the resolve of an impact: the status RESOLVED, with no recovery ladder.
 func (b *IncidentBuilder) Resolved() *IncidentBuilder {
 	b.incident.Status = incidentv1.IncidentStatus_RESOLVED
 	b.incident.RemediationLadder = nil

@@ -8,19 +8,12 @@ import (
 	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// errNoAgent means that the controller has no agent for its copies: its identity is not a service account.
-var errNoAgent = fmt.Errorf(
-	"the incident controller has no agent: it does not run as a service account: %w",
-	sharederrors.ErrInvalid,
-)
-
 // wantedCopies returns the apply of the copies of the Escalation requests of the stages, as entries of the copies.
-func (r *Reconciler) wantedCopies(incident *incidentv1alpha1.Incident) ([]incidentv1alpha1.IncidentEntry, error) {
+func (r *Reconciler) wantedCopies(incident *incidentv1alpha1.Incident) []incidentv1alpha1.IncidentEntry {
 	var entries []incidentv1alpha1.IncidentEntry
 
 	for _, request := range stageRequests(&incident.Status) {
@@ -29,46 +22,15 @@ func (r *Reconciler) wantedCopies(incident *incidentv1alpha1.Incident) ([]incide
 		}
 
 		next := incidentv1alpha1.CopyType(request.IncidentType)
-		nextEntry := findEntry(incident.Spec.Incidents, next)
-
-		switch {
-		case r.agent == "":
-			return nil, fmt.Errorf("failed to copy the impact %s of %s: %w", request.Reason, request.Agent, errNoAgent)
-		case next == "":
-			return nil, fmt.Errorf(
-				"failed to copy the impact %s of %s: the entry type %s has no next scope",
-				request.Reason,
-				request.Agent,
-				request.IncidentType,
-			)
-		case nextEntry == nil:
-			return nil, fmt.Errorf(
-				"failed to copy the impact %s of %s: the Incident has no entry %s",
-				request.Reason,
-				request.Agent,
-				next,
-			)
-		}
-
 		source := findImpact(incident.Spec.Incidents, request.IncidentType, request.Entity, request.Reason, request.Agent)
-		if source == nil {
-			return nil, fmt.Errorf(
-				"failed to copy the impact %s of %s: the entry %s has no impact of the entity %q",
-				request.Reason,
-				request.Agent,
-				request.IncidentType,
-				request.Entity,
-			)
-		}
-
 		current := request.Revision == source.Revision
 		entries = r.withCopy(&incident.Spec, entries, next, source, current)
 	}
 
-	return entries, nil
+	return entries
 }
 
-// withCopy returns entries with the copy of source in the entry next: open while the source of a current request is.
+// withCopy returns entries with the copy of source in the entry next: unresolved while its current source is.
 func (r *Reconciler) withCopy(
 	spec *incidentv1alpha1.IncidentSpec,
 	entries []incidentv1alpha1.IncidentEntry,
@@ -76,9 +38,9 @@ func (r *Reconciler) withCopy(
 	source *incidentv1alpha1.Impact,
 	current bool,
 ) []incidentv1alpha1.IncidentEntry {
-	copied := findImpact(entries, next, source.Entity, source.Reason, r.agent)
+	copied := findImpact(entries, next, source.Entity, source.Reason, incidentv1alpha1.CopyAgent)
 	if copied == nil {
-		stored := findImpact(spec.Incidents, next, source.Entity, source.Reason, r.agent)
+		stored := findImpact(spec.Incidents, next, source.Entity, source.Reason, incidentv1alpha1.CopyAgent)
 		if stored == nil && !current {
 			return entries
 		}
@@ -121,7 +83,7 @@ func (r *Reconciler) firstCopy(stored, source *incidentv1alpha1.Impact) incident
 	return incidentv1alpha1.Impact{
 		Entity:          source.Entity,
 		Reason:          source.Reason,
-		Agent:           r.agent,
+		Agent:           incidentv1alpha1.CopyAgent,
 		Resolved:        true,
 		Revision:        1,
 		ValidationTests: slices.Clone(source.ValidationTests),

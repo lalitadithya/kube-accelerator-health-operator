@@ -606,7 +606,7 @@ subjects:
     namespace: {{ .Release.Namespace }}
 ---
 # The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved and the copies
-# of the escalations to them with server-side apply. At its start, a SelfSubjectReview gives the agent of its copies.
+# of the escalations to them with server-side apply.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -624,12 +624,6 @@ rules:
       - watch
       - patch
       - delete
-  - apiGroups:
-      - authentication.k8s.io
-    resources:
-      - selfsubjectreviews
-    verbs:
-      - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

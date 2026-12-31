@@ -14,21 +14,21 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// expired reports whether the controller reaps incident: no impact at one minute, released and resolved, or inactive.
+// expired reports whether to reap incident: no impact at one minute, unquarantined and resolved, or inactive.
 func (r *Reconciler) expired(ctx context.Context, incident *incidentv1alpha1.Incident) bool {
 	logger := klog.FromContext(ctx).WithValues("node", incident.Spec.NodeMeta.Name)
 
 	empty := !hasImpact(&incident.Spec) && !r.clock.Now().Before(incident.CreationTimestamp.Add(emptyIncidentAge))
 	resolved := incidentv1alpha1.IncidentResolved(&incident.Spec)
-	released := stage.Reports(incident, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonUnquarantined)
+	unquarantined := stage.Reports(incident, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonUnquarantined)
 	inactive := !incident.Spec.ResponsePaused && !r.clock.Now().Before(r.expiry(incident))
 
 	switch {
 	case empty:
 		logger.V(2).Info("Decided to delete the Incident: it has no impact one minute after its creation, so the call " +
 			"that created it ended before its first apply")
-	case resolved && released:
-		logger.V(2).Info("Decided to delete the Incident: the impacts are resolved, and the quarantine stage released " +
+	case resolved && unquarantined:
+		logger.V(2).Info("Decided to delete the Incident: the impacts are resolved, and the quarantine stage unquarantined " +
 			"the node")
 	case inactive:
 		logger.V(2).Info("Decided to delete the Incident: it had no activity for the TTL")
@@ -92,7 +92,7 @@ func (r *Reconciler) ttlWait(incident *incidentv1alpha1.Incident) time.Duration 
 	return min(max(deadline.Sub(r.clock.Now()), 0), maxRequeueInterval)
 }
 
-// hasImpact reports whether an entry of spec has an impact, open or resolved.
+// hasImpact reports whether an entry of spec has an impact, unresolved or resolved.
 func hasImpact(spec *incidentv1alpha1.IncidentSpec) bool {
 	for _, entry := range spec.Incidents {
 		if len(entry.Impact) > 0 {

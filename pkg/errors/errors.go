@@ -34,19 +34,8 @@ var (
 	ErrRetry = errors.New("retry with the current object")
 )
 
-// The errors of a write of the incident service for a node whose Incident it cannot write: each one has its label.
-var (
-	// ErrNoNode is a call for a Node that does not exist.
-	ErrNoNode = errors.New("the Node does not exist")
-	// ErrEarlierNode is an Incident that belongs to an earlier Node with the same name.
-	// NVSentinel: store-client/pkg/datastore/providers/kubernetes/writer.go: ErrEarlierNode
-	ErrEarlierNode = errors.New("the Incident belongs to an earlier Node with the same name")
-	// ErrDeleted is an Incident that is deleted, and waits for its finalizers.
-	ErrDeleted = errors.New("the Incident is deleted, and waits for its finalizer")
-)
-
-// ErrOtherOwner is an object that another object of the kind of the owner controls: the remediation waits for it.
-var ErrOtherOwner = errors.New("another object of the kind of the owner controls the existing object")
+// ErrNoNode is a call for a Node that does not exist, so the incident service cannot create its Incident.
+var ErrNoNode = errors.New("the Node does not exist")
 
 // The ends of a MongoDB change stream that the driver finds itself, which have their labels in the watch metrics.
 var (

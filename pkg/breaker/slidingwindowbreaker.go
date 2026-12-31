@@ -136,15 +136,15 @@ func (b *slidingWindowBreaker) storeTrip(ctx context.Context, configMaps typedco
 	return nil
 }
 
-// release removes nodeName from the quarantined slots of the breaker; the window keeps its cordon.
-func (b *slidingWindowBreaker) release(ctx context.Context, nodeName string) {
+// removeSlot removes nodeName from the quarantined slots of the breaker; the window keeps its cordon.
+func (b *slidingWindowBreaker) removeSlot(ctx context.Context, nodeName string) {
 	if !b.quarantined.Has(nodeName) {
 		return
 	}
 
 	b.quarantined.Delete(nodeName)
 
-	klog.FromContext(ctx).V(2).Info("Released the quarantined slot of the node in the circuit breaker",
+	klog.FromContext(ctx).V(2).Info("Removed the quarantined slot of the node from the circuit breaker",
 		"breaker", b.rule,
 		"node", nodeName)
 }

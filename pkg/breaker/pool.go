@@ -54,15 +54,15 @@ func (p *pool) locate(ctx context.Context, node *corev1.Node) (place, error) {
 	}
 
 	selected, err := p.selects(ctx, node)
-
-	switch {
-	case err != nil:
+	if err != nil {
 		return unknown, err
-	case selected:
-		return inside, nil
-	default:
-		return outside, nil
 	}
+
+	if selected {
+		return inside, nil
+	}
+
+	return outside, nil
 }
 
 // count returns the number of the Nodes of the pool, or an error while the match fails on a Node.

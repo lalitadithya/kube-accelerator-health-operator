@@ -11,7 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock/valkeytest"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/grouplock/valkeytest"
 )
 
 // scriptCalls returns the number of the calls of the scripts of the locks in the Valkey of valkeyServer.

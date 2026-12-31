@@ -103,10 +103,7 @@ func (r *Reconciler) plannedTargets(spec *incidentv1alpha1.IncidentSpec) []incid
 	var targets []incidentv1alpha1.RemediationTarget
 
 	for _, impact := range entry.Impact {
-		entity, ok := incidentv1alpha1.ImpactEntity(entry, &impact)
-		if !ok {
-			continue
-		}
+		entity := incidentv1alpha1.ImpactEntity(entry, &impact)
 
 		targetIndex := slices.IndexFunc(targets, func(target incidentv1alpha1.RemediationTarget) bool {
 			return target.Entity == entity
@@ -137,8 +134,7 @@ func revision(spec *incidentv1alpha1.IncidentSpec, entity incidentv1alpha1.Entit
 
 	for _, entry := range spec.Incidents {
 		for _, impact := range entry.Impact {
-			impactEntity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
-			if ok && impactEntity == entity {
+			if incidentv1alpha1.ImpactEntity(&entry, &impact) == entity {
 				sum += impact.Revision
 			}
 		}
@@ -158,7 +154,7 @@ func (r *Reconciler) mergedLadder(
 	)
 
 	for _, impact := range entry.Impact {
-		if impactEntity, ok := incidentv1alpha1.ImpactEntity(entry, &impact); !ok || impactEntity != entity {
+		if incidentv1alpha1.ImpactEntity(entry, &impact) != entity {
 			continue
 		}
 

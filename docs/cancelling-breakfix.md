@@ -22,7 +22,7 @@ again on its next reconcile.
 ### How to Pause
 
 A pause stops the actions of the stages. It does not stop the work of the requests that the stages created before the
-pause. Thus pause first, and then find the open requests.
+pause. Thus pause first, and then find the requests in progress.
 
 1. Set `spec.responsePaused` of the `Incident` of the node, and check its value. Do not change the other fields of an
    `Incident`:
@@ -32,7 +32,7 @@ pause. Thus pause first, and then find the open requests.
    kubectl get incident <node> -o jsonpath='{.spec.responsePaused}'
    ```
 
-2. List the open requests of the node, with the state of each:
+2. List the requests in progress of the node, with the state of each:
 
    ```bash
    kubectl get remediationrequests,validationrequests,drainrequests -A -o json | jq -r '
@@ -53,8 +53,8 @@ pause. Thus pause first, and then find the open requests.
    - a `ValidationRequest` in the phase `Succeeded` or `Failed`;
    - a `DrainRequest` with `DrainComplete` `True`.
 
-3. Wait for a minute, and list the open requests again. A reconcile that read the `Incident` before the patch can still
-   create a request.
+3. Wait for a minute, and list the requests in progress again. A reconcile that read the `Incident` before the patch can
+   still create a request.
 4. Before the work, ask the owners of the plugins and the tests: no disruptive action may run or wait.
 
 While the pause holds, the stages do not act:
@@ -63,7 +63,7 @@ While the pause holds, the stages do not act:
 - A drain or a repair stops at its current step, and the stages create no new request.
 - The incident controller does not resolve impacts with tests, and the TTL rule of no activity does not apply.
 
-The work of the open requests continues:
+The work of the requests in progress continues:
 
 - A plugin can still accept and run a `RemediationRequest`, such as a reboot. Ask the owner of the plugin to stop it.
 - The validation controller still runs the tests of a `ValidationRequest` on the node. To stop the tests, delete the
@@ -84,7 +84,7 @@ The stages continue from the current state of the `Incident`.
 
 ### When to Use This
 
-- A flow did not end, for example after the cool-down ended with the failure still open.
+- A flow did not end, for example after the cool-down ended with the impact still unresolved.
 - You repaired the node by hand, and want to return it to service.
 
 ### How to Delete
@@ -112,8 +112,8 @@ Then remove only the marks of the recorded plan from the node:
 A plan with no `cordon` did not cordon the node. Keep the cordon of such a node: another system set it, such as a
 maintenance. When `Quarantined` has the reason `Unquarantined`, the quarantine stage removed the marks already.
 
-The next report of an open failure creates a new `Incident`, and the response starts again. To keep a node out of the
-response, opt it out, or resolve the failure in the agent.
+The next report of an unresolved failure creates a new `Incident`, and the response starts again. To keep a node out of
+the response, opt it out, or resolve the failure in the agent.
 
 ## Opt Out of the Response
 
@@ -126,8 +126,9 @@ response, opt it out, or resolve the failure in the agent.
 ### How to Opt Out
 
 The opt-out keeps the pipeline from new responses on the nodes. It does not stop a response that runs: the drain and
-the repair of an open `Incident` continue. For a node with an open `Incident`, pause the `Incident` first, and check
-its open requests. See [How to Pause](#how-to-pause).
+the repair of an `Incident` with an unresolved impact continue. For a node with such an `Incident`, pause the
+`Incident` first, and check
+its requests in progress. See [How to Pause](#how-to-pause).
 
 Add a rule with a high priority that matches the nodes, and turns the quarantine off. The top rule with a quarantine
 policy decides, so the stages do not start:
@@ -165,12 +166,12 @@ Then label the nodes:
 kubectl label node <node> example.com/health-response=off
 ```
 
-Before the maintenance, check that the nodes have no open `Incident` and no open request. See
-[How to Pause](#how-to-pause) for the query of the open requests.
+Before the maintenance, check that the nodes have no `Incident` with an unresolved impact and no request in progress.
+See [How to Pause](#how-to-pause) for the query of the requests in progress.
 
 The apiserver still writes the failures of these nodes into their `Incident`s. The gauge
-`accelerator_health_incident_entry_open` still shows their open failures. The opt-out does not lift a quarantine that
-the node already has.
+`accelerator_health_incident_entry_unresolved` still shows their unresolved failures. The opt-out does not lift a
+quarantine that the node already has.
 
 ### How to Opt In Again
 
@@ -178,14 +179,12 @@ the node already has.
 kubectl label node <node> example.com/health-response-
 ```
 
-A change of the node starts a reconcile of the quarantine stage. Then the stages act on the open failures of the node
-again.
+A change of the node starts a reconcile of the quarantine stage. Then the stages act on the unresolved failures of the
+node again.
 
 ## Who Can Stop the Response
 
 The rights to patch and delete `incidents` give these actions. Give them only to the operators.
 
-Only the database mode, or the webhook of the custom resources, lets a user change only `spec.responsePaused`. Turn the
-webhook on with `apiserver.incidentWebhook.enabled`. With the webhook off, the default, RBAC alone guards the custom
-resources. Then a user who can patch an `Incident` can change all of its spec, also its impacts. Give the right to
-patch `incidents` only to the users who may change the whole spec.
+RBAC alone guards the `Incident`s. A user who can patch an `Incident` can change all of its spec, also its impacts.
+Give the right to patch `incidents` only to the users who may change the whole spec.

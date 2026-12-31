@@ -97,7 +97,7 @@ requests. The chart has no values of the `incidentreport` controller. Its flags 
 `--incidentreport-burst` and `--incidentreport-concurrent-reconciles` keep their defaults.
 
 The incident controller sends about 2 writes for each `Incident`: the resolve after a passed validation, and the delete
-after the release.
+after the unquarantine.
 
 The chart runs 64 reconciles at the same time for each of the five controllers of the `Incident`s: `quarantine`,
 `drainer`, `logcollector`, `remediation` and `incident`. Each other controller with a flag of concurrent reconciles runs
@@ -169,9 +169,9 @@ controllerManager:
       memory: 4Gi
 ```
 
-The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. The 9% is an
-input of the size only: a rule has no circuit breaker by default, so nothing keeps the quarantines below it. Set
-`maxQuarantined` or `maxQuarantinedInWindow` in the circuit breaker of each rule that quarantines nodes. See
+The default resources are for a cluster of 50,000 nodes, with an `Incident` with unresolved impacts on 9% of the nodes.
+The 9% is an input of the size only: a rule has no circuit breaker by default, so nothing keeps the quarantines below
+it. Set `maxQuarantined` or `maxQuarantinedInWindow` in the circuit breaker of each rule that quarantines nodes. See
 [Circuit Breakers](../circuit-breaker.md).
 
 The CPU limit of 4 cores lets the reconciles of the controllers run at the same time. A measurement sent 20 new

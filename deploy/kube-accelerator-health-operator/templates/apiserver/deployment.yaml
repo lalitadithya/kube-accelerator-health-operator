@@ -194,12 +194,6 @@ spec:
             {{- end }}
             - --kube-api-qps={{ .Values.apiserver.kubeAPIQPS }}
             - --kube-api-burst={{ .Values.apiserver.kubeAPIBurst | int }}
-            # The ServiceAccount of the incident controller.
-            - --incident-controller-service-account={{ .Release.Namespace }}:{{ ternary "incident-controller" "controller-manager" .Values.controllerManager.useServiceAccountCredentials }}
-            {{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
-            # The webhook of the Incidents that are custom resources.
-            - --incident-webhook-enabled
-            {{- end }}
             - --v={{ .Values.apiserver.logLevel }}
             - --logging-format={{ .Values.logFormat }}
             {{- if .Values.tracing.enabled }}

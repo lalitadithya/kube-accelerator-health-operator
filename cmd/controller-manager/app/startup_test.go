@@ -469,6 +469,14 @@ var _ = Describe("The start of the controller-manager", func() {
 			},
 		),
 		Entry(
+			"a readiness criterion that reads the managed fields, which the cache never keeps",
+			withReadiness(`[{name: written-by-kubelet, expression: "node.metadata.managedFields.exists(f, f.manager == 'kubelet')"}]`),
+			[]string{
+				"failed to load the readiness criteria",
+				"the readiness criterion written-by-kubelet reads node.metadata.managedFields, a field outside the cache",
+			},
+		),
+		Entry(
 			"a gate taint with the effect PreferNoSchedule",
 			withFlags("--controllers=newnode", "--new-node-gate-taint=example.com/new-node=true:PreferNoSchedule"),
 			[]string{

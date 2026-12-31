@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"sync/atomic"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
@@ -26,17 +25,17 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcaudit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
+	aggregatedapiserver "github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/server"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/auditfile"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/authn"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/authz"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/ratelimit"
+	incidentserver "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/server"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
+	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/logfields"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/memlimit"
@@ -58,7 +57,8 @@ serves the incident gRPC API for the reports of the agents, and the preflight
 webhook of the LifecyclePolicies. It writes the incidents of each node to the
 Incident of that node. With --mongodb-uri-file or --postgresql-uri-file, it
 also serves the resources of --incidents-storage and --history-storage that
-live in MongoDB or PostgreSQL, as an aggregated API server.`,
+live in MongoDB or PostgreSQL, as an aggregated API server. PostgreSQL keeps
+only the IncidentReports.`,
 
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -148,16 +148,16 @@ func Run(ctx context.Context, opts apiserveroptions.CompletedOptions) error {
 		return fmt.Errorf("failed to create the configuration: %w", err)
 	}
 
-	apiServer, err := CreateServer(ctx, config.Complete())
+	servers, err := CreateServers(ctx, config.Complete())
 	if err != nil {
-		return fmt.Errorf("failed to create the server: %w", err)
+		return fmt.Errorf("failed to create the servers: %w", err)
 	}
 
-	prepared, err := apiServer.PrepareRun()
+	prepared, err := servers.PrepareRun()
 	if err != nil {
-		apiServer.GenericAPIServer.Destroy()
+		servers.API.GenericAPIServer.Destroy()
 
-		return fmt.Errorf("failed to prepare the server: %w", err)
+		return fmt.Errorf("failed to prepare the servers: %w", err)
 	}
 
 	if err := prepared.Run(ctx); err != nil {
@@ -167,8 +167,8 @@ func Run(ctx context.Context, opts apiserveroptions.CompletedOptions) error {
 	return nil
 }
 
-// CreateServer creates the generic API server with the preflight webhook, and then the gRPC server.
-func CreateServer(ctx context.Context, config CompletedConfig) (*server.Server, error) {
+// CreateServers creates the aggregated API server with the preflight webhook, and then the gRPC server.
+func CreateServers(ctx context.Context, config CompletedConfig) (*Servers, error) {
 	apiServer, err := config.APIServer.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the aggregated API server: %w", err)
@@ -186,10 +186,11 @@ func CreateServer(ctx context.Context, config CompletedConfig) (*server.Server, 
 		return nil, fmt.Errorf("failed to add the preflight webhook: %w", err)
 	}
 
-	if err := addIncidentService(ctx, config, apiServer); err != nil {
+	grpcServer, err := newIncidentServer(ctx, config, apiServer)
+	if err != nil {
 		apiServer.GenericAPIServer.Destroy()
 
-		return nil, fmt.Errorf("failed to add the incident service: %w", err)
+		return nil, fmt.Errorf("failed to create the gRPC server of the incident service: %w", err)
 	}
 
 	logOptions := config.Options.Audit.LogOptions
@@ -205,50 +206,24 @@ func CreateServer(ctx context.Context, config CompletedConfig) (*server.Server, 
 		return nil, fmt.Errorf("failed to add the hook %s: %w", auditPruneHook, err)
 	}
 
-	return apiServer, nil
+	return &Servers{API: apiServer, GRPC: grpcServer}, nil
 }
 
-// errNoEntry is the error of preflightEntryCheck before a write of the entry succeeds.
-var errNoEntry = fmt.Errorf("the entry of the preflight webhook is not written yet: %w", sharederrors.ErrNotReady)
-
-// addPreflightWebhook serves the webhooks, writes the entry of the preflight webhook, and makes /readyz wait for it.
-func addPreflightWebhook(config CompletedConfig, apiServer *server.Server) error {
+// addPreflightWebhook serves the preflight webhook, and writes its entry in a hook: a failed write stops the apiserver.
+func addPreflightWebhook(config CompletedConfig, apiServer *aggregatedapiserver.Server) error {
 	apiServer.GenericAPIServer.Handler.NonGoRestfulMux.Handle(preflightwebhook.Path, config.Preflight.Handler())
-
-	if config.IncidentWebhook != nil {
-		apiServer.GenericAPIServer.Handler.NonGoRestfulMux.Handle(incidentwebhook.Path, config.IncidentWebhook.Handler())
-	}
 
 	configuration := config.Preflight.Configuration()
 	if configuration == nil {
 		return nil
 	}
 
-	var entryWritten atomic.Bool
-
-	startEntryWrites := func(hook genericapiserver.PostStartHookContext) error {
-		go func() {
-			written := preflightwebhook.ApplyConfiguration(hook, config.Client, configuration)
-			entryWritten.Store(written)
-		}()
-
-		return nil
+	writeEntry := func(hook genericapiserver.PostStartHookContext) error {
+		return preflightwebhook.ApplyConfiguration(hook, config.Client, configuration)
 	}
 
-	if err := apiServer.GenericAPIServer.AddPostStartHook(preflightHook, startEntryWrites); err != nil {
+	if err := apiServer.GenericAPIServer.AddPostStartHook(preflightHook, writeEntry); err != nil {
 		return fmt.Errorf("failed to add the hook %s: %w", preflightHook, err)
-	}
-
-	entryCheck := healthz.NamedCheck(preflightEntryCheck, func(*http.Request) error {
-		if !entryWritten.Load() {
-			return errNoEntry
-		}
-
-		return nil
-	})
-
-	if err := apiServer.GenericAPIServer.AddReadyzChecks(entryCheck); err != nil {
-		return fmt.Errorf("failed to add the check %s: %w", preflightEntryCheck, err)
 	}
 
 	return nil
@@ -258,7 +233,7 @@ func addPreflightWebhook(config CompletedConfig, apiServer *server.Server) error
 var errNoNodeList = fmt.Errorf("the cache of the Nodes has no first list yet: %w", sharederrors.ErrNotReady)
 
 // startNodeCache starts the Node cache until the destroy of apiServer, and makes /readyz wait for its first list.
-func startNodeCache(ctx context.Context, nodes ctrlcache.Cache, apiServer *server.Server) error {
+func startNodeCache(ctx context.Context, nodes ctrlcache.Cache, apiServer *aggregatedapiserver.Server) error {
 	informer, err := nodes.GetInformer(ctx, healthcache.NodeMetadata())
 	if err != nil {
 		return fmt.Errorf("failed to add the informer of the Nodes: %w", err)
@@ -288,23 +263,27 @@ func startNodeCache(ctx context.Context, nodes ctrlcache.Cache, apiServer *serve
 	return nil
 }
 
-// addIncidentService creates the gRPC server of apiServer, with the incident service and the chain of its interceptors.
-func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *server.Server) error {
+// newIncidentServer returns the gRPC server of the incident service, with the Node cache and the loopback client.
+func newIncidentServer(
+	ctx context.Context,
+	config CompletedConfig,
+	apiServer *aggregatedapiserver.Server,
+) (*incidentserver.Server, error) {
 	if err := startNodeCache(ctx, config.Nodes, apiServer); err != nil {
-		return fmt.Errorf("failed to start the cache of the Nodes: %w", err)
+		return nil, fmt.Errorf("failed to start the cache of the Nodes: %w", err)
 	}
 
 	incidents, reports, err := resourceClients(config, apiServer)
 	if err != nil {
-		return fmt.Errorf("failed to create the clients of the Incidents and the IncidentReports: %w", err)
+		return nil, fmt.Errorf("failed to create the clients of the Incidents and the IncidentReports: %w", err)
 	}
 
-	validator := grpcauth.NewValidator(
+	authenticator := authn.NewAuthenticator(
 		config.Reviews,
 		config.Options.TokenAudience,
-		grpcauth.WithCacheSize(config.Options.TokenCacheSize),
+		authn.WithCacheSize(config.Options.TokenCacheSize),
 	)
-	reviewer := grpcauth.NewAccessReviewer(config.Reviews, config.Options.AuthorizationNamespace, nil)
+	authorizer := authz.NewAuthorizer(config.Reviews, config.Options.AuthorizationNamespace, nil)
 
 	service, err := incidentservice.NewIncidentService(
 		ctx,
@@ -314,34 +293,31 @@ func addIncidentService(ctx context.Context, config CompletedConfig, apiServer *
 		config.Policies,
 		incidentservice.WithReports(reports),
 		incidentservice.WithTracerProvider(config.Tracer),
-		incidentservice.WithIncidentController(config.APIServer.ExtraConfig.IncidentController),
 		incidentservice.WithOverrides(config.Overrides),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create the incident service: %w", err)
+		return nil, fmt.Errorf("failed to create the incident service: %w", err)
 	}
 
-	if policy := config.APIServer.ExtraConfig.AuditPolicy; policy != nil {
-		auditInterceptor := grpcaudit.NewInterceptor(policy, config.APIServer.GenericConfig.AuditBackend)
-		config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, auditInterceptor)
-	}
-
-	config.GRPC.InTapHandle = grpcratelimit.NewInFlightTap(config.Options.MaxCallsInFlight)
+	config.GRPC.InTapHandle = ratelimit.NewInFlightTap(config.Options.MaxCallsInFlight)
 	config.GRPC.UnaryInterceptors = append(
 		config.GRPC.UnaryInterceptors,
-		grpcauth.NewUnaryServerInterceptor(validator),
-		grpcauth.NewAuthorizationInterceptor(reviewer),
+		authn.NewAuthenticationInterceptor(authenticator),
+		authz.NewAuthorizationInterceptor(authorizer),
 	)
 	config.GRPC.UnaryInterceptors = append(config.GRPC.UnaryInterceptors, reportInterceptors(config.Options, service)...)
 
-	apiServer.GRPC = config.GRPC.New()
-	incidentv1.RegisterIncidentServiceV1Server(apiServer.GRPC, service)
+	grpcServer := config.GRPC.New()
+	incidentv1.RegisterIncidentServiceV1Server(grpcServer, service)
 
-	return nil
+	return grpcServer, nil
 }
 
 // resourceClients returns the clients of the Incidents and the IncidentReports: the loopback client for a database.
-func resourceClients(config CompletedConfig, apiServer *server.Server) (client.Client, client.Client, error) {
+func resourceClients(
+	config CompletedConfig,
+	apiServer *aggregatedapiserver.Server,
+) (client.Client, client.Client, error) {
 	incidents, reports := config.Client, config.Client
 
 	if !config.Options.Database() {
@@ -371,14 +347,14 @@ func reportInterceptors(
 	opts apiserveroptions.CompletedOptions,
 	service *incidentservice.IncidentService,
 ) []grpc.UnaryServerInterceptor {
-	chain := []grpc.UnaryServerInterceptor{grpcvalidation.NewInterceptor()}
+	chain := []grpc.UnaryServerInterceptor{incidentvalidation.NewInterceptor()}
 
 	if opts.PrimaryLimits.Enabled {
-		chain = append(chain, grpcratelimit.NewPrimaryInterceptor(opts.PrimaryLimits, nil))
+		chain = append(chain, ratelimit.NewPrimaryInterceptor(opts.PrimaryLimits, nil))
 	}
 
 	if opts.SecondaryLimits.Enabled {
-		chain = append(chain, grpcratelimit.NewSecondaryInterceptor(service.RequestImpacts, opts.SecondaryLimits, nil))
+		chain = append(chain, ratelimit.NewSecondaryInterceptor(service.RequestImpacts, opts.SecondaryLimits, nil))
 	}
 
 	klog.InfoS("The rate limits of the incident gRPC API",

@@ -7,8 +7,8 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/utils/clock"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/mongodb/mongodbtest"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/postgresql/postgresqltest"
 )
 
 // seedTimeout is the timeout of the client of SeedReports.
@@ -72,7 +72,7 @@ type Options struct {
 	// MongoDB is the replica set of the database, or nil. With no flag of the storages, the resources live in it.
 	MongoDB *mongodbtest.Server
 
-	// PostgreSQL is the server of the database, or nil. With no MongoDB and no PostgreSQL, the resources are CRDs.
+	// PostgreSQL is the server of the database of the reports, or nil. With no database, the resources are CRDs.
 	PostgreSQL *postgresqltest.Server
 
 	// Full runs the whole apiserver as its command does, with the gRPC server of the incident service.

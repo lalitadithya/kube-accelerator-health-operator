@@ -17,7 +17,7 @@ The logcollector controller acts on an `Incident` with `Drained` `True` at its g
 paused `Incident`:
 
 1. For a new generation, or with no stored plan, it makes a plan. It finds the top rule of the `PipelinePolicy`s with
-   a log collection policy that matches the open entry.
+   a log collection policy that matches the unresolved entry.
 2. With `enabled: true`, it creates one pod on the node from the pod file of the controller-manager. It writes the
    plan, and `LogCollected` `InProgress`.
 3. It waits for the pod to end, for not more than 5 minutes.
@@ -71,8 +71,8 @@ Read the logs of the pod:
 kubectl -n kube-accelerator-health-operator logs -l accelerator-health.node.x-k8s.io/log-collector
 ```
 
-The pod goes with its `Incident`. The incident controller deletes an `Incident` after the release of its node. Thus a
-node log shipper must collect the logs of these pods. Else your pod must upload the logs to a store of your own.
+The pod goes with its `Incident`. The incident controller deletes an `Incident` after the unquarantine of its node. Thus
+a node log shipper must collect the logs of these pods. Else your pod must upload the logs to a store of your own.
 
 ## Configuration
 

@@ -93,8 +93,8 @@ var _ = Describe("The authorization of the requests of the API of the Incidents"
 			reviewAdmin, err := reviewServer.AdminConfig(ctx, env, "reviews-admin")
 			Expect(err).NotTo(HaveOccurred())
 
-			first := createIncident(ctx, apiServerClient(reviewAdmin), "reviews-first")
-			second := createIncident(ctx, apiServerClient(reviewAdmin), "reviews-second")
+			first := createIncident(ctx, incidentsClient(reviewAdmin), "reviews-first")
+			second := createIncident(ctx, incidentsClient(reviewAdmin), "reviews-second")
 
 			allowUser(ctx, "reviews-controller", authorizationv1.ResourceAttributes{
 				Group:       incidentv1alpha1.APIGroupName,
@@ -116,8 +116,8 @@ var _ = Describe("The authorization of the requests of the API of the Incidents"
 		})
 
 	It("allows a user whose rule names one Incident only on that Incident", func(ctx SpecContext) {
-		createIncident(ctx, apiServerClient(incidentsAdmin), "named-allowed")
-		createIncident(ctx, apiServerClient(incidentsAdmin), "named-other")
+		createIncident(ctx, incidentsClient(incidentsAdmin), "named-allowed")
+		createIncident(ctx, incidentsClient(incidentsAdmin), "named-other")
 
 		allowUser(ctx, "named-reader", authorizationv1.ResourceAttributes{
 			Group:    incidentv1alpha1.APIGroupName,

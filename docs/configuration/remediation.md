@@ -53,11 +53,11 @@ controllerManager:
     coolDown: 10m
 ```
 
-The cool-down is the longest wait for the impacts of an entity to resolve after the success of its
-`RemediationRequest`. When an impact stays open after the cool-down, the next recovery step runs. When no step is left,
-the remediation fails.
+The cool-down is the longest wait for the impacts of an entity to resolve after the success of its `RemediationRequest`.
+When an impact stays unresolved after the cool-down, the next recovery step runs. When no step is left, the remediation
+fails.
 
-Choose a cool-down that is longer than the time that your agents need to see the end of a failure.
+Choose a cool-down that is longer than the time that your agents need to see the resolve of an impact.
 
 ## The Action Priority
 

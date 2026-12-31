@@ -40,11 +40,11 @@ var (
 		[]string{labelNode},
 	)
 
-	// entryOpen is 1 for each entry type and reason of each node with an open impact.
-	entryOpen = prometheus.NewGaugeVec(
+	// entryUnresolved is 1 for each entry type and reason of each node with an unresolved impact.
+	entryUnresolved = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "accelerator_health_incident_entry_open",
-			Help: "1 for each entry type and impact reason of the Incident of the node with an open impact.",
+			Name: "accelerator_health_incident_entry_unresolved",
+			Help: "1 for each entry type and impact reason of the Incident of the node with an unresolved impact.",
 		},
 		[]string{labelNode, "type", "reason"},
 	)
@@ -62,7 +62,7 @@ var (
 
 // init registers the metrics of the controller.
 func init() {
-	metrics.Registry.MustRegister(deletions, drainStart, remediationFailed, entryOpen, pipelineState)
+	metrics.Registry.MustRegister(deletions, drainStart, remediationFailed, entryUnresolved, pipelineState)
 }
 
 // setDrainStart sets the gauge of a drain of the Incident that runs at its generation with no pause, or deletes it.
@@ -95,14 +95,14 @@ func setRemediationFailed(incident *incidentv1alpha1.Incident) {
 	remediationFailed.WithLabelValues(incident.Name).Set(float64(remediated.LastTransitionTime.Unix()))
 }
 
-// setEntriesOpen sets the gauge of each entry type and reason of the Incident with an open impact, and deletes others.
-func setEntriesOpen(incident *incidentv1alpha1.Incident) {
-	entryOpen.DeletePartialMatch(prometheus.Labels{labelNode: incident.Name})
+// setEntriesUnresolved sets the gauge of each entry type and reason with an unresolved impact, and deletes the others.
+func setEntriesUnresolved(incident *incidentv1alpha1.Incident) {
+	entryUnresolved.DeletePartialMatch(prometheus.Labels{labelNode: incident.Name})
 
 	for _, entry := range incident.Spec.Incidents {
 		for _, impact := range entry.Impact {
 			if !impact.Resolved {
-				entryOpen.WithLabelValues(incident.Name, string(entry.Type), impact.Reason).Set(1)
+				entryUnresolved.WithLabelValues(incident.Name, string(entry.Type), impact.Reason).Set(1)
 			}
 		}
 	}
@@ -128,7 +128,7 @@ func setState(incident *incidentv1alpha1.Incident) error {
 func setGauges(incident *incidentv1alpha1.Incident) error {
 	setDrainStart(incident)
 	setRemediationFailed(incident)
-	setEntriesOpen(incident)
+	setEntriesUnresolved(incident)
 
 	return setState(incident)
 }
@@ -137,6 +137,6 @@ func setGauges(incident *incidentv1alpha1.Incident) error {
 func deleteGauges(nodeName string) {
 	drainStart.DeleteLabelValues(nodeName)
 	remediationFailed.DeleteLabelValues(nodeName)
-	entryOpen.DeletePartialMatch(prometheus.Labels{labelNode: nodeName})
+	entryUnresolved.DeletePartialMatch(prometheus.Labels{labelNode: nodeName})
 	pipelineState.DeletePartialMatch(prometheus.Labels{labelNode: nodeName})
 }

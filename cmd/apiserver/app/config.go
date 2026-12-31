@@ -13,10 +13,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	authenticationv1 "k8s.io/api/authentication/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apiserver/pkg/audit"
-	"k8s.io/apiserver/pkg/authentication/serviceaccount"
+	kubeaudit "k8s.io/apiserver/pkg/audit"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -31,18 +28,17 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/authorization"
-	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/generated/openapi"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/incidentwebhook"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/grouplock"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/authorization"
+	generatedopenapi "github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/generated/openapi"
+	aggregatedapiserver "github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/server"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/grouplock"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/mongodb"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/postgresql"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/auditfile"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
+	incidentserver "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/server"
 	incidentservice "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/service"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
@@ -58,10 +54,10 @@ type Config struct {
 	Options apiserveroptions.CompletedOptions
 
 	// APIServer is the configuration of the generic API server.
-	APIServer *server.Config
+	APIServer *aggregatedapiserver.Config
 
 	// GRPC is the configuration of the gRPC server of the incident service.
-	GRPC *grpcserver.Config
+	GRPC *incidentserver.Config
 
 	// Client reads the policies, and writes the webhook entry and the custom resources, with no cache.
 	Client client.Client
@@ -81,9 +77,6 @@ type Config struct {
 	// Preflight is the preflight webhook, with the Preflight rules and the ValidationTests at the start.
 	Preflight *preflightwebhook.Webhook
 
-	// IncidentWebhook checks the writes of the Incidents and the IncidentReports of custom resources, or is nil.
-	IncidentWebhook *incidentwebhook.Webhook
-
 	// Tracer starts the traces of the Report calls and of the writes of the Incidents.
 	Tracer componenttracing.TracerProvider
 }
@@ -91,17 +84,16 @@ type Config struct {
 // Complete fills in the fields that have no value.
 func (c *Config) Complete() CompletedConfig {
 	return CompletedConfig{&completedConfig{
-		Options:         c.Options,
-		APIServer:       c.APIServer.Complete(),
-		GRPC:            c.GRPC.Complete(),
-		Client:          c.Client,
-		Nodes:           c.Nodes,
-		Reviews:         c.Reviews,
-		Policies:        c.Policies,
-		Overrides:       c.Overrides,
-		Preflight:       c.Preflight,
-		IncidentWebhook: c.IncidentWebhook,
-		Tracer:          c.Tracer,
+		Options:   c.Options,
+		APIServer: c.APIServer.Complete(),
+		GRPC:      c.GRPC.Complete(),
+		Client:    c.Client,
+		Nodes:     c.Nodes,
+		Reviews:   c.Reviews,
+		Policies:  c.Policies,
+		Overrides: c.Overrides,
+		Preflight: c.Preflight,
+		Tracer:    c.Tracer,
 	}}
 }
 
@@ -112,7 +104,7 @@ func NewConfig(ctx context.Context, opts apiserveroptions.CompletedOptions) (_ *
 		return nil, fmt.Errorf("failed to create the exporter of the spans: %w", err)
 	}
 
-	apiServer, err := NewAPIServerConfig(ctx, opts, exporter)
+	apiServer, auditPolicy, err := NewAPIServerConfig(ctx, opts, exporter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the configuration of the API server: %w", err)
 	}
@@ -126,7 +118,10 @@ func NewConfig(ctx context.Context, opts apiserveroptions.CompletedOptions) (_ *
 	config := &Config{
 		Options:   opts,
 		APIServer: apiServer,
-		GRPC:      &grpcserver.Config{},
+		GRPC: &incidentserver.Config{
+			AuditPolicy: auditPolicy,
+			AuditSink:   apiServer.GenericConfig.AuditBackend,
+		},
 	}
 
 	if err = config.newClient(); err != nil {
@@ -141,13 +136,14 @@ func NewConfig(ctx context.Context, opts apiserveroptions.CompletedOptions) (_ *
 		return nil, fmt.Errorf("failed to load the rules and the tests: %w", err)
 	}
 
-	if err = config.newWebhooks(ctx, tests); err != nil {
-		return nil, fmt.Errorf("failed to create the webhooks: %w", err)
+	if config.Preflight, err = newPreflightWebhook(ctx, opts, config.Client, tests); err != nil {
+		return nil, fmt.Errorf("failed to create the preflight webhook: %w", err)
 	}
 
 	secure := opts.RecommendedOptions.SecureServing.SecureServingOptions
 
-	if err = opts.GRPC.ApplyTo(ctx, secure, &config.GRPC.SecureServing); err != nil {
+	err = opts.GRPC.ApplyTo(ctx, secure, apiServer.GenericConfig.SecureServing, &config.GRPC.SecureServing)
+	if err != nil {
 		return nil, fmt.Errorf("failed to apply the serving options of the gRPC API: %w", err)
 	}
 
@@ -221,43 +217,6 @@ func newPreflightWebhook(
 	return webhook, nil
 }
 
-// newWebhooks creates the preflight webhook with the tests, and the webhook of the Incidents when it is on.
-func (c *Config) newWebhooks(ctx context.Context, tests map[string]*incidentv1alpha1.ValidationTest) error {
-	var err error
-
-	if c.Preflight, err = newPreflightWebhook(ctx, c.Options, c.Client, tests); err != nil {
-		return fmt.Errorf("failed to create the preflight webhook: %w", err)
-	}
-
-	if c.IncidentWebhook, err = c.newIncidentWebhook(ctx); err != nil {
-		return fmt.Errorf("failed to create the webhook of the Incidents: %w", err)
-	}
-
-	return nil
-}
-
-// newIncidentWebhook returns the webhook of --incident-webhook-enabled with the user of a SelfSubjectReview, or nil.
-func (c *Config) newIncidentWebhook(ctx context.Context) (*incidentwebhook.Webhook, error) {
-	if !c.Options.IncidentWebhookEnabled {
-		return nil, nil
-	}
-
-	review, err := c.Reviews.AuthenticationV1().
-		SelfSubjectReviews().
-		Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to read the user of the apiserver with a SelfSubjectReview: %w", err)
-	}
-
-	username := review.Status.UserInfo.Username
-	klog.InfoS("The webhook of the Incidents takes the writes of this user as the writes of the incident service",
-		"user", username)
-
-	extra := c.APIServer.ExtraConfig
-
-	return incidentwebhook.New(username, extra.IncidentController, extra.IncidentControllerUser), nil
-}
-
 // newClient creates the clients of the kube-apiserver, and the Node cache, which starts with the server.
 func (c *Config) newClient() error {
 	base, err := restConfig(c.Options.Kubeconfig)
@@ -305,64 +264,60 @@ func newReviewClient(base *rest.Config, opts apiserveroptions.CompletedOptions) 
 	return clientset, nil
 }
 
-// NewAPIServerConfig returns the configuration of the generic API server, whose tracer provider shares the exporter.
+// NewAPIServerConfig returns the configuration of the generic API server, and the audit policy of the gRPC calls.
 // Kubernetes: staging/src/k8s.io/sample-apiserver/pkg/cmd/server/start.go: WardleServerOptions.Config
 // metrics-server: cmd/metrics-server/app/options/options.go: Options.ApiserverConfig
 func NewAPIServerConfig(
 	ctx context.Context,
 	opts apiserveroptions.CompletedOptions,
 	exporter sdktrace.SpanExporter,
-) (*server.Config, error) {
+) (*aggregatedapiserver.Config, kubeaudit.PolicyRuleEvaluator, error) {
 	recommended := opts.RecommendedOptions
 	alternateIPs := []net.IP{netutils.ParseIPSloppy("127.0.0.1")}
 
 	err := recommended.SecureServing.MaybeDefaultWithSelfSignedCerts("localhost", nil, alternateIPs)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the self-signed server certificate: %w", err)
+		return nil, nil, fmt.Errorf("failed to create the self-signed server certificate: %w", err)
 	}
 
-	config := genericapiserver.NewRecommendedConfig(server.Codecs)
+	config := genericapiserver.NewRecommendedConfig(aggregatedapiserver.Codecs)
 
 	if err = opts.GenericServerRunOptions.ApplyTo(&config.Config); err != nil {
-		return nil, fmt.Errorf("failed to apply the generic server run options: %w", err)
+		return nil, nil, fmt.Errorf("failed to apply the generic server run options: %w", err)
 	}
 
-	namer := server.NewDefinitionNamer()
+	namer := aggregatedapiserver.NewDefinitionNamer()
 	config.OpenAPIConfig = genericapiserver.DefaultOpenAPIConfig(generatedopenapi.GetOpenAPIDefinitions, namer)
 	config.OpenAPIConfig.Info.Title = openAPITitle
 	config.OpenAPIV3Config = genericapiserver.DefaultOpenAPIV3Config(generatedopenapi.GetOpenAPIDefinitions, namer)
 	config.OpenAPIV3Config.Info.Title = openAPITitle
 
 	if err = recommended.ApplyTo(config); err != nil {
-		return nil, fmt.Errorf("failed to apply the recommended options: %w", err)
+		return nil, nil, fmt.Errorf("failed to apply the recommended options: %w", err)
 	}
 
 	config.Authorization.Authorizer = authorization.NewAllObjectsFirst(config.Authorization.Authorizer)
 
 	config.TracerProvider, err = tracing.NewProvider(ctx, tracing.Shared(exporter), serviceName, tracing.ChildSampler())
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the tracer provider of the API server: %w", err)
+		return nil, nil, fmt.Errorf("failed to create the tracer provider of the API server: %w", err)
 	}
 
 	config.LoopbackClientConfig.Wrap(componenttracing.WrapperFor(config.TracerProvider))
 
 	storageShutdown := make(chan struct{})
 
-	extra := server.ExtraConfig{
+	extra := aggregatedapiserver.ExtraConfig{
 		Clock:               clock.RealClock{},
 		Disconnect:          func() {},
 		ShutdownStorage:     sync.OnceFunc(func() { close(storageShutdown) }),
 		HistoryMaxWatches:   opts.HistoryMaxWatches,
-		DatabaseProbePeriod: server.DefaultDatabaseProbePeriod,
+		DatabaseProbePeriod: aggregatedapiserver.DefaultDatabaseProbePeriod,
 	}
 
-	if namespace, name, found := strings.Cut(opts.IncidentControllerServiceAccount, ":"); found {
-		extra.IncidentController = namespace + "/" + name
-		extra.IncidentControllerUser = serviceaccount.MakeUsername(namespace, name)
-	}
-
-	if extra.AuditPolicy, err = applyAudit(opts, &config.Config); err != nil {
-		return nil, fmt.Errorf("failed to apply the audit options: %w", err)
+	auditPolicy, err := applyAudit(opts, &config.Config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to apply the audit options: %w", err)
 	}
 
 	switch {
@@ -373,17 +328,17 @@ func NewAPIServerConfig(
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to create the storages of the database: %w", err)
+		return nil, nil, fmt.Errorf("failed to create the storages of the database: %w", err)
 	}
 
-	return &server.Config{GenericConfig: config, ExtraConfig: extra}, nil
+	return &aggregatedapiserver.Config{GenericConfig: config, ExtraConfig: extra}, auditPolicy, nil
 }
 
 // applyAudit locks the audit file, removes the old audit files, applies the options, and returns the gRPC policy.
 func applyAudit(
 	opts apiserveroptions.CompletedOptions,
 	config *genericapiserver.Config,
-) (audit.PolicyRuleEvaluator, error) {
+) (kubeaudit.PolicyRuleEvaluator, error) {
 	if err := auditfile.Lock(opts.Audit.LogOptions.Path); err != nil {
 		return nil, fmt.Errorf("failed to lock the audit file: %w", err)
 	}
@@ -410,7 +365,7 @@ func mongoDBStorage(
 	opts apiserveroptions.CompletedOptions,
 	tracerProvider trace.TracerProvider,
 	shutdown <-chan struct{},
-	extra *server.ExtraConfig,
+	extra *aggregatedapiserver.ExtraConfig,
 ) error {
 	client, err := connectMongoDB(ctx, opts, tracerProvider)
 	if err != nil {
@@ -518,12 +473,12 @@ func connectMongoDB(
 	return client, nil
 }
 
-// postgreSQLStorage sets in extra the storages of the resources in the database on one client of PostgreSQL.
+// postgreSQLStorage sets in extra the storage of the IncidentReports on one client of PostgreSQL.
 func postgreSQLStorage(
 	ctx context.Context,
 	opts apiserveroptions.CompletedOptions,
 	shutdown <-chan struct{},
-	extra *server.ExtraConfig,
+	extra *aggregatedapiserver.ExtraConfig,
 ) error {
 	client, err := connectPostgreSQL(ctx, opts)
 	if err != nil {
@@ -544,17 +499,11 @@ func postgreSQLStorage(
 		ShutdownDelay: opts.GenericServerRunOptions.ShutdownDelayDuration,
 	}
 
-	if opts.IncidentsInDatabase() {
-		extra.IncidentStorage = postgresql.NewDecorator(client, opts.PostgreSQLSchema, groupOptions)
+	history := postgresql.History{
+		Retention: opts.HistoryRetention,
+		Clock:     clock.RealClock{},
 	}
-
-	if opts.ReportsInDatabase() {
-		history := postgresql.History{
-			Retention: opts.HistoryRetention,
-			Clock:     clock.RealClock{},
-		}
-		extra.ReportStorage = postgresql.NewHistoryDecorator(client, opts.PostgreSQLSchema, groupOptions, history)
-	}
+	extra.ReportStorage = postgresql.NewHistoryDecorator(client, opts.PostgreSQLSchema, groupOptions, history)
 
 	return nil
 }

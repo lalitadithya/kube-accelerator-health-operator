@@ -11,11 +11,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/postgresql/postgresqltest"
 )
 
 // The start of the apiserver in the PostgreSQL mode, with a connection string that has a password.
@@ -78,7 +76,7 @@ var _ = Describe("The start of the apiserver in the PostgreSQL mode", func() {
 	})
 })
 
-// The apiserver in the PostgreSQL mode keeps the Incidents and the reports in the tables of its schema.
+// The apiserver in the PostgreSQL mode keeps the reports in the tables of its schema, and the Incidents stay CRDs.
 var _ = Describe("The apiserver in the PostgreSQL mode", Ordered, func() {
 	var (
 		postgreSQL      *postgresqltest.Server
@@ -150,31 +148,4 @@ var _ = Describe("The apiserver in the PostgreSQL mode", Ordered, func() {
 		},
 	)
 
-	It("creates an Incident, gets it, watches its change, and lists it from the watch cache", func(ctx SpecContext) {
-		loopbackClient := apiServerClient(postgreSQLAdmin)
-		incident := createIncident(ctx, loopbackClient, "postgresql")
-		Expect(getIncident(ctx, loopbackClient, "postgresql")).To(HaveField("UID", incident.UID))
-
-		watcher := watchFrom(ctx, loopbackClient, "postgresql", incident.ResourceVersion)
-		quarantineStatus := &incidentv1alpha1.IncidentStatus{
-			Quarantine: &incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"},
-		}
-		applyStatus(ctx, loopbackClient, incident, "quarantine", quarantineStatus)
-
-		event := nextEvent(watcher)
-		Expect(event.Type).To(Equal(watch.Modified))
-		Expect(event.Object).To(HaveField("Status.Quarantine", Equal(quarantineStatus.Quarantine)))
-
-		cacheListOptions := &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: "0"}}
-		cacheHasIncident := func(g Gomega) {
-			cached := &incidentv1alpha1.IncidentList{}
-			g.Expect(loopbackClient.List(ctx, cached, cacheListOptions)).To(Succeed())
-			g.Expect(cached.Items).To(ContainElement(HaveField("ObjectMeta.Name", "postgresql")))
-		}
-
-		Eventually(ctx, cacheHasIncident).
-			WithTimeout(eventuallyTimeout).
-			WithPolling(pollingInterval).
-			Should(Succeed())
-	})
 })

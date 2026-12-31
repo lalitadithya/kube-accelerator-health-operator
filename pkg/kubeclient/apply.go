@@ -78,10 +78,6 @@ func applyObject(
 	value any,
 	lock bool,
 ) (*unstructured.Unstructured, error) {
-	if obj.GetUID() == "" {
-		return nil, fmt.Errorf("the object %s has no UID", obj.GetName())
-	}
-
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(value)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert the %s: %w", field, err)

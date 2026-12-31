@@ -20,7 +20,6 @@ func buildInitialTestGroups(
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	tests *validationtests.Tests,
 	existingNodes map[string]bool,
-	requestFailure string,
 ) (groups []incidentv1alpha1.TestGroupStatus, failedGroupsPresent bool, skippedTests []string) {
 	nodeNames := make([]string, 0, len(existingNodes))
 	for nodeName := range existingNodes {
@@ -32,7 +31,7 @@ func buildInitialTestGroups(
 	now := metav1.Now()
 
 	for _, testName := range validationRequest.Spec.Tests {
-		testGroups, skipped := initialTestGroupsOfTest(validationRequest, tests, testName, nodeNames, requestFailure, now)
+		testGroups, skipped := initialTestGroupsOfTest(validationRequest, tests, testName, nodeNames, now)
 		if skipped {
 			skippedTests = append(skippedTests, testName)
 		}
@@ -59,13 +58,9 @@ func initialTestGroupsOfTest(
 	tests *validationtests.Tests,
 	testName string,
 	nodeNames []string,
-	requestFailure string,
 	now metav1.Time,
 ) ([]incidentv1alpha1.TestGroupStatus, bool) {
 	currentValidationTest, failure := tests.Get(testName)
-	if requestFailure != "" {
-		failure = requestFailure
-	}
 
 	var testGroups []incidentv1alpha1.TestGroupStatus
 

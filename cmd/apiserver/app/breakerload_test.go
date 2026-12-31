@@ -39,7 +39,7 @@ var _ = Describe("The load of the circuit breakers from the Incidents of the api
 
 			lastIncident := newIncident(fmt.Sprintf("breaker-page-%03d", breakerPageSize))
 			lastIncident.Labels = label
-			Expect(apiServerClient(incidentsAdmin).Create(ctx, lastIncident)).To(Succeed())
+			Expect(incidentsClient(incidentsAdmin).Create(ctx, lastIncident)).To(Succeed())
 
 			quarantined := incidentv1alpha1.StageCondition(
 				lastIncident,
@@ -55,9 +55,6 @@ var _ = Describe("The load of the circuit breakers from the Incidents of the api
 
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
-
-			breaker.Reset()
-			DeferCleanup(breaker.Reset)
 
 			loadCtx, cancel := context.WithTimeout(ctx, eventuallyTimeout)
 			DeferCleanup(cancel)
@@ -79,7 +76,7 @@ var _ = Describe("The load of the circuit breakers from the Incidents of the api
 func createPages(ctx context.Context, label map[string]string) {
 	GinkgoHelper()
 
-	writer := apiServerClient(incidentsAdmin)
+	writer := incidentsClient(incidentsAdmin)
 	DeferCleanup(func(ctx SpecContext) {
 		Expect(writer.DeleteAllOf(ctx, &incidentv1alpha1.Incident{}, client.MatchingLabels(label))).To(Succeed())
 	})

@@ -62,9 +62,9 @@ In JSON, the fields have the names of protobuf: `remediationLadder`, `suggestedA
 
 | Value | Description | What the pipeline does |
 | --- | --- | --- |
-| `CRITICAL` | A failure. | Opens the impact in a `Failed` entry. |
-| `WARNING` | A degradation. | Opens the impact in a `Degraded` entry. |
-| `RESOLVED` | The end of a failure or of a degradation. | Resolves the open impacts of the reason. |
+| `CRITICAL` | A failure. | Adds the impact, unresolved, to a `Failed` entry. |
+| `WARNING` | A degradation. | Adds the impact, unresolved, to a `Degraded` entry. |
+| `RESOLVED` | Resolves a failure or a degradation. | Names the entities of the reason whose impacts resolve. Each unresolved impact of the reason that the call does not list in a `CRITICAL` or `WARNING` incident resolves. |
 | `INFO` | An information. | Keeps the report in the history only. |
 
 A `CRITICAL` or `WARNING` incident needs a recovery step with an action. For an incident that needs no remediation, send
@@ -129,8 +129,9 @@ A measurement is a `google.protobuf.Any` of a well-known type of protobuf, such 
 An agent sets `validation_tests` only when it cannot judge the health of the entity itself. Such an incident is a
 one-off:
 
-- The agent sends it once, and does not send it again.
-- The agent sends no `RESOLVED` for it. The apiserver refuses a `RESOLVED` for an open impact with tests.
+- The agent sends it once. In its later calls of the reason, it leaves the entity out: the impact stays unresolved.
+- The agent sends no `RESOLVED` for the entity. The apiserver refuses a call with a `RESOLVED` that names the entity of
+  an unresolved impact with tests.
 - After the remediation, the tests run with the tests of the policy. Their pass resolves the impact.
 
 ## The Incident Resource
@@ -142,7 +143,7 @@ garbage collector deletes the `Incident` of a deleted node.
 
 | Field | Description |
 | --- | --- |
-| `spec.nodeMeta` | The name and the UID of the `Node`. The API server refuses an `Incident` without it. It cannot change. |
+| `spec.nodeMeta` | The name and the UID of the `Node`. The apiserver sets it when it creates the `Incident`. |
 | `spec.responsePaused` | True while the stages stop their response. Only a user changes it. |
 | `spec.incidents` | The entries: one for each type. |
 | `spec.incidents[].type` | `DeviceFailed`, `DeviceDegraded`, `NodeFailed` or `NodeDegraded`. |
@@ -155,10 +156,10 @@ Each impact has these fields:
 | --- | --- |
 | `entity` | The device as `kind/match`, such as `gpu/GPU-0`, in a device entry. It is empty in a node entry. |
 | `reason` | The reason of the incident. |
-| `agent` | The service account of the agent, as `namespace/name`. |
+| `agent` | The service account of the agent, as `namespace/name`, or `incident-controller` in a copy of the incident controller. |
 | `recoveryLadder` | The recovery steps of the agent, with `scope` and `action`. They cannot change. |
-| `resolved` | True after the end of the impact. False again when the impact opens again. |
-| `revision` | 1 when the impact opens first. It grows by one each time the impact opens again after its end. Only the apiserver changes it. |
+| `resolved` | True when the impact is resolved. False again when the impact is unresolved again. |
+| `revision` | 1 for the first unresolved impact. It grows by one each time the impact is unresolved again after it resolved. Only the apiserver changes it. |
 | `validationTests` | The tests of the agent. Their pass resolves the impact. |
 
 An `Incident` holds at most 8 impacts, apart from the copies of the incident controller.
@@ -172,8 +173,8 @@ The status of the incident and the first recovery step give the type of an entry
 | A device whose first recovery step acts on the device, or with no ladder | `DeviceFailed` | `DeviceDegraded` |
 | The node, or a device whose first recovery step acts on the node | `NodeFailed` | `NodeDegraded` |
 
-The stages act on one entry at a time. They select the first open entry in this order: `NodeFailed`, `NodeDegraded`,
-`DeviceFailed`, `DeviceDegraded`. A `Failed` entry wins over a `Degraded` entry of the same scope.
+The stages act on one entry at a time. They select the first unresolved entry in this order: `NodeFailed`,
+`NodeDegraded`, `DeviceFailed`, `DeviceDegraded`. A `Failed` entry wins over a `Degraded` entry of the same scope.
 
 ### Status
 
@@ -200,7 +201,7 @@ The reasons of the conditions:
 | `Succeeded` | `True` | The stage completed its work. |
 | `InProgress` | `False` | The work of the stage runs, or the stage tries again after an error. |
 | `Failed` | `False` | The work of the stage cannot complete. `Drained` and `Remediated` only. |
-| `Unquarantined` | `False` | The quarantine stage released the node. `Quarantined` only. |
+| `Unquarantined` | `False` | The quarantine stage unquarantined the node. `Quarantined` only. |
 
 A condition has the generation of the stored plan of its stage: the generation of the `Incident` that the plan
 reports. A stage starts only when the condition of the stage before it has the generation of the `Incident`. A stage
@@ -269,9 +270,11 @@ The ladder resets the GPU first. When the reset does not help, the node reboots:
 }
 ```
 
-### The End of the Failure
+### The Resolve of the Impact
 
-Send the same reason and impact with the status `RESOLVED`, and with no ladder:
+Send the same reason and impact with the status `RESOLVED`, and with no ladder. In the same call, list the other
+entities of the reason that still fail, in a `CRITICAL` or `WARNING` incident. The impact of each entity that the call
+does not list in such an incident resolves.
 
 ```json
 {
@@ -283,7 +286,7 @@ Send the same reason and impact with the status `RESOLVED`, and with no ladder:
 
 ### A Failure that a Test Resolves
 
-The agent cannot tell when the node is healthy again, so it names a test:
+The agent cannot tell when the impact of the node can resolve, so it names a test:
 
 ```json
 {

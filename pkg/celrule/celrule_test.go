@@ -12,7 +12,7 @@ import (
 // gpuAgent is the agent of the impacts of the specs: namespace/name of the service account of its token.
 const gpuAgent = "monitors/gpu-health-monitor"
 
-// gpuEntry returns an open entry of a GPU of a node, with the reason that its agent gave.
+// gpuEntry returns an unresolved entry of a GPU of a node, with the reason that its agent gave.
 func gpuEntry(reason string) *incidentv1alpha1.IncidentEntry {
 	return &incidentv1alpha1.IncidentEntry{
 		Type: incidentv1alpha1.IncidentTypeDeviceFailed,
@@ -24,7 +24,7 @@ func gpuEntry(reason string) *incidentv1alpha1.IncidentEntry {
 	}
 }
 
-// nodeEntry returns an open entry whose selector selects node, with one impact of an agent.
+// nodeEntry returns an unresolved entry whose selector selects node, with one impact of an agent.
 func nodeEntry(nodeName string) *incidentv1alpha1.IncidentEntry {
 	return &incidentv1alpha1.IncidentEntry{
 		Type:     incidentv1alpha1.IncidentTypeNodeFailed,

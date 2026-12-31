@@ -14,28 +14,24 @@ import (
 func (r *Reconciler) plan(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
-) (action, []incidentv1alpha1.IncidentEntry, error) {
+) (action, []incidentv1alpha1.IncidentEntry) {
 	switch {
 	case incident.DeletionTimestamp != nil:
 		klog.FromContext(ctx).V(2).Info("Skipped the reconcile: the Incident is deleted", "node", incident.Name)
 
-		return actionNone, nil, nil
+		return actionNone, nil
 	case r.expired(ctx, incident):
-		return actionReap, nil, nil
+		return actionReap, nil
 	case r.resolvable(incident):
-		return actionResolve, nil, nil
+		return actionResolve, nil
 	}
 
-	copies, err := r.wantedCopies(incident)
-	if err != nil {
-		return actionNone, nil, fmt.Errorf("failed to find the copies of the escalations: %w", err)
-	}
-
+	copies := r.wantedCopies(incident)
 	if copiesChanged(&incident.Spec, copies) {
-		return actionEscalate, copies, nil
+		return actionEscalate, copies
 	}
 
-	return actionNone, nil, nil
+	return actionNone, nil
 }
 
 // apply runs next on incident with its one write, or requeues at the wait of the TTL rule for actionNone.

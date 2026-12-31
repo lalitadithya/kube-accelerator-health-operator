@@ -145,12 +145,12 @@ func startReconciler(ctx context.Context, batchPeriod time.Duration) (stop func(
 	rules := lifecyclepolicy.Rules(policies, incidentv1alpha1.LifecycleTriggerNewNode)
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(pipelinePolicies, rules, nil, nil)
+	options.Cache = healthcache.Options(pipelinePolicies, rules, &readiness.Criteria{}, nil)
 
 	mgr, err := env.NewManager(options, newNodeServiceAccount)
 	Expect(err).NotTo(HaveOccurred())
 
-	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), rules, nil)).To(Succeed())
+	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), rules, &readiness.Criteria{})).To(Succeed())
 
 	config := mgr.GetConfig()
 

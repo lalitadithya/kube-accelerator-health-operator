@@ -11,11 +11,11 @@ import (
 type ReportStatus string
 
 const (
-	// ReportStatusCritical is a failure.
+	// ReportStatusCritical is a failure: its impacts go into the Failed entries.
 	ReportStatusCritical ReportStatus = "CRITICAL"
-	// ReportStatusWarning is a degradation.
+	// ReportStatusWarning is a degradation: its impacts go into the Degraded entries.
 	ReportStatusWarning ReportStatus = "WARNING"
-	// ReportStatusResolved is the end of a failure or of a degradation.
+	// ReportStatusResolved resolves the impacts of a CRITICAL or WARNING report of the reason.
 	ReportStatusResolved ReportStatus = "RESOLVED"
 	// ReportStatusInfo is an information, which only the history keeps.
 	ReportStatusInfo ReportStatus = "INFO"
@@ -75,7 +75,7 @@ type IncidentReportSpec struct {
 	// +required
 	Reason string `json:"reason,omitempty"`
 
-	// Status is CRITICAL for a failure, WARNING for a degradation, RESOLVED for their end, or INFO for an information.
+	// Status is CRITICAL for a failure, WARNING for a degradation, RESOLVED to resolve them, or INFO for an information.
 	// +required
 	Status ReportStatus `json:"status,omitempty"`
 
@@ -100,7 +100,7 @@ type IncidentReportSpec struct {
 	// +optional
 	Measurements map[string]runtime.RawExtension `json:"measurements,omitempty"`
 
-	// ValidationTests are the names of the tests that confirm the recovery.
+	// ValidationTests are the names of the tests whose pass resolves the impacts.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=253

@@ -10,9 +10,9 @@ import (
 	"google.golang.org/grpc/codes"
 	testingclock "k8s.io/utils/clock/testing"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/ratelimit"
 )
 
 // sender sends a call of an agent for a node to the incident service through the secondary limits.
@@ -20,9 +20,9 @@ type sender func(ctx context.Context, agent, nodeName string, incidents ...*inci
 
 // throughLimits returns a sender to incidentService, with secondary limits of its own.
 func throughLimits(incidentService *IncidentService) sender {
-	interceptor := grpcratelimit.NewSecondaryInterceptor(
+	interceptor := ratelimit.NewSecondaryInterceptor(
 		incidentService.RequestImpacts,
-		grpcratelimit.DefaultSecondaryLimits,
+		ratelimit.DefaultSecondaryLimits,
 		testingclock.NewFakePassiveClock(time.Now()),
 	)
 
@@ -38,6 +38,21 @@ func throughLimits(incidentService *IncidentService) sender {
 
 		return err
 	}
+}
+
+// nodeFailure returns the call of the failure GpuXidError of the node.
+func nodeFailure(nodeName string) []*incidentv1.Incident {
+	return []*incidentv1.Incident{failure(nodeName, "GpuXidError")}
+}
+
+// resolvedGpuXidError returns the call with the RESOLVED of the reason GpuXidError of the node.
+func resolvedGpuXidError(nodeName string) []*incidentv1.Incident {
+	return []*incidentv1.Incident{resolvedReport(nodeName, "GpuXidError")}
+}
+
+// nodeKey returns the key of the secondary limits of the impact GpuXidError of the node, with no agent.
+func nodeKey(nodeName string) string {
+	return "Node/" + nodeName + "/GpuXidError"
 }
 
 // beExhausted succeeds for the error ResourceExhausted of the impact of the agent on the node with the reason.
@@ -76,87 +91,91 @@ var _ = Describe("The tokens of the secondary limits in the incident service", f
 			Expect(send(ctx, agent, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
 		}
 
-		Expect(send(ctx, agent, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
+		Expect(send(ctx, agent, name, resolvedReport(name, "DeviceFellOffBus"))).To(Succeed())
 		Expect(send(ctx, agent, name, failure(name, "DeviceFellOffBus"))).To(beExhausted(agent, name, "DeviceFellOffBus"))
 	})
 
-	DescribeTable("takes the token of a call that opens or ends the own impact of the caller with the key of that "+
-		"impact, also when another impact of the entity is open or has no change left: the third change in 5 "+
-		"minutes is refused",
+	DescribeTable("takes the token of a call that makes the own impact of the caller with the key of that impact "+
+		"unresolved or resolved, also when another impact of the entity is unresolved or has no change left: the third "+
+		"change in 5 minutes is refused",
 		func(
 			ctx SpecContext,
 			prepareOther func(ctx context.Context, incidentService *IncidentService, send sender, name string),
-			newIncident func(name string) *incidentv1.Incident,
+			unresolves func(name string) []*incidentv1.Incident,
+			resolves func(name string) []*incidentv1.Incident,
 			key func(name string) string,
 		) {
 			name := uniqueName("own-key")
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			incidentService, err := NewIncidentService(
-				ctx,
-				env.Client,
-				env.Client,
-				false,
-				nil,
-				WithIncidentController(controllerAgent),
-			)
-			Expect(err).NotTo(HaveOccurred())
-
+			incidentService := newService(false)
 			send := throughLimits(incidentService)
 			prepareOther(ctx, incidentService, send, name)
 
-			Expect(send(ctx, agent, name, newIncident(name))).To(Succeed())
-			Expect(send(ctx, agent, name, resolved(newIncident(name)))).To(Succeed())
+			Expect(send(ctx, agent, name, unresolves(name)...)).To(Succeed())
+			Expect(send(ctx, agent, name, resolves(name)...)).To(Succeed())
 			exhausted := "the impact " + name + "/" + key(name) + "/" + agent + " has no state change left"
-			Expect(send(ctx, agent, name, newIncident(name))).To(beStatus(codes.ResourceExhausted, exhausted))
+			Expect(send(ctx, agent, name, unresolves(name)...)).To(beStatus(codes.ResourceExhausted, exhausted))
 		},
 		Entry(
-			"an impact of a GPU in its device entry, while the node has an open impact of the reason",
+			"an impact of a GPU in its device entry, while another GPU has an unresolved impact of the reason",
 			func(ctx context.Context, incidentService *IncidentService, _ sender, name string) {
-				Expect(report(ctx, incidentService, name, failure(name, "GpuXidError"))).To(Succeed())
+				Expect(report(ctx, incidentService, name, deviceFailure("GpuXidError", "GPU-1"))).To(Succeed())
 			},
-			func(string) *incidentv1.Incident { return deviceFailure("GpuXidError", "GPU-0") },
+			func(string) []*incidentv1.Incident {
+				return []*incidentv1.Incident{deviceFailure("GpuXidError", "GPU-1", "GPU-0")}
+			},
+			func(string) []*incidentv1.Incident {
+				return []*incidentv1.Incident{
+					deviceFailure("GpuXidError", "GPU-1"),
+					resolved(deviceFailure("GpuXidError", "GPU-0")),
+				}
+			},
 			func(string) string { return "gpu/GPU-0/GpuXidError" },
 		),
 		Entry(
-			"an impact of the node, while the node has an open impact of another reason",
+			"an impact of the node, while the node has an unresolved impact of another reason",
 			func(ctx context.Context, incidentService *IncidentService, _ sender, name string) {
 				Expect(report(ctx, incidentService, name, failure(name, "NvLinkDown"))).To(Succeed())
 			},
-			func(name string) *incidentv1.Incident { return failure(name, "GpuXidError") },
-			func(name string) string { return "Node/" + name + "/GpuXidError" },
+			nodeFailure,
+			resolvedGpuXidError,
+			nodeKey,
 		),
 		Entry(
-			"an impact of the node, while the node entry has an open copy of the incident controller of the reason",
+			"an impact of the node, while the node entry has an unresolved copy of the incident controller of the reason",
 			func(ctx context.Context, incidentService *IncidentService, _ sender, name string) {
-				Expect(report(ctx, incidentService, name, deviceFailure("GpuXidError", "GPU-0"))).To(Succeed())
+				Expect(report(ctx, incidentService, name, failure(name, "NvLinkDown"))).To(Succeed())
 				copyAsController(ctx, name, "GpuXidError", "GPU-0")
 			},
-			func(name string) *incidentv1.Incident { return failure(name, "GpuXidError") },
-			func(name string) string { return "Node/" + name + "/GpuXidError" },
+			nodeFailure,
+			resolvedGpuXidError,
+			nodeKey,
 		),
 		Entry(
 			"an impact of the node, after the 2 changes of another reason of the node in 5 minutes",
 			func(ctx context.Context, _ *IncidentService, send sender, name string) {
 				Expect(send(ctx, agent, name, failure(name, "NvLinkDown"))).To(Succeed())
-				Expect(send(ctx, agent, name, recovery(name, "NvLinkDown"))).To(Succeed())
+				Expect(send(ctx, agent, name, resolvedReport(name, "NvLinkDown"))).To(Succeed())
 				Expect(send(ctx, agent, name, failure(name, "NvLinkDown"))).To(beExhausted(agent, name, "NvLinkDown"))
 			},
-			func(name string) *incidentv1.Incident { return failure(name, "GpuXidError") },
-			func(name string) string { return "Node/" + name + "/GpuXidError" },
+			nodeFailure,
+			resolvedGpuXidError,
+			nodeKey,
 		),
 		Entry(
 			"an impact of the node, after the 2 changes of the same impact that another agent reports in 5 minutes",
 			func(ctx context.Context, _ *IncidentService, send sender, name string) {
 				Expect(send(ctx, otherAgent, name, failure(name, "GpuXidError"))).To(Succeed())
-				Expect(send(ctx, otherAgent, name, recovery(name, "GpuXidError"))).To(Succeed())
+				Expect(send(ctx, otherAgent, name, resolvedReport(name, "GpuXidError"))).To(Succeed())
 				Expect(send(ctx, otherAgent, name, failure(name, "GpuXidError"))).To(
 					beExhausted(otherAgent, name, "GpuXidError"),
 				)
 			},
-			func(name string) *incidentv1.Incident { return failure(name, "GpuXidError") },
-			func(name string) string { return "Node/" + name + "/GpuXidError" },
+			nodeFailure,
+			resolvedGpuXidError,
+			nodeKey,
 		),
 	)
 
@@ -173,7 +192,7 @@ var _ = Describe("The tokens of the secondary limits in the incident service", f
 		createNode(ctx, name)
 
 		Expect(send(ctx, agent, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
-		Expect(send(ctx, agent, name, recovery(name, "DeviceFellOffBus"))).To(Succeed())
+		Expect(send(ctx, agent, name, resolvedReport(name, "DeviceFellOffBus"))).To(Succeed())
 		Expect(send(ctx, agent, name, failure(name, "DeviceFellOffBus"))).To(beExhausted(agent, name, "DeviceFellOffBus"))
 	})
 })

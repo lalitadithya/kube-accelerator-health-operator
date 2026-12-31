@@ -478,7 +478,7 @@ var _ = Describe("Flow F4: a busy node", func() {
 				Should(Succeed())
 			f4ConsistentlyPodsStay(ctx, framework.NeverTimeout, map[string][]string{externalNamespace: externalPods})
 
-			By("the plugin moves its pods and completes the DrainRequest, and the drain ends with its first start")
+			By("the plugin moves its pods and completes the DrainRequest, and Drained is Succeeded with its first start")
 			Expect(f.DeletePods(ctx, externalNamespace, externalPods)).To(Succeed())
 			f.WaitForPodsDeleted(ctx, externalNamespace, externalPods)
 			Expect(f.CompleteDrainRequest(ctx, drainRequest)).To(Succeed())
@@ -540,7 +540,7 @@ var _ = Describe("Flow F4: a busy node", func() {
 			)
 			Expect(collected.Message).To(Equal("The pod " + collectorName + " of the log collection ended with the " +
 				"phase Succeeded"))
-			waitForEvent(ctx, incidentv1alpha1.IncidentKind, incident.UID, corev1.EventTypeNormal, "LogsCollected")
+			waitForEvent(ctx, incidentv1alpha1.IncidentKind, incident.UID, corev1.EventTypeNormal, "LogCollected")
 
 			By("the remediation asks for the reboot of the node only after the log collection")
 
@@ -587,7 +587,7 @@ var _ = Describe("Flow F4: a busy node", func() {
 
 			By("the passed test resolves the impact, and the release keeps the taint of someone else")
 
-			released := waitForRelease(ctx, nodeName, states)
+			released := waitForUnquarantine(ctx, nodeName, states)
 
 			remediated := meta.FindStatusCondition(released.Status.Conditions, incidentv1alpha1.ConditionRemediated)
 			Expect(remediated).To(And(

@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
@@ -15,24 +14,6 @@ func (r *Reconciler) readinessApplies(validationRequest *incidentv1alpha1.Valida
 	return validationRequest.Spec.Trigger == incidentv1alpha1.ValidationTriggerNewNode && len(r.Readiness.Items) > 0
 }
 
-// uncachedReadiness returns the failure of a NewNode request whose readiness criterion reads an uncached field, or "".
-func (r *Reconciler) uncachedReadiness(
-	ctx context.Context,
-	validationRequest *incidentv1alpha1.ValidationRequest,
-) string {
-	uncached := r.Readiness.Uncached()
-	if uncached == nil || !r.readinessApplies(validationRequest) {
-		return ""
-	}
-
-	logger := klog.FromContext(ctx)
-	logger.Info("ValidationRequest fails: a readiness criterion reads a field outside the cache",
-		"criterion", uncached.Name,
-		"field", uncached.Uncached)
-
-	return fmt.Sprintf("the readiness criterion %s reads %s, a field outside the cache", uncached.Name, uncached.Uncached)
-}
-
 // evaluateCriteria returns the first readiness criterion of the request that node does not meet, or none.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: evaluateCriteria
 func (r *Reconciler) evaluateCriteria(
@@ -40,7 +21,7 @@ func (r *Reconciler) evaluateCriteria(
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	node *corev1.Node,
 ) (string, error) {
-	if !r.readinessApplies(validationRequest) || r.Readiness.Uncached() != nil {
+	if !r.readinessApplies(validationRequest) {
 		return "", nil
 	}
 

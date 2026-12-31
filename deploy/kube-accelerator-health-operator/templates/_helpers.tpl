@@ -142,7 +142,7 @@ The unix socket of the incident relay of the node-agent on each node, which each
 
 {{/*
 "true" when the Incidents live in the database of the apiserver: apiserver.incidents.storage database. Else "", for
-custom resources.
+custom resources. Only MongoDB keeps the Incidents.
 */}}
 {{- define "kube-accelerator-health-operator.incidentsInDatabase" -}}
 {{- $storage := .Values.apiserver.incidents.storage }}
@@ -150,8 +150,8 @@ custom resources.
 {{- fail (printf "apiserver.incidents.storage must be crd or database, not %q" $storage) }}
 {{- end }}
 {{- if eq $storage "database" }}
-{{- if not (include "kube-accelerator-health-operator.database" .) }}
-{{- fail "apiserver.incidents.storage database needs apiserver.mongodb.enabled or apiserver.postgresql.enabled" }}
+{{- if not (include "kube-accelerator-health-operator.mongoDB" .) }}
+{{- fail "apiserver.incidents.storage database needs apiserver.mongodb.enabled: PostgreSQL keeps only the IncidentReports of apiserver.history.storage database" }}
 {{- end }}
 {{- true }}
 {{- end }}
@@ -192,18 +192,6 @@ chart refuses a database that keeps no resource.
 {{- end }}
 {{- end }}
 
-{{/*
-"true" when apiserver.incidentWebhook.enabled turns on the webhook of the custom resources. Else "". Incidents in a
-database refuse the value: the apiserver checks them itself.
-*/}}
-{{- define "kube-accelerator-health-operator.incidentWebhook" -}}
-{{- if .Values.apiserver.incidentWebhook.enabled }}
-{{- if include "kube-accelerator-health-operator.incidentsInDatabase" . }}
-{{- fail "apiserver.incidentWebhook.enabled needs apiserver.incidents.storage crd: the apiserver checks the Incidents of its database" }}
-{{- end }}
-{{- true }}
-{{- end }}
-{{- end }}
 
 {{/*
 The API group of the IncidentReports: the group of the apiserver for the history of the database, else the group of

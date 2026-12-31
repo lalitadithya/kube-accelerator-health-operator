@@ -117,9 +117,7 @@ An attempt fails with one of these reasons:
 
 A test that cannot run fails, and its result says why. For example, a test with `plugin` fails: the controller calls no
 plugin yet. A node that no longer exists goes into `status.skipped.nodes`. A test that the `batchFailurePolicy`
-`Ignore` skips goes into `status.skipped.tests`, and still fails each target with a node group. A readiness criterion
-on a field outside the cache fails each test of a `NewNode` request. This applies also to a test that the batch policy
-skips.
+`Ignore` skips goes into `status.skipped.tests`, and still fails each target with a node group.
 
 Each test `Job`, and each pod of a test `Job`, has the label `accelerator-health.node.x-k8s.io/validation-test: "true"`.
 The drain does not move such a pod in the test namespace.
@@ -244,8 +242,8 @@ controllerManager:
       expression: "resourceSlices.exists(s, s.spec.driver == 'gpu.example.com' && has(s.spec.devices) && size(s.spec.devices) > 0)"
 ```
 
-A change of a field that a criterion reads wakes the request. Else the controller checks again after 30 seconds. A
-criterion on a field outside the cache, such as the managed fields, fails the request.
+A change of a field that a criterion reads wakes the request. Else the controller checks again after 30 seconds. The
+cache never keeps the managed fields, so a criterion on them stops the start of the controller-manager.
 
 ## Configuration
 

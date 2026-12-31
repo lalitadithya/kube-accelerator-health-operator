@@ -110,8 +110,21 @@ func (r *Reconciler) createPod(
 		), 0, err
 	}
 
-	created, err := kubeclient.ApplyControlled(ctx, r.client, r.client, incident, pod, sharedtypes.LogCollectorController)
+	err = kubeclient.Create(ctx, r.client, pod, sharedtypes.LogCollectorController)
 	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			logger.V(2).Info("Found the pod of the log collection at its create, before the cache has it",
+				"node", pod.Spec.NodeName,
+				"pod", name)
+
+			return incidentv1alpha1.StageCondition(
+				incident,
+				conditionType,
+				incidentv1alpha1.ReasonInProgress,
+				collectingMessage+name,
+			), 0, nil
+		}
+
 		if logcollectorpod.Refused(err) {
 			logger.Error(err, "The API server refused the pod of the log collection, so the remediation goes on",
 				"node", pod.Spec.NodeName,
@@ -134,7 +147,7 @@ func (r *Reconciler) createPod(
 		), 0, err
 	}
 
-	logger.V(2).Info("Created the pod of the log collection", "node", pod.Spec.NodeName, "pod", name, "created", created)
+	logger.V(2).Info("Created the pod of the log collection", "node", pod.Spec.NodeName, "pod", name)
 
 	return incidentv1alpha1.StageCondition(
 		incident,

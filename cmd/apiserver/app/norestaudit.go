@@ -2,7 +2,7 @@ package app
 
 import (
 	auditinternal "k8s.io/apiserver/pkg/apis/audit"
-	"k8s.io/apiserver/pkg/audit"
+	kubeaudit "k8s.io/apiserver/pkg/audit"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 )
 
@@ -10,6 +10,6 @@ import (
 type noRESTAudit struct{}
 
 // EvaluatePolicyRule returns the level None for each request.
-func (noRESTAudit) EvaluatePolicyRule(authorizer.Attributes) audit.RequestAuditConfig {
-	return audit.RequestAuditConfig{Level: auditinternal.LevelNone}
+func (noRESTAudit) EvaluatePolicyRule(authorizer.Attributes) kubeaudit.RequestAuditConfig {
+	return kubeaudit.RequestAuditConfig{Level: auditinternal.LevelNone}
 }

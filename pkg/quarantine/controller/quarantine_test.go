@@ -64,8 +64,8 @@ func expectUntouched(ctx context.Context, name string) {
 	Expect(node.Spec.Taints).To(BeEmpty())
 }
 
-// expectReleased checks that the stage released the quarantine of the Incident with the plan Unquarantine.
-func expectReleased(ctx context.Context, name string) {
+// expectUnquarantined checks that the stage unquarantined the node of the Incident with the plan Unquarantine.
+func expectUnquarantined(ctx context.Context, name string) {
 	GinkgoHelper()
 
 	incident := expectQuarantined(ctx, name, metav1.ConditionFalse, incidentv1alpha1.ReasonUnquarantined)
@@ -96,7 +96,7 @@ var _ = Describe("The quarantine of a node", func() {
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/sets spec fields
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/clears spec fields
 	It("cordons, taints and labels the node of an entry that a rule matches in one Node update, and lifts all of it "+
-		"at the release",
+		"at the unquarantine",
 		func(ctx context.Context) {
 			name, policy := uniqueName("basic"), uniqueName("gpu")
 			rule := withPriority(xidRule("gpu-xid-critical-errors", fatalCheckMatch("GpuXidError")), 10)
@@ -139,12 +139,12 @@ var _ = Describe("The quarantine of a node", func() {
 			testStage.recordNoValidation(ctx, name)
 			testStage.settle(ctx, name)
 
-			releasedNode := getNode(ctx, name)
-			Expect(releasedNode.Spec.Unschedulable).To(BeFalse())
-			Expect(releasedNode.Spec.Taints).To(BeEmpty())
-			Expect(releasedNode.Labels).NotTo(HaveKey(quarantineLabelKey))
-			Expect(releasedNode.Labels).To(HaveKeyWithValue(corev1.LabelHostname, name), "the release keeps the other labels")
-			expectReleased(ctx, name)
+			unquarantinedNode := getNode(ctx, name)
+			Expect(unquarantinedNode.Spec.Unschedulable).To(BeFalse())
+			Expect(unquarantinedNode.Spec.Taints).To(BeEmpty())
+			Expect(unquarantinedNode.Labels).NotTo(HaveKey(quarantineLabelKey))
+			Expect(unquarantinedNode.Labels).To(HaveKeyWithValue(corev1.LabelHostname, name), "the unquarantine keeps the other labels")
+			expectUnquarantined(ctx, name)
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_EntityLevelTracking
@@ -177,15 +177,15 @@ var _ = Describe("The quarantine of a node", func() {
 		node = getNode(ctx, name)
 		Expect(node.Spec.Unschedulable).To(BeFalse())
 		Expect(node.Labels).NotTo(HaveKey(quarantineLabelKey))
-		expectReleased(ctx, name)
+		expectUnquarantined(ctx, name)
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_MultipleChecksOnSameNode
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreLoop_MatchingFaults_QuarantineInOneNodeUpdate/two faults in one write
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_TaintWithoutCordon
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestBuildSessionActionUpdate/an event that does not require a cordon does not cordon the node
-	It("moves the node to the rule of the open entry, which has no cordon, and lifts only the parts of the stored plan "+
-		"at the release",
+	It("moves the node to the rule of the unresolved entry, which has no cordon, and lifts only the parts of the stored "+
+		"planat the unquarantine",
 		func(ctx context.Context) {
 			name, policy := uniqueName("two-checks"), uniqueName("gpu")
 			nvlinkTaint := corev1.Taint{
@@ -233,7 +233,7 @@ var _ = Describe("The quarantine of a node", func() {
 			node = getNode(ctx, name)
 			Expect(node.Spec.Unschedulable).To(BeFalse())
 			Expect(node.Spec.Taints).To(BeEmpty())
-			expectReleased(ctx, name)
+			expectUnquarantined(ctx, name)
 			Expect(getIncident(ctx, name).Status.Quarantine.Plan).To(
 				Equal(&incidentv1alpha1.QuarantinePlan{
 					Operation: incidentv1alpha1.QuarantineOperationUnquarantine,
@@ -243,7 +243,7 @@ var _ = Describe("The quarantine of a node", func() {
 						Effect: nvlinkTaint.Effect,
 					}},
 				}),
-				"the release lifts only the parts of the stored plan",
+				"the unquarantine lifts only the parts of the stored plan",
 			)
 		})
 
@@ -285,7 +285,7 @@ var _ = Describe("The quarantine of a node", func() {
 			Expect(objectVersions(ctx, name)).To(Equal(before), "a second reconcile writes nothing")
 		})
 
-	DescribeTable("writes nothing and changes no Node for an Incident with no open entry that it did not quarantine",
+	DescribeTable("writes nothing and changes no Node for an Incident with no unresolved entry that it did not quarantine",
 		func(ctx context.Context, entries ...incidentv1alpha1.IncidentEntry) {
 			name := uniqueName("not-quarantined")
 			testStage := newStage(ctx, pipelinePolicy(
@@ -330,14 +330,14 @@ var _ = Describe("The quarantine of a node", func() {
 		// NVSentinel: commons/pkg/ruleset/evaluate_test.go: TestEvaluate_NoMatch/NoRuleSets
 		// NVSentinel: fault-quarantine/pkg/evaluator/rule_set_evaluator_test.go: TestInitializeRuleSetEvaluators/No rule sets
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_EmptyList_ReturnsNil
-		It("releases the node with the parts of the stored plan, with no rule, when its entry is resolved",
+		It("unquarantines the node with the parts of the stored plan, with no rule, when its entry is resolved",
 			func(ctx context.Context) {
 				setEntries(ctx, name, resolvedEntry(entry))
 				testStage.recordNoValidation(ctx, name)
 
 				testStage.settle(ctx, name)
 
-				expectReleased(ctx, name)
+				expectUnquarantined(ctx, name)
 				node := getNode(ctx, name)
 				Expect(node.Spec.Unschedulable).To(BeFalse())
 				Expect(node.Spec.Taints).To(BeEmpty())
@@ -393,7 +393,7 @@ var _ = Describe("The quarantine of a node", func() {
 	})
 
 	It("taints the node without a cordon for a rule whose cordon is not enabled, keeps the cordon in the plan, and "+
-		"keeps the cordon of the node from before at the release",
+		"keeps the cordon of the node from before at the unquarantine",
 		func(ctx context.Context) {
 			name := uniqueName("cordon-off")
 			rule := taintRule("cordon-off-rule", checkMatch("GpuXidError"), xidTaintKey, "true", corev1.TaintEffectNoSchedule)
@@ -415,10 +415,10 @@ var _ = Describe("The quarantine of a node", func() {
 			testStage.recordNoValidation(ctx, name)
 			testStage.settle(ctx, name)
 
-			released := getNode(ctx, name)
-			Expect(released.Spec.Taints).To(BeEmpty())
-			Expect(released.Spec.Unschedulable).To(BeTrue(), "the release lifts no cordon that the plan does not enable")
-			expectReleased(ctx, name)
+			unquarantined := getNode(ctx, name)
+			Expect(unquarantined.Spec.Taints).To(BeEmpty())
+			Expect(unquarantined.Spec.Unschedulable).To(BeTrue(), "the unquarantine lifts no cordon that the plan does not enable")
+			expectUnquarantined(ctx, name)
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_TaintOnlyThenCordonRule
@@ -457,7 +457,7 @@ var _ = Describe("The quarantine of a node", func() {
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_emptymap_test.go: TestNodeMergePatch_UntouchedNilMaps_ProduceNoPatch
 	// NVSentinel: commons/pkg/kubeclient/nodepatch_test.go: TestNodeMergePatch_ReturnsExpectedPatch/no change produces no patch
 	It("keeps a taint with the key and the effect of the rule taint and another value, writes nothing to a Node that "+
-		"has each part of the plan, and lifts a cordon from before at the release",
+		"has each part of the plan, and lifts a cordon from before at the unquarantine",
 		func(ctx context.Context) {
 			name := uniqueName("other-value")
 			operatorTaint := corev1.Taint{
@@ -485,17 +485,18 @@ var _ = Describe("The quarantine of a node", func() {
 			testStage.recordNoValidation(ctx, name)
 			testStage.settle(ctx, name)
 
-			released := getNode(ctx, name)
-			Expect(taintsOf(released)).To(ConsistOf(operatorTaint))
-			Expect(released.Spec.Unschedulable).To(
+			unquarantined := getNode(ctx, name)
+			Expect(taintsOf(unquarantined)).To(ConsistOf(operatorTaint))
+			Expect(unquarantined.Spec.Unschedulable).To(
 				BeFalse(),
-				"the release lifts each part of the plan, also a cordon that the node had before",
+				"the unquarantine lifts each part of the plan, also a cordon that the node had before",
 			)
-			expectReleased(ctx, name)
+			expectUnquarantined(ctx, name)
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestReconcileTaintsWithNode/the same key with another effect is a different taint and is applied
-	It("adds the rule taint next to a taint with its key and another effect, and lifts only the rule taint at the release",
+	It("adds the rule taint next to a taint with its key and another effect, and lifts only the rule taint at the "+
+		"unquarantine",
 		func(ctx context.Context) {
 			name := uniqueName("other-effect")
 			operatorTaint := corev1.Taint{
@@ -518,7 +519,7 @@ var _ = Describe("The quarantine of a node", func() {
 			testStage.settle(ctx, name)
 
 			Expect(taintsOf(getNode(ctx, name))).To(ConsistOf(operatorTaint))
-			expectReleased(ctx, name)
+			expectUnquarantined(ctx, name)
 		})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/rule_label_error_test.go: TestApplyRuleActionsForEvent_EvaluationError_ContinuesToNextEvaluator
@@ -631,7 +632,7 @@ var _ = Describe("The quarantine of a node", func() {
 		})
 })
 
-// The rule with the highest priority that matches an open entry and has a quarantine policy decides.
+// The rule with the highest priority that matches an unresolved entry and has a quarantine policy decides.
 var _ = Describe("The rule that decides the quarantine", func() {
 	const optOutLabel = "example.com/quarantine"
 
@@ -702,9 +703,9 @@ var _ = Describe("A paused response", func() {
 			setPaused(ctx, name, false)
 			testStage.settle(ctx, name)
 
-			released := getNode(ctx, name)
-			Expect(released.Spec.Taints).To(BeEmpty())
-			Expect(released.Labels).NotTo(HaveKey(quarantineLabelKey))
-			expectReleased(ctx, name)
+			unquarantined := getNode(ctx, name)
+			Expect(unquarantined.Spec.Taints).To(BeEmpty())
+			Expect(unquarantined.Labels).NotTo(HaveKey(quarantineLabelKey))
+			expectUnquarantined(ctx, name)
 		})
 })

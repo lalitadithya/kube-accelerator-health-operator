@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 	gomegatypes "github.com/onsi/gomega/types"
 	corev1 "k8s.io/api/core/v1"
+	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
@@ -27,6 +29,7 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	logcollectorpod "github.com/lalitadithya/kube-accelerator-health-operator/pkg/logcollector/pod"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
@@ -114,7 +117,6 @@ func loadPolicies(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) *
 func loadBreakers(ctx context.Context, policies *pipelinepolicy.Policies) {
 	GinkgoHelper()
 
-	breaker.Reset()
 	Expect(breaker.Load(ctx, breakerConfig(policies, suiteCache))).To(Succeed())
 }
 
@@ -240,7 +242,7 @@ func newCollector(policies *pipelinepolicy.Policies, file string) (*Reconciler, 
 // startManager runs the logcollector controller with policies in a manager with the chart RBAC until the spec ends.
 func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(policies, nil, nil, nil)
+	options.Cache = healthcache.Options(policies, nil, &readiness.Criteria{}, nil)
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
@@ -325,12 +327,12 @@ func createIncident(ctx context.Context, name string, entries ...incidentv1alpha
 	})
 }
 
-// nodeEntries are the open entries of the node nodeName, whose recovery ladder reboots the node.
+// nodeEntries are the unresolved entries of the node nodeName, whose recovery ladder reboots the node.
 func nodeEntries(nodeName string) []incidentv1alpha1.IncidentEntry {
 	return []incidentv1alpha1.IncidentEntry{nodeEntry(nodeName)}
 }
 
-// nodeEntry is the NodeFailed entry of the node nodeName, with one open impact whose ladder reboots the node.
+// nodeEntry is the NodeFailed entry of the node nodeName, with one unresolved impact whose ladder reboots the node.
 func nodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
 	return incidentv1alpha1.IncidentEntry{
 		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
@@ -344,7 +346,7 @@ func nodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
 	}
 }
 
-// gpuEntry is the DeviceFailed entry with one open impact for each GPU of ids, whose ladder resets the GPU.
+// gpuEntry is the DeviceFailed entry with one unresolved impact for each GPU of ids, whose ladder resets the GPU.
 func gpuEntry(ids ...string) incidentv1alpha1.IncidentEntry {
 	entry := incidentv1alpha1.IncidentEntry{Type: incidentv1alpha1.IncidentTypeDeviceFailed}
 	for _, id := range ids {
@@ -444,6 +446,26 @@ func endPod(ctx context.Context, name string, phase corev1.PodPhase) {
 	pod := getPod(ctx, name)
 	pod.Status.Phase = phase
 	Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
+}
+
+// createUncachedPod creates the pod name of the Incident of the node with the DaemonSet label, which the cache leaves out.
+func createUncachedPod(ctx context.Context, nodeName, name string) {
+	GinkgoHelper()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			Labels:    map[string]string{extensionsv1beta1.DaemonSetTemplateGenerationKey: "1"},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:   nodeName,
+			Containers: []corev1.Container{{Name: "collector", Image: "busybox:1.36"}},
+		},
+	}
+	Expect(controllerutil.SetControllerReference(getIncident(ctx, nodeName), pod, env.Scheme)).To(Succeed())
+	Expect(env.Client.Create(ctx, pod)).To(Succeed())
+	DeferCleanup(deletePod, name)
 }
 
 // deletePod deletes the pod named name at once, as the kubelet does after the end of its grace period.

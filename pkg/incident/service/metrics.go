@@ -45,7 +45,7 @@ var (
 			Subsystem: sharedtypes.MetricsSubsystemIncidentService,
 			Name:      "incident_writes_total",
 			Help: "The writes of the Incident of the node of a call, by result: created, updated, unchanged, no_node, " +
-				"earlier_node, deleted, invalid or error.",
+				"invalid or error.",
 			StabilityLevel: metrics.ALPHA,
 		},
 		[]string{"result"},
@@ -57,8 +57,8 @@ var (
 		Namespace: sharedtypes.MetricsNamespace,
 		Subsystem: sharedtypes.MetricsSubsystemIncidentService,
 		Name:      "impact_changes_total",
-		Help: "The impacts whose state a write of the incident service changed: an impact that opened, or that " +
-			"resolved.",
+		Help: "The impacts whose state a write of the incident service changed: an impact that became unresolved, " +
+			"or that resolved.",
 		StabilityLevel: metrics.ALPHA,
 	})
 
@@ -80,8 +80,6 @@ func RegisterMetrics() {
 			writeUpdated,
 			writeUnchanged,
 			writeNoNode,
-			writeEarlierNode,
-			writeDeleted,
 			writeInvalid,
 			writeFailed,
 		}
@@ -97,10 +95,6 @@ func writeError(err error) string {
 	switch {
 	case errors.Is(err, sharederrors.ErrNoNode):
 		return writeNoNode
-	case errors.Is(err, sharederrors.ErrEarlierNode):
-		return writeEarlierNode
-	case errors.Is(err, sharederrors.ErrDeleted):
-		return writeDeleted
 	case errors.Is(err, sharederrors.ErrRefused), apierrors.IsInvalid(err):
 		return writeInvalid
 	default:

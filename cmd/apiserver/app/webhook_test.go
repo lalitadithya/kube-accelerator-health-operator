@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -29,8 +31,11 @@ import (
 	preflightwebhook "github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight/webhook"
 )
 
-// preflightEntryCheck is the check of /readyz that waits for the entry of the preflight webhook.
-const preflightEntryCheck = "preflight-webhook-entry"
+// preflightEntryCheck is the check of /readyz that waits for the hook that writes the entry of the preflight webhook.
+const preflightEntryCheck = "poststarthook/write-preflight-webhook-entry"
+
+// fatalExitCode is the exit code of a fatal log of klog, such as the log of a failed post-start hook.
+const fatalExitCode = 255
 
 // The names of the specs of the preflight webhook.
 const (
@@ -330,23 +335,6 @@ func probeConfig(testServer *apiservertesting.TestServer) *rest.Config {
 		Timeout:         10 * time.Second,
 		TLSClientConfig: rest.TLSClientConfig{CAData: testServer.CA},
 	}
-}
-
-// expectReady waits until /readyz of the apiserver answers 200.
-func expectReady(ctx context.Context, testServer *apiservertesting.TestServer) {
-	GinkgoHelper()
-
-	probe := probeConfig(testServer)
-
-	readyzCode := func() int {
-		code, _ := tryGet(ctx, probe, "/readyz", "")
-
-		return code
-	}
-
-	Eventually(ctx, readyzCode).
-		WithTimeout(preflightTimeout).
-		Should(Equal(http.StatusOK))
 }
 
 // initContainerNames returns the names of the init containers of the pod.
@@ -805,9 +793,25 @@ var _ = Describe("The preflight webhook of the apiserver", Ordered, func() {
 	})
 })
 
-// The writes of the entry, which never hold back the readiness of the apiserver.
+// interceptExit makes an exit of klog end only its goroutine until the spec ends, and returns the exit codes.
+func interceptExit() <-chan int {
+	exitCodes := make(chan int, 1)
+	osExit := klog.OsExit
+
+	klog.OsExit = func(code int) {
+		exitCodes <- code
+		runtime.Goexit()
+	}
+	DeferCleanup(func() {
+		klog.OsExit = osExit
+	})
+
+	return exitCodes
+}
+
+// The write of the entry at the start of the apiserver, which stops the apiserver when it fails.
 var _ = Describe("The write of the entry of the preflight webhook", func() {
-	It("holds back /readyz until it writes the entry, and tries again until the webhook configuration of the chart exists",
+	It("stops the apiserver when the webhook configuration of the chart does not exist, and /readyz fails until then",
 		func(ctx SpecContext) {
 			namespace := "preflight-" + utilrand.String(5)
 			gpus := preflightRule(
@@ -818,21 +822,16 @@ var _ = Describe("The write of the entry of the preflight webhook", func() {
 			)
 			createLifecyclePolicy(ctx, namespace, gpus)
 
+			exitCodes := interceptExit()
 			testServer := startPreflightServer(ctx, testFolder(fmt.Sprintf(loopbackTestFile, "loopback")))
-			probe := probeConfig(testServer)
 
-			verboseReadyz := func() string {
-				_, body := tryGet(ctx, probe, "/readyz?verbose", "")
-
-				return string(body)
-			}
-
-			Eventually(ctx, verboseReadyz).
+			Eventually(ctx, exitCodes).
 				WithTimeout(preflightTimeout).
-				Should(ContainSubstring("[-]" + preflightEntryCheck + " failed"))
+				Should(Receive(Equal(fatalExitCode)))
 
-			code, body := tryGet(ctx, probe, "/readyz", "")
+			code, body := tryGet(ctx, probeConfig(testServer), "/readyz?verbose", "")
 			Expect(code).To(Equal(http.StatusInternalServerError), string(body))
+			Expect(string(body)).To(ContainSubstring("[-]" + preflightEntryCheck + " failed"))
 
 			_, err := chartConfiguration(ctx)
 			Expect(apierrors.IsNotFound(err)).To(
@@ -840,19 +839,6 @@ var _ = Describe("The write of the entry of the preflight webhook", func() {
 				"the apiserver cannot create the webhook configuration: %v",
 				err,
 			)
-
-			createChartConfiguration(ctx)
-
-			entryWritten := func(g Gomega) {
-				configuration, err := chartConfiguration(ctx)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(configuration.Webhooks).To(ConsistOf(HaveField("Name", preflightWebhook)))
-			}
-
-			Eventually(ctx, entryWritten).
-				WithTimeout(time.Minute).
-				Should(Succeed())
-			expectReady(ctx, testServer)
 		},
 	)
 })

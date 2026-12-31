@@ -5,7 +5,7 @@
 // The apiserver can also serve the Incidents and IncidentReports.
 //
 // Each node has at most one Incident: its entries and the progress of the pipeline. The incident service writes the
-// spec from agent reports, and the incident controller resolves the impacts that a validation ends.
+// spec from agent reports, and the incident controller resolves the impacts whose validation succeeds.
 //
 // Each stage writes its data in its status, and its state in its condition.
 //

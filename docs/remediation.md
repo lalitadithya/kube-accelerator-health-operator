@@ -3,33 +3,33 @@
 ## Overview
 
 The remediation stage repairs the failed entities of a drained node, and then tests them. It asks a remediation plugin
-for each recovery action in a `RemediationRequest`. After the failure ends, it tests each entity in a
-`ValidationRequest`. When all the entities pass, the quarantine stage releases the node.
+for each recovery action in a `RemediationRequest`. After the impact resolves, it tests each entity in a
+`ValidationRequest`. When all the entities pass, the quarantine stage unquarantines the node.
 
 ### Why Do You Need This?
 
 - **No operator for a common repair**: a reboot or a reset of a device repairs many failures.
 - **The right repair first**: the agent that found the failure suggests the repair, from the smallest step to the
   largest.
-- **A tested return to service**: a node returns to service only after the failure ends and its tests pass.
+- **A tested return to service**: a node returns to service only after the impact resolves and its tests pass.
 
 ## How It Works
 
 The remediation controller acts on an `Incident` with `LogCollected` `True` at its generation, or with `Remediated`
 `InProgress`. It skips a deleted or a paused `Incident`. For a new generation, or with no stored plan, it makes a plan:
 
-1. It selects the open entry of the highest type, as the other stages do.
+1. It selects the unresolved entry of the highest type, as the other stages do.
 2. It finds the top rule of the `PipelinePolicy`s with a remediation policy that matches this entry and the `Node`.
 3. With `enabled: true`, the plan has a target for each entity of the entry. A node entry has one target: the node.
 4. Each target gets the merged recovery ladder of its impacts, and the tests of its impacts.
 5. The plan also gets the parameters of the remediation policy of the rule. It gets the tests of the revalidation
    policy of the same rule.
-6. With no rule, or with `enabled: false`, the stage does not write. The node stays quarantined until its failure
-   ends. Then the quarantine stage releases it with no test. This release holds only for the impacts that their agents
-   resolve. The apiserver refuses a `RESOLVED` of an open impact with validation tests: only a passed test resolves it.
-   For such impacts, turn on the remediation and its validation in the rule. Else check the recovery, and release the
-   node by hand: record the plan, delete the `Incident`, and remove the marks. See
-   [How to Delete](cancelling-breakfix.md#how-to-delete).
+6. With no rule, or with `enabled: false`, the stage does not write. The node stays quarantined until its impacts
+   resolve. Then the quarantine stage unquarantines it with no test. This unquarantine holds only for the impacts that
+   their agents resolve. The apiserver refuses a `RESOLVED` of an unresolved impact with validation tests: only a passed
+   test resolves it. For such impacts, turn on the remediation and its validation in the rule. Else check the recovery,
+   and unquarantine the node by hand: record the plan, delete the `Incident`, and remove the marks. See [How to
+   Delete](cancelling-breakfix.md#how-to-delete).
 
 ### The Recovery Ladder
 
@@ -66,8 +66,8 @@ After the plugin reports the success of an action, the stage waits. The agent mu
 The wait lasts not more than the cool-down: 10 minutes by default. `Remediated` stays `InProgress` in this time.
 
 The stage records the result in the condition `CoolOff` of the `RemediationRequest`. `CoolOffSuccess` tells that the
-impacts resolved in the cool-down. `CoolOffFailure` tells that an impact stayed open, and the next recovery step runs.
-An impact with validation tests does not count, because a passed test resolves it.
+impacts resolved in the cool-down. `CoolOffFailure` tells that an impact stayed unresolved, and the next recovery step
+runs. An impact with validation tests does not count, because a passed test resolves it.
 
 ### Validation
 
@@ -82,37 +82,37 @@ With no test, the step passes at once. With more than 16 tests, the step fails. 
 tests: see [Validation](validation.md). A request that skipped a test, because the test needs more nodes in a run, did
 not test the entity: the step fails.
 
-When `Remediated` becomes `True`, the incident controller resolves each open impact with validation tests. Then the
-quarantine stage releases the node.
+When `Remediated` becomes `True`, the incident controller resolves each unresolved impact with validation tests. Then
+the quarantine stage unquarantines the node.
 
 ### Escalation
 
 A recovery step on the node in the ladder of a device moves the failure to the node:
 
-1. The stage records an `Escalation` request for each open impact of the device in `status.remediation.requests`. The
-   request has the revision of the impact. The request of a repeated failure replaces the request of the earlier
+1. The stage records an `Escalation` request for each unresolved impact of the device in `status.remediation.requests`.
+   The request has the revision of the impact. The request of a repeated failure replaces the request of the earlier
    failure.
 2. The incident controller copies each impact into the node entry of the same severity: `DeviceFailed` to
    `NodeFailed`, and `DeviceDegraded` to `NodeDegraded`.
 3. The copy has the node steps of the ladder, and the agent of the incident controller.
 4. The node entry now has the highest type. The stages drain the whole node, and remediate the node.
 5. The copy resolves when its source impacts resolve. Then the escalation step of the device succeeds.
-6. A request of an earlier failure does not open the copy again. Thus a repeated failure first gets the steps of its
-   device, and the node steps only after a new escalation.
+6. A request of an earlier failure does not make the copy unresolved again. Thus a repeated failure first gets the steps
+   of its device, and the node steps only after a new escalation.
 
-A recovery step on a node group fails the ladder: the core does not support node groups.
+The apiserver refuses a recovery step on a node group: the core does not support node groups.
 
 ### Failure Cases
 
 These rules decide the result when a step fails:
 
 - When a step of the ladder fails, the stage does the next recovery step.
-- After a failed test, only a later passed test releases the node.
+- After a failed test, only a later passed test unquarantines the node.
 - After a failed test of a device, a node step runs only when the impact has tests from the agent.
-- The failure of a device can end before its repair fails. Then a node step of its ladder has no open impact to
+- The impact of a device can resolve before its repair fails. Then a node step of its ladder has no unresolved impact to
   escalate, and does no work. Such a step does not end the failure of the repair: the ladder fails, and the quarantine
   stage holds the node. A later recovery step that succeeds can end the failure.
-- A node step that escalated an open impact succeeds when the impact resolves. Then the ladder ends with success.
+- A node step that escalated an unresolved impact succeeds when the impact resolves. Then the ladder ends with success.
 - A `RemediationRequest` that the plugin refuses, with `Accepted` `False`, fails its step.
 
 When the remediation fails, `Remediated` is `False` with the reason `Failed`. The quarantine stage holds the node: the
@@ -157,8 +157,6 @@ Two agents can report the same entity with two ladders. The stage merges them in
 - In one scope, the steps follow the order of `controllerManager.remediation.actionPriority`. The actions that are not
   in this list come after it, by name.
 - A merged ladder has at most 16 steps. A longer ladder fails the entity before any request.
-- A step that cannot run fails the ladder after the steps before it. An action that gives no valid request name is
-  such a step.
 
 The default order is `COMPONENT_RESET`, `REBOOT`, `RESTART_BM`, `REPLACE_VM`, `CONTACT_SUPPORT`: the smallest repair
 first.
@@ -176,13 +174,13 @@ ladder starts again at the first step, and the tests of the earlier revision do 
 
 ### Plan Changes
 
-When an entry of a higher type opens, the stage cancels the old steps. A started `Remediate` or `Validate` cannot stop.
-The new plan waits for each request of the old plan that runs and that its steps lack. This applies also to an
-entity of the new plan. A new plan of the same type waits in the same way. A request of the same name goes on in
-the new steps. When the new plan has a lower type, or no plan, the stage first finishes the old steps.
+When an entry of a higher type gets an unresolved impact, the stage cancels the old steps. A started `Remediate` or
+`Validate` cannot stop. The new plan waits for each request of the old plan that runs and that its steps lack. This
+applies also to an entity of the new plan. A new plan of the same type waits in the same way. A request of the same name
+goes on in the new steps. When the new plan has a lower type, or no plan, the stage first finishes the old steps.
 
-An impact that opens while a repair of its entity runs gives a new revision. Thus the entity gets a second repair after
-the first repair ends.
+An impact that is unresolved again while a repair of its entity runs gives a new revision. Thus the entity gets a second
+repair after the first repair ends.
 
 An entry of a higher type waits for the drain and the log collection. In this time, the stage only follows the
 requests of the old plan that run. It starts no new step of the old plan. Thus a failed repair of a device does not

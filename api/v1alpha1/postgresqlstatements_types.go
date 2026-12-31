@@ -22,7 +22,7 @@ type PostgreSQLStatementsSpec struct {
 	// +required
 	SetupLock string `json:"setupLock"`
 
-	// TablesExist reports whether the tables $1, $2 and $3 and the index $4 exist.
+	// TablesExist reports whether the tables $1, $2 and $3 exist.
 	// +required
 	TablesExist string `json:"tablesExist"`
 
@@ -42,21 +42,13 @@ type PostgreSQLStatementsSpec struct {
 	// +required
 	CreateCounter string `json:"createCounter"`
 
-	// CreateObjects creates the table of the current entries.
-	// +required
-	CreateObjects string `json:"createObjects"`
-
 	// CreateHistoryObjects creates the table of the current entries of the history, with a range partition for each week.
 	// +required
 	CreateHistoryObjects string `json:"createHistoryObjects"`
 
-	// CreateEvents creates the table of the events.
+	// CreateEvents creates the table of the events: one for each create.
 	// +required
 	CreateEvents string `json:"createEvents"`
-
-	// CreateEventsKey creates the index of the events by key.
-	// +required
-	CreateEventsKey string `json:"createEventsKey"`
 
 	// ReadRevision reads the current revision.
 	// +required
@@ -78,13 +70,9 @@ type PostgreSQLStatementsSpec struct {
 	// +required
 	ReadGroupEntries string `json:"readGroupEntries"`
 
-	// WriteGroup writes the entries and the events of a group, sets the counter, and notifies once.
+	// WriteGroup creates the entries and the events of a group, sets the counter, and notifies once.
 	// +required
 	WriteGroup string `json:"writeGroup"`
-
-	// ReadRevisions reads the current revision and the revision of the oldest kept event.
-	// +required
-	ReadRevisions string `json:"readRevisions"`
 
 	// ReadRange reads the entries of a range of keys at a revision.
 	// +required

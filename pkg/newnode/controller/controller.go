@@ -40,7 +40,7 @@ import (
 type Reconciler struct {
 	// client reads the Nodes from the cache, creates the ValidationRequests, and applies the conditions.
 	client client.Client
-	// apiReader reads the Nodes and the ValidationRequests from the API server.
+	// apiReader reads a replaced Node and the ValidationRequest of a batch from the API server.
 	apiReader client.Reader
 	// policies are the LifecyclePolicies that the controller-manager read at its start.
 	policies *lifecyclepolicy.Policies

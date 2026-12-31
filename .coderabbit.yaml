@@ -23,7 +23,7 @@ reviews:
   # Generated files. "make gen" and "make apiserver-gen" write them, and nobody changes them by hand.
   path_filters:
     - "!**/zz_generated.*"
-    - "!pkg/apiserver/generated/**"
+    - "!pkg/aggregatedapi/generated/**"
     - "!**/*.pb.go"
     - "!deploy/kube-accelerator-health-operator/crds/**"
     - "!deploy/kube-accelerator-health-operator/files/crds/**"

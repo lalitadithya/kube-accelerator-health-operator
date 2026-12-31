@@ -43,7 +43,7 @@ The **apiserver** is the front door of the pipeline:
 - It writes the incidents of each node into the `Incident` of that node.
 - It serves the preflight webhook, which adds checks to the pods of workloads.
 - With MongoDB or PostgreSQL, it serves the IncidentReports from the database. In the database mode, it also serves
-  the Incidents.
+  the Incidents from MongoDB.
 - See [The apiserver](apiserver.md).
 
 The **node-agent** runs on each node:
@@ -59,7 +59,7 @@ The **controller-manager** runs the controllers. Each controller owns one step:
 - The [log collection](log-collection.md) stage collects the logs of the node in a pod.
 - The [remediation](remediation.md) stage asks a plugin to repair the node or the device, and then tests it.
 - The [incident controller](incident-controller.md) deletes old Incidents, and resolves the impacts with tests. Its
-  gauges show the open failures and the state of each node.
+  gauges show the unresolved failures and the state of each node.
 - The [validation](validation.md) controller runs the tests. The [newnode](validation.md#new-nodes) and newnodegate
   controllers hold new nodes until their tests pass.
 - The [preflight](preflight.md) controller coordinates the checks of the gangs of a workload.
@@ -82,19 +82,19 @@ Each stage takes its policy from the top rule that matches and has a policy for 
 An agent suggests the recovery of each incident as a recovery ladder: a list of recovery steps, the preferred step
 first. A step has a scope and an action, such as `COMPONENT_RESET` of a device, or `REBOOT` of the node.
 
-The remediation stage runs the steps of the ladder in order. After each step, it waits for the end of the failure, and
-then tests the entity. When a step fails, it does the next step. A step on the node in the ladder of a device moves the
-failure to the node. See [Remediation](remediation.md).
+The remediation stage runs the steps of the ladder in order. After each step, it waits for the resolve of the impact,
+and then tests the entity. When a step fails, it does the next step. A step on the node in the ladder of a device moves
+the failure to the node. See [Remediation](remediation.md).
 
 ## Storage
 
-The pipeline has three storage modes for the Incidents and the IncidentReports:
+The pipeline supports three storage setups for the Incidents and the IncidentReports, the history:
 
-| Mode | Storage | Use |
-| --- | --- | --- |
-| CRD | Custom resources in etcd. | The default. Small and medium clusters. |
-| MongoDB | A MongoDB 8.0 or later replica set of your own. | Large clusters. |
-| PostgreSQL | A PostgreSQL 14 or later server of your own. | Large clusters. |
+| Setup | Incidents | History | Use |
+| --- | --- | --- | --- |
+| CRD | Custom resources in etcd. | Off. | The default. Development and test. |
+| History | Custom resources in etcd. | A PostgreSQL 14 or later server, or a MongoDB 8.0 or later replica set, of your own. | The database that you have. |
+| Database | A MongoDB 8.0 or later replica set of your own. | MongoDB. | Large clusters. |
 
 The other resources, such as the policies and the requests, are always custom resources. See
 [Storage Modes](external-datastore.md).
@@ -144,21 +144,19 @@ start with a rule that has only a quarantine policy. See [Configuration](configu
 - A `ValidatingAdmissionPolicy` lets the node-agent change only the device annotation of the pods of its node. The
   node-agent reads no pod from the API server. Two risks of the node-agent stay: see
   [Accepted Risks](configuration/node-agent.md#accepted-risks).
-- When the `Incident`s are custom resources, the webhook of the apiserver checks their writes. It is off by default:
-  turn on `apiserver.incidentWebhook.enabled` in production. See
-  [The Webhook of the Custom Resources](apiserver.md#the-webhook-of-the-custom-resources).
+- RBAC alone guards the writes of the `Incident`s. Give the right to patch `incidents` only to the operators.
 
 ## Known Limits
 
 The prototype has these limits. They are not promises of later work.
 
-- The core does not support node groups. An incident or a recovery step with the scope `NODE_GROUP` fails.
+- The core does not support node groups. The apiserver refuses an incident or a recovery step with the scope
+  `NODE_GROUP`.
 - The validation controller tests the whole node for a device target. A device validation tests all of the devices.
 - The core runs only the `NewNode` and `Preflight` rules of a `LifecyclePolicy`. It runs no `Periodic` or `Postflight`
   rule.
 - The validation controller calls no test plugin. A `ValidationTest` with `plugin` fails.
 - The validation controller does not publish or localize the failures of a `ValidationRequest`.
-- When the `Incident`s are custom resources and the webhook is off, the default, RBAC alone protects their impacts.
 - A watch of the IncidentReports in a database needs the `resourceVersion` of a recent list: the events of 5 minutes
   in PostgreSQL, the last 1024 revisions in MongoDB. A watch with no `resourceVersion` gets
   `400 BadRequest`. `kubectl get --watch` works, because it lists first.

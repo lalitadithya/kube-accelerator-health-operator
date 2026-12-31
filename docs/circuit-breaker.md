@@ -39,12 +39,12 @@ go on, also the other rules of its policy. Each reconcile of the rule stops with
 
 - Each new quarantine waits, and its `Incident` gets no `Quarantined` condition. This includes the quarantine that the
   breaker refuses when it trips.
-- A quarantine that holds stays as it is. The stage does not repair, grow or release it, and `Quarantined` stays
+- A quarantine that holds stays as it is. The stage does not repair, grow or unquarantine it, and `Quarantined` stays
   `True`. Thus the counts stay true for the reset.
 - The drain, the log collection and the remediation of the rule wait. Each of these stages checks the breaker of the
   rule of its own plan. Its condition stays as it is, so a trip does not change a result.
 
-NVSentinel also stops the quarantines and the releases of its fault-quarantine while its breaker is `TRIPPED`. Its
+NVSentinel also stops the quarantines and the unquarantines of its fault-quarantine while its breaker is `TRIPPED`. Its
 drain and its remediation do not check the breaker. Here they pause too.
 
 The breaker keeps its state in a ConfigMap, so a restart keeps it. Only an operator resets a `TRIPPED` breaker.
@@ -247,7 +247,7 @@ kubectl get incident <node> -o yaml
 Ask these questions:
 
 - Do all the nodes report the same reason and the same agent? A bug in the agent can be the cause.
-- Did the failures end by themselves? A short problem of the infrastructure can be the cause.
+- Did the impacts resolve by themselves? A short problem of the infrastructure can be the cause.
 - Do the failures come from one rack, one zone or one node pool? A shared part can be the cause.
 
 ### Step 3: Correct the Cause
@@ -276,8 +276,8 @@ The breaker does not reset by itself. To reset it, do these steps:
 
 After the restart, the paused work of the rule goes on. Each window starts empty. Thus the stage quarantines the
 nodes that wait at once, up to `maxQuarantinedInWindow`. The quarantines that hold still count for `maxQuarantined`.
-The next new quarantine above a bound trips the breaker again. A node whose failure ended during the trip has no open
-entry, so the stage does not quarantine it.
+The next new quarantine above a bound trips the breaker again. A node whose impacts resolved during the trip has no
+unresolved entry, so the stage does not quarantine it.
 
 These rules apply to the ConfigMap:
 
@@ -314,5 +314,5 @@ The reset does not uncordon a node. It only lets the stage quarantine new nodes 
   `maxQuarantined` counts the quarantines from before the start.
 - A crash can come after the patch of a Node and before the write of its `Incident`. Then the next leader does not
   count the node. The next reconcile of the node is a new quarantine, and the breakers count it then.
-- A quarantine counts in the breaker of the rule of its start until its release. A later rule does not move it.
+- A quarantine counts in the breaker of the rule of its start until its unquarantine. A later rule does not move it.
 - Near a bound, the reconciles of the quarantine stage decide the order of the admitted nodes. The reports do not.

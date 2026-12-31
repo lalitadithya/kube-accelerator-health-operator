@@ -12,7 +12,7 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
 
-// addReason appends an open copy of the first impact with the reason of the agent, as the incident service does.
+// addReason appends an unresolved copy of the first impact with the reason of the agent, as the incident service does.
 func addReason(ctx context.Context, name, reason string) {
 	updateSpec(ctx, name, func(spec *incidentv1alpha1.IncidentSpec) {
 		impact := *spec.Incidents[0].Impact[0].DeepCopy()
@@ -47,7 +47,7 @@ var _ = Describe("A drain that runs", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_HealthyNodes_NeverEvictOrWrite/Released session
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_StoredCancelledEventAfterRestart_DoesNotDrain
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantinedEventCancelsOngoingDrain
-	It("stops with no write, keeps its status, and moves no other pod when the quarantine is released",
+	It("stops with no write, keeps its status, and moves no other pod when the node is unquarantined",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
@@ -82,7 +82,7 @@ var _ = Describe("A drain that runs", func() {
 		})
 
 	It("moves no pod and stops its retries when someone deletes the Incident, and records nothing when the "+
-		"quarantine ends",
+		"node is unquarantined",
 		func(ctx SpecContext) {
 			evictPolicy(ctx)
 			node := createNode(ctx, nil)
@@ -226,7 +226,7 @@ var _ = Describe("A drain that ended", func() {
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_never_test.go: TestNodeStoreDrain_SessionEnds_DeletesCustomDrainsThenResets/new session drains a pod that started after the uncordon
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_UnQuarantineCancellationDoesNotCancelFreshSession
-	It("drains the node again when a later failure quarantines it after the release", func(ctx SpecContext) {
+	It("drains the node again when a later failure quarantines it after the unquarantine", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)

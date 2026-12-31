@@ -81,12 +81,7 @@ func (e *NodeDrainEvaluator) EvaluateRecordedDrain(
 ) (*DrainActionResult, error) {
 	logger := klog.FromContext(ctx)
 
-	allNamespaces, err := drainerpods.Namespaces(ctx, e.reader, nodeName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find the namespaces of the pods of the node: %w", err)
-	}
-
-	podsByMode, err := e.listPodsByMode(ctx, allNamespaces, nodeName, podPolicies, devices, now)
+	podsByMode, err := e.listPodsByMode(ctx, nodeName, podPolicies, devices, now)
 	if err != nil {
 		return nil, fmt.Errorf("failed to group the pods of the node by mode: %w", err)
 	}
@@ -199,49 +194,44 @@ func (e *NodeDrainEvaluator) candidates(podsByMode map[podMode][]*corev1.Pod) []
 	})
 }
 
-// listPodsByMode reads each namespace once at now, and groups the pods by the mode of the first pod policy of each.
+// listPodsByMode reads the pods of the node at now, and groups them by the mode of the first pod policy of each.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.listPodsByMode
 func (e *NodeDrainEvaluator) listPodsByMode(
 	ctx context.Context,
-	namespaces []string,
 	nodeName string,
 	podPolicies *PodPolicyMatcher,
 	devices []incidentv1alpha1.EntitySelector,
 	now time.Time,
 ) (map[podMode][]*corev1.Pod, error) {
+	policyOf := map[*corev1.Pod]compiledPodDrainPolicy{}
+
+	pods, err := drainerpods.FindEvictablePods(
+		ctx,
+		e.reader,
+		e.kinds,
+		nodeName,
+		devices,
+		e.testNamespace,
+		e.notReadyTimeout,
+		now,
+		podPolicyFilter(podPolicies, policyOf),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the pods of the node: %w", err)
+	}
+
 	podsByMode := make(map[podMode][]*corev1.Pod)
 
-	for _, namespace := range namespaces {
-		pods, err := drainerpods.FindEvictablePodsInNamespaceAndNode(
-			ctx,
-			e.reader,
-			e.kinds,
-			namespace,
-			nodeName,
-			devices,
-			e.testNamespace,
-			e.notReadyTimeout,
-			now,
-			podPolicyFilter(podPolicies),
-		)
+	for _, pod := range pods {
+		policy := policyOf[pod]
+
+		moves, err := e.moves(ctx, policy, pod, len(devices) == 0)
 		if err != nil {
-			return nil, fmt.Errorf("failed to list the pods of namespace %s: %w", namespace, err)
+			return nil, fmt.Errorf("failed to check the devices of the pods of the node: %w", err)
 		}
 
-		for _, pod := range pods {
-			policy, matches := podPolicies.Match(pod)
-			if !matches {
-				continue
-			}
-
-			moves, err := e.moves(ctx, policy, pod, len(devices) == 0)
-			if err != nil {
-				return nil, fmt.Errorf("failed to check the devices of the pods of namespace %s: %w", namespace, err)
-			}
-
-			if moves {
-				podsByMode[policy.mode] = append(podsByMode[policy.mode], pod)
-			}
+		if moves {
+			podsByMode[policy.mode] = append(podsByMode[policy.mode], pod)
 		}
 	}
 
@@ -285,11 +275,17 @@ func (e *NodeDrainEvaluator) moves(
 	return true, nil
 }
 
-// podPolicyFilter selects the pods of the drain scope: the pods that a pod policy selects.
+// podPolicyFilter selects the pods that a pod policy selects, and records the first policy of each in policyOf.
 // NVSentinel: node-drainer/pkg/evaluator/pod_policies.go: NodeDrainEvaluator.podModeFilter
-func podPolicyFilter(podPolicies *PodPolicyMatcher) drainerpods.PodFilter {
+func podPolicyFilter(
+	podPolicies *PodPolicyMatcher,
+	policyOf map[*corev1.Pod]compiledPodDrainPolicy,
+) drainerpods.PodFilter {
 	return func(pod *corev1.Pod) bool {
-		_, matches := podPolicies.Match(pod)
+		policy, matches := podPolicies.Match(pod)
+		if matches {
+			policyOf[pod] = policy
+		}
 
 		return matches
 	}

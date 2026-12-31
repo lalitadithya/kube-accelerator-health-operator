@@ -158,12 +158,7 @@ func (r *Reconciler) reconcilePending(
 		return nil
 	}
 
-	testGroups, failedGroupsPresent, skippedTests := buildInitialTestGroups(
-		validationRequest,
-		r.Tests,
-		existingNodes,
-		r.uncachedReadiness(ctx, validationRequest),
-	)
+	testGroups, failedGroupsPresent, skippedTests := buildInitialTestGroups(validationRequest, r.Tests, existingNodes)
 
 	if len(skippedTests) > 0 {
 		logger := klog.FromContext(ctx)
@@ -457,7 +452,7 @@ func (r *Reconciler) testOfAttempt(
 	group *incidentv1alpha1.TestGroupStatus,
 	attempt *incidentv1alpha1.AttemptStatus,
 ) (*validationtests.Test, error) {
-	validationTest, unsupported := r.testOf(group)
+	validationTest, unsupported := r.Tests.Get(group.Tests[0])
 
 	switch {
 	case unsupported != "":
@@ -532,15 +527,6 @@ func terminalPhase(
 	}
 
 	return incidentv1alpha1.ValidationPhaseSucceeded
-}
-
-// testOf returns the test of the one-test group, and why the controller cannot run it, always for a nil test.
-func (r *Reconciler) testOf(group *incidentv1alpha1.TestGroupStatus) (*validationtests.Test, string) {
-	if len(group.Tests) == 0 {
-		return nil, fmt.Sprintf("test group %s has no test", group.Name)
-	}
-
-	return r.Tests.Get(group.Tests[0])
 }
 
 // finishedObjects returns the test objects of the finished attempts, and on an error those that it found.
@@ -639,7 +625,7 @@ func (r *Reconciler) planStart(
 		return false, nil
 	}
 
-	validationTest, unsupported := r.testOf(currentPendingTestGroup)
+	validationTest, unsupported := r.Tests.Get(currentPendingTestGroup.Tests[0])
 	if validationTest == nil || unsupported != "" {
 		currentPendingTestGroup.Phase = incidentv1alpha1.ValidationPhaseFailed
 		recordResults(validationRequest, currentPendingTestGroup, testReport{

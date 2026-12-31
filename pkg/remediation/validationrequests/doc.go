@@ -7,5 +7,6 @@
 //
 // The phase of a request gives its state. A request with no phase is in progress: the validation controller did not
 // read it yet. A request that skipped its node, or a test that needs more nodes, did not test the entity, so its state
-// is Failed. A create fails while another object controls the name.
+// is Failed. A create of a request that exists, and that the cache does not have yet, returns the request: the stage
+// waits for it.
 package validationrequests

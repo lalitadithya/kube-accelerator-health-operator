@@ -15,25 +15,17 @@ fail, the alert `AcceleratorHealthIncidentWriteFailures` fires. See [Incident Se
 Check these causes:
 
 1. The kube-apiserver is slow, or it has too much load. Check its API Priority and Fairness.
-2. The webhook of the `Incident`s is on, and no apiserver replica is ready. Its failure policy is `Fail`, so each write
-   of a spec fails:
-
-   ```bash
-   kubectl get validatingwebhookconfiguration kube-accelerator-health-operator-incidents
-   kubectl -n kube-accelerator-health-operator get pods -l app.kubernetes.io/component=apiserver
-   ```
-
-3. The CRD of the `Incident`s is gone. Upgrade the chart again, so that it installs the CRD.
+2. The CRD of the `Incident`s is gone. Upgrade the chart again, so that it installs the CRD.
 
 ## Remove a Stale Failure
 
-An agent resolves its own impacts. When the agent is gone and the failure ended, its impact stays open. The delete of
-the `Incident` also drops the open impacts of the other agents, so an uncordon can release a node with another fault.
-Thus do these steps:
+An agent resolves its own impacts. When the agent is gone and the impact resolved, its impact stays unresolved. The
+delete of the `Incident` also drops the unresolved impacts of the other agents, so an uncordon can unquarantine a node
+with another unresolved impact. Thus do these steps:
 
-1. Check each open impact of the `Incident`, and each open request of the node. See
-   [How to Pause](../cancelling-breakfix.md#how-to-pause) for the query of the open requests. Keep the `Incident` and
-   its quarantine until each fault is clear and no request runs.
+1. Check each unresolved impact of the `Incident`, and each request in progress of the node. See [How to
+   Pause](../cancelling-breakfix.md#how-to-pause) for the query of the requests in progress. Keep the `Incident` and its
+   quarantine until each impact is resolved and no request runs.
 2. Record the quarantine plan, delete the `Incident`, and remove only the marks of the plan, as
    [How to Delete](../cancelling-breakfix.md#how-to-delete) says. Keep a cordon of a maintenance.
 
@@ -46,18 +38,18 @@ with the same name gets a new `Incident` at its next report.
 
 A restore of etcd brings back the `Incident`s of the time of the backup. The pipeline is level triggered:
 
-- The quarantine stage applies the plan of each restored `Incident` again. It quarantines a node whose failure ended
+- The quarantine stage applies the plan of each restored `Incident` again. It quarantines a node whose impacts resolved
   after the backup, until its agent reports the end again.
 - The controllers create the requests of the restored plans again.
 
-After the restore, check the `Incident`s, and delete each one whose failure ended. Ask the agents to report the open
-failures again: restart their pods.
+After the restore, check the `Incident`s, and delete each one whose impacts resolved. Ask the agents to report the
+unresolved failures again: restart their pods.
 
 ## Change the Mode
 
 A change of the mode moves no data. Install the pipeline again in the new mode. The `Incident`s of the old mode are
-lost, so the agents must report the open failures again. When the history fills etcd, the history mode moves only the
-`IncidentReport`s to a database. See [Storage Modes](../external-datastore.md).
+lost, so the agents must report the unresolved failures again. When the history fills etcd, the history mode moves only
+the `IncidentReport`s to a database. See [Storage Modes](../external-datastore.md).
 
 > [!WARNING]
 > `helm uninstall` deletes the CRDs of this mode, with all their objects.

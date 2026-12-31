@@ -85,7 +85,7 @@ const specStage = "spec"
 // gpuAgent is the agent that reports the impacts of the specs.
 const gpuAgent = "monitors/gpu-health-monitor"
 
-// testEntry returns an open entry of the node of testNode, with one impact of an agent.
+// testEntry returns an unresolved entry of the node of testNode, with one impact of an agent.
 func testEntry() *incidentv1alpha1.IncidentEntry {
 	return &incidentv1alpha1.IncidentEntry{
 		Type:     incidentv1alpha1.IncidentTypeNodeFailed,

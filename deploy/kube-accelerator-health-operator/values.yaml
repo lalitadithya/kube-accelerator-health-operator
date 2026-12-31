@@ -115,7 +115,7 @@ controllerManager:
   podLabels: {}
   # More environment variables of the controller-manager container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
   extraEnv: []
-  # The CPU and the memory for 50,000 nodes, with an active Incident on 9% of them. The VerticalPodAutoscaler grows the requests for 100,000 nodes. The memory limit of 8Gi covers a mass event: the final measurement estimated at most 4.9 GiB. With no VerticalPodAutoscaler, set the requests for the largest fleet, such as a memory request of 4Gi for 100,000 nodes.
+  # The CPU and the memory for 50,000 nodes, with an Incident with unresolved impacts on 9% of them. The VerticalPodAutoscaler grows the requests for 100,000 nodes. The memory limit of 8Gi covers a mass event: the final measurement estimated at most 4.9 GiB. With no VerticalPodAutoscaler, set the requests for the largest fleet, such as a memory request of 4Gi for 100,000 nodes.
   resources:
     requests:
       cpu: 500m
@@ -255,7 +255,7 @@ controllerManager:
     concurrentReconciles: 16
   # The incident controller. It deletes the Incidents of the TTL rules, resolves the impacts with validation tests after a passed validation, and copies the impacts of the escalations.
   incident:
-    # The QPS of the client of the controller (--incident-qps). The controller sends about 2 writes for each Incident: the resolve after a passed validation, and the delete after the release.
+    # The QPS of the client of the controller (--incident-qps). The controller sends about 2 writes for each Incident: the resolve after a passed validation, and the delete after the unquarantine.
     qps: 200
     # The burst of the client of the controller (--incident-burst).
     burst: 400
@@ -358,7 +358,7 @@ apiserver:
   panicOnCacheInconsistency: false
   # The Incidents.
   incidents:
-    # Where the Incidents live (--incidents-storage): crd for custom resources, or database for the database of apiserver.mongodb or apiserver.postgresql.
+    # Where the Incidents live (--incidents-storage): crd for custom resources, or database for the database of apiserver.mongodb. PostgreSQL keeps only the history.
     storage: crd
   # The history of the incidents: the IncidentReports.
   history:
@@ -370,10 +370,6 @@ apiserver:
     maxWatches: 10
     # The age after which the database deletes an IncidentReport (--history-retention): one week. With storage crd, the incidentreport controller of the controller-manager deletes each custom resource one hour after its creation.
     retention: 168h
-  # The webhook of the custom resources. It checks the writes of the Incidents and the creates of the IncidentReports, as the apiserver checks its database.
-  incidentWebhook:
-    # Turn on the webhook (--incident-webhook-enabled). With it off, only RBAC guards the Incidents: a user who may patch an Incident can change its impacts. Turn it on in production. With it on, each write of a spec needs a ready apiserver. Incidents in a database refuse the value.
-    enabled: false
   # The override rules of the incident service, in order (examples/overrideconfiguration.yaml). Each has a name, a CEL expression on report in when, and the status or the recoveryLadder that it sets in override. The chart writes them to the OverrideConfiguration of the ConfigMap apiserver-override-rules (--override-config). The first rule that matches an incident sets its fields.
   overrideRules: []
   # The audit of the apiserver. Each apiserver pod writes its audit events to the file <pod name>.log of the folder logDir on its node.
@@ -401,7 +397,7 @@ apiserver:
       omitStages:
         - RequestReceived
       rules:
-        # The health checks, the metrics, the discovery, the OpenAPI documents and the webhooks: no event.
+        # The health checks, the metrics, the discovery, the OpenAPI documents and the preflight webhook: no event.
         - level: None
           nonResourceURLs:
             - /healthz*
@@ -415,7 +411,6 @@ apiserver:
             - /apis
             - /apis/*
             - /preflight/*
-            - /incidents/validate
         # The reads: the metadata.
         - level: Metadata
           verbs:
@@ -476,9 +471,9 @@ apiserver:
       # The Secret with the CA certificate of Valkey in ca.crt, for TLS (--valkey-ca-file), or empty for no TLS.
       tlsSecret:
         name: ""
-  # PostgreSQL as the database of the apiserver, for the Incidents and the IncidentReports of the storage database. Use one database at most.
+  # PostgreSQL as the database of the apiserver, only for the IncidentReports of apiserver.history.storage database. Use one database at most.
   postgresql:
-    # Use PostgreSQL, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to maxOpenConnections + 2 connections, and one more for each watch of the IncidentReports: up to 37 with the defaults. Set max_connections of the server for autoscaling.maxReplicas, as docs/configuration/postgresql-store.md tells.
+    # Use PostgreSQL, with a PostgreSQL 14 or later server that you bring. Each apiserver replica opens up to maxOpenConnections connections, and one more for each watch of the IncidentReports: up to 35 with the defaults. Set max_connections of the server for autoscaling.maxReplicas, as docs/configuration/postgresql-store.md tells.
     enabled: false
     # The Secret with the connection string of PostgreSQL, and its key. The connection string has the host, the database, the user and the password, and no TLS parameter.
     uriSecret:
@@ -527,7 +522,7 @@ apiserver:
   podLabels: {}
   # More environment variables of the apiserver container, such as [{name: HTTPS_PROXY, value: "http://proxy:3128"}].
   extraEnv: []
-  # The CPU and the memory of each replica for 50,000 nodes, with an active Incident on 9% of them. The HorizontalPodAutoscaler adds replicas for 100,000 nodes, from the CPU request. The CPU limit of 6 cores lets a replica serve a burst of writes: in the final measurement, a limit of 4 cores bound the MongoDB mode at 2,000 Report calls a second. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
+  # The CPU and the memory of each replica for 50,000 nodes, with an Incident with unresolved impacts on 9% of them. The HorizontalPodAutoscaler adds replicas for 100,000 nodes, from the CPU request. The CPU limit of 6 cores lets a replica serve a burst of writes: in the final measurement, a limit of 4 cores bound the MongoDB mode at 2,000 Report calls a second. The memory limit holds with GOGC=50, no gRPC read buffer and the limit of calls in flight.
   resources:
     requests:
       cpu: "1"

@@ -12,8 +12,8 @@ The integration has six parts:
    - Use these marks for the decisions of a scheduler and of your automation.
 2. **Why is a node bad?** Check the [Incident](#2-why-is-a-node-bad-check-the-incident).
    - The `Incident` of the node holds each failure, such as `NodeFailed`, and the progress of each stage.
-   - The gauges of the incident controller show the open failures and the state of each node. Use them for monitors,
-     alerts and dashboards.
+   - The gauges of the incident controller show the unresolved failures and the state of each node. Use them for
+     monitors, alerts and dashboards.
 3. **Can I use my own repair?** Write a [remediation plugin](#3-can-i-use-my-own-repair-write-a-remediation-plugin).
    - The remediation stage asks for each recovery action in a `RemediationRequest`.
 4. **How do I change the drain?** Configure the [pod policies](#4-how-do-i-change-the-drain-configure-the-pod-policies).
@@ -34,8 +34,8 @@ kubectl get incidents
 **For monitors:**
 
 ```promql
-# The nodes with an open failure
-accelerator_health_incident_entry_open == 1
+# The nodes with an unresolved failure
+accelerator_health_incident_entry_unresolved == 1
 ```
 
 **For the details of a failure:**
@@ -56,7 +56,7 @@ For more detail, see [Data Flow](DATA_FLOW.md). The pipeline answers a failure i
 4. **Evacuation**: the drain stage moves the workloads of the node.
 5. **Logs**: the log collection stage collects the logs of the node in a pod.
 6. **Remediation**: the remediation stage asks your plugin for a repair, and then tests the node.
-7. **Release**: the quarantine stage releases the node after its tests pass.
+7. **Unquarantine**: the quarantine stage unquarantines the node after its tests pass.
 
 ```text
 ┌──────────────────────┐
@@ -174,27 +174,27 @@ gpu-node-01            Succeeded     InProgress                               2m
 At the end of each reconcile, the incident controller sets two gauges of the node from its `Incident`. They need no
 kube-state-metrics:
 
-- `accelerator_health_incident_entry_open` has the labels `node`, `type` and `reason`. It is 1 for each entry type and
-  impact reason with an open impact.
+- `accelerator_health_incident_entry_unresolved` has the labels `node`, `type` and `reason`. It is 1 for each entry type
+  and impact reason with an unresolved impact.
 - `accelerator_health_incident_state` has the labels `node` and `state`. It is 1 for the state of the pipeline on the
   node, while the quarantine holds.
 
 ```promql
-# The nodes with an open failure
-accelerator_health_incident_entry_open == 1
+# The nodes with an unresolved failure
+accelerator_health_incident_entry_unresolved == 1
 
-# The count of the nodes with an open failure or degradation
-count(count by (node) (accelerator_health_incident_entry_open == 1))
+# The count of the nodes with an unresolved failure or degradation
+count(count by (node) (accelerator_health_incident_entry_unresolved == 1))
 ```
 
 ```yaml
 - alert: AcceleratorNodeFailed
-  expr: accelerator_health_incident_entry_open{type="NodeFailed"} == 1
+  expr: accelerator_health_incident_entry_unresolved{type="NodeFailed"} == 1
   for: 5m
   labels:
     severity: critical
   annotations:
-    summary: "Node {{ $labels.node }} has an open failure"
+    summary: "Node {{ $labels.node }} has an unresolved failure"
 ```
 
 See [Gauges of the Node](incident-controller.md#gauges-of-the-node) for each state. For the other metrics of the
@@ -225,7 +225,7 @@ the Event names it too:
 | `Drained` | `True`, `Succeeded` | `Normal` | `Drained` |
 | `Drained` | `False`, `Failed` | `Warning` | `DrainFailed` |
 | `LogCollected` | `False`, `InProgress` | `Normal` | `LogCollectionInProgress` |
-| `LogCollected` | `True`, `Succeeded` | `Normal` | `LogsCollected` |
+| `LogCollected` | `True`, `Succeeded` | `Normal` | `LogCollected` |
 | `Remediated` | `False`, `InProgress` | `Normal` | `RemediationInProgress` |
 | `Remediated` | `True`, `Succeeded` | `Normal` | `Remediated` |
 | `Remediated` | `False`, `Failed` | `Warning` | `RemediationFailed` |
@@ -356,14 +356,14 @@ $ kubectl get incidents
 NAME          PAUSED   QUARANTINED   DRAINED      LOGCOLLECTED   REMEDIATED   AGE
 gpu-node-01            Succeeded     InProgress                               2m
 
-accelerator_health_incident_entry_open{node="gpu-node-01",reason="GpuXidError",type="DeviceFailed"} 1
+accelerator_health_incident_entry_unresolved{node="gpu-node-01",reason="GpuXidError",type="DeviceFailed"} 1
 accelerator_health_incident_state{node="gpu-node-01",state="draining"} 1
 ```
 
 ### A Node after its Repair
 
-After the release, the incident controller deletes the `Incident`, and then the gauges of the node. Thus a repaired
-node has no open failure and no state in the gauges.
+After the unquarantine, the incident controller deletes the `Incident`, and then the gauges of the node. Thus a repaired
+node has no unresolved failure and no state in the gauges.
 
 ## Responsibilities
 

@@ -49,6 +49,9 @@ const EntityKindNode = "Node"
 // MaxEntities is the most impacts of an Incident, and the most devices of a drain plan: one cap for both.
 const MaxEntities = 8
 
+// CopyAgent is the agent of the copies of the incident controller, as the pattern of Impact.Agent names it.
+const CopyAgent = "incident-controller"
+
 // TraceparentAnnotation is the annotation of a W3C trace context, as the value of the traceparent header.
 const TraceparentAnnotation = "accelerator-health.node.x-k8s.io/traceparent"
 
@@ -203,7 +206,7 @@ type IncidentEntry struct {
 	Impact []Impact `json:"impact,omitempty"`
 }
 
-// Impact is one entity, reason and agent of an entry, with the recovery that the agent suggests and its end.
+// Impact is one entity, reason and agent of an entry, with the recovery that the agent suggests, resolved or not.
 type Impact struct {
 	// Entity is the impacted device as kind/match, such as gpu/GPU-0, in a device entry or a copy, or else empty.
 	// +kubebuilder:validation:MaxLength=446
@@ -217,9 +220,9 @@ type Impact struct {
 	// +required
 	Reason string `json:"reason"`
 
-	// Agent is the service account of the agent of the impact as namespace/name, or of the incident controller in a copy.
+	// Agent is the service account of the agent of the impact as namespace/name, or incident-controller in a copy.
 	// +kubebuilder:validation:MaxLength=128
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:Pattern=`^([a-z0-9](-*[a-z0-9])*/[a-z0-9]([-.]*[a-z0-9])*|incident-controller)$`
 	// +required
 	Agent string `json:"agent"`
 
@@ -229,11 +232,11 @@ type Impact struct {
 	// +optional
 	RecoveryLadder []RecoveryStep `json:"recoveryLadder,omitempty"`
 
-	// Resolved is true after the end of the impact, and false again when the impact opens again; an apply always sets it.
+	// Resolved is true when the impact is resolved, and false again when it is unresolved again; an apply always sets it.
 	// +required
 	Resolved bool `json:"resolved"`
 
-	// Revision is 1 when the impact opens first, and grows by one each time the impact opens again after its end.
+	// Revision is 1 for the first unresolved impact, and grows by one each time it is unresolved again after it resolved.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	Revision int32 `json:"revision,omitempty"`
@@ -329,9 +332,9 @@ type StageRequest struct {
 	// +required
 	IncidentType IncidentType `json:"incidentType"`
 
-	// Agent is the agent of the impact as namespace/name.
+	// Agent is the agent of the impact as namespace/name, or incident-controller in a copy.
 	// +kubebuilder:validation:MaxLength=128
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:Pattern=`^([a-z0-9](-*[a-z0-9])*/[a-z0-9]([-.]*[a-z0-9])*|incident-controller)$`
 	// +required
 	Agent string `json:"agent"`
 
@@ -509,7 +512,7 @@ const (
 
 // QuarantinePlan is the quarantine that the stage planned from the entries and the quarantine policies of their rules.
 type QuarantinePlan struct {
-	// Operation is Quarantine for an open entry, or Unquarantine for the release of a resolved Incident.
+	// Operation is Quarantine for an entry with an unresolved impact, or Unquarantine for a resolved Incident.
 	// +required
 	Operation QuarantineOperation `json:"operation"`
 

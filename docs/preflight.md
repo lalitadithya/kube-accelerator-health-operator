@@ -55,7 +55,7 @@ of these ways:
 - Let the node-agent relay the status of each incident. See
   [The node-agent](node-agent.md#let-the-pipeline-act-on-relayed-incidents).
 - Add an override rule that raises the incidents of a check that reports only its failures. A rule runs after the
-  RBAC, so it can raise an `INFO` incident. Such a check sends no end of the failure. Thus the rule raises only an
+  RBAC, so it can raise an `INFO` incident. Such a check sends no `RESOLVED`. Thus the rule raises only an
   incident with validation tests, whose pass resolves the impact:
 
 ```yaml
@@ -170,8 +170,8 @@ webhook matches. Run the apiserver with two or more replicas.
 ### The Entry of the Webhook
 
 The chart holds the entry template of the webhook in the ConfigMap `preflight-webhook`. At its start, each apiserver
-writes the entry of the `MutatingWebhookConfiguration` from the template and the `Preflight` rules. It tries again after
-a failed write. `/readyz` fails until a write succeeds.
+writes the entry of the `MutatingWebhookConfiguration` from the template and the `Preflight` rules. `/readyz` fails
+until the write ends. A failed write stops the apiserver, and the kubelet starts it again.
 
 ## Known Limits
 

@@ -9,6 +9,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
 var _ = Describe("The ResourceSlice transform, which the NewNode rules and the readiness criteria read", func() {
@@ -53,7 +54,7 @@ var _ = Describe("The ResourceSlice transform, which the NewNode rules and the r
 					},
 				},
 			}},
-			nil,
+			&readiness.Criteria{},
 		)
 
 		cached, err := resourceSliceTransform(watch.Drivers)(driverSlice("dra.net"))

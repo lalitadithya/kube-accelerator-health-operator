@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -15,7 +16,7 @@ import (
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
-// Create applies the ValidationRequest named name, which incident controls and refers to, and which tests target.
+// Create creates the ValidationRequest name of tests on target, which incident controls, or returns it when it exists.
 // NVSentinel: fault-quarantine/pkg/validation/validation.go: ValidationClient.CreateValidationRequest
 func Create(
 	ctx context.Context,
@@ -52,23 +53,23 @@ func Create(
 		return nil, fmt.Errorf("failed to set the owner of ValidationRequest %s: %w", name, err)
 	}
 
-	created, err := kubeclient.ApplyControlled(
-		ctx,
-		kubeClient,
-		kubeClient,
-		incident,
-		validationRequest,
-		sharedtypes.RemediationController,
-	)
+	err = kubeclient.Create(ctx, kubeClient, validationRequest, sharedtypes.RemediationController)
 	if err != nil {
-		return nil, fmt.Errorf("failed to apply the ValidationRequest %s: %w", name, err)
+		if apierrors.IsAlreadyExists(err) {
+			logger.V(2).Info("Found the ValidationRequest at its create, before the cache has it",
+				"node", incident.Spec.NodeMeta.Name,
+				"validationRequest", name)
+
+			return validationRequest, nil
+		}
+
+		return nil, fmt.Errorf("failed to create the ValidationRequest %s: %w", name, err)
 	}
 
-	logger.V(2).Info("Applied the ValidationRequest",
+	logger.V(2).Info("Created the ValidationRequest",
 		"node", incident.Spec.NodeMeta.Name,
 		"validationRequest", name,
-		"tests", tests,
-		"created", created)
+		"tests", tests)
 
 	return validationRequest, nil
 }

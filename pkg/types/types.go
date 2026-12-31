@@ -109,6 +109,32 @@ const (
 	IncidentsResource = "incidents"
 )
 
+// Subresource is a subresource of incidents that a Role of the callers allows with the verb report.
+type Subresource string
+
+// The subresources of incidents of the Roles of the callers.
+const (
+	// SubresourceSelfInfo allows the INFO incidents of the node of the token.
+	SubresourceSelfInfo Subresource = "self-info"
+	// SubresourceSelfAll allows the incidents of each status of the node of the token.
+	SubresourceSelfAll Subresource = "self-all"
+	// SubresourceAnyAll allows the incidents of each status of each node.
+	SubresourceAnyAll Subresource = "any-all"
+)
+
+// The caches of the authentication and the authorization of the incident gRPC API: the verdicts and the answers.
+const (
+	// AuthCacheEntries is the number of the entries of each cache, so that its memory has a limit.
+	// NVSentinel: commons/pkg/grpcauth/cache.go: cacheMaxEntries
+	AuthCacheEntries = 4096
+	// AuthAllowedTTL is the time that a cache keeps an accepted token or an allowed answer.
+	// NVSentinel: commons/pkg/grpcauth/cache.go: cacheTTL
+	AuthAllowedTTL = 2 * time.Minute
+	// AuthDeniedTTL is the time that a cache keeps a refused token or a denied answer.
+	// Kubernetes: pkg/kubeapiserver/options/authorization.go: NewBuiltInAuthorizationOptions
+	AuthDeniedTTL = 30 * time.Second
+)
+
 // DefaultTokenAudience is the default audience of the tokens of the callers of the incident gRPC API.
 const DefaultTokenAudience = "incident-service.accelerator-health.node.x-k8s.io"
 

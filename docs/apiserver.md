@@ -8,7 +8,8 @@ The apiserver is the front door of the pipeline. Each report of an agent goes th
   each node.
 - **The preflight webhook**: the kube-apiserver sends it the new pods, and it adds the preflight checks to them.
 - **The API of its database**: with MongoDB or PostgreSQL, it serves the resources of the database as an aggregated
-  API server: the Incidents and the IncidentReports, or only the IncidentReports in the history mode.
+  API server: the Incidents and the IncidentReports, or only the IncidentReports in the history mode. PostgreSQL keeps
+  only the IncidentReports.
 
 ### Why Do You Need This?
 
@@ -45,26 +46,27 @@ in the `Incident`.
 
 ### The Merge into the Incident
 
-The apiserver writes each call into the `Incident` with the name of the node of the call:
+A call gives the full state of each reason that it names: see [Report Rules](agents.md#report-rules). The apiserver
+writes each call into the `Incident` with the name of the node of the call:
 
-1. It skips each `INFO` incident and each dry run. Only the history keeps them.
+1. It skips each `INFO` incident and each dry run. Only the history keeps them, and they name no reason.
 2. It reads the live `Incident`, or starts an empty one with four entries.
-3. A `RESOLVED` incident resolves the open impacts of its reason and entity that the agent opened.
-4. Each `CRITICAL` or `WARNING` incident adds or updates one impact for each entity, by the key entity, reason and
-   agent. A resolved impact that opens again gets a `revision` one higher. A new impact starts at 1.
+3. Each `CRITICAL` or `WARNING` incident adds or updates one impact for each entity, by the key entity, reason and
+   agent. A resolved impact that is unresolved again gets a `revision` one higher. A new impact starts at 1.
+4. It resolves each unresolved impact of the agent whose reason the call names, and whose key the call does not list as
+   a failure. An impact with validation tests stays unresolved: a passed test resolves it.
 5. It drops the new impacts of an entry that no rule of the `PipelinePolicy`s selects. It never drops the end of a
    failure.
 6. It refuses the write when a check fails. It does not write when no impact changed.
 
-The write checks refuse these calls:
+The checks refuse these calls:
 
-- A call for a deleted `Incident` that waits for its finalizer: the reply is `UNAVAILABLE`. Send the call again after
-  the delete.
 - A call that gives a stored impact another ladder.
-- A `RESOLVED` for an open impact with validation tests: a passed test resolves it.
-- A call that makes the `Incident` hold more than 8 impacts.
+- A call with a `RESOLVED` that names the entity of an unresolved impact with validation tests: a passed test resolves
+  it.
+- A call that makes the `Incident` hold more than 8 impacts. The copies of the incident controller do not count.
 
-The last three refusals reply `FAILED_PRECONDITION`: the same call fails again. A call that loses a race with another
+These refusals reply `FAILED_PRECONDITION`: the same call fails again. A call that loses a race with another
 write of the `Incident` gets `UNAVAILABLE`: send it again. When the kube-apiserver refuses a write for the rights of
 the apiserver, the reply is `INTERNAL`.
 
@@ -80,16 +82,16 @@ that the `Incident` still needs.
 ### The Node of a Call
 
 Each replica keeps a cache of the `Node`s: their names and UIDs, from a watch of their metadata. The cache takes about
-45 MB for 100,000 nodes. Before a write, the apiserver reads the UID of the `Node` of the call from this cache. It
-sends no request for the `Node` to the kube-apiserver:
+45 MB for 100,000 nodes. Before it creates an `Incident`, the apiserver reads the UID of the `Node` of the call from
+this cache. It sends no request for the `Node` to the kube-apiserver:
 
 - A new `Incident` gets the UID of its `Node`, and the `Node` owns it.
-- A call for the `Incident` of an earlier `Node` with the same name gets `UNAVAILABLE`. The garbage collector deletes
-  that `Incident`, because its `Node` is gone.
+- A call for a stored `Incident` reads no `Node`. A call for the `Incident` of an earlier `Node` with the same name, or
+  for a deleted `Incident`, writes into it. The garbage collector deletes the `Incident` of an earlier `Node`, because
+  that `Node` is gone. The next call of the agent then writes a new `Incident`.
 - The cache can be late by a moment. A new `Node` that is not in the cache yet gets `UNAVAILABLE` with `the Node does
-  not exist`. A replaced `Node` that the cache has with its old UID can get `UNAVAILABLE` with `belongs to an earlier
-  Node`. The agent sends the call again. The apiserver never reads the `Node` from the kube-apiserver in place of the
-  cache.
+  not exist`. The agent sends the call again. The apiserver never reads the `Node` from the kube-apiserver in place of
+  the cache.
 
 ### Override Rules
 
@@ -135,7 +137,7 @@ Each replica of the apiserver keeps its own limits:
 | --- | --- | --- | --- |
 | Primary | 2 requests a minute, burst 2 | The requests of each node. | `RESOURCE_EXHAUSTED` |
 | Primary, `INFO` tier | 4 requests a minute, burst 4 | The requests of each node with only `INFO` incidents. | `RESOURCE_EXHAUSTED` |
-| Secondary | 2 changes in 5 minutes | The state changes of each impact: an open or a resolve. | `RESOURCE_EXHAUSTED` |
+| Secondary | 2 changes in 5 minutes | The state changes of each impact: to unresolved or to resolved. | `RESOURCE_EXHAUSTED` |
 | Calls in flight | 500 | The calls that a replica runs at one time. | `RESOURCE_EXHAUSTED` |
 
 An invalid call takes no token. A request over a rate limit also takes no token. An agent that gets
@@ -149,8 +151,7 @@ the steps 3 to 10:
 - It creates a report also for an `INFO` incident, a dry run, and a dropped incident.
 - The name of each report is a new UUIDv7, so the names sort by the time of the create. A report that an agent sends
   again gets a new `IncidentReport`. For the reports of the database, the apiserver refuses a report with another
-  name. For the reports of custom resources, the webhook of the apiserver refuses it when
-  `apiserver.incidentWebhook.enabled` is on.
+  name. For the reports of custom resources, the CRD checks only the schema of a report.
 - A failed create of a report does not fail the call. The metric
   `accelerator_health_incident_service_lost_reports_total` counts the reports that the apiserver did not create.
 - `apiserver.history.storage` (`--history-storage`) places the reports: `crd` for custom resources, or `database` for
@@ -205,14 +206,14 @@ See [Preflight](preflight.md).
 ### The API of the Incidents
 
 With a database, the apiserver serves the resources of the database in the API group
-`api.accelerator-health.node.x-k8s.io`: the Incidents of `apiserver.incidents.storage: database`, and the
+`api.accelerator-health.node.x-k8s.io`: the Incidents of `apiserver.incidents.storage: database` in MongoDB, and the
 IncidentReports of `apiserver.history.storage: database`. The history mode keeps the Incidents as custom resources,
 and the apiserver serves only the IncidentReports. The kube-apiserver sends the requests of the users to the apiserver
 through an `APIService`, and the controllers send theirs straight to the apiserver. `kubectl get incidents` works as in
 the CRD mode. See [Storage Modes](external-datastore.md).
 
-For the Incidents of the database, the apiserver checks each write of the spec of an `Incident`. A user changes only
-`spec.responsePaused`. The incident controller only resolves impacts with tests, and adds the copies of escalations.
+The apiserver checks no write of the spec of an `Incident`. RBAC decides who may write an `Incident`, as for the
+custom resources.
 
 The apiserver checks the rights of each request with a `SubjectAccessReview` to the kube-apiserver, and keeps each
 answer for 10 seconds. A request on one object, such as a status apply of an `Incident`, first gets the same check with
@@ -246,22 +247,6 @@ A measurement with the Incidents in MongoDB sent the requests of the controllers
 of 5,000 failures, the aggregation layer answered 95 requests of `Incident`s a second with `503`. Its proxy took about
 14.5% of the CPU of the kube-apiserver at 50 `Incident`s a second. The direct path has no such answers, and one hop
 less.
-
-### The Webhook of the Custom Resources
-
-In the CRD and the history modes, the kube-apiserver stores the `Incident`s. The webhook of the apiserver runs the
-checks of the database on their writes. It is off by default. With it off, RBAC alone protects the `Incident`s: a user
-who may patch an `Incident` can change its impacts. Turn it on in production with `apiserver.incidentWebhook.enabled`,
-the flag `--incident-webhook-enabled`. The apiserver then serves the webhook at the path `/incidents/validate`. The
-chart creates its `ValidatingWebhookConfiguration` `<namespace>-incidents`:
-
-- The webhook checks each create and each spec update of an `Incident`, and each create of an `IncidentReport` that is
-  a custom resource.
-- The writer of a request comes from its user. The user of the apiserver is the incident service: a
-  `SelfSubjectReview` at the start gives it. The flag `--incident-controller-service-account` names the incident
-  controller. Each other user changes only `spec.responsePaused`.
-- The status, the deletes and the updates that keep the spec do not go to the webhook.
-- The failure policy is `Fail`. Thus a write of a spec needs a ready apiserver.
 
 ## Configuration
 
@@ -312,7 +297,8 @@ the files again when they change. A bad certificate at the start stops the apise
 `/readyz` fails in these cases:
 
 - The cache of the `Node`s has no first list yet. The apiserver needs the rights to list and watch the `Node`s.
-- The apiserver did not write the entry of the preflight webhook yet. It writes the entry at its start.
+- The apiserver did not write the entry of the preflight webhook yet. It writes the entry at its start, and a failed
+  write stops it.
 - For the Incidents of the database, the cache of the `Incident`s has no first list yet.
 - With a database, three reads of the revision of the database in a row failed. The apiserver reads it each 10
   seconds. `/readyz` passes again after a read that succeeds.
@@ -326,12 +312,10 @@ it to another replica.
 
 ### When No Apiserver Is Ready
 
-Both webhooks have the failure policy `Fail`. Thus an outage of the apiserver stops these writes and calls:
+The preflight webhook has the failure policy `Fail`. Thus an outage of the apiserver stops these writes and calls:
 
 - The preflight webhook: the kube-apiserver refuses each new pod that the webhook matches, after a wait of up to 10
   seconds.
-- The webhook of the custom resources, when it is on: the kube-apiserver refuses each write of the spec of an
-  `Incident`, and each create of an `IncidentReport` that is a custom resource.
 - The incident gRPC API: each caller gets `UNAVAILABLE`, and must try again later.
 - With a database, the API of its resources stops. For the Incidents of the database, the controllers try again until
   an apiserver is ready.
@@ -364,10 +348,7 @@ of the apiserver.
 
 - An `Incident` holds at most 8 impacts, and its impacts stay until its delete. A ninth impact gets
   `FAILED_PRECONDITION`.
-- The webhook of the custom resources is off by default. Then a user who may patch an `Incident` can change its
-  impacts.
-- With the webhook on, the writes of the spec of an `Incident` fail while no apiserver is ready. The creates of an
-  `IncidentReport` also fail.
+- RBAC alone guards the `Incident`s. A user who may patch an `Incident` can change its impacts.
 - In the database, the IncidentReports serve no delete. A watch of the reports needs the `resourceVersion` of a
   list: a watch with no `resourceVersion`, or with `0`, gets `400 BadRequest`. `kubectl get --watch` works, because it
   lists first.

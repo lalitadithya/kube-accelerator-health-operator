@@ -20,7 +20,7 @@ func (s *Fail) Cancel(context.Context) (bool, error) {
 	return true, nil
 }
 
-// IsActive reports that a Fail is never active: a Fail starts nothing.
-func (s *Fail) IsActive(context.Context) (bool, error) {
+// IsRunning reports that a Fail never runs: a Fail starts nothing.
+func (s *Fail) IsRunning(context.Context) (bool, error) {
 	return false, nil
 }

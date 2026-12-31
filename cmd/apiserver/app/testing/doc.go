@@ -6,7 +6,7 @@
 //
 // A test server with MongoDB keeps its resources in a new database, unless --mongodb-database names one. Then two test
 // servers share a database, as two replicas do. PostgreSQL is the same, with a new schema unless --postgresql-schema
-// names one. With no flag of the storages, the Incidents and the reports both live in the database.
+// names one. With no flag of the storages, the reports live in the database, and with MongoDB the Incidents too.
 //
 // The apiserver reads the client CA of the API server when it starts, and keeps a refusal for 10 seconds. Thus the
 // helpers wait until the API server publishes the CA, and until the apiserver accepts a new user.

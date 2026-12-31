@@ -11,7 +11,6 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
-	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 	"github.com/lalitadithya/kube-accelerator-health-operator/test/e2e/framework"
 )
 
@@ -72,7 +71,7 @@ var _ = Describe("Flow F3: an escalation", func() {
 			copiedImpact := incidentv1alpha1.Impact{
 				Entity:   incidentv1alpha1.EntityOf(gpuSelector),
 				Reason:   f3Reason,
-				Agent:    sharedtypes.ReleaseNamespace + "/" + framework.ServiceAccountOf(sharedtypes.IncidentController),
+				Agent:    incidentv1alpha1.CopyAgent,
 				Revision: 1,
 				RecoveryLadder: []incidentv1alpha1.RecoveryStep{{
 					Scope:  incidentv1alpha1.ScopeNode,
@@ -172,11 +171,11 @@ var _ = Describe("Flow F3: an escalation", func() {
 				WithPolling(framework.Interval).
 				Should(Succeed())
 
-			By("the reboot and the end of the failure of the GPU resolve the copy, and release the node")
+			By("the reboot and the resolve of the impact of the GPU resolve the copy, and unquarantine the node")
 			Expect(f.CompleteRemediationRequest(ctx, rebootName, true, "The node rebooted")).To(Succeed())
 			f.Report(ctx, gpuIncident.Resolved())
 
-			released := waitForRelease(ctx, nodeName, states)
+			released := waitForUnquarantine(ctx, nodeName, states)
 			remediatedReason := incidentv1alpha1.ConditionReason(
 				released.Status.Conditions,
 				incidentv1alpha1.ConditionRemediated,

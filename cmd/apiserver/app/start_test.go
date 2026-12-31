@@ -99,14 +99,24 @@ var _ = Describe("The start of the apiserver with flags that do not go together"
 			"a resource in the database with no file of a connection string",
 			[]string{"--incidents-storage=database", "--history-storage=database"},
 			[]string{
-				"--incidents-storage=database needs --mongodb-uri-file or --postgresql-uri-file",
+				"--incidents-storage=database needs --mongodb-uri-file",
 				"--history-storage=database needs --mongodb-uri-file or --postgresql-uri-file",
 			},
 		),
 		Entry(
-			"--incident-webhook-enabled with the Incidents in the database",
-			[]string{mongoDBURIFile, mongoDBDatabase, "--incident-webhook-enabled"},
-			[]string{"--incident-webhook-enabled needs --incidents-storage=crd"},
+			"the Incidents in PostgreSQL",
+			[]string{
+				postgreSQLURIFile,
+				postgreSQLStatementsFile,
+				postgreSQLSchema,
+				"--postgresql-sslmode=verify-full",
+				"--incidents-storage=database",
+				"--history-storage=database",
+			},
+			[]string{
+				"--incidents-storage=database needs --mongodb-uri-file: PostgreSQL keeps only the IncidentReports of " +
+					"--history-storage=database",
+			},
 		),
 		Entry(
 			"the MongoDB mode with no database",

@@ -23,8 +23,8 @@ Each caller sends the bearer token of a service account in the gRPC metadata `au
 - The agent of the call is the service account of the token, as `namespace/name`.
 
 The apiserver never logs a token. It keeps an accepted token for 2 minutes. The calls of one token that the cache does
-not have share one `TokenReview`. After an error of the kube-apiserver that can go away, it tries the `TokenReview`
-again for up to 8 seconds. Then the reply is `UNAVAILABLE`.
+not have share one `TokenReview`. After an error of the kube-apiserver that can go away, the reply is `UNAVAILABLE` at
+once. The agent sends the call again with a backoff.
 
 ### The Roles
 
@@ -108,8 +108,8 @@ Keep `hostPath` volumes for the namespaces that you trust: the Pod Security leve
 The chart has a `NetworkPolicy` with the name of the release for each pod of its namespace:
 
 - Each pod of the namespace of the release can call each port of these pods.
-- Each source can call the secure port of the apiserver. The kube-apiserver calls the webhooks there, and the API of
-  the resources of the database.
+- Each source can call the secure port of the apiserver. The kube-apiserver calls the preflight webhook there, and the
+  API of the resources of the database.
 - Kubernetes always lets the kubelet probe the pods of its node.
 
 A caller of another namespace needs a `NetworkPolicy` in the namespace of the release. This example lets the agents of
@@ -147,6 +147,6 @@ server. The kube-apiserver checks each request of the API of the `Incident`s, an
 identity with `SubjectAccessReview`s. A request on one object first gets a check with no name, for all the objects of
 its resource. See [The API of the Incidents](../apiserver.md#the-api-of-the-incidents).
 
-These paths need no authorization: `/healthz`, `/readyz`, `/livez`, `/preflight/mutate`, and `/incidents/validate` with
-`--incident-webhook-enabled`. The kube-apiserver calls the webhooks with no credentials. A scrape of `/metrics` needs a token with the right of the
-`ClusterRole` `<namespace>-metrics-reader`.
+These paths need no authorization: `/healthz`, `/readyz`, `/livez` and `/preflight/mutate`. The kube-apiserver calls
+the webhook with no credentials. A scrape of `/metrics` needs a token with the right of the `ClusterRole`
+`<namespace>-metrics-reader`.

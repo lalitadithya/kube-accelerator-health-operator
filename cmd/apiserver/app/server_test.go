@@ -15,7 +15,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/registry/incidentreport"
 )
 
 // The media types that the clients of the specs ask for.

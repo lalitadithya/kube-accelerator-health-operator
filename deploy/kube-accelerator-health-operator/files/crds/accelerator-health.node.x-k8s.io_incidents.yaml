@@ -71,15 +71,15 @@ spec:
                         entity, reason and agent; the list only grows.
                       items:
                         description: Impact is one entity, reason and agent of an
-                          entry, with the recovery that the agent suggests and its
-                          end.
+                          entry, with the recovery that the agent suggests, resolved
+                          or not.
                         properties:
                           agent:
                             description: Agent is the service account of the agent
-                              of the impact as namespace/name, or of the incident
-                              controller in a copy.
+                              of the impact as namespace/name, or incident-controller
+                              in a copy.
                             maxLength: 128
-                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                            pattern: ^([a-z0-9](-*[a-z0-9])*/[a-z0-9]([-.]*[a-z0-9])*|incident-controller)$
                             type: string
                           entity:
                             description: Entity is the impacted device as kind/match,
@@ -120,14 +120,14 @@ spec:
                             type: array
                             x-kubernetes-list-type: atomic
                           resolved:
-                            description: Resolved is true after the end of the impact,
-                              and false again when the impact opens again; an apply
+                            description: Resolved is true when the impact is resolved,
+                              and false again when it is unresolved again; an apply
                               always sets it.
                             type: boolean
                           revision:
-                            description: Revision is 1 when the impact opens first,
-                              and grows by one each time the impact opens again after
-                              its end.
+                            description: Revision is 1 for the first unresolved impact,
+                              and grows by one each time it is unresolved again after
+                              it resolved.
                             format: int32
                             minimum: 1
                             type: integer
@@ -431,9 +431,10 @@ spec:
                         the stage on one impact, which the key of the impact names.
                       properties:
                         agent:
-                          description: Agent is the agent of the impact as namespace/name.
+                          description: Agent is the agent of the impact as namespace/name,
+                            or incident-controller in a copy.
                           maxLength: 128
-                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                          pattern: ^([a-z0-9](-*[a-z0-9])*/[a-z0-9]([-.]*[a-z0-9])*|incident-controller)$
                           type: string
                         entity:
                           description: Entity is the entity of the impact as kind/match,
@@ -564,8 +565,8 @@ spec:
                         type: array
                         x-kubernetes-list-type: atomic
                       operation:
-                        description: Operation is Quarantine for an open entry, or
-                          Unquarantine for the release of a resolved Incident.
+                        description: Operation is Quarantine for an entry with an
+                          unresolved impact, or Unquarantine for a resolved Incident.
                         enum:
                         - Quarantine
                         - Unquarantine
@@ -615,9 +616,10 @@ spec:
                         the stage on one impact, which the key of the impact names.
                       properties:
                         agent:
-                          description: Agent is the agent of the impact as namespace/name.
+                          description: Agent is the agent of the impact as namespace/name,
+                            or incident-controller in a copy.
                           maxLength: 128
-                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                          pattern: ^([a-z0-9](-*[a-z0-9])*/[a-z0-9]([-.]*[a-z0-9])*|incident-controller)$
                           type: string
                         entity:
                           description: Entity is the entity of the impact as kind/match,
@@ -787,9 +789,10 @@ spec:
                         the stage on one impact, which the key of the impact names.
                       properties:
                         agent:
-                          description: Agent is the agent of the impact as namespace/name.
+                          description: Agent is the agent of the impact as namespace/name,
+                            or incident-controller in a copy.
                           maxLength: 128
-                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                          pattern: ^([a-z0-9](-*[a-z0-9])*/[a-z0-9]([-.]*[a-z0-9])*|incident-controller)$
                           type: string
                         entity:
                           description: Entity is the entity of the impact as kind/match,

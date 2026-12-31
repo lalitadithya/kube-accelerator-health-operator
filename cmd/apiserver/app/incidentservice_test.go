@@ -31,10 +31,10 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/registry/incidentreport"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
@@ -452,10 +452,10 @@ func expectTwoAgents(ctx context.Context, full *fullServer, kubeClient client.Cl
 		),
 	))
 
-	recovered := nodeFailure(node.Name)
-	recovered.Status = incidentv1.IncidentStatus_RESOLVED
-	recovered.RemediationLadder = nil
-	Expect(full.reportAs(ctx, second, node.Name, recovered)).To(Succeed())
+	resolvedIncident := nodeFailure(node.Name)
+	resolvedIncident.Status = incidentv1.IncidentStatus_RESOLVED
+	resolvedIncident.RemediationLadder = nil
+	Expect(full.reportAs(ctx, second, node.Name, resolvedIncident)).To(Succeed())
 
 	nodeFailedEntry := entryOf(getIncident(ctx, kubeClient, node.Name), incidentv1alpha1.IncidentTypeNodeFailed)
 	Expect(nodeFailedEntry.Impact).To(ConsistOf(

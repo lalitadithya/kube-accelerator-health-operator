@@ -16,7 +16,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// plan recommends a QuarantinePlan and its rule: Quarantine, or with no open entry the release of Quarantined.
+// plan recommends a QuarantinePlan and its rule: Quarantine, or with no unresolved entry Unquarantine.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.planPass
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.evaluateSessionActions
 func (r *Reconciler) plan(
@@ -31,13 +31,14 @@ func (r *Reconciler) plan(
 	if selected == nil {
 		stageActed := meta.FindStatusCondition(incident.Status.Conditions, conditionType) != nil
 		if !stageActed {
-			logger.V(2).Info("Skipped the reconcile: no entry is open, and the Incident has no condition Quarantined",
+			logger.V(2).Info("Skipped the reconcile: no entry has an unresolved impact, and the Incident has no "+
+				"condition Quarantined",
 				"node", name)
 
 			return nil, rule, false, nil
 		}
 
-		return releasePlan(incident), storedRule(incident), true, nil
+		return unquarantinePlan(incident), storedRule(incident), true, nil
 	}
 
 	node := &corev1.Node{}
@@ -84,15 +85,15 @@ func (r *Reconciler) plan(
 	return plan, rule, true, nil
 }
 
-// releasePlan returns the Unquarantine plan of incident: the cordon, the taints and the labels of its stored plan.
-func releasePlan(incident *incidentv1alpha1.Incident) *incidentv1alpha1.QuarantinePlan {
-	release := &incidentv1alpha1.QuarantinePlan{Operation: incidentv1alpha1.QuarantineOperationUnquarantine}
+// unquarantinePlan returns the Unquarantine plan of incident: the cordon, the taints and the labels of its stored plan.
+func unquarantinePlan(incident *incidentv1alpha1.Incident) *incidentv1alpha1.QuarantinePlan {
+	unquarantine := &incidentv1alpha1.QuarantinePlan{Operation: incidentv1alpha1.QuarantineOperationUnquarantine}
 
 	if stored := storedPlan(incident); stored != nil {
-		release.Cordon = stored.Cordon.DeepCopy()
-		release.Taints = slices.Clone(stored.Taints)
-		release.Labels = slices.Clone(stored.Labels)
+		unquarantine.Cordon = stored.Cordon.DeepCopy()
+		unquarantine.Taints = slices.Clone(stored.Taints)
+		unquarantine.Labels = slices.Clone(stored.Labels)
 	}
 
-	return release
+	return unquarantine
 }

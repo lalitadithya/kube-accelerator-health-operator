@@ -36,10 +36,8 @@ func (s *Escalate) Execute(ctx context.Context) (result Result, err error) {
 		}
 
 		for _, impact := range entry.Impact {
-			entity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
-
-			openOnEntity := ok && entity == s.Entity && !impact.Resolved
-			if openOnEntity {
+			unresolvedOnEntity := incidentv1alpha1.ImpactEntity(&entry, &impact) == s.Entity && !impact.Resolved
+			if unresolvedOnEntity {
 				requests = append(requests, escalationOf(&entry, &impact))
 			}
 		}
@@ -73,8 +71,7 @@ func (s *Escalate) Escalated() bool {
 		}
 
 		for _, impact := range entry.Impact {
-			entity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
-			onEntity := ok && entity == s.Entity
+			onEntity := incidentv1alpha1.ImpactEntity(&entry, &impact) == s.Entity
 
 			if onEntity && slices.Contains(remediation.Requests, escalationOf(&entry, &impact)) {
 				return true
@@ -105,7 +102,7 @@ func (s *Escalate) Cancel(context.Context) (bool, error) {
 	return true, nil
 }
 
-// IsActive reports that an Escalate is never active: it waits for no request of its own.
-func (s *Escalate) IsActive(context.Context) (bool, error) {
+// IsRunning reports that an Escalate never runs: it waits for no request of its own.
+func (s *Escalate) IsRunning(context.Context) (bool, error) {
 	return false, nil
 }

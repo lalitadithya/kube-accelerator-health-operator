@@ -3,7 +3,6 @@ package webhook
 import (
 	"context"
 	"fmt"
-	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -15,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -136,50 +134,31 @@ func namespaceGlobs(match incidentv1alpha1.Match) []string {
 	return globs
 }
 
-// ApplyConfiguration applies configuration with server-side apply until a write succeeds, and reports a success.
+// ApplyConfiguration writes configuration once with server-side apply.
 func ApplyConfiguration(
 	ctx context.Context,
 	kubeClient client.Client,
 	configuration *admissionregistrationv1.MutatingWebhookConfiguration,
-) bool {
-	logger := klog.FromContext(ctx).WithValues("webhook", Name, "configuration", configuration.Name)
-
+) error {
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(configuration)
 	if err != nil {
-		logger.Error(err, "Failed to convert the entry of the webhook")
-
-		return false
+		return fmt.Errorf("failed to convert the entry of the webhook: %w", err)
 	}
 
 	fields := &unstructured.Unstructured{Object: content}
 	unstructured.RemoveNestedField(fields.Object, "metadata", "creationTimestamp")
 
 	applyConfiguration := client.ApplyConfigurationFromUnstructured(fields)
-	backoff := wait.Backoff{
-		Duration: firstRetry,
-		Factor:   2,
-		Jitter:   0.1,
-		Steps:    math.MaxInt32,
-		Cap:      maxRetry,
-	}
 
-	err = backoff.DelayFunc().Until(ctx, true, false, func(ctx context.Context) (bool, error) {
-		err := kubeClient.Apply(ctx, applyConfiguration, client.FieldOwner(FieldManager), client.ForceOwnership)
-		if err != nil {
-			logger.Error(err, "Failed to write the entry of the webhook, and tries again")
-
-			return false, nil
-		}
-
-		logger.Info("Wrote the entry of the webhook", "webhooks", len(configuration.Webhooks))
-
-		return true, nil
-	})
+	err = kubeClient.Apply(ctx, applyConfiguration, client.FieldOwner(FieldManager), client.ForceOwnership)
 	if err != nil {
-		logger.Info("Stopped the writes of the entry of the webhook", "err", err)
-
-		return false
+		return fmt.Errorf("failed to write the entry of the webhook to %s: %w", configuration.Name, err)
 	}
 
-	return true
+	klog.FromContext(ctx).Info("Wrote the entry of the webhook",
+		"webhook", Name,
+		"configuration", configuration.Name,
+		"webhooks", len(configuration.Webhooks))
+
+	return nil
 }

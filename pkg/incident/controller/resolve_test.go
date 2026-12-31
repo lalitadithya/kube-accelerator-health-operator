@@ -44,7 +44,7 @@ var _ = Describe("The resolve of a reconcile", func() {
 		),
 	)
 
-	It("writes nothing when the open impacts of the selected entry have no validation tests, and an entry after it "+
+	It("writes nothing when the unresolved impacts of the selected entry have no validation tests, and an entry after it "+
 		"has one",
 		func(ctx SpecContext) {
 			name := uniqueName("nothing")
@@ -72,12 +72,12 @@ var _ = Describe("The resolve of a reconcile", func() {
 			Expect(getIncident(ctx, name).Spec).To(Equal(before))
 		})
 
-	DescribeTable("writes nothing to an open impact with validation tests when a precondition is not met",
+	DescribeTable("writes nothing to an unresolved impact with validation tests when a precondition is not met",
 		func(ctx SpecContext, prepare func(ctx context.Context, name string)) {
 			name := uniqueName("precondition")
 			node := createNode(ctx, name)
-			openWithTests := deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed, withTests(gpuImpact("GPU-0", xidError)))
-			createIncident(ctx, name, node.UID, openWithTests)
+			unresolvedWithTests := deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed, withTests(gpuImpact("GPU-0", xidError)))
+			createIncident(ctx, name, node.UID, unresolvedWithTests)
 			prepare(ctx, name)
 
 			var counted writes
@@ -137,7 +137,7 @@ var _ = Describe("The apply of the resolve", func() {
 			Expect(apierrors.IsConflict(err)).To(BeTrue(), "the API server refuses the apply of the older version: %v", err)
 			Expect(impactOf(ctx, name, incidentv1alpha1.IncidentTypeDeviceFailed, impact)).To(
 				Equal(again),
-				"the impact stays open, with the tests of the new report",
+				"the impact stays unresolved, with the tests of the new report",
 			)
 			Expect(ownedFields(getIncident(ctx, name))).To(BeEmpty())
 
@@ -146,9 +146,9 @@ var _ = Describe("The apply of the resolve", func() {
 			Expect(counted.resolves.Load()).To(BeZero(), "Remediated is at an older generation now")
 		})
 
-	It("lets the agent open the impact again with force, and resolves it again after the next validation",
+	It("lets the agent make the impact unresolved again with force, and resolves it again after the next validation",
 		func(ctx SpecContext) {
-			name := uniqueName("reopen")
+			name := uniqueName("unresolved-again")
 			node := createNode(ctx, name)
 			impact := withTests(gpuImpact("GPU-0", xidError))
 			createIncident(ctx, name, node.UID, deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed, impact))

@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validation/testobject"
 )
 
@@ -208,7 +209,7 @@ var _ = Describe("ValidationRequest test object cleanup", func() {
 				apiReader,
 				loadTests(ctx),
 				harness.namespace,
-				nil,
+				&readiness.Criteria{},
 			)
 			harness.sync(ctx)
 

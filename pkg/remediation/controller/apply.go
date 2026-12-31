@@ -14,20 +14,20 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-// finishesFirst reports whether the old steps end first: a lower type, or no new plan and no open higher entry.
+// finishesFirst reports whether the old steps end first: a lower type, or no new plan and no unresolved higher entry.
 func finishesFirst(oldPlan, newPlan *incidentv1alpha1.RemediationPlan, spec *incidentv1alpha1.IncidentSpec) bool {
 	switch {
 	case oldPlan == nil:
 		return false
 	case newPlan == nil:
-		return !higherEntryOpen(spec, oldPlan.Type)
+		return !higherEntryUnresolved(spec, oldPlan.Type)
 	default:
 		return stage.TypeRank(newPlan.Type) < stage.TypeRank(oldPlan.Type)
 	}
 }
 
-// higherEntryOpen reports whether the selected entry of spec is open and of a higher type than entryType.
-func higherEntryOpen(spec *incidentv1alpha1.IncidentSpec, entryType incidentv1alpha1.IncidentType) bool {
+// higherEntryUnresolved reports whether the selected entry of spec is unresolved and of a higher type than entryType.
+func higherEntryUnresolved(spec *incidentv1alpha1.IncidentSpec, entryType incidentv1alpha1.IncidentType) bool {
 	entry := stage.SelectedEntry(spec)
 
 	return entry != nil && stage.TypeRank(entry.Type) > stage.TypeRank(entryType)
@@ -160,43 +160,34 @@ func requestOf(step steps.Step) string {
 	return ""
 }
 
-// pursue runs the ladder of plan with an active step from that step, else each ladder of plan in order from the first.
+// pursue runs the ladder of plan with a running step from that step, else each ladder of plan in order from the first.
 func (r *Reconciler) pursue(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	plan *incidentv1alpha1.RemediationPlan,
 ) (metav1.Condition, []incidentv1alpha1.StageRequest, time.Duration, error) {
 	ladders := r.calculateLadders(incident, plan)
-	if len(ladders) == 0 {
-		return incidentv1alpha1.StageCondition(
-				incident,
-				conditionType,
-				incidentv1alpha1.ReasonFailed,
-				"The entry of the plan names no impacted entity",
-			),
-			nil, 0, nil
-	}
 
 	for _, current := range ladders {
-		activeSteps, err := fromActiveStep(ctx, current.steps)
+		runningSteps, err := fromRunningStep(ctx, current.steps)
 		if err != nil {
 			return metav1.Condition{}, nil, 0, fmt.Errorf(
-				"failed to find the active step of %s %s: %w",
+				"failed to find the running step of %s %s: %w",
 				current.entity.Kind,
 				current.entity.Match,
 				err,
 			)
 		}
 
-		if len(activeSteps) == 0 {
+		if len(runningSteps) == 0 {
 			continue
 		}
 
-		active := ladder{entity: current.entity, steps: activeSteps}
+		running := ladder{entity: current.entity, steps: runningSteps}
 
-		condition, requests, requeueAfter, err := runLadders(ctx, incident, []ladder{active})
+		condition, requests, requeueAfter, err := runLadders(ctx, incident, []ladder{running})
 		if err != nil {
-			return metav1.Condition{}, nil, 0, fmt.Errorf("failed to run the active ladder: %w", err)
+			return metav1.Condition{}, nil, 0, fmt.Errorf("failed to run the running ladder: %w", err)
 		}
 
 		if condition.Reason == incidentv1alpha1.ReasonInProgress {
@@ -214,15 +205,15 @@ func (r *Reconciler) pursue(
 	return condition, requests, requeueAfter, nil
 }
 
-// fromActiveStep returns the steps of a ladder from its active step on, or nil when no step of the ladder is active.
-func fromActiveStep(ctx context.Context, ladderSteps []steps.Step) ([]steps.Step, error) {
+// fromRunningStep returns the steps of a ladder from its running step on, or nil when no step of the ladder runs.
+func fromRunningStep(ctx context.Context, ladderSteps []steps.Step) ([]steps.Step, error) {
 	for at, step := range ladderSteps {
-		active, err := step.IsActive(ctx)
+		running, err := step.IsRunning(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check a step: %w", err)
 		}
 
-		if active {
+		if running {
 			return ladderSteps[at:], nil
 		}
 	}

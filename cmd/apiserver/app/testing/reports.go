@@ -10,11 +10,11 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/registry/incidentreport"
+	aggregatedapiserver "github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/server"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/mongodb"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/mongodb/mongodbtest"
 )
 
 // SeedReports writes reports to the database of MongoDB with no check, as the apiserver with the default retention.
@@ -47,7 +47,7 @@ func SeedReports(
 	}
 
 	decorator := mongodb.NewHistoryDecorator(client, database, groupOptions, nil, history)
-	opts := server.RESTOptions(incidentreport.Resource, decorator)
+	opts := aggregatedapiserver.RESTOptions(incidentreport.Resource, decorator)
 
 	storage, destroy, err := opts.Decorator(
 		opts.StorageConfig,

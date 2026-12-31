@@ -3,7 +3,7 @@
 ## Overview
 
 The pipeline keeps the `Incident`s and the `IncidentReport`s as custom resources in etcd, or in the database of the
-apiserver: MongoDB or PostgreSQL. Two chart values place them:
+apiserver. MongoDB can keep both, and PostgreSQL keeps only the `IncidentReport`s. Two chart values place them:
 
 | Value | Values | What it places |
 | --- | --- | --- |
@@ -13,16 +13,34 @@ apiserver: MongoDB or PostgreSQL. Two chart values place them:
 `apiserver.mongodb.enabled` or `apiserver.postgresql.enabled` gives the database, one at most. The values make three
 modes:
 
-| Mode | `incidents.storage` | `history.storage` | API group of the `Incident`s | API group of the `IncidentReport`s |
-| --- | --- | --- | --- | --- |
-| CRD | `crd` | `crd`, or no history | `accelerator-health.node.x-k8s.io` | `accelerator-health.node.x-k8s.io` |
-| History | `crd` | `database` | `accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
-| Database | `database` | `database`, or no history | `api.accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
+| Mode | `incidents.storage` | `history.storage` | Database | API group of the `Incident`s | API group of the `IncidentReport`s |
+| --- | --- | --- | --- | --- | --- |
+| CRD | `crd` | `crd`, or no history | None | `accelerator-health.node.x-k8s.io` | `accelerator-health.node.x-k8s.io` |
+| History | `crd` | `database` | MongoDB or PostgreSQL | `accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
+| Database | `database` | `database`, or no history | MongoDB | `api.accelerator-health.node.x-k8s.io` | `api.accelerator-health.node.x-k8s.io` |
 
-The database mode is also the MongoDB or the PostgreSQL mode, after its database. The chart and the apiserver refuse
-two other cases. `incidents.storage: database` with `history.storage: crd` puts the reports into etcd, but the
-database keeps the `Incident`s out of etcd. A database that keeps no resource is an error of the values. The
-policies, the requests and the other resources are always custom resources.
+The database mode is also the MongoDB mode. The chart and the apiserver refuse three other cases.
+`incidents.storage: database` with PostgreSQL is an error, because PostgreSQL keeps only the history.
+`incidents.storage: database` with `history.storage: crd` puts the reports into etcd, but the database keeps the
+`Incident`s out of etcd. A database that keeps no resource is an error of the values. The policies, the requests and
+the other resources are always custom resources.
+
+### Choose a Setup
+
+The pipeline supports three setups:
+
+1. **The CRD mode with no history**: the chart default, for development and test. It needs no database.
+2. **The history mode**: the `Incident`s stay custom resources, and the history goes into PostgreSQL or MongoDB. Use the
+   database that you have. The `Incident`s are in etcd, so a burst of failures has the limits of the CRD mode. In
+   PostgreSQL, the history takes 3.1 to 6.3 times the disk of MongoDB.
+3. **The database mode**: MongoDB keeps the `Incident`s and the history, for large clusters. No `Incident` uses the
+   quota of etcd. Each apiserver pod keeps each `Incident` in the memory of its watch cache.
+
+The CRD mode can also keep the history as custom resources, for a short test.
+
+A measurement sent the failures of 5,000 nodes at one time. With MongoDB for both, the event ended in 549 seconds. In
+the CRD mode, the calls of 39% of the nodes ended at the client deadline of 10 seconds. Thus use the database mode when
+thousands of nodes can fail at one time.
 
 ### Why Do You Need This?
 
@@ -46,20 +64,19 @@ chart also runs the `incidentreport` controller, which deletes each report one h
 ### History Mode
 
 In the history mode, the `Incident`s stay custom resources, as in the CRD mode. The apiserver serves only the
-`IncidentReport`s from the database:
+`IncidentReport`s from the database, MongoDB or PostgreSQL:
 
 1. The chart installs the CRD of the `Incident`s, and the `APIService` `v1alpha1.api.accelerator-health.node.x-k8s.io`.
 2. The incident service applies the impacts of each agent to the `Incident` through the kube-apiserver, as in the CRD
    mode. It creates the `IncidentReport`s in the database.
-3. The controllers read and write the `Incident`s through the kube-apiserver. When it is on, the webhook of the custom
-   resources checks the writes of the `Incident`s. See
-   [The Webhook of the Custom Resources](apiserver.md#the-webhook-of-the-custom-resources).
+3. The controllers read and write the `Incident`s through the kube-apiserver.
 4. The apiserver has no watch cache of the `Incident`s. It serves the reports from the database, with the watch of the
    reports and the retention.
 
 ### Database Mode
 
-In the database mode, the apiserver is an aggregated API server for the `Incident`s and the `IncidentReport`s:
+In the database mode, the apiserver is an aggregated API server for the `Incident`s and the `IncidentReport`s in
+MongoDB:
 
 1. The chart creates the `APIService` `v1alpha1.api.accelerator-health.node.x-k8s.io`.
 2. The kube-apiserver sends each request of this group to the Service `apiserver`.
@@ -83,8 +100,8 @@ In the database mode, the apiserver is an aggregated API server for the `Inciden
 
 - The apiserver keeps the semantics of a custom resource: server-side apply, the status subresource, finalizers, the
   generation and watch.
-- The apiserver checks each write of the spec of an `Incident` with its own rules. A user changes only
-  `spec.responsePaused`. The apiserver does not check the OpenAPI schema of the CRD.
+- The apiserver checks no write of the spec of an `Incident`, and does not check the OpenAPI schema of the CRD. RBAC
+  alone guards the `Incident`s, as in the CRD mode.
 - With the `Incident`s in the database, a readiness check fails until the first list of the watch cache. Then it
   stays ready, also during a failover of the database.
 - A readiness check reads the revision of the database each 10 seconds. After three failed reads in a row, it fails
@@ -169,7 +186,7 @@ For the history mode, set `incidents.storage` to `crd`. For the TLS and the X.50
 ### Requirements
 
 - PostgreSQL 14 or later.
-- Up to 37 connections for each apiserver replica with the defaults. Set `max_connections` of the server for
+- Up to 35 connections for each apiserver replica with the defaults. Set `max_connections` of the server for
   `apiserver.autoscaling.maxReplicas`, as [Connections](configuration/postgresql-store.md#connections) tells.
 - The right `CREATE` on the database, or on a schema that exists. At its start, the apiserver makes its schema when
   it is absent, and its tables. From PostgreSQL 15, the schema `public` gives this right only to the owner of the
@@ -179,7 +196,7 @@ For the history mode, set `incidents.storage` to `crd`. For the TLS and the X.50
 
 ### Configuration
 
-Put the connection string in a Secret, turn PostgreSQL on, and place the resources in it. The connection string has
+Put the connection string in a Secret, turn PostgreSQL on, and place the history in it. The connection string has
 the host, the database, the user and the password, and no TLS parameter. Do not type the password in a command,
 because the shell history keeps it. Write the connection string into a file with an editor, such as
 `postgresql://accelerator_health:<password>@postgresql.database.svc:5432/accelerator_health`. Then make the Secret from
@@ -194,7 +211,7 @@ rm postgresql-uri
 ```yaml
 apiserver:
   incidents:
-    storage: database
+    storage: crd
   history:
     enabled: true
     storage: database
@@ -211,8 +228,8 @@ apiserver:
     timeout: 10s
 ```
 
-For the history mode, set `incidents.storage` to `crd`. For the TLS, the `sslmode`, the client certificates and the
-file of the SQL statements, see [PostgreSQL Store Configuration](configuration/postgresql-store.md).
+PostgreSQL keeps only the history, so `incidents.storage` stays `crd`. For the TLS, the `sslmode`, the client
+certificates and the file of the SQL statements, see [PostgreSQL Store Configuration](configuration/postgresql-store.md).
 
 ## Monitor the Database
 
@@ -245,6 +262,3 @@ The metrics of the storage have the prefixes `accelerator_health_storage_`, `acc
   `accelerator_health_mongodb_too_old_total{reason="inside_group"}` counts these reads.
 - With the reports in a database, a list of more than 1,000 `IncidentReport`s with no `limit` gets `400 BadRequest`.
   List in pages of at most 1,000.
-- With the `Incident`s as custom resources, the webhook of the apiserver is off by default. With it off, RBAC alone
-  protects the `Incident`s. Turn on `apiserver.incidentWebhook.enabled` in production. Then a write of a spec fails
-  while no apiserver is ready.

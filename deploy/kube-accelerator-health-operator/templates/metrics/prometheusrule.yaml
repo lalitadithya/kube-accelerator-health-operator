@@ -94,7 +94,7 @@ spec:
             description: >-
               The {{`{{ $labels.limit }}`}} limit of the gRPC API refused
               {{`{{ $value | humanize }}`}} requests in 10 minutes. A refused
-              report can hold a failure or its end. Find the agent that sends
+              report can hold a CRITICAL or a RESOLVED. Find the agent that sends
               too many reports before you change a limit.
         {{- if $incidentsInDatabase }}
         # The watch of the Incidents in the database is late, so the watch cache of the apiserver is late. The alerts
@@ -212,7 +212,7 @@ spec:
               namespace {{ .Release.Namespace }}. The agents cannot report
               incidents, and with a database the API of the apiserver is not
               available.
-        # A remediation failed, so the quarantine stage keeps the node until an operator releases it.
+        # A remediation failed, so the quarantine stage keeps the node until an operator unquarantines it.
         - alert: AcceleratorHealthRemediationFailed
           expr: |
             max by (namespace, node) (accelerator_health_incident_remediation_failed_time_seconds{ {{- $ns }}}) > 0
@@ -224,7 +224,7 @@ spec:
             description: >-
               The remediation of the node {{`{{ $labels.node }}`}} failed. The
               quarantine stage keeps the node cordoned until an operator
-              releases it.
+              unquarantines it.
         # The incident service lost some IncidentReports: the history has gaps.
         - alert: AcceleratorHealthReportsLost
           expr: |

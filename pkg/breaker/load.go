@@ -155,15 +155,6 @@ func createConfigMap(
 
 	configMap, err := configMaps.Create(ctx, created, metav1.CreateOptions{FieldManager: fieldManager})
 	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			configMap, err = configMaps.Get(ctx, name, metav1.GetOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("failed to read the ConfigMap that exists: %w", err)
-			}
-
-			return configMap, nil
-		}
-
 		return nil, fmt.Errorf("failed to send the ConfigMap: %w", err)
 	}
 

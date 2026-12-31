@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -15,17 +14,12 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
-	authuser "k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
-	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
-
-// incidentControllerAccount is the service account, in the namespace default, that the flag of incidentsServer names.
-const incidentControllerAccount = "incident-controller"
 
 // incidentsClient returns a client of the Incidents in the group of the apiserver, for the user of config.
 func incidentsClient(config *rest.Config) client.WithWatch {
@@ -37,20 +31,7 @@ func incidentsClient(config *rest.Config) client.WithWatch {
 	return watchClient
 }
 
-// apiServerClient returns a client of the Incidents as the loopback user of the apiserver: the writer APIServer.
-func apiServerClient(config *rest.Config) client.WithWatch {
-	GinkgoHelper()
-
-	loopback := rest.CopyConfig(config)
-	loopback.Impersonate = rest.ImpersonationConfig{
-		UserName: authuser.APIServerUser,
-		Groups:   []string{authuser.SystemPrivilegedGroup},
-	}
-
-	return incidentsClient(loopback)
-}
-
-// newIncident returns the Incident of the node as the incident service writes it: an open entry and the nodeMeta.
+// newIncident returns the Incident of the node as the incident service writes it: an unresolved entry and the nodeMeta.
 func newIncident(name string) *incidentv1alpha1.Incident {
 	return &incidentv1alpha1.Incident{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -76,41 +57,6 @@ func createIncident(ctx context.Context, kubeClient client.Client, name string) 
 	})
 
 	return incident
-}
-
-// expectForbidden checks that err refuses a write of the spec with a Forbidden cause that has the message.
-func expectForbidden(err error, message string) {
-	GinkgoHelper()
-
-	Expect(err).To(HaveOccurred())
-
-	var status apierrors.APIStatus
-	Expect(errors.As(err, &status)).To(BeTrue(), "%v", err)
-	Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-	Expect(status.Status().Details.Causes).To(ContainElement(And(
-		HaveField("Field", "spec"),
-		HaveField("Type", metav1.CauseTypeForbidden),
-		HaveField("Message", ContainSubstring(message)),
-	)))
-}
-
-// resolvedSpec returns an apply as the incident controller sends it: the keys of the impact of the entry, and resolved.
-func resolvedSpec(
-	entryType incidentv1alpha1.IncidentType,
-	impact incidentv1alpha1.Impact,
-	resolved bool,
-) *incidentv1alpha1.IncidentSpec {
-	return &incidentv1alpha1.IncidentSpec{
-		Incidents: []incidentv1alpha1.IncidentEntry{{
-			Type: entryType,
-			Impact: []incidentv1alpha1.Impact{{
-				Entity:   impact.Entity,
-				Reason:   impact.Reason,
-				Agent:    impact.Agent,
-				Resolved: resolved,
-			}},
-		}},
-	}
 }
 
 // getIncident gets the Incident of the node.
@@ -166,25 +112,25 @@ func nextEvent(watcher watch.Interface) watch.Event {
 var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 
 	It("creates an Incident with no status and the generation 1, and gets and lists it", func(ctx SpecContext) {
-		loopbackClient := apiServerClient(incidentsAdmin)
+		adminClient := incidentsClient(incidentsAdmin)
 		incident := newIncident("create")
 		incident.Labels = map[string]string{"example.com/pool": "training"}
 		incident.Status.Drain = &incidentv1alpha1.DrainStatus{Rule: "gpu-failures"}
-		Expect(loopbackClient.Create(ctx, incident)).To(Succeed())
-		DeferCleanup(loopbackClient.Delete, newIncident("create"))
+		Expect(adminClient.Create(ctx, incident)).To(Succeed())
+		DeferCleanup(adminClient.Delete, newIncident("create"))
 
 		Expect(incident.UID).NotTo(BeEmpty())
 		Expect(incident.ResourceVersion).NotTo(BeEmpty())
 		Expect(incident.Generation).To(BeEquivalentTo(1))
 		Expect(incident.Status).To(BeZero(), "a create cannot set the status")
 
-		Expect(getIncident(ctx, loopbackClient, "create")).To(And(
+		Expect(getIncident(ctx, adminClient, "create")).To(And(
 			HaveField("UID", incident.UID),
 			HaveField("Spec", Equal(newIncident("create").Spec)),
 		))
 
 		list := &incidentv1alpha1.IncidentList{}
-		Expect(loopbackClient.List(ctx, list, client.MatchingLabels{"example.com/pool": "training"})).To(Succeed())
+		Expect(adminClient.List(ctx, list, client.MatchingLabels{"example.com/pool": "training"})).To(Succeed())
 		Expect(list.Items).To(ConsistOf(HaveField("Name", "create")))
 		Expect(list.ResourceVersion).NotTo(BeEmpty())
 	})
@@ -192,7 +138,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	It("keeps the statuses and the conditions of two stages that apply the status with their own field managers",
 		func(ctx SpecContext) {
 			adminClient := incidentsClient(incidentsAdmin)
-			incident := createIncident(ctx, apiServerClient(incidentsAdmin), "two-stages")
+			incident := createIncident(ctx, adminClient, "two-stages")
 
 			quarantined := incidentv1alpha1.StageCondition(
 				incident,
@@ -231,14 +177,14 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 			))
 			Expect(stored.Generation).To(BeEquivalentTo(1), "a write of the status keeps the generation")
 
-			released := incidentv1alpha1.StageCondition(
+			unquarantined := incidentv1alpha1.StageCondition(
 				stored,
 				incidentv1alpha1.ConditionQuarantined,
 				incidentv1alpha1.ReasonUnquarantined,
-				"Released",
+				"Unquarantined",
 			)
-			releasedStatus := &incidentv1alpha1.IncidentStatus{Conditions: []metav1.Condition{released}}
-			applyStatus(ctx, adminClient, stored, "quarantine", releasedStatus)
+			unquarantinedStatus := &incidentv1alpha1.IncidentStatus{Conditions: []metav1.Condition{unquarantined}}
+			applyStatus(ctx, adminClient, stored, "quarantine", unquarantinedStatus)
 
 			stored = getIncident(ctx, adminClient, "two-stages")
 			Expect(stored.Status.Quarantine).To(BeNil())
@@ -255,184 +201,44 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	It("keeps the status at a write of the resource, and the spec at a write of the status, and increments the "+
 		"generation only at a change of the spec",
 		func(ctx SpecContext) {
-			loopbackClient := apiServerClient(incidentsAdmin)
-			incident := createIncident(ctx, loopbackClient, "generation")
+			adminClient := incidentsClient(incidentsAdmin)
+			incident := createIncident(ctx, adminClient, "generation")
 			quarantineStatus := &incidentv1alpha1.IncidentStatus{
 				Quarantine: &incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"},
 			}
-			applyStatus(ctx, loopbackClient, incident, "quarantine", quarantineStatus)
+			applyStatus(ctx, adminClient, incident, "quarantine", quarantineStatus)
 
-			incident = getIncident(ctx, loopbackClient, "generation")
+			incident = getIncident(ctx, adminClient, "generation")
 			incident.Spec.Incidents[0].Impact[0].Resolved = true
 			incident.Status.Quarantine = nil
-			Expect(loopbackClient.Update(ctx, incident)).To(Succeed())
+			Expect(adminClient.Update(ctx, incident)).To(Succeed())
 			Expect(incident.Generation).To(BeEquivalentTo(2))
 			Expect(incident.Status.Quarantine).To(Equal(&incidentv1alpha1.QuarantineStatus{Rule: "gpu-failures"}))
 
 			incident.Labels = map[string]string{"example.com/pool": "inference"}
-			Expect(loopbackClient.Update(ctx, incident)).To(Succeed())
+			Expect(adminClient.Update(ctx, incident)).To(Succeed())
 			Expect(incident.Generation).To(BeEquivalentTo(2), "a change of the metadata keeps the generation")
 
 			incident.Spec.Incidents = nil
 			incident.Status.Drain = &incidentv1alpha1.DrainStatus{Rule: "gpu-failures"}
-			Expect(loopbackClient.Status().Update(ctx, incident)).To(Succeed())
+			Expect(adminClient.Status().Update(ctx, incident)).To(Succeed())
 			Expect(incident.Spec.Incidents).To(HaveLen(1), "a write of the status keeps the spec")
 			Expect(incident.Status.Drain).To(Equal(&incidentv1alpha1.DrainStatus{Rule: "gpu-failures"}))
 			Expect(incident.Generation).To(BeEquivalentTo(2))
 		},
 	)
 
-	It("refuses each other write of the spec by a user: a create, and a change of a field other than responsePaused",
-		func(ctx SpecContext) {
-			adminClient := incidentsClient(incidentsAdmin)
-
-			err := adminClient.Create(ctx, newIncident("user-create"))
-			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-			Expect(err).To(MatchError(ContainSubstring("only the API server creates an Incident")))
-
-			incident := createIncident(ctx, apiServerClient(incidentsAdmin), "user-change")
-			incident.Spec.ResponsePaused = true
-			incident.Spec.Incidents[0].Impact[0].Resolved = true
-
-			err = adminClient.Update(ctx, incident)
-			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-			Expect(err).To(MatchError(ContainSubstring("a user changes only responsePaused")))
-			Expect(getIncident(ctx, adminClient, "user-change").Spec).To(Equal(newIncident("user-change").Spec))
-		},
-	)
-
-	It("lets the identity of --incident-controller-service-account only resolve an open impact with validation "+
-		"tests, also again with no change, and add a copy with its agent, and refuses with Forbidden each other "+
-		"change of it, and a resolution by a user",
-		func(ctx SpecContext) {
-			gpu := incidentv1alpha1.Impact{
-				Entity:          "gpu/GPU-0",
-				Reason:          "GpuXidError",
-				Agent:           "monitors/gpu-monitor",
-				Revision:        1,
-				ValidationTests: []string{"dcgm-diag"},
-				RecoveryLadder:  []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeDevice, Action: "COMPONENT_RESET"}},
-			}
-			deviceEntry := incidentv1alpha1.IncidentEntry{
-				Type:   incidentv1alpha1.IncidentTypeDeviceFailed,
-				Impact: []incidentv1alpha1.Impact{gpu},
-			}
-			incident := newIncident("auto-resolve")
-			incident.Spec.Incidents = append(incident.Spec.Incidents, deviceEntry)
-			Expect(apiServerClient(incidentsAdmin).Create(ctx, incident)).To(Succeed())
-			DeferCleanup(func(ctx SpecContext) {
-				Expect(client.IgnoreNotFound(incidentsClient(incidentsAdmin).Delete(ctx, incident))).To(Succeed())
-			})
-
-			controllerUser := "system:serviceaccount:" + metav1.NamespaceDefault + ":" + incidentControllerAccount
-			config, err := incidentsServer.AdminConfig(ctx, env, controllerUser)
-			Expect(err).NotTo(HaveOccurred())
-
-			controllerClient := incidentsClient(config)
-			nodeImpact := incident.Spec.Incidents[0].Impact[0]
-
-			_, err = kubeclient.ApplySpec(
-				ctx,
-				incidentsClient(incidentsAdmin),
-				incident,
-				resolvedSpec(incidentv1alpha1.IncidentTypeDeviceFailed, gpu, true),
-				"kubectl",
-				true,
-			)
-			expectForbidden(err, "a user changes only responsePaused")
-
-			_, err = kubeclient.ApplySpec(
-				ctx,
-				controllerClient,
-				incident,
-				resolvedSpec(incidentv1alpha1.IncidentTypeNodeFailed, nodeImpact, true),
-				sharedtypes.IncidentController,
-				true,
-			)
-			expectForbidden(err, "the incident controller only adds copies with its agent")
-
-			pausePatch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"responsePaused":true}}`))
-			err = controllerClient.Patch(ctx, incident.DeepCopy(), pausePatch)
-			expectForbidden(err, "the incident controller only adds copies with its agent")
-
-			_, err = kubeclient.ApplySpec(
-				ctx,
-				controllerClient,
-				incident,
-				resolvedSpec(incidentv1alpha1.IncidentTypeDeviceFailed, gpu, true),
-				sharedtypes.IncidentController,
-				true,
-			)
-			Expect(err).NotTo(HaveOccurred())
-
-			want := incident.Spec.DeepCopy()
-			want.Incidents[1].Impact[0].Resolved = true
-
-			resolved := getIncident(ctx, controllerClient, "auto-resolve")
-			Expect(resolved.Spec).To(Equal(*want))
-			Expect(resolved.Generation).To(Equal(incident.Generation + 1))
-			Expect(resolved.ManagedFields).To(ContainElement(And(
-				HaveField("Manager", sharedtypes.IncidentController),
-				HaveField("Operation", metav1.ManagedFieldsOperationApply),
-			)))
-
-			_, err = kubeclient.ApplySpec(
-				ctx,
-				controllerClient,
-				resolved,
-				resolvedSpec(incidentv1alpha1.IncidentTypeDeviceFailed, gpu, true),
-				sharedtypes.IncidentController,
-				true,
-			)
-			Expect(err).NotTo(HaveOccurred())
-
-			again := getIncident(ctx, controllerClient, "auto-resolve")
-			Expect(again.Spec).To(Equal(*want))
-			Expect(again.Generation).To(Equal(resolved.Generation))
-
-			_, err = kubeclient.ApplySpec(
-				ctx,
-				controllerClient,
-				again,
-				resolvedSpec(incidentv1alpha1.IncidentTypeDeviceFailed, gpu, false),
-				sharedtypes.IncidentController,
-				true,
-			)
-			expectForbidden(err, "the incident controller only adds copies with its agent")
-			Expect(getIncident(ctx, controllerClient, "auto-resolve").Spec).To(Equal(*want))
-
-			copied := incidentv1alpha1.Impact{
-				Entity:         gpu.Entity,
-				Reason:         gpu.Reason,
-				Agent:          metav1.NamespaceDefault + "/" + incidentControllerAccount,
-				Revision:       1,
-				RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}},
-			}
-			escalationSpec := &incidentv1alpha1.IncidentSpec{
-				Incidents: []incidentv1alpha1.IncidentEntry{{
-					Type:   incidentv1alpha1.IncidentTypeNodeFailed,
-					Impact: []incidentv1alpha1.Impact{copied},
-				}},
-			}
-			_, err = kubeclient.ApplySpec(ctx, controllerClient, again, escalationSpec, "escalation", true)
-			Expect(err).NotTo(HaveOccurred())
-
-			want.Incidents[0].Impact = append(want.Incidents[0].Impact, copied)
-			Expect(getIncident(ctx, controllerClient, "auto-resolve").Spec).To(Equal(*want))
-		},
-	)
-
 	It("sends a watch the events of an Incident after the resourceVersion of the watch", func(ctx SpecContext) {
-		loopbackClient := apiServerClient(incidentsAdmin)
-		incident := createIncident(ctx, loopbackClient, "watch")
+		adminClient := incidentsClient(incidentsAdmin)
+		incident := createIncident(ctx, adminClient, "watch")
 		start := incident.ResourceVersion
 
 		patch := client.MergeFrom(incident.DeepCopy())
 		incident.Labels = map[string]string{"example.com/pool": "training"}
-		Expect(loopbackClient.Patch(ctx, incident, patch)).To(Succeed())
-		Expect(loopbackClient.Delete(ctx, incident)).To(Succeed())
+		Expect(adminClient.Patch(ctx, incident, patch)).To(Succeed())
+		Expect(adminClient.Delete(ctx, incident)).To(Succeed())
 
-		watcher := watchFrom(ctx, loopbackClient, "watch", start)
+		watcher := watchFrom(ctx, adminClient, "watch", start)
 
 		event := nextEvent(watcher)
 		Expect(event.Type).To(Equal(watch.Modified))
@@ -446,7 +252,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 	It("serves the table of kubectl with the printer columns of the CRD: the pause, the reason of each stage "+
 		"condition and the age",
 		func(ctx SpecContext) {
-			createIncident(ctx, apiServerClient(incidentsAdmin), "table")
+			createIncident(ctx, incidentsClient(incidentsAdmin), "table")
 
 			code, body := get(ctx, incidentsAdmin, groupVersionPath+"/incidents/table", tableMediaType)
 			Expect(code).To(Equal(http.StatusOK), string(body))
@@ -469,7 +275,7 @@ var _ = Describe("The Incidents of the apiserver in the MongoDB mode", func() {
 
 	It("authorizes the users with a SubjectAccessReview of its group, not of the group of the CRD",
 		func(ctx SpecContext) {
-			createIncident(ctx, apiServerClient(incidentsAdmin), "rbac")
+			createIncident(ctx, incidentsClient(incidentsAdmin), "rbac")
 
 			readerGroups := map[string]string{
 				"incidents-apiserver-reader": incidentv1alpha1.APIGroupName,

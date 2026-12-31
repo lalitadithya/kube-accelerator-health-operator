@@ -197,7 +197,7 @@ var _ = Describe("The readiness of the apiserver in the MongoDB mode", func() {
 
 			failObjects(ctx, database, "getMore")
 
-			adminClient := apiServerClient(admin)
+			adminClient := incidentsClient(admin)
 			outage := createIncident(ctx, adminClient, "readiness-outage")
 
 			Expect(replicaSet.FailCommandOff(ctx)).To(Succeed())

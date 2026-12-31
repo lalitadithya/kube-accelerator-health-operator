@@ -2,8 +2,9 @@
 //
 // --mongodb-uri-file selects MongoDB as the database, and --postgresql-uri-file PostgreSQL: one at most.
 // --incidents-storage and --history-storage put the Incidents and IncidentReports there, with the API of their CRDs.
-// Incidents in the database need their history there too; a database needs a resource. With no database, the
-// apiserver serves no API group. Connection strings can hold credentials, so they come from files, such as Secret keys.
+// PostgreSQL keeps only the IncidentReports. Incidents in the database need their history there too; a database
+// needs a resource. With no database, the apiserver serves no API group. Connection strings can hold credentials, so
+// they come from files, such as Secret keys.
 // --postgresql-sslmode has no default: allow and prefer can fall back to no TLS, which must be a choice.
 //
 // The apiserver is an aggregated API server with no generic storage options, admission, priority and fairness, or

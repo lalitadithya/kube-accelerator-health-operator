@@ -29,22 +29,14 @@ type Reconciler struct {
 	ttl time.Duration
 	// clock gives the time of the TTL rule.
 	clock clock.PassiveClock
-	// agent is the agent of the copies as namespace/name: the service account of the controller, or empty with none.
-	agent string
 }
 
-// NewReconciler returns a Reconciler with the client, the TTL, the clock and the agent of the copies.
-func NewReconciler(
-	kubeClient client.Client,
-	ttl time.Duration,
-	passiveClock clock.PassiveClock,
-	agent string,
-) *Reconciler {
+// NewReconciler returns a Reconciler with the client, the TTL and the clock.
+func NewReconciler(kubeClient client.Client, ttl time.Duration, passiveClock clock.PassiveClock) *Reconciler {
 	return &Reconciler{
 		client: kubeClient,
 		ttl:    ttl,
 		clock:  passiveClock,
-		agent:  agent,
 	}
 }
 
@@ -85,14 +77,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	ctx = tracing.Step(ctx, tracing.StepDecide)
-
-	next, copies, err := r.plan(ctx, incident)
-	if err != nil {
-		planErr := fmt.Errorf("failed to plan the reconcile: %w", err)
-		tracing.EndStep(ctx, planErr)
-
-		return reconcile.Result{}, errors.Join(planErr, setGauges(incident))
-	}
+	next, copies := r.plan(ctx, incident)
 
 	ctx = tracing.Step(ctx, tracing.StepExecute)
 

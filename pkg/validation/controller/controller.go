@@ -77,10 +77,6 @@ func NewReconciler(
 	namespace string,
 	criteria *readiness.Criteria,
 ) *Reconciler {
-	if criteria == nil {
-		criteria = &readiness.Criteria{}
-	}
-
 	expressions := make([]string, 0, len(criteria.Items))
 	for _, criterion := range criteria.Items {
 		expressions = append(expressions, criterion.Expression)
@@ -362,7 +358,7 @@ func (r *Reconciler) persist(
 	validationRequest *incidentv1alpha1.ValidationRequest,
 	status *incidentv1alpha1.ValidationRequestStatus,
 ) error {
-	unchanged := status == nil || apiequality.Semantic.DeepEqual(status, &validationRequest.Status)
+	unchanged := apiequality.Semantic.DeepEqual(status, &validationRequest.Status)
 	if unchanged {
 		return nil
 	}

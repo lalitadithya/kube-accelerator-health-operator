@@ -44,7 +44,7 @@ var _ = Describe("An entry that joins a quarantine", func() {
 		func(ctx context.Context) {
 			const poolLabel = "example.com/pool"
 
-			name := uniqueName("unmatched-open")
+			name := uniqueName("unmatched-unresolved")
 			poolPolicy := incidentv1alpha1.QuarantinePolicy{
 				Cordon: &incidentv1alpha1.Cordon{Enabled: true},
 				Taint:  nicFaultTaint.DeepCopy(),
@@ -169,10 +169,10 @@ var _ = Describe("An entry of another type", func() {
 var _ = Describe("A stage whose informers lag", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/session_actions_test.go: TestHandleEvent_OwnWriteNotInCache_DecidesFromLiveNode/recovery after a fault uncordons the node
 	// NVSentinel: fault-quarantine/pkg/informer/k8s_client_test.go: TestUnTaintAndUnCordonNode_NoChanges
-	It("records the release with no Node patch when its informers have the Node from before the quarantine, and "+
+	It("records the unquarantine with no Node patch when its informers have the Node from before the quarantine, and "+
 		"lifts the cordon in a later reconcile once its informers have the Node",
 		func(ctx context.Context) {
-			name := uniqueName("lagging-release")
+			name := uniqueName("lagging-unquarantine")
 			createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), cordonRule("all", matchAll())))
 			createNode(ctx, name)
 			testStage := startStageWith(ctx, frozenInformers(ctx))
@@ -191,7 +191,7 @@ var _ = Describe("A stage whose informers lag", func() {
 				HaveField("Spec.Unschedulable", BeTrue()),
 				HaveField("ResourceVersion", cordoned.ResourceVersion),
 			))
-			expectReleased(ctx, name)
+			expectUnquarantined(ctx, name)
 
 			startStage(ctx).settle(ctx, name)
 

@@ -2,14 +2,14 @@
 
 ## Overview
 
-With PostgreSQL, the apiserver keeps the `Incident`s, the `IncidentReport`s, or both, in a PostgreSQL server of your
-own. `apiserver.incidents.storage` and `apiserver.history.storage` place each resource. This document describes the
-values and the flags of PostgreSQL. See [Storage Modes](../external-datastore.md) for how the modes work.
+With PostgreSQL, the apiserver keeps the `IncidentReport`s, the history, in a PostgreSQL server of your own. The
+`Incident`s stay custom resources: this is the history mode. This document describes the values and the flags of
+PostgreSQL. See [Storage Modes](../external-datastore.md) for how the modes work.
 
 ## Requirements
 
 - PostgreSQL 14 or later.
-- Up to 37 connections for each apiserver replica with the defaults. See [Connections](#connections).
+- Up to 35 connections for each apiserver replica with the defaults. See [Connections](#connections).
 - The right `CREATE` on the database, or on a schema that exists.
 - A server that keeps each acknowledged commit after a failover. For CloudNativePG, see
   [Run PostgreSQL with CloudNativePG](#run-postgresql-with-cloudnativepg).
@@ -65,9 +65,9 @@ apiserver:
 | `groupCommit.maxBytes` | `--postgresql-group-max-bytes` | The most bytes of the values of one group. The first write of a group always goes in. |
 | None | `--postgresql-statements-file` | The SQL of PostgreSQL. The chart mounts it from a ConfigMap. See [The SQL Statements](#the-sql-statements). |
 
-Use one database at a time. The chart refuses both databases. A database needs `apiserver.incidents.storage: database`,
-or `apiserver.history.storage: database`, or both. In the history mode, the schema has only the tables of the
-`IncidentReport`s.
+Use one database at a time. The chart refuses both databases. PostgreSQL needs `apiserver.history.enabled: true` and
+`apiserver.history.storage: database`. The chart and the apiserver refuse `apiserver.incidents.storage: database` with
+PostgreSQL. The schema has only the tables of the `IncidentReport`s.
 
 ### The Connection String
 
@@ -175,10 +175,10 @@ spec:
   lockRevision: SELECT revision FROM {meta} FOR UPDATE
 ```
 
-The names in braces are placeholders: `{schema}`, `{meta}`, `{objects}`, `{events}` and `{eventsKey}`. For each
-resource, the apiserver puts the quoted names of its schema, tables and index in their place. A partition of the
-history has three more: `{partition}` is its quoted name. `{start}` is its first key, and `{end}` is the first key
-after it, both in hex. Each of these errors stops the start:
+The names in braces are placeholders: `{schema}`, `{meta}`, `{objects}` and `{events}`. For each resource, the
+apiserver puts the quoted names of its schema and tables in their place. A partition of the history has three more:
+`{partition}` is its quoted name. `{start}` is its first key, and `{end}` is the first key after it, both in hex. Each
+of these errors stops the start:
 
 - The file is absent.
 - The file has an unknown name, or it has no statement for a name.
@@ -194,30 +194,29 @@ chart upgrade with other SQL restarts them.
 
 ## The Data
 
-Each resource has three tables in the schema of the apiserver:
+The `IncidentReport`s have three tables in the schema of the apiserver:
 
 | Table | Content |
 | --- | --- |
-| `<resource>_meta` | The revision counter of the resource. |
-| `<resource>_objects` | The current object of each key. |
-| `<resource>_events` | One event for each write, for the watches. |
+| `incidentreports_meta` | The revision counter of the reports. |
+| `incidentreports_objects` | The current object of each key. |
+| `incidentreports_events` | One event for each create, for the watches. |
 
-The writes of a resource that wait in a replica commit in groups. Each group is one transaction: it takes the row lock
-of the counter first, reads the objects of its keys, writes the objects and their events, and notifies once. The lock
+The creates that wait in a replica commit in groups. Each group is one transaction: it takes the row lock
+of the counter first, reads the objects of its keys, creates the objects and their events, and notifies once. The lock
 orders the groups of all the replicas, so the revisions stay dense and in commit order. A group has one flush of the
 WAL, and one wait for the synchronous standby.
 
-A write that a stored object refuses, such as a create of an object that exists, gets its answer at once. Under the
-row lock, the read sees only the commits that ended, and a commit ends after the synchronous standby has it. Each
-other write gets its answer after the commit of its group.
+A create of an object that exists gets its refusal at once. Under the row lock, the read sees only the commits that
+ended, and a commit ends after the synchronous standby has it. Each other create gets its answer after the commit of its
+group.
 
-A watch waits for a notification on a `LISTEN` connection of its own, with no poll: the watch cache of the `Incident`s,
-and each watch of the `IncidentReport`s. A notification of a revision that the watch sent starts no read. After a lost
-connection or a failed read, the watch listens again, with a longer wait at each try, for up to 5 minutes. Then it
-reads the events after its last revision.
+Each watch of the `IncidentReport`s waits for a notification on a `LISTEN` connection of its own, with no poll. A
+notification of a revision that the watch sent starts no read. After a lost connection or a failed read, the watch
+listens again, with a longer wait at each try, for up to 5 minutes. Then it reads the events after its last revision.
 
-Once a minute, the apiserver deletes the events older than 5 minutes. For each resource, only the replica with an
-advisory lock deletes. It deletes 1,000 events in each transaction, and each transaction commits. Thus a large backlog
+Once a minute, the apiserver deletes the events older than 5 minutes. Only the replica with an advisory lock
+deletes. It deletes 1,000 events in each transaction, and each transaction commits. Thus a large backlog
 makes no long transaction. The alert `AcceleratorHealthPostgreSQLRetentionFailures` fires when the deletes fail for 15
 minutes.
 
@@ -256,19 +255,18 @@ The alert `AcceleratorHealthPostgreSQLPartitionFailures` fires when the rotation
 Each apiserver replica opens these connections:
 
 - Up to `maxOpenConnections` connections in its pool: 25 by default.
-- One `LISTEN` connection for the watch cache of the `Incident`s, and one more while this watch starts again.
 - One `LISTEN` connection for each watch of the `IncidentReport`s: up to `apiserver.history.maxWatches`, 10 by
   default.
 
-Thus a replica opens up to 37 connections with the defaults, or 27 with no watch of the reports. During a rollout, the
+Thus a replica opens up to 35 connections with the defaults, or 25 with no watch of the reports. During a rollout, the
 chart starts one more replica. A replica that stops keeps its connections for up to 85 seconds. Thus set
 `max_connections` of the server to this sum, or more:
 
 ```text
-(autoscaling.maxReplicas + 2) × (maxOpenConnections + 2 + history.maxWatches) + superuser_reserved_connections
+(autoscaling.maxReplicas + 2) × (maxOpenConnections + history.maxWatches) + superuser_reserved_connections
 ```
 
-At 4 replicas with the defaults, the sum is 6 × 37 + 3 = 225. With no watch of the reports, it is 6 × 27 + 3 = 165.
+At 4 replicas with the defaults, the sum is 6 × 35 + 3 = 213. With no watch of the reports, it is 6 × 25 + 3 = 153.
 Also add the connections of your other clients. A connection pooler in transaction mode cannot carry `LISTEN`. Thus
 connect the apiserver to the server directly.
 

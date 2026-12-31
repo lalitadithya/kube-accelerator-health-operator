@@ -30,10 +30,6 @@ const (
 	writeUnchanged = "unchanged"
 	// writeNoNode is a write for a Node that does not exist.
 	writeNoNode = "no_node"
-	// writeEarlierNode is a write to the Incident of an earlier Node with the same name.
-	writeEarlierNode = "earlier_node"
-	// writeDeleted is a write for a deleted Incident, which waits for its finalizers.
-	writeDeleted = "deleted"
 	// writeInvalid is a write of an Incident that the check of the service or the validation of the API refuses.
 	writeInvalid = "invalid"
 	// writeFailed is a write that failed with another error.

@@ -55,7 +55,7 @@ func leaseHolder(ctx context.Context) string {
 	return ptr.Deref(lease.Spec.HolderIdentity, "")
 }
 
-// expectDeletedByTTL creates the Incident of a released node with no entry, and waits until a TTL rule deletes it.
+// expectDeletedByTTL creates the Incident of an unquarantined node with no entry, and waits for its TTL delete.
 func expectDeletedByTTL(ctx context.Context, nodeName string) {
 	GinkgoHelper()
 
@@ -110,8 +110,8 @@ func breakerPolicy(name string) *incidentv1alpha1.PipelinePolicy {
 	}
 }
 
-// openPolicy returns a PipelinePolicy whose rule, of a higher priority and with no breaker, cordons for nvlinkReason.
-func openPolicy(name string) *incidentv1alpha1.PipelinePolicy {
+// noBreakerPolicy returns a PipelinePolicy whose rule, of a higher priority and no breaker, cordons for nvlinkReason.
+func noBreakerPolicy(name string) *incidentv1alpha1.PipelinePolicy {
 	return &incidentv1alpha1.PipelinePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: incidentv1alpha1.PipelinePolicySpec{
@@ -205,7 +205,7 @@ var _ = Describe("The leader election of the controller-manager", func() {
 
 			policy := breakerPolicy("leader-breaker")
 			create(ctx, policy)
-			create(ctx, openPolicy("leader-open"))
+			create(ctx, noBreakerPolicy("leader-no-breaker"))
 			DeferCleanup(func(ctx SpecContext) {
 				configMap := &corev1.ConfigMap{
 					ObjectMeta: metav1.ObjectMeta{
@@ -246,9 +246,9 @@ var _ = Describe("The leader election of the controller-manager", func() {
 				Should(And(Not(BeEmpty()), Not(Equal(firstLeader))))
 
 			createFailedNode(ctx, "leader-breaker-3", xidReason)
-			createFailedNode(ctx, "leader-open-1", nvlinkReason)
+			createFailedNode(ctx, "leader-no-breaker-1", nvlinkReason)
 			Eventually(cordonedNode).
-				WithArguments(ctx, "leader-open-1").
+				WithArguments(ctx, "leader-no-breaker-1").
 				Should(BeTrue(), "the new leader quarantines the node of a rule with no breaker")
 
 			Consistently(func() []bool {

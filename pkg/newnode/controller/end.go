@@ -119,7 +119,7 @@ func (r *Reconciler) createValidationRequestForNewNodes(ctx context.Context, key
 	return nil
 }
 
-// getEligibleNodesInBatch returns the sorted members of the batch with their UID and rule in a live read, or an error.
+// getEligibleNodesInBatch returns the sorted members of the batch with their UID and rule in the cache, or an error.
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler.getEligibleNodesInBatch
 func (r *Reconciler) getEligibleNodesInBatch(ctx context.Context, key batchKey) ([]string, error) {
 	members := r.batches[key].nodes
@@ -131,7 +131,7 @@ func (r *Reconciler) getEligibleNodesInBatch(ctx context.Context, key batchKey) 
 		logger := klog.FromContext(ctx).WithValues("node", nodeName)
 
 		var node corev1.Node
-		if err := r.apiReader.Get(ctx, client.ObjectKey{Name: nodeName}, &node); err != nil {
+		if err := r.client.Get(ctx, client.ObjectKey{Name: nodeName}, &node); err != nil {
 			if apierrors.IsNotFound(err) {
 				logger.V(2).Info("The Node of a member of the batch is gone")
 

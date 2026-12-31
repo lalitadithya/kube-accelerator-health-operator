@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -38,7 +39,7 @@ func StateOf(remediationRequest *incidentv1alpha1.RemediationRequest) (sharedtyp
 	return sharedtypes.RequestStateInProgress, nil
 }
 
-// Create applies the RemediationRequest name of action on target with parameters and the reference to incident.
+// Create creates the RemediationRequest name of action on target with parameters, or returns it when it exists.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
 func Create(
 	ctx context.Context,
@@ -76,39 +77,23 @@ func Create(
 		return nil, fmt.Errorf("failed to set the owner of RemediationRequest %s: %w", name, err)
 	}
 
-	created, err := kubeclient.ApplyControlled(
-		ctx,
-		kubeClient,
-		kubeClient,
-		incident,
-		remediationRequest,
-		sharedtypes.RemediationController,
-	)
+	err = kubeclient.Create(ctx, kubeClient, remediationRequest, sharedtypes.RemediationController)
 	if err != nil {
-		return nil, fmt.Errorf("failed to apply the RemediationRequest %s: %w", name, err)
+		if apierrors.IsAlreadyExists(err) {
+			logger.V(2).Info("Found the RemediationRequest at its create, before the cache has it",
+				"node", incident.Spec.NodeMeta.Name,
+				"remediationRequest", name)
+
+			return remediationRequest, nil
+		}
+
+		return nil, fmt.Errorf("failed to create the RemediationRequest %s: %w", name, err)
 	}
 
-	sameWork := remediationRequest.Spec.ImpactSelector == target && remediationRequest.Spec.RecoveryAction == action
-	if !created && !sameWork {
-		return nil, fmt.Errorf(
-			"%w: RemediationRequest %s of Incident %s is for %s on %s %s, not for %s on %s %s",
-			kubeclient.ErrOwnerMismatch,
-			name,
-			incident.Name,
-			remediationRequest.Spec.RecoveryAction,
-			remediationRequest.Spec.ImpactSelector.Kind,
-			remediationRequest.Spec.ImpactSelector.Match,
-			action,
-			target.Kind,
-			target.Match,
-		)
-	}
-
-	logger.V(2).Info("Applied the RemediationRequest",
+	logger.V(2).Info("Created the RemediationRequest",
 		"node", incident.Spec.NodeMeta.Name,
 		"remediationRequest", name,
-		"action", action,
-		"created", created)
+		"action", action)
 
 	return remediationRequest, nil
 }

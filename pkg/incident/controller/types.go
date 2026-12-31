@@ -20,9 +20,9 @@ type action int
 const (
 	// actionNone writes nothing, and requeues at the wait of the TTL rule.
 	actionNone action = iota
-	// actionReap deletes the Incident: empty at one minute, resolved and released, or inactive for the TTL.
+	// actionReap deletes the Incident: empty at one minute, resolved and unquarantined, or inactive for the TTL.
 	actionReap
-	// actionResolve marks resolved each open impact with validation tests that the remediation ended.
+	// actionResolve marks resolved each unresolved impact with validation tests after Remediated is Succeeded.
 	actionResolve
 	// actionEscalate applies the copies of the escalation requests, and keeps them in sync with their sources.
 	actionEscalate

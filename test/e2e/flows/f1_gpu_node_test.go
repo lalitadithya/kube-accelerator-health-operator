@@ -227,7 +227,7 @@ var _ = Describe("Flow F1: a GPU node", func() {
 				incidentv1alpha1.ReasonSucceeded,
 			)
 
-			By("the reboot of the node, and the wait for the end of the failure")
+			By("the reboot of the node, and the wait for the resolve of the impact")
 
 			rebootRequestName := framework.RemediationRequestName(nodeName, framework.NodeSelector(nodeName), f1Reboot)
 			rebootRequest := f.WaitForRemediationRequest(ctx, rebootRequestName)
@@ -277,7 +277,7 @@ var _ = Describe("Flow F1: a GPU node", func() {
 			By("kubectl get incidents prints the reason of each stage")
 			f1ExpectIncidentRow(ctx, nodeName, incidentv1alpha1.ReasonInProgress)
 
-			By("the health check client of the node reports the end of the failure in the annotation of the node")
+			By("the health check client of the node reports the resolve of the impact in the annotation of the node")
 			f1Annotate(ctx, nodeName, f1FailureEnd)
 
 			Eventually(ctx, func(g Gomega) {
@@ -322,7 +322,7 @@ var _ = Describe("Flow F1: a GPU node", func() {
 
 			By("the test passes, and the release")
 
-			released := waitForRelease(ctx, nodeName, states)
+			released := waitForUnquarantine(ctx, nodeName, states)
 
 			remediated := meta.FindStatusCondition(released.Status.Conditions, incidentv1alpha1.ConditionRemediated)
 			Expect(remediated).To(And(
@@ -414,7 +414,7 @@ var _ = Describe("Flow F1: a GPU node", func() {
 				" was refused: No remediation plugin performs " + f1ContactSupport))
 			f1WaitForState(ctx, nodeName, incidentv1alpha1.NodeStateRemediationFailed)
 
-			By("the quarantine holds the node with no test after the end of the failure")
+			By("the quarantine holds the node with no test after the resolve of the impact")
 			f.Report(ctx, f1UnsupportedFailure(nodeName).Resolved())
 
 			f.WaitForCondition(
@@ -594,7 +594,7 @@ func f1ExpectResolved(g Gomega, incident *incidentv1alpha1.Incident) {
 	g.Expect(incident.Spec.Incidents).To(ContainElement(HaveField("Impact", Not(BeEmpty()))), "no impact")
 
 	resolved := incidentv1alpha1.IncidentResolved(&incident.Spec)
-	g.Expect(resolved).To(BeTrue(), "the impacts of the node %s are open", incident.Name)
+	g.Expect(resolved).To(BeTrue(), "the impacts of the node %s are unresolved", incident.Name)
 }
 
 // f1WaitForState waits until the conditions of the Incident of the node give the state of the pipeline.

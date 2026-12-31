@@ -12,11 +12,11 @@ import (
 	basecompatibility "k8s.io/component-base/compatibility"
 	logsapi "k8s.io/component-base/logs/api/v1"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcserver/options"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/registry/incidentreport"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/groupcommit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/registry/incidentreport"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/groupcommit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/postgresql"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/ratelimit"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/server/options"
 	preflightwebhook "github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight/webhook"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
@@ -131,7 +131,7 @@ type ServerRunOptions struct {
 	// KubeAPIBurst is the burst of the client of the incident service to the kube-apiserver.
 	KubeAPIBurst int
 
-	// IncidentsStorage is where the Incidents live: StorageCRD or StorageDatabase.
+	// IncidentsStorage is where the Incidents live: StorageCRD, or StorageDatabase with MongoDB.
 	IncidentsStorage string
 
 	// HistoryEnabled makes the incident service create an IncidentReport for each incident.
@@ -139,9 +139,6 @@ type ServerRunOptions struct {
 
 	// HistoryStorage is where the IncidentReports live: StorageCRD or StorageDatabase.
 	HistoryStorage string
-
-	// IncidentWebhookEnabled serves the webhook of the custom resources, after a SelfSubjectReview at the start.
-	IncidentWebhookEnabled bool
 
 	// HistoryMaxWatches is the most watches of the IncidentReports that each replica serves at one time.
 	HistoryMaxWatches int
@@ -156,8 +153,6 @@ type ServerRunOptions struct {
 	TokenAudience string
 	// AuthorizationNamespace is the namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.
 	AuthorizationNamespace string
-	// IncidentControllerServiceAccount is the service account, as <namespace>:<name>, of the incident controller.
-	IncidentControllerServiceAccount string
 	// TokenCacheSize is the number of TokenReview results that the apiserver keeps.
 	TokenCacheSize int
 	// AuthReviewQPS is the QPS of the client of the TokenReviews and the SubjectAccessReviews.
@@ -168,9 +163,9 @@ type ServerRunOptions struct {
 	// MaxCallsInFlight is the most calls of the incident gRPC API that each replica runs at one time.
 	MaxCallsInFlight int
 	// PrimaryLimits are the primary rate limits of the reports of each replica.
-	PrimaryLimits grpcratelimit.PrimaryLimits
+	PrimaryLimits ratelimit.PrimaryLimits
 	// SecondaryLimits are the secondary rate limits of the reports of each replica.
-	SecondaryLimits grpcratelimit.SecondaryLimits
+	SecondaryLimits ratelimit.SecondaryLimits
 
 	// TracingConfigFile is the file of the tracing configuration, or empty for no tracing.
 	TracingConfigFile string
@@ -256,9 +251,9 @@ func NewServerRunOptions() *ServerRunOptions {
 		TokenCacheSize:     defaultTokenCacheSize,
 		AuthReviewQPS:      defaultAuthReviewQPS,
 		AuthReviewBurst:    defaultAuthReviewBurst,
-		MaxCallsInFlight:   grpcratelimit.DefaultMaxCallsInFlight,
-		PrimaryLimits:      grpcratelimit.DefaultPrimaryLimits,
-		SecondaryLimits:    grpcratelimit.DefaultSecondaryLimits,
+		MaxCallsInFlight:   ratelimit.DefaultMaxCallsInFlight,
+		PrimaryLimits:      ratelimit.DefaultPrimaryLimits,
+		SecondaryLimits:    ratelimit.DefaultSecondaryLimits,
 		IncidentsStorage:   StorageCRD,
 		HistoryStorage:     StorageCRD,
 		HistoryMaxWatches:  incidentreport.DefaultMaxWatches,
@@ -299,7 +294,6 @@ func (s *ServerRunOptions) Flags() (fss cliflag.NamedFlagSets) {
 	s.addHistoryFlags(fss.FlagSet("history"))
 	s.addOverrideFlags(fss.FlagSet("overrides"))
 	s.addPreflightFlags(fss.FlagSet("preflight"))
-	s.addIncidentWebhookFlags(fss.FlagSet("incident webhook"))
 	s.addTracingFlags(fss.FlagSet("tracing"))
 	s.addAuditFlags(fss.FlagSet("audit"))
 
@@ -398,7 +392,7 @@ func (s *ServerRunOptions) addPostgreSQLFlags(fs *pflag.FlagSet) {
 		&s.PostgreSQLURIFile,
 		"postgresql-uri-file",
 		s.PostgreSQLURIFile,
-		"Set the file with the connection string of PostgreSQL, the database of the apiserver.",
+		"Set the file with the connection string of PostgreSQL, the database of the IncidentReports.",
 	)
 	fs.StringVar(
 		&s.PostgreSQLSchema,
@@ -504,12 +498,6 @@ func (s *ServerRunOptions) addAuthFlags(fs *pflag.FlagSet) {
 		"grpc-authorization-namespace",
 		s.AuthorizationNamespace,
 		"Set the namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.",
-	)
-	fs.StringVar(
-		&s.IncidentControllerServiceAccount,
-		"incident-controller-service-account",
-		s.IncidentControllerServiceAccount,
-		"Set the service account, as <namespace>:<name>, of the incident controller.",
 	)
 	fs.IntVar(
 		&s.TokenCacheSize,
@@ -633,23 +621,13 @@ func (s *ServerRunOptions) addPreflightFlags(fs *pflag.FlagSet) {
 	)
 }
 
-// addIncidentWebhookFlags adds the flag of the webhook of the Incidents to fs.
-func (s *ServerRunOptions) addIncidentWebhookFlags(fs *pflag.FlagSet) {
-	fs.BoolVar(
-		&s.IncidentWebhookEnabled,
-		"incident-webhook-enabled",
-		s.IncidentWebhookEnabled,
-		"Serve the webhook of the Incidents and the IncidentReports that are custom resources at /incidents/validate.",
-	)
-}
-
 // addIncidentsFlags adds the flag of the place of the Incidents to fs.
 func (s *ServerRunOptions) addIncidentsFlags(fs *pflag.FlagSet) {
 	fs.StringVar(
 		&s.IncidentsStorage,
 		"incidents-storage",
 		s.IncidentsStorage,
-		"Set where the Incidents live: crd for custom resources, or database for the database of the apiserver.",
+		"Set where the Incidents live: crd for custom resources, or database for the MongoDB of the apiserver.",
 	)
 }
 

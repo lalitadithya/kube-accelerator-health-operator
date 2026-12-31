@@ -12,8 +12,8 @@ import (
 	"k8s.io/klog/v2"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 

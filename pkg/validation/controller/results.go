@@ -54,12 +54,14 @@ func applyPassIf(
 	report testReport,
 ) testReport {
 	passed, err := validationTest.PassIf.Evaluate(ctx, status)
-
-	switch {
-	case err != nil:
+	if err != nil {
 		report.outcome = incidentv1alpha1.ValidationOutcomeUnknown
 		report.message = truncateMessage(fmt.Sprintf("passIf: %v", err))
-	case !passed:
+
+		return report
+	}
+
+	if !passed {
 		report.outcome = incidentv1alpha1.ValidationOutcomeFailed
 		report.message = "the status does not match passIf"
 	}

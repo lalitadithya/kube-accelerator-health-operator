@@ -20,6 +20,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
 // errorRule is the rule of the breaker specs: it taints and cordons the node of every entry.
@@ -119,14 +120,14 @@ func resetBreaker(ctx context.Context, policy *incidentv1alpha1.PipelinePolicy) 
 	})).To(Succeed())
 }
 
-// failingNodes creates count nodes with the options, each with an Incident with an open entry of TestCheck.
+// failingNodes creates count nodes with the options, each with an Incident with an unresolved entry of TestCheck.
 func failingNodes(ctx context.Context, prefix string, count int, options ...func(*corev1.Node)) []string {
 	GinkgoHelper()
 
 	return checkNodes(ctx, prefix, "TestCheck", count, options...)
 }
 
-// checkNodes creates count nodes with the options, each with an Incident with an open entry of the check.
+// checkNodes creates count nodes with the options, each with an Incident with an unresolved entry of the check.
 func checkNodes(ctx context.Context, prefix, check string, count int, options ...func(*corev1.Node)) []string {
 	GinkgoHelper()
 
@@ -355,8 +356,8 @@ var _ = Describe("The circuit breakers", func() {
 		policy := breakerPolicy(circuitBreaker, cordonRule("gpu-errors", matchAll()))
 		testStage := newStage(ctx, policy)
 		names := failingNodes(ctx, "deleted", 2)
-		healthy := uniqueName("deleted-healthy")
-		createNode(ctx, healthy)
+		resolved := uniqueName("deleted-resolved")
+		createNode(ctx, resolved)
 
 		for _, name := range names {
 			testStage.settle(ctx, name)
@@ -366,57 +367,57 @@ var _ = Describe("The circuit breakers", func() {
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateClosed)))
 
 		deleteNode(ctx, names[0])
-		createIncident(ctx, healthy, checkEntry("TestCheck", "gpu-0", true))
-		testStage.settle(ctx, healthy)
+		createIncident(ctx, resolved, checkEntry("TestCheck", "gpu-0", true))
+		testStage.settle(ctx, resolved)
 
-		expectNotQuarantined(ctx, healthy)
+		expectNotQuarantined(ctx, resolved)
 		Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 	})
 
 	// NVSentinel: fault-quarantine/pkg/reconciler/nodestore_never_test.go: TestNodeStoreLoop_TrippedBreaker_RunsOnlyStep1UntilReset
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestForceStateOverridesComputation
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestInitializeFromReadState
-	It("pause the new quarantines, the repairs and the releases of a TRIPPED rule, also after a restart, and go on "+
+	It("pause the new quarantines, the repairs and the unquarantines of a TRIPPED rule, also after a restart, and go on "+
 		"after a reset",
 		func(ctx context.Context) {
 			circuitBreaker := incidentv1alpha1.CircuitBreakerPolicy{MaxQuarantined: ptr.To(intstr.FromInt32(2))}
 			policy := breakerPolicy(circuitBreaker, errorRule())
 			testStage := newStage(ctx, policy)
 			names := failingNodes(ctx, "tripped", 3)
-			repaired, released, waiting := names[0], names[1], names[2]
+			repaired, unquarantined, waiting := names[0], names[1], names[2]
 			testStage.settle(ctx, repaired)
-			testStage.settle(ctx, released)
+			testStage.settle(ctx, unquarantined)
 			testStage.settle(ctx, waiting)
 			expectNotQuarantined(ctx, waiting)
 			expectRefused(ctx, waiting)
 			Expect(breakerState(ctx, policy)).To(Equal(string(breaker.StateTripped)))
 
 			updateNode(ctx, repaired, uncordon)
-			setEntries(ctx, released, resolvedEntry(checkEntry("TestCheck", "gpu-0", true)))
-			testStage.recordNoValidation(ctx, released)
-			repairedIncident, releasedIncident := getIncident(ctx, repaired), getIncident(ctx, released)
+			setEntries(ctx, unquarantined, resolvedEntry(checkEntry("TestCheck", "gpu-0", true)))
+			testStage.recordNoValidation(ctx, unquarantined)
+			repairedIncident, unquarantinedIncident := getIncident(ctx, repaired), getIncident(ctx, unquarantined)
 
 			for _, paused := range []*quarantineStage{testStage, startStage(ctx)} {
 				paused.settle(ctx, repaired)
-				paused.settle(ctx, released)
+				paused.settle(ctx, unquarantined)
 				paused.settle(ctx, waiting)
 			}
 
 			expectNoRecord(ctx, repairedIncident)
-			expectNoRecord(ctx, releasedIncident)
+			expectNoRecord(ctx, unquarantinedIncident)
 			Expect(getNode(ctx, repaired).Spec.Unschedulable).To(BeFalse(), "the repair waits")
-			Expect(getNode(ctx, released).Spec.Unschedulable).To(BeTrue(), "the release waits")
+			Expect(getNode(ctx, unquarantined).Spec.Unschedulable).To(BeTrue(), "the unquarantine waits")
 			expectNotQuarantined(ctx, waiting)
 
 			resetBreaker(ctx, policy)
 			resumed := startStage(ctx)
 			resumed.settle(ctx, repaired)
-			resumed.settle(ctx, released)
+			resumed.settle(ctx, unquarantined)
 			resumed.settle(ctx, waiting)
 
 			Expect(getNode(ctx, repaired).Spec.Unschedulable).To(BeTrue())
-			expectReleased(ctx, released)
-			Expect(getNode(ctx, released).Spec.Unschedulable).To(BeFalse())
+			expectUnquarantined(ctx, unquarantined)
+			Expect(getNode(ctx, unquarantined).Spec.Unschedulable).To(BeFalse())
 			expectQuarantined(ctx, waiting, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
 			Expect(getNode(ctx, waiting).Spec.Unschedulable).To(BeTrue())
 		})
@@ -427,8 +428,8 @@ var _ = Describe("The circuit breakers", func() {
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestTripThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/neither bound set yields no threshold
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestStandingThreshold_ConfiguredBounds_ReturnsEffectiveThreshold/absolute only, unchanged from previous behaviour
 	// NVSentinel: fault-quarantine/pkg/breaker/breaker_test.go: TestValidateBounds_StandingBoundOnly_IsAccepted
-	DescribeTable("check the quarantines that hold only for a new quarantine, and count no released node and no node "+
-		"that an operator cordons",
+	DescribeTable("check the quarantines that hold only for a new quarantine, and count no unquarantined node and no "+
+		"nodethat an operator cordons",
 		func(ctx context.Context, limit intstr.IntOrString) {
 			policy := breakerPolicy(incidentv1alpha1.CircuitBreakerPolicy{MaxQuarantined: &limit}, errorRule())
 			testStage := newStage(ctx, policy)
@@ -444,7 +445,7 @@ var _ = Describe("The circuit breakers", func() {
 			setEntries(ctx, names[0], resolvedEntry(checkEntry("TestCheck", "gpu-0", true)))
 			testStage.recordNoValidation(ctx, names[0])
 			testStage.settle(ctx, names[0])
-			expectReleased(ctx, names[0])
+			expectUnquarantined(ctx, names[0])
 
 			testStage.settle(ctx, names[1])
 			Expect(getNode(ctx, names[1]).Spec.Unschedulable).To(BeTrue())
@@ -772,7 +773,7 @@ var _ = Describe("The circuit breakers", func() {
 			policies, err := pipelinepolicy.Load(ctx, env.Client)
 			Expect(err).NotTo(HaveOccurred())
 
-			informers := startCache(ctx, healthcache.Options(policies, nil, nil, nil))
+			informers := startCache(ctx, healthcache.Options(policies, nil, &readiness.Criteria{}, nil))
 			err = breaker.Load(ctx, breakerConfig(policies, informers))
 
 			Expect(err).To(MatchError(And(

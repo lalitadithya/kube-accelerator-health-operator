@@ -1,8 +1,8 @@
 // Package steps holds the steps of the remediation ladders. Each recovery step of the merged ladder of an entity gives
-// a Remediate, a CoolOff and a Validate. A node step in a device entry gives an Escalate. A node-group
-// step, or an entity that cannot run, gives a Fail.
+// a Remediate, a CoolOff and a Validate. A step wider than the entry gives an Escalate. A merged ladder of more than
+// 16 steps gives a Fail.
 //
-// Execute runs a step for one reconcile, and gives the message of Remediated. IsActive tells whether its request runs.
+// Execute runs a step for one reconcile, and gives the message of Remediated. IsRunning tells whether its request runs.
 // Cancel tells whether it can stop now: a started Remediate or Validate cannot.
 //
 // Remediate creates the RemediationRequest of its action, and waits for its end, with no timeout.
@@ -13,7 +13,7 @@
 // Validate creates the ValidationRequest of its recovery step. With no test it passes, and with more than MaxTests it
 // fails. A pass counts while the impacts stay resolved.
 //
-// Escalate requests the escalation of each open impact of its entity, also one with tests, with its count, and succeeds
-// when none is open. After a failed test or step, the controller can fail the ladder there. Escalated needs the current
-// count.
+// Escalate requests the escalation of each unresolved impact of its entity, also one with tests, with its count, and
+// succeeds when none is unresolved. After a failed test or step, the controller can fail the ladder there. Escalated
+// needs the current count.
 package steps

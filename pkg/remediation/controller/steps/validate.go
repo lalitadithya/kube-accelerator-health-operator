@@ -2,7 +2,6 @@ package steps
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -11,7 +10,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/validationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
@@ -77,10 +75,6 @@ func (s *Validate) Execute(ctx context.Context) (result Result, err error) {
 	}
 
 	if err != nil {
-		if errors.Is(err, sharederrors.ErrOtherOwner) {
-			return Result{State: Failed, Message: "Cannot validate " + entityName(s.Entity) + ": " + err.Error()}, nil
-		}
-
 		return Result{}, fmt.Errorf("failed to find the ValidationRequest %s: %w", s.Name, err)
 	}
 
@@ -115,11 +109,11 @@ func (s *Validate) follow(validationRequest *incidentv1alpha1.ValidationRequest)
 
 // passed returns the result of a passed validation: a success while the impacts of the entity stay resolved.
 func (s *Validate) passed() Result {
-	if impactOpen(&s.Incident.Spec, s.Type, s.Entity) {
+	if impactUnresolved(&s.Incident.Spec, s.Type, s.Entity) {
 		return Result{
 			State: Failed,
 			Message: fmt.Sprintf(
-				"An impact of %s opened again after the validation of the RemediationRequest %s",
+				"An impact of %s was unresolved again after the validation of the RemediationRequest %s",
 				entityName(s.Entity),
 				s.Name,
 			),
@@ -129,18 +123,18 @@ func (s *Validate) passed() Result {
 	return Result{State: Succeeded}
 }
 
-// Cancel reports whether the step can stop: its ValidationRequest is not active.
+// Cancel reports whether the step can stop: its ValidationRequest does not run.
 func (s *Validate) Cancel(ctx context.Context) (bool, error) {
-	active, err := s.IsActive(ctx)
+	running, err := s.IsRunning(ctx)
 	if err != nil {
 		return false, fmt.Errorf("failed to check the ValidationRequest %s: %w", s.Name, err)
 	}
 
-	return !active, nil
+	return !running, nil
 }
 
-// IsActive reports whether the ValidationRequest of the step runs: in progress, or in deletion.
-func (s *Validate) IsActive(ctx context.Context) (bool, error) {
+// IsRunning reports whether the ValidationRequest of the step runs: in progress, or in deletion.
+func (s *Validate) IsRunning(ctx context.Context) (bool, error) {
 	validationRequest := &incidentv1alpha1.ValidationRequest{}
 
 	err := s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, validationRequest)

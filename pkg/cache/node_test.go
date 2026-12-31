@@ -11,6 +11,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
 var _ = Describe("The Node transform", func() {
@@ -151,7 +152,7 @@ func newNodeKeys(expression string) Keys {
 				},
 			},
 		}},
-		nil,
+		&readiness.Criteria{},
 	)
 
 	return keys

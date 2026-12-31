@@ -5,7 +5,7 @@
 // give its batch. A batch ends after the batch period, at 100 nodes, or at once with no period. A rule on the managed
 // fields, which no cache keeps, stops the start.
 //
-// At the end, the reconciler reads each member live, and keeps those with their UID and rule. It creates a
+// At the end, the reconciler reads each member from the cache, and keeps those with their UID and rule. It creates a
 // ValidationRequest with the nodes as owners. Each node gets NewNodeValidated Unknown, with a message that starts with
 // "Request <name>:".
 package controller

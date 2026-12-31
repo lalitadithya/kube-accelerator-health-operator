@@ -3,9 +3,9 @@
 // ApplyStatus writes the status of an object with server-side apply, and ApplySpec writes fields of its spec. Each
 // writer applies only its own fields, with its own field manager. An apply has the UID, so it never creates an object.
 //
-// ApplyControlled creates an object that another object controls, such as a request of an Incident. It adopts an
-// object of the same owner, and never writes over an object of another owner. When a create finds an object that the
-// read missed, it tries again.
+// Create creates an object with its field manager and the trace context. ApplyControlled reads the object first, and
+// creates it when it is absent. It adopts an object of the same owner, and never writes over an object of another
+// owner.
 //
 // VersionedNodeMergePatch makes a merge patch of only the labels, the taints and the cordon of a Node. Thus a pruned
 // cache cannot write its gaps over the live Node. Each patch has the resourceVersion of the cached Node. Thus a patch

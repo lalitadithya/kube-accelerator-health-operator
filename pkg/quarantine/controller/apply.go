@@ -52,9 +52,9 @@ func (r *Reconciler) apply(
 	}
 
 	if newPlan.Operation == incidentv1alpha1.QuarantineOperationUnquarantine {
-		condition, err := r.release(ctx, incident, node, newPlan)
+		condition, err := r.unquarantine(ctx, incident, node, newPlan)
 		if err != nil {
-			return metav1.Condition{}, false, false, fmt.Errorf("failed to release node %s: %w", name, err)
+			return metav1.Condition{}, false, false, fmt.Errorf("failed to unquarantine node %s: %w", name, err)
 		}
 
 		return condition, false, false, nil
@@ -227,10 +227,10 @@ func onlyIn(oldPlan, newPlan *incidentv1alpha1.QuarantinePlan) *incidentv1alpha1
 	return parts
 }
 
-// release lifts the parts of newPlan, the parts of the stored plan, from the node, on each reconcile until the delete.
+// unquarantine lifts the parts of newPlan, the stored plan, from the node, on each reconcile until the delete.
 // NVSentinel: fault-quarantine/pkg/reconciler/nodestore_loop.go: Reconciler.releaseClearedFaults
 // NVSentinel: fault-quarantine/pkg/reconciler/reconciler.go: Reconciler.performUncordon
-func (r *Reconciler) release(
+func (r *Reconciler) unquarantine(
 	ctx context.Context,
 	incident *incidentv1alpha1.Incident,
 	node *corev1.Node,
@@ -252,13 +252,13 @@ func (r *Reconciler) release(
 		}
 
 		countParts(directionRemoved, lifted)
-		klog.FromContext(ctx).Info("Released node", "node", node.Name, "parts", lifted)
+		klog.FromContext(ctx).Info("Unquarantined node", "node", node.Name, "parts", lifted)
 	}
 
 	quarantined := meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType)
 	if quarantined {
-		if err := breaker.Release(ctx, storedRule(incident), node.Name); err != nil {
-			return metav1.Condition{}, fmt.Errorf("failed to release the quarantine in the breaker of the rule: %w", err)
+		if err := breaker.Unquarantine(ctx, storedRule(incident), node.Name); err != nil {
+			return metav1.Condition{}, fmt.Errorf("failed to unquarantine the node in the breaker of the rule: %w", err)
 		}
 	}
 
@@ -309,10 +309,6 @@ func (r *Reconciler) patchNode(ctx context.Context, cached, desired *corev1.Node
 	patch, err := kubeclient.VersionedNodeMergePatch(cached, desired)
 	if err != nil {
 		return fmt.Errorf("failed to build the patch of node %s: %w", cached.Name, err)
-	}
-
-	if patch == nil {
-		return nil
 	}
 
 	_, err = r.nodes.Patch(

@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validation/testobject"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/validationtests"
@@ -484,7 +485,7 @@ var _ = Describe("ValidationRequest controller", func() {
 			Expect(after.Status.CompletionTime).To(Equal(validationRequest.Status.CompletionTime))
 			Expect(after.ResourceVersion).To(Equal(validationRequest.ResourceVersion))
 
-			restarted := NewReconciler(cached, informers, apiReader, loadTests(ctx), harness.namespace, nil)
+			restarted := NewReconciler(cached, informers, apiReader, loadTests(ctx), harness.namespace, &readiness.Criteria{})
 			_, unsupported := restarted.Tests.Get("basic")
 			Expect(unsupported).NotTo(BeEmpty(), "the restarted controller has not loaded the test")
 
@@ -1150,7 +1151,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
 				harness.createNodes(ctx, nodeName)
 				liveReads := harness.countControllerReads()
-				harness.startController(ctx, nil)
+				harness.startController(ctx, &readiness.Criteria{})
 				harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
 				testGroupName := groupName("basic", 1)
@@ -1211,7 +1212,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				starts := holdReads(startingNames...)
 				harness.workers = 4
 				harness.cacheReader = starts.wrap
-				harness.startController(ctx, nil)
+				harness.startController(ctx, &readiness.Criteria{})
 
 				harness.createRequest(ctx, runningName, []string{nodeName}, "basic")
 				Eventually(func() bool { return hasRunningAttempt(get(ctx, runningName)) }).Should(BeTrue())
@@ -1238,7 +1239,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				harness := newHarness(ctx, jobTest("basic", withTimeout(time.Second)))
 				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
 				harness.createNodes(ctx, nodeName)
-				harness.startController(ctx, nil)
+				harness.startController(ctx, &readiness.Criteria{})
 				harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
 				Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, validationRequestName).Status.Phase }).
@@ -1263,7 +1264,7 @@ var _ = Describe("ValidationRequest controller", func() {
 				harness := newHarness(ctx, jobTest("basic", withBatchFailurePolicy(incidentv1alpha1.BatchFailurePolicyIgnore)))
 				validationRequestName, nodeName := harness.name("vr"), harness.name("node")
 				harness.createNodes(ctx, nodeName)
-				harness.startController(ctx, nil)
+				harness.startController(ctx, &readiness.Criteria{})
 				harness.createRequest(ctx, validationRequestName, []string{nodeName}, "basic")
 
 				Eventually(func() bool { return hasRunningAttempt(get(ctx, validationRequestName)) }).Should(BeTrue())

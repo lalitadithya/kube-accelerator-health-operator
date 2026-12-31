@@ -14,7 +14,6 @@ import (
 
 	"github.com/spf13/pflag"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -30,10 +29,9 @@ import (
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app"
 	apiserveroptions "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/options"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/postgresql/postgresqltest"
+	aggregatedapiserver "github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/server"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/mongodb/mongodbtest"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/postgresql/postgresqltest"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	preflightwebhook "github.com/lalitadithya/kube-accelerator-health-operator/pkg/preflight/webhook"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
@@ -41,10 +39,10 @@ import (
 )
 
 // CallerRoles are the subresources of incidents of the Roles of the callers in the chart, by the name of the Role.
-var CallerRoles = map[string]grpcauth.Subresource{
-	ReporterInfoRole: grpcauth.SubresourceSelfInfo,
-	ReporterAllRole:  grpcauth.SubresourceSelfAll,
-	AdminAllRole:     grpcauth.SubresourceAnyAll,
+var CallerRoles = map[string]sharedtypes.Subresource{
+	ReporterInfoRole: sharedtypes.SubresourceSelfInfo,
+	ReporterAllRole:  sharedtypes.SubresourceSelfAll,
+	AdminAllRole:     sharedtypes.SubresourceAnyAll,
 }
 
 // AddServerUser adds the user of the apiserver to env with the roles of the chart, and returns its kubeconfig in dir.
@@ -269,11 +267,6 @@ var incidentServiceRules = []rbacv1.PolicyRule{
 		Resources: []string{"nodes"},
 		Verbs:     []string{verbList, verbWatch},
 	},
-	{
-		APIGroups: []string{authenticationv1.GroupName},
-		Resources: []string{"selfsubjectreviews"},
-		Verbs:     []string{verbCreate},
-	},
 }
 
 // preflightRules are the rules of the ClusterRole of the preflight webhook in the chart.
@@ -319,15 +312,22 @@ type TestServer struct {
 	dir string
 }
 
-// useDatabase puts the Incidents and the IncidentReports in the database of the test when the flags give no storage.
+// useDatabase puts the reports, and with MongoDB the Incidents, in the test database, unless a flag sets a storage.
 func useDatabase(opts *apiserveroptions.ServerRunOptions, fs *pflag.FlagSet, testOptions Options) {
-	databaseOption := testOptions.MongoDB != nil || testOptions.PostgreSQL != nil
-	database := databaseOption || fs.Changed("mongodb-uri-file") || fs.Changed("postgresql-uri-file")
-	storagesUnset := !fs.Changed("incidents-storage") && !fs.Changed("history-storage")
+	mongoDB := testOptions.MongoDB != nil || fs.Changed("mongodb-uri-file")
+	postgreSQL := testOptions.PostgreSQL != nil || fs.Changed("postgresql-uri-file")
+	storagesSet := fs.Changed("incidents-storage") || fs.Changed("history-storage")
 
-	if database && storagesUnset {
-		opts.IncidentsStorage = apiserveroptions.StorageDatabase
+	if storagesSet {
+		return
+	}
+
+	if mongoDB || postgreSQL {
 		opts.HistoryStorage = apiserveroptions.StorageDatabase
+	}
+
+	if mongoDB {
+		opts.IncidentsStorage = apiserveroptions.StorageDatabase
 	}
 }
 
@@ -577,7 +577,7 @@ func newServer(
 	ctx context.Context,
 	opts *apiserveroptions.ServerRunOptions,
 	testOptions Options,
-) (*server.Server, client.Reader, func(context.Context) error, error) {
+) (*aggregatedapiserver.Server, client.Reader, func(context.Context) error, error) {
 	completed, err := opts.Complete()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to complete the options: %w", err)
@@ -588,7 +588,7 @@ func newServer(
 	}
 
 	var (
-		apiServer *server.Server
+		apiServer *aggregatedapiserver.Server
 		nodes     client.Reader
 		run       func(context.Context) error
 	)
@@ -611,8 +611,8 @@ func newAPIServer(
 	ctx context.Context,
 	completed apiserveroptions.CompletedOptions,
 	testOptions Options,
-) (*server.Server, func(context.Context) error, error) {
-	config, err := app.NewAPIServerConfig(ctx, completed, nil)
+) (*aggregatedapiserver.Server, func(context.Context) error, error) {
+	config, _, err := app.NewAPIServerConfig(ctx, completed, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the configuration of the API server: %w", err)
 	}
@@ -638,7 +638,7 @@ func newFullServer(
 	ctx context.Context,
 	completed apiserveroptions.CompletedOptions,
 	testOptions Options,
-) (*server.Server, client.Reader, func(context.Context) error, error) {
+) (*aggregatedapiserver.Server, client.Reader, func(context.Context) error, error) {
 	config, err := app.NewConfig(ctx, completed)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to create the configuration: %w", err)
@@ -652,19 +652,19 @@ func newFullServer(
 		config.APIServer.ExtraConfig.DatabaseProbePeriod = testOptions.DatabaseProbePeriod
 	}
 
-	apiServer, err := app.CreateServer(ctx, config.Complete())
+	servers, err := app.CreateServers(ctx, config.Complete())
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create the server: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to create the servers: %w", err)
 	}
 
-	prepared, err := apiServer.PrepareRun()
+	prepared, err := servers.PrepareRun()
 	if err != nil {
-		apiServer.GenericAPIServer.Destroy()
+		servers.API.GenericAPIServer.Destroy()
 
-		return nil, nil, nil, fmt.Errorf("failed to prepare the server: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to prepare the servers: %w", err)
 	}
 
-	return apiServer, config.Nodes, prepared.Run, nil
+	return servers.API, config.Nodes, prepared.Run, nil
 }
 
 // Stop stops the apiserver, waits up to one minute, removes its files, and returns the result of the first Stop.
@@ -789,7 +789,7 @@ func groupClient(config *rest.Config) (*rest.RESTClient, error) {
 	groupConfig := rest.CopyConfig(config)
 	groupConfig.APIPath = "/apis"
 	groupConfig.GroupVersion = &incidentv1alpha1.APIGroupVersion
-	groupConfig.NegotiatedSerializer = server.Codecs.WithoutConversion()
+	groupConfig.NegotiatedSerializer = aggregatedapiserver.Codecs.WithoutConversion()
 
 	restClient, err := rest.RESTClientFor(groupConfig)
 	if err != nil {

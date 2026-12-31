@@ -24,19 +24,19 @@ var (
 		[]string{sharedtypes.MetricsLabelStage, labelCondition, labelStatus, sharedtypes.MetricsLabelReason},
 	)
 
-	// recoveryDuration is the time from the creation of an Incident to the release of the quarantine of its node.
+	// unquarantineDuration is the time from the creation of an Incident to the unquarantine of its node.
 	// NVSentinel: fault-quarantine/pkg/metrics/metrics.go: NodeRemediationDurationSeconds
-	recoveryDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name: "accelerator_health_incident_recovery_duration_seconds",
-		Help: "The time from the creation of an Incident to the release of the quarantine of its node by the quarantine " +
-			"stage. A release with no quarantine before it, such as after a circuit breaker, adds no sample.",
+	unquarantineDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name: "accelerator_health_incident_unquarantine_duration_seconds",
+		Help: "The time from the creation of an Incident to the unquarantine of its node by the quarantine " +
+			"stage. An unquarantine with no quarantine before it, such as after a circuit breaker, adds no sample.",
 		Buckets: prometheus.ExponentialBuckets(10, 1.5, 28),
 	})
 )
 
 // init registers the metrics of the stages with the registry of controller-runtime.
 func init() {
-	metrics.Registry.MustRegister(stageTransitions, recoveryDuration)
+	metrics.Registry.MustRegister(stageTransitions, unquarantineDuration)
 }
 
 // RegisterTransitions adds 0 for each reason of the condition of stage, with the status of the reason.
@@ -56,10 +56,10 @@ func observeRecord(stage string, before *incidentv1alpha1.Incident, condition me
 
 	stageTransitions.WithLabelValues(stage, condition.Type, string(condition.Status), condition.Reason).Inc()
 
-	releasedHeldQuarantine := condition.Type == incidentv1alpha1.ConditionQuarantined &&
+	unquarantinedHeldQuarantine := condition.Type == incidentv1alpha1.ConditionQuarantined &&
 		condition.Reason == incidentv1alpha1.ReasonUnquarantined &&
 		current != nil && current.Status == metav1.ConditionTrue
-	if releasedHeldQuarantine && !before.CreationTimestamp.IsZero() {
-		recoveryDuration.Observe(now.Sub(before.CreationTimestamp.Time).Seconds())
+	if unquarantinedHeldQuarantine {
+		unquarantineDuration.Observe(now.Sub(before.CreationTimestamp.Time).Seconds())
 	}
 }

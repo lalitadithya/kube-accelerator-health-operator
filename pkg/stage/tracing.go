@@ -56,11 +56,7 @@ func TracedStage(
 		name:     name,
 		parentOf: readObject[incidentv1alpha1.Incident](reader),
 		ended: func(obj client.Object) bool {
-			incident, ok := obj.(*incidentv1alpha1.Incident)
-			if !ok {
-				return false
-			}
-
+			incident := obj.(*incidentv1alpha1.Incident)
 			condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
 
 			return condition != nil && condition.ObservedGeneration == incident.Generation &&

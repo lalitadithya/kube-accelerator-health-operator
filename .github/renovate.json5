@@ -36,7 +36,7 @@
         "/^Tiltfile$/",
         "/^deploy/kube-accelerator-health-operator/values\\.yaml$/",
         "/^test/.+\\.(?:go|yaml)$/",
-        "/^pkg/apiserver/storage/.+test/types\\.go$/",
+        "/^pkg/aggregatedapi/storage/.+test/types\\.go$/",
       ],
       matchStrings: [
         "(?:# renovate: |//renovate:)datasource=(?<datasource>docker) depName=(?<depName>\\S+)\\s*\\n[^\\n]*?(?:image: |= \")\\S+?:(?<currentValue>[^\\s\"'@]+)@(?<currentDigest>sha256:[a-f0-9]{64})",

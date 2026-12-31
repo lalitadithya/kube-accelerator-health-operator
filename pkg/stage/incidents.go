@@ -29,9 +29,7 @@ func Record(
 ) (*unstructured.Unstructured, error) {
 	logger := klog.FromContext(ctx)
 
-	if condition.Type != "" {
-		status.Conditions = []metav1.Condition{condition}
-	}
+	status.Conditions = []metav1.Condition{condition}
 
 	reply, err := kubeclient.ApplyStatus(ctx, kubeClient, incident, status, fieldOwner, false)
 	if err != nil {

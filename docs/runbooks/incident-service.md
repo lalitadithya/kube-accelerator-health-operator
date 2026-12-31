@@ -52,8 +52,8 @@ does not answer, the call gets `Unavailable`, and the agents cannot report failu
 
 ## Rate Limits
 
-The labels of the alert name the limit and the tier. A refused report can hold a failure or its end. The relay of the
-node-agent does not send a refused report again.
+The labels of the alert name the limit and the tier. A refused report can hold a `CRITICAL` or a `RESOLVED`. The relay
+of the node-agent does not send a refused report again.
 
 ### The Limits `primary` and `secondary`
 
@@ -114,9 +114,9 @@ when the kube-apiserver refuses the rights of the apiserver:
 - For the custom resources, check the kube-apiserver. See [CRD Mode](crd-mode.md).
 - For the resources of the database, check the database. See [Datastore Connection](datastore-connection.md).
 
-The results `no_node` and `earlier_node` are refusals that the agent sends again. The cache of the `Node`s of a
-replica does not have the `Node` yet, or has the old UID of a replaced `Node`. Many of them for one `Node` over minutes
-can show a replica whose watch of the `Node`s fails. The log of that replica then shows the failed list or watch.
+The result `no_node` is a refusal that the agent sends again: the cache of the `Node`s of a replica does not have the
+`Node` of a new `Incident` yet. Many of them for one `Node` over minutes can show a replica whose watch of the `Node`s
+fails. The log of that replica then shows the failed list or watch.
 Check the rights of the apiserver:
 
 ```bash

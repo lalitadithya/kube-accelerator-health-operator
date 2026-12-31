@@ -13,14 +13,14 @@ When a node or a GPU fails, the pipeline does these steps:
 - **Log collection**: it collects the logs of the node in a pod, when the rule
   turns the log collection on.
 - **Remediation**: it asks a remediation plugin to reboot the node or to reset
-  the GPU. Then it waits for the end of the failure, for not more than the
-  cool-down (10 minutes by default). After the end of the failure, it runs
+  the GPU. Then it waits for the resolve of the impact, for not more than the
+  cool-down (10 minutes by default). After the resolve of the impact, it runs
   the tests of its rule, and the tests that the agent named. It also tests the
   node after the reset of a GPU. The condition `Remediated` is `True` when the
   tests pass, or when the rule and the agent name no test.
-- **Release**: it uncordons the node after `Remediated` is `True`. When the
-  remediation fails, the node stays cordoned. When the failure ends before the
-  remediation starts, it uncordons the node with no test.
+- **Unquarantine**: it uncordons the node after `Remediated` is `True`. When the
+  remediation fails, the node stays cordoned. When the impact resolves before
+  the remediation starts, it uncordons the node with no test.
 
 Each step records its progress in the `Incident` resource of the node. When
 the policy turns a step off, the pipeline stops at that step. The log
@@ -30,19 +30,19 @@ drain.
 The apiserver writes the `Incident` from the reports of the health checks. A
 user sets `spec.responsePaused` of an `Incident` to `true` to pause the
 quarantine, the drain, the log collection and the remediation of its node. A
-pause is not a cancel: a plugin can still run an open `RemediationRequest`.
-Before maintenance, check the open requests with the owner of the plugin. The
-database mode, or the webhook of the custom resources, lets a user change only
-`spec.responsePaused`. With the webhook off, the default, a user who can patch
-an `Incident` can change all of its spec.
+pause is not a cancel: a plugin can still run a `RemediationRequest` in
+progress. Before maintenance, check the requests in progress with the owner of
+the plugin. RBAC alone guards the `Incident`s: a user who can patch an
+`Incident` can change all of its spec.
 
-The incident controller deletes the `Incident` of a released node, and each
-`Incident` with no impact one minute after its creation. It also deletes each
-`Incident` with no activity for 14 days, but not a paused `Incident`. The node
-owns its `Incident`, so the garbage collector deletes the `Incident` of a
+The incident controller deletes the `Incident` of an unquarantined node, and
+each `Incident` with no impact one minute after its creation. It also deletes
+each `Incident` with no activity for 14 days, but not a paused `Incident`. The
+node owns its `Incident`, so the garbage collector deletes the `Incident` of a
 deleted or replaced node. The deletion of an `Incident` leaves the quarantine of
 its node. `kubectl get incidents` shows the progress of each step. The metrics
-of the incident controller show the open failures and the state of each node.
+of the incident controller show the unresolved failures and the state of each
+node.
 
 ## Demo
 
@@ -62,7 +62,7 @@ The demo has two flows:
 | Quarantine | Cordon the node | Cordon the node |
 | Drain | Evict the training pod | Evict only the pod of the failed GPU |
 | Remediation | Reboot the node | Reset the GPU |
-| Test after the failure ends | The simulated `dcgm-diag-test` | No test |
+| Test after the impact resolves | The simulated `dcgm-diag-test` | No test |
 | Release | Uncordon the node after the test | Uncordon the node |
 
 The demo has no remediation plugin. You do the work of the plugin with
@@ -142,13 +142,13 @@ status:
   - {type: Succeeded, status: 'True', reason: Rebooted, message: The node rebooted, lastTransitionTime: $(date -u +%FT%TZ)}"
 ```
 
-After the reboot, the pipeline waits for the end of the failure for not more
-than the cool-down of 10 minutes. Report the end of the failure before the end
-of the cool-down. When the cool-down ends first, the remediation fails, and the
-node stays cordoned.
+After the reboot, the pipeline waits for the resolve of the impact for not more
+than the cool-down of 10 minutes. Report the resolve of the impact before the
+end of the cool-down. When the cool-down ends first, the remediation fails, and
+the node stays cordoned.
 
 ```bash
-# Report the end of the failure. The pipeline tests the node with the simulated dcgm-diag-test in a ValidationRequest.
+# Send the RESOLVED report. The pipeline tests the node with the simulated dcgm-diag-test in a ValidationRequest.
 kubectl annotate node accelerator-health-worker --overwrite \
   health-check-client/incident='{"reason":"DeviceFellOffBus","status":"RESOLVED"}'
 
@@ -207,8 +207,8 @@ status:
   - {type: Accepted, status: 'True', reason: Accepted, message: Resetting the GPU, lastTransitionTime: $(date -u +%FT%TZ)}
   - {type: Succeeded, status: 'True', reason: Reset, message: The GPU reset, lastTransitionTime: $(date -u +%FT%TZ)}"
 
-# After the reset, the pipeline waits for the end of the failure for not more than the cool-down of 10 minutes.
-# Report the end of the failure, with the same impact. The rule of the pool inference names no test, so Remediated becomes True at once.
+# After the reset, the pipeline waits for the resolve of the impact for not more than the cool-down of 10 minutes.
+# Send the RESOLVED report of the same impact. The rule of the pool inference names no test, so Remediated becomes True at once.
 # The pipeline uncordons the node, and the incident controller deletes the Incident.
 kubectl annotate node accelerator-health-worker2 --overwrite \
   health-check-client/incident='{"reason":"GpuDoubleBitEccError","status":"RESOLVED","impact":['"$IMPACT"']}'
@@ -221,7 +221,7 @@ kubectl -n inference-demo rollout status deployment/inference-server
 ### 5. Check the history
 
 ```bash
-# The incident controller deleted the Incidents, but the history of both failures stays: each report of a failure and of its end.
+# The incident controller deleted the Incidents, but the history keeps each CRITICAL report and each RESOLVED report.
 kubectl get incidentreports
 ```
 

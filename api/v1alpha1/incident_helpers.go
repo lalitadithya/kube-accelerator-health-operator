@@ -60,7 +60,7 @@ func (vr *ValidationRequest) TargetNodeNames() []string {
 // IncidentResolved reports whether each impact of each entry of spec is resolved.
 func IncidentResolved(spec *IncidentSpec) bool {
 	for i := range spec.Incidents {
-		if EntryOpen(&spec.Incidents[i]) {
+		if EntryUnresolved(&spec.Incidents[i]) {
 			return false
 		}
 	}
@@ -68,8 +68,8 @@ func IncidentResolved(spec *IncidentSpec) bool {
 	return true
 }
 
-// EntryOpen reports whether an impact of entry is open: not resolved.
-func EntryOpen(entry *IncidentEntry) bool {
+// EntryUnresolved reports whether an impact of entry is unresolved.
+func EntryUnresolved(entry *IncidentEntry) bool {
 	for i := range entry.Impact {
 		if !entry.Impact[i].Resolved {
 			return true
@@ -95,17 +95,15 @@ func SelectorOf(entity string) (EntitySelector, bool) {
 }
 
 // ImpactEntity returns the entity of an impact of entry: its device in a device entry, else the selector of the entry.
-func ImpactEntity(entry *IncidentEntry, impact *Impact) (EntitySelector, bool) {
+func ImpactEntity(entry *IncidentEntry, impact *Impact) EntitySelector {
 	deviceEntry := entry.Type == IncidentTypeDeviceFailed || entry.Type == IncidentTypeDeviceDegraded
 	if deviceEntry {
-		return SelectorOf(impact.Entity)
+		device, _ := SelectorOf(impact.Entity)
+
+		return device
 	}
 
-	if entry.Selector != nil {
-		return *entry.Selector, true
-	}
-
-	return EntitySelector{}, false
+	return *entry.Selector
 }
 
 // CopyType returns the type of the entry of the copies of an entry of entryType, or "" for a type with no copies.
@@ -113,7 +111,7 @@ func CopyType(entryType IncidentType) IncidentType {
 	return copyTypes[entryType]
 }
 
-// CopyRevision returns the revision of a copy of entity and reason in an entry of copyType: 1, plus each source reopen.
+// CopyRevision returns the revision of the copy of entity and reason in copyType: 1, plus each later source revision.
 func CopyRevision(spec *IncidentSpec, copyType IncidentType, entity, reason string) int32 {
 	revision := int32(1)
 

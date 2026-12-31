@@ -8,7 +8,7 @@ import (
 	cliflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/term"
 
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/auditfile"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/auditfile"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 )
 

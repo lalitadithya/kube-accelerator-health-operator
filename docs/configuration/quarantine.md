@@ -46,17 +46,17 @@ kubectl -n kube-accelerator-health-operator logs deployment/controller-manager |
 ```
 
 A change of a rule acts on the next new generation of each `Incident`. A quarantine that a node has stays until the
-release.
+unquarantine.
 
 ### Cordon or Taint
 
-The release lifts the cordon, the taint and the label of the quarantine, also when the node had them before. Choose the
-marks for your operations:
+The unquarantine lifts the cordon, the taint and the label of the quarantine, also when the node had them before. Choose
+the marks for your operations:
 
 | Marks | Use |
 | --- | --- |
 | Cordon only | No operator cordons the nodes for other reasons. |
-| Taint only | Your operators cordon nodes for maintenance. The release then keeps their cordon. |
+| Taint only | Your operators cordon nodes for maintenance. The unquarantine then keeps their cordon. |
 | Taint and label | Your scheduler or your tools select the nodes by a taint or a label. |
 
 A node can have a taint with the key and the effect of the quarantine, and another value. Then the stage adds no taint.

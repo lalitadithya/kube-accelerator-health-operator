@@ -13,12 +13,12 @@ import (
 func InputsChanged(inputsDiffer func(oldIncident, newIncident *incidentv1alpha1.Incident) bool) predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(update event.UpdateEvent) bool {
-			oldIncident, oldIsIncident := update.ObjectOld.(*incidentv1alpha1.Incident)
-			newIncident, newIsIncident := update.ObjectNew.(*incidentv1alpha1.Incident)
+			oldIncident := update.ObjectOld.(*incidentv1alpha1.Incident)
+			newIncident := update.ObjectNew.(*incidentv1alpha1.Incident)
 
-			resync := update.ObjectOld.GetResourceVersion() == update.ObjectNew.GetResourceVersion()
+			resync := oldIncident.ResourceVersion == newIncident.ResourceVersion
 
-			return !oldIsIncident || !newIsIncident || resync || inputsDiffer(oldIncident, newIncident)
+			return resync || inputsDiffer(oldIncident, newIncident)
 		},
 	}
 }

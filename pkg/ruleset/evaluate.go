@@ -256,13 +256,15 @@ func (e *Evaluator[T]) Matching(
 		}
 
 		isMatch, matchErr := ruleSet.matches(ctx, input)
-
-		switch {
-		case matchErr != nil:
+		if matchErr != nil {
 			evaluationErrors.WithLabelValues(stage, ruleSet.name).Inc()
 			failed = append(failed, ruleSet.item)
 			errs = append(errs, &EvaluationError{RuleSet: ruleSet.name, Err: matchErr})
-		case isMatch:
+
+			continue
+		}
+
+		if isMatch {
 			matched = append(matched, ruleSet.item)
 		}
 	}

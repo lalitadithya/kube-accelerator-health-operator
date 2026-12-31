@@ -27,6 +27,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/breaker"
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
@@ -46,9 +47,6 @@ const (
 
 // agent is the agent of the impacts of the specs: namespace/name of its service account.
 const agent = "monitors/health-monitor"
-
-// copyAgent is the agent of the copies of the incident controller: namespace/name of its service account.
-const copyAgent = "kube-accelerator-health-operator/incident-controller"
 
 // xidError is the reason of the impacts of the specs.
 const xidError = "XidError"
@@ -131,7 +129,6 @@ func loadPolicies(ctx context.Context, rules ...incidentv1alpha1.PipelineRule) *
 func loadBreakers(ctx context.Context, policies *pipelinepolicy.Policies) {
 	GinkgoHelper()
 
-	breaker.Reset()
 	Expect(breaker.Load(ctx, breakerConfig(policies, suiteCache))).To(Succeed())
 }
 
@@ -262,7 +259,7 @@ func newRemediation(
 // startManager runs the remediation controller with policies in a manager with the chart RBAC until the spec ends.
 func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(policies, nil, nil, nil)
+	options.Cache = healthcache.Options(policies, nil, &readiness.Criteria{}, nil)
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
@@ -357,7 +354,7 @@ func gpu(id string) incidentv1alpha1.EntitySelector {
 	return incidentv1alpha1.EntitySelector{Kind: "gpu", Match: id}
 }
 
-// gpuImpact returns the open impact on the GPU id, whose recovery ladder starts with action at scope.
+// gpuImpact returns the unresolved impact on the GPU id, whose recovery ladder starts with action at scope.
 func gpuImpact(id string, scope incidentv1alpha1.ScopeType, action string) incidentv1alpha1.Impact {
 	return incidentv1alpha1.Impact{
 		Entity:         incidentv1alpha1.EntityOf(gpu(id)),
@@ -368,7 +365,7 @@ func gpuImpact(id string, scope incidentv1alpha1.ScopeType, action string) incid
 	}
 }
 
-// nodeEntry is an open entry of the node nodeName whose recovery ladder starts with action on the node.
+// nodeEntry is an unresolved entry of the node nodeName whose recovery ladder starts with action on the node.
 func nodeEntry(nodeName, action string) incidentv1alpha1.IncidentEntry {
 	return incidentv1alpha1.IncidentEntry{
 		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
@@ -382,7 +379,7 @@ func nodeEntry(nodeName, action string) incidentv1alpha1.IncidentEntry {
 	}
 }
 
-// gpuEntry is an open entry of the GPUs ids whose recovery ladders start with a reset of the GPU.
+// gpuEntry is an unresolved entry of the GPUs ids whose recovery ladders start with a reset of the GPU.
 func gpuEntry(ids ...string) incidentv1alpha1.IncidentEntry {
 	impacts := make([]incidentv1alpha1.Impact, 0, len(ids))
 	for _, id := range ids {
@@ -392,7 +389,7 @@ func gpuEntry(ids ...string) incidentv1alpha1.IncidentEntry {
 	return incidentv1alpha1.IncidentEntry{Type: incidentv1alpha1.IncidentTypeDeviceFailed, Impact: impacts}
 }
 
-// twoDeviceActions is an open entry of the GPU id whose ladder resets the GPU, then runs its field diagnostics.
+// twoDeviceActions is an unresolved entry of the GPU id whose ladder resets the GPU, then runs its field diagnostics.
 func twoDeviceActions(id string) incidentv1alpha1.IncidentEntry {
 	entry := gpuEntry(id)
 	entry.Impact[0].RecoveryLadder = append(
@@ -417,7 +414,7 @@ func deviceSteps(prefix string, count int) []incidentv1alpha1.RecoveryStep {
 	return ladder
 }
 
-// rebootAfterReset is an open entry of the GPUs ids whose ladders reset the GPU, and then reboot the node.
+// rebootAfterReset is an unresolved entry of the GPUs ids whose ladders reset the GPU, and then reboot the node.
 func rebootAfterReset(ids ...string) incidentv1alpha1.IncidentEntry {
 	return withReboot(gpuEntry(ids...))
 }
@@ -435,7 +432,7 @@ func withReboot(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentE
 	return entry
 }
 
-// escalationOf is the Escalation request of the open impact of the GPU id in the entry rebootAfterReset.
+// escalationOf is the Escalation request of the unresolved impact of the GPU id in the entry rebootAfterReset.
 func escalationOf(id string) incidentv1alpha1.StageRequest {
 	return incidentv1alpha1.StageRequest{
 		Type:         incidentv1alpha1.StageRequestEscalation,
@@ -457,7 +454,7 @@ func copiesOf(nodeName string, ids ...string) incidentv1alpha1.IncidentEntry {
 		entry.Impact = append(entry.Impact, incidentv1alpha1.Impact{
 			Entity:         incidentv1alpha1.EntityOf(gpu(id)),
 			Reason:         xidError,
-			Agent:          copyAgent,
+			Agent:          incidentv1alpha1.CopyAgent,
 			Revision:       1,
 			RecoveryLadder: []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: reboot}},
 		})
@@ -466,7 +463,7 @@ func copiesOf(nodeName string, ids ...string) incidentv1alpha1.IncidentEntry {
 	return entry
 }
 
-// gpuDegraded is an open degradation of the GPUs ids whose recovery ladders start with a reset of the GPU.
+// gpuDegraded is an unresolved degradation of the GPUs ids whose recovery ladders start with a reset of the GPU.
 func gpuDegraded(ids ...string) incidentv1alpha1.IncidentEntry {
 	entry := gpuEntry(ids...)
 	entry.Type = incidentv1alpha1.IncidentTypeDeviceDegraded
@@ -474,7 +471,7 @@ func gpuDegraded(ids ...string) incidentv1alpha1.IncidentEntry {
 	return entry
 }
 
-// resolved returns entry with each impact resolved, as the incident service writes it after the end of each impact.
+// resolved returns entry with each impact resolved, as the incident service writes it after the resolve of each impact.
 func resolved(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEntry {
 	entry.Impact = slices.Clone(entry.Impact)
 	for i := range entry.Impact {
@@ -484,8 +481,8 @@ func resolved(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEnt
 	return entry
 }
 
-// reopened returns entry with each impact open again with the next revision, as the service writes a repeated fault.
-func reopened(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEntry {
+// unresolvedAgain returns entry with each impact unresolved again with the next revision, as the service writes it.
+func unresolvedAgain(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEntry {
 	entry.Impact = slices.Clone(entry.Impact)
 	for i := range entry.Impact {
 		entry.Impact[i].Resolved = false
@@ -512,7 +509,7 @@ func setEntries(ctx context.Context, name string, entries ...incidentv1alpha1.In
 	Expect(env.Client.Update(ctx, incident)).To(Succeed())
 }
 
-// resolveAll resolves every impact of the Incident named name, as the incident service does when the impacts end.
+// resolveAll resolves every impact of the Incident named name, as the incident service does when the impacts resolve.
 func resolveAll(ctx context.Context, name string) {
 	incident := getIncident(ctx, name)
 	for i := range incident.Spec.Incidents {

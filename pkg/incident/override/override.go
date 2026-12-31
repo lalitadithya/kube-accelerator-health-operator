@@ -13,11 +13,11 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/klog/v2"
 
-	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
+	internalvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/celrule"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
@@ -188,12 +188,12 @@ func checkLadder(ladder []incidentv1alpha1.RecoveryStep) error {
 	switch {
 	case ladder != nil && len(ladder) == 0:
 		return fmt.Errorf("the recoveryLadder has no step: %w", sharederrors.ErrInvalid)
-	case len(ladder) > incidentvalidation.MaxSteps:
-		return fmt.Errorf("the recoveryLadder has %d steps, and the limit is %d", len(ladder), incidentvalidation.MaxSteps)
+	case len(ladder) > internalvalidation.MaxSteps:
+		return fmt.Errorf("the recoveryLadder has %d steps, and the limit is %d", len(ladder), internalvalidation.MaxSteps)
 	}
 
 	for _, step := range ladder {
-		validAction := step.Action != "" && len(step.Action) <= incidentvalidation.MaxTokenLength
+		validAction := step.Action != "" && len(step.Action) <= internalvalidation.MaxTokenLength
 
 		switch {
 		case !slices.Contains(scopes, step.Scope):
@@ -206,7 +206,7 @@ func checkLadder(ladder []incidentv1alpha1.RecoveryStep) error {
 		case !validAction:
 			return fmt.Errorf(
 				"a step of the recoveryLadder needs an action of 1 to %d characters",
-				incidentvalidation.MaxTokenLength,
+				internalvalidation.MaxTokenLength,
 			)
 		}
 	}

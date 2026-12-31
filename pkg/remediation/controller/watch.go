@@ -28,12 +28,8 @@ func incidentOfRequest(_ context.Context, obj client.Object) []reconcile.Request
 
 // countEnd counts a RemediationRequest that ends in the update, by its action and its state, and lets each update pass.
 func countEnd(updateEvent event.UpdateEvent) bool {
-	oldRequest, oldOK := updateEvent.ObjectOld.(*incidentv1alpha1.RemediationRequest)
-	newRequest, newOK := updateEvent.ObjectNew.(*incidentv1alpha1.RemediationRequest)
-
-	if !oldOK || !newOK {
-		return true
-	}
+	oldRequest := updateEvent.ObjectOld.(*incidentv1alpha1.RemediationRequest)
+	newRequest := updateEvent.ObjectNew.(*incidentv1alpha1.RemediationRequest)
 
 	before, _ := remediationrequests.StateOf(oldRequest)
 	after, _ := remediationrequests.StateOf(newRequest)

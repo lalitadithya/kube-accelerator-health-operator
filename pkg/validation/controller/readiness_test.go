@@ -148,42 +148,4 @@ var _ = Describe("The readiness criteria of the ValidationRequests", func() {
 			WithTimeout(wakeTimeout).
 			Should(BeTrue())
 	})
-
-	DescribeTable("fail a NewNode request when a criterion reads a field outside the cache, with a result that names "+
-		"the field, also before a skip of its test",
-		func(ctx SpecContext, validationTest *incidentv1alpha1.ValidationTest) {
-			harness := newHarness(ctx, validationTest)
-			validationRequestName, nodeName := harness.name("vr"), harness.name("node")
-			createNode(ctx, nodeName, map[string]string{rackLabel: "rack-1"})
-
-			managedFieldsCriterion := incidentv1alpha1.ReadinessCriterion{
-				Name:       "written-by-kubelet",
-				Expression: "node.metadata.managedFields.exists(f, f.manager == 'kubelet')",
-			}
-			harness.startController(ctx, loadCriteria(managedFieldsCriterion))
-			harness.createRequestFor(
-				ctx,
-				validationRequestName,
-				incidentv1alpha1.ValidationTriggerNewNode,
-				[]string{nodeName},
-				"basic",
-			)
-
-			Eventually(func() incidentv1alpha1.ValidationPhase { return get(ctx, validationRequestName).Status.Phase }).
-				WithTimeout(wakeTimeout).
-				Should(Equal(incidentv1alpha1.ValidationPhaseFailed))
-			Expect(get(ctx, validationRequestName).Status.Results).To(Equal([]incidentv1alpha1.ValidationResult{{
-				Target:  nodeName,
-				Test:    "basic",
-				Outcome: incidentv1alpha1.ValidationOutcomeUnknown,
-				Message: "the readiness criterion written-by-kubelet reads node.metadata.managedFields, a field " +
-					"outside the cache",
-			}}))
-		},
-		Entry("a test of one node", jobTest("basic")),
-		Entry(
-			"a test that needs two nodes, which the batch policy Ignore skips for one node",
-			runnerTest("basic", withBatchMinimum(2, incidentv1alpha1.BatchFailurePolicyIgnore)),
-		),
-	)
 })

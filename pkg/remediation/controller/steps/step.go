@@ -8,8 +8,8 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
 
-// impactOpen reports whether an impact of the entry of the type on entity is open, for its agent to end.
-func impactOpen(
+// impactUnresolved reports whether an impact of the entry of the type on entity is unresolved, for its agent.
+func impactUnresolved(
 	spec *incidentv1alpha1.IncidentSpec,
 	entryType incidentv1alpha1.IncidentType,
 	entity incidentv1alpha1.EntitySelector,
@@ -20,10 +20,10 @@ func impactOpen(
 		}
 
 		for _, impact := range entry.Impact {
-			impactEntity, ok := incidentv1alpha1.ImpactEntity(&entry, &impact)
+			onEntity := incidentv1alpha1.ImpactEntity(&entry, &impact) == entity
 
-			openImpact := ok && impactEntity == entity && !impact.Resolved && len(impact.ValidationTests) == 0
-			if openImpact {
+			unresolvedImpact := onEntity && !impact.Resolved && len(impact.ValidationTests) == 0
+			if unresolvedImpact {
 				return true
 			}
 		}

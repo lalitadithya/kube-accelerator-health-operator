@@ -36,7 +36,7 @@ var (
 // pascalCase is the format of a reason: PascalCase, letters and digits.
 var pascalCase = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 
-// lowercase is the format of a component kind and of the kind of a device: lowercase letters only, such as gpu.
+// lowercase is the format of a component kind: lowercase letters only, such as gpu.
 var lowercase = regexp.MustCompile(`^[a-z]+$`)
 
 // uuidV7Name is the format of the name of a report: a UUIDv7 in lowercase, which sorts by its time.

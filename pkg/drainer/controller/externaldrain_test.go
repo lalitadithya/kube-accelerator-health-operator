@@ -158,7 +158,7 @@ var _ = Describe("A drain with the mode External", func() {
 			Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse())
 		})
 
-	It("gives the pods of a repeated fault with the same devices to the drain plugin in a new DrainRequest",
+	It("gives the pods of a new revision of the impacts with the same devices to the drain plugin in a new DrainRequest",
 		func(ctx SpecContext) {
 			createPolicy(ctx, drainRule(externalPolicy()))
 			node := createNode(ctx, nil)

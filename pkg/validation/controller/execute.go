@@ -189,7 +189,7 @@ func (r *Reconciler) testGroupTimeoutRemaining(group incidentv1alpha1.TestGroupS
 		return 0
 	}
 
-	validationTest, _ := r.testOf(&group)
+	validationTest, _ := r.Tests.Get(group.Tests[0])
 	if validationTest == nil {
 		return 0
 	}

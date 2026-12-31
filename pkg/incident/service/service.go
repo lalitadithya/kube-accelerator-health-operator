@@ -15,12 +15,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcauth"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcratelimit"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/grpcvalidation"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/authn"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/override"
+	incidentvalidation "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/validation"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
@@ -56,9 +55,6 @@ type IncidentService struct {
 	// tracer starts the span of each write of an Incident (see startWrite).
 	tracer trace.Tracer
 
-	// incidentController is the agent of the incident controller, whose impacts are copies, or empty with none.
-	incidentController string
-
 	// overrides are the override rules that the service applies at the start of each call, or nil for none.
 	overrides *override.Overrides
 }
@@ -67,13 +63,6 @@ type IncidentService struct {
 func WithReports(reports client.Client) Option {
 	return func(incidentService *IncidentService) {
 		incidentService.reports = client.WithFieldOwner(reports, sharedtypes.IncidentService)
-	}
-}
-
-// WithIncidentController sets the agent of the incident controller as namespace/name: the agent of the copies.
-func WithIncidentController(agent string) Option {
-	return func(incidentService *IncidentService) {
-		incidentService.incidentController = agent
 	}
 }
 
@@ -123,8 +112,8 @@ func NewIncidentService(
 
 		if len(names) > 0 {
 			incidentService.aggregate[entryType] = names
-			klog.InfoS("The service keeps each open incident of the entry type: a rule can need more than one "+
-				"incident of an entry",
+			klog.InfoS("The service keeps each unresolved impact of the entry type: a rule can need more than one "+
+				"impact of an entry",
 				"entryType", entryType,
 				"policies", names)
 		}
@@ -136,9 +125,7 @@ func NewIncidentService(
 // Report writes a call and its history: OK, the code of writeCode, or the code of the end of the call.
 // NVSentinel: platform-connectors/pkg/server/platform_connector_server.go: batchFailure
 func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents) (*emptypb.Empty, error) {
-	defer grpcratelimit.ReservationsFromContext(ctx).Settle()
-
-	caller := grpcauth.CallerFromContext(ctx)
+	caller := authn.CallerFromContext(ctx)
 	nodeName := caller.Node
 	agent := caller.Agent
 
@@ -212,7 +199,7 @@ func (s *IncidentService) applyOverrides(
 		return nil, nil, status.Errorf(codes.FailedPrecondition, "failed to apply the override rules: %v", err)
 	}
 
-	if err := grpcvalidation.CheckOverridden(nodeName, agent, overridden); err != nil {
+	if err := incidentvalidation.CheckOverridden(nodeName, agent, overridden); err != nil {
 		return nil, nil, status.Errorf(
 			codes.FailedPrecondition,
 			"failed to check the call after the override rules: %s",

@@ -46,7 +46,7 @@ var _ = Describe("The direct path of the controllers in the database mode", func
 	It("sends a request of the API of the Incidents straight to the apiserver with the token of the controller, and a "+
 		"request of another group to kube-apiserver",
 		func(ctx SpecContext) {
-			createIncident(ctx, apiServerClient(incidentsAdmin), "direct-path")
+			createIncident(ctx, incidentsClient(incidentsAdmin), "direct-path")
 
 			account := "direct-path-controller"
 			user := serviceaccount.MakeUsername(metav1.NamespaceDefault, account)

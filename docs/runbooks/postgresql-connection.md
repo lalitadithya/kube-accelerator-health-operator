@@ -2,10 +2,9 @@
 
 ## Overview
 
-With PostgreSQL, the apiserver keeps the resources of its database in a PostgreSQL server of your own. These are the
-`IncidentReport`s in the history mode, and also the `Incident`s in the database mode. The writes commit in groups, one
-transaction for each group, and each watch holds a `LISTEN` connection. Once a minute, one replica deletes the expired
-events of each resource, and rotates the weekly partitions of the `IncidentReport`s. This page covers the alerts
+With PostgreSQL, the apiserver keeps the `IncidentReport`s of the history mode in a PostgreSQL server of your own. The
+writes commit in groups, one transaction for each group, and each watch holds a `LISTEN` connection. Once a minute,
+one replica deletes the expired events, and rotates the weekly partitions of the `IncidentReport`s. This page covers the alerts
 `AcceleratorHealthPostgreSQLRetentionFailures` and `AcceleratorHealthPostgreSQLPartitionFailures`, and the failed
 connections.
 
@@ -45,7 +44,7 @@ SELECT count(*) FROM pg_stat_activity WHERE application_name = 'kube-accelerator
 SHOW max_connections;
 ```
 
-The apiserver writes only to a primary. Each replica opens up to 37 connections with the defaults.
+The apiserver writes only to a primary. Each replica opens up to 35 connections with the defaults.
 
 ### 3. A Failed Retention
 

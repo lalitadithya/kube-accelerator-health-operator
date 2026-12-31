@@ -32,6 +32,7 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/drainer/evaluator"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
@@ -120,7 +121,6 @@ func buildDrainer(
 	policies := loadPolicies(ctx, kinds)
 	cache := startCache(ctx, policies, kinds)
 
-	breaker.Reset()
 	Expect(breaker.Load(ctx, breakerConfig(policies, cache))).To(Succeed())
 
 	reader, err := client.NewWithWatch(controllerConfig, client.Options{
@@ -157,7 +157,7 @@ func startCache(
 ) ctrlcache.Cache {
 	GinkgoHelper()
 
-	options := healthcache.Options(policies, nil, nil, kinds)
+	options := healthcache.Options(policies, nil, &readiness.Criteria{}, kinds)
 	options.Scheme = env.Scheme
 
 	cache, err := ctrlcache.New(env.ManagerConfig, options)
@@ -297,7 +297,7 @@ func startManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) {
 	policies := loadPolicies(ctx, kinds)
 
 	options := env.ManagerOptions()
-	options.Cache = healthcache.Options(policies, nil, nil, kinds)
+	options.Cache = healthcache.Options(policies, nil, &readiness.Criteria{}, kinds)
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
@@ -744,7 +744,7 @@ func blockEvictions(ctx context.Context, namespace, key, value string) func() {
 	return unblock
 }
 
-// nodeEntry returns an open entry of the node, whose recovery is a reboot.
+// nodeEntry returns an unresolved entry of the node, whose recovery is a reboot.
 func nodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
 	return incidentv1alpha1.IncidentEntry{
 		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
@@ -758,7 +758,7 @@ func nodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
 	}
 }
 
-// gpuImpact returns the open impact on the GPU id of an entry whose recovery is a reset of the GPU.
+// gpuImpact returns the unresolved impact on the GPU id of an entry whose recovery is a reset of the GPU.
 func gpuImpact(id string) incidentv1alpha1.Impact {
 	return incidentv1alpha1.Impact{
 		Entity:         incidentv1alpha1.EntityOf(gpu(id)),
@@ -769,7 +769,7 @@ func gpuImpact(id string) incidentv1alpha1.Impact {
 	}
 }
 
-// gpuEntry returns the open entry of the GPUs, which the incident service aggregates in one entry.
+// gpuEntry returns the unresolved entry of the GPUs, which the incident service aggregates in one entry.
 func gpuEntry(gpus ...string) incidentv1alpha1.IncidentEntry {
 	entry := incidentv1alpha1.IncidentEntry{Type: incidentv1alpha1.IncidentTypeDeviceFailed}
 	for _, id := range gpus {

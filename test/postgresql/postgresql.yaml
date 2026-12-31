@@ -8,7 +8,7 @@
 # authentication. At the first start, the image makes the database
 # accelerator_health, and runs init.sql, which makes the user apiserver and its
 # schema. The image is also the image of the tests of the PostgreSQL driver:
-# Image in pkg/apiserver/storage/postgresql/postgresqltest. Change the two
+# Image in pkg/aggregatedapi/storage/postgresql/postgresqltest. Change the two
 # together.
 apiVersion: v1
 kind: ConfigMap
@@ -111,7 +111,7 @@ spec:
             - ssl_key_file=/var/run/postgresql-tls/server.key
             - -c
             - hba_file=/etc/postgresql-config/pg_hba.conf
-            # Each apiserver replica opens at most 37 connections: 27, and
+            # Each apiserver replica opens at most 35 connections: 25, and
             # 10 for the watches of the IncidentReports. The autoscaler of
             # the chart starts at most 4 replicas.
             - -c

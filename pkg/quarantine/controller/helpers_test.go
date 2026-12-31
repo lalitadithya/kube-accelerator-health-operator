@@ -32,6 +32,7 @@ import (
 	healthcache "github.com/lalitadithya/kube-accelerator-health-operator/pkg/cache"
 	incidentlock "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/lock"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
@@ -201,12 +202,11 @@ func startStageWith(ctx context.Context, nodeInformers client.Reader) *quarantin
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	stageInformers := startCache(ctx, healthcache.Options(policies, nil, nil, nil))
+	stageInformers := startCache(ctx, healthcache.Options(policies, nil, &readiness.Criteria{}, nil))
 	if nodeInformers == nil {
 		nodeInformers = stageInformers
 	}
 
-	breaker.Reset()
 	Expect(breaker.Load(ctx, breakerConfig(policies, stageInformers))).To(Succeed())
 
 	nodePatches := &atomic.Int32{}
@@ -399,7 +399,7 @@ func runController(workers int) (stop func()) {
 	Expect(err).NotTo(HaveOccurred())
 
 	options := env.ManagerOptions()
-	options.Cache = withScheme(healthcache.Options(policies, nil, nil, nil))
+	options.Cache = withScheme(healthcache.Options(policies, nil, &readiness.Criteria{}, nil))
 	options.Controller.MaxConcurrentReconciles = workers
 
 	mgr, err := env.NewManager(options, serviceAccount)
@@ -574,7 +574,7 @@ const (
 	secondMonitor = "monitors/second-gpu-monitor"
 )
 
-// checkEntry is the open entry of a report of the check on the GPU: DeviceFailed when fatal, else DeviceDegraded.
+// checkEntry is the unresolved entry of a report of the check on the GPU: DeviceFailed when fatal, else DeviceDegraded.
 func checkEntry(check, gpu string, fatal bool) incidentv1alpha1.IncidentEntry {
 	entryType := incidentv1alpha1.IncidentTypeDeviceDegraded
 	if fatal {
@@ -592,7 +592,7 @@ func checkEntry(check, gpu string, fatal bool) incidentv1alpha1.IncidentEntry {
 	}
 }
 
-// nodeEntry is the open entry of a report of the check on the node name: NodeFailed, with the node as selector.
+// nodeEntry is the unresolved entry of a report of the check on the node name: NodeFailed, with the node as selector.
 func nodeEntry(check, name string) incidentv1alpha1.IncidentEntry {
 	return incidentv1alpha1.IncidentEntry{
 		Type:     incidentv1alpha1.IncidentTypeNodeFailed,
@@ -809,7 +809,7 @@ func frozenInformers(ctx context.Context) ctrlcache.Cache {
 	policies, err := pipelinepolicy.Load(ctx, env.Client)
 	Expect(err).NotTo(HaveOccurred())
 
-	return frozenCache(ctx, healthcache.Options(policies, nil, nil, nil))
+	return frozenCache(ctx, healthcache.Options(policies, nil, &readiness.Criteria{}, nil))
 }
 
 // frozenCache returns a cache with options that has the objects of the API server as they are now, and then stops.

@@ -8,7 +8,6 @@
 // Incident. The owner reference does not block the deletion of the Incident, so the controller needs no permission for
 // its finalizers.
 //
-// A create reads the cache first, and adopts the request of the Incident with the name. A create fails while another
-// object controls the name: the Incident of another node gives ErrOtherOwner. A create of a request that the cache
-// does not have yet finds it, and the reconcile tries again.
+// A create of a request that exists, and that the cache does not have yet, returns the request. Thus the stage waits
+// for it, as after a create.
 package remediationrequests

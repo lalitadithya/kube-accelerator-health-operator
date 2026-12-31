@@ -60,10 +60,6 @@ func addNewNodeKeys(keys *Keys, rules []lifecyclepolicy.Rule, criteria *readines
 		keys.AddLabel(rule.GroupBy)
 	}
 
-	if criteria == nil {
-		return
-	}
-
 	// needed by validation and newnodegate: the fields that the readiness criteria read, also of the status
 	for _, criterion := range criteria.Items {
 		keys.AddNewNodeExpression(criterion.Expression)

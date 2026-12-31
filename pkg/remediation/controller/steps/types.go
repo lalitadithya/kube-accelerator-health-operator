@@ -26,8 +26,8 @@ type Step interface {
 	Execute(ctx context.Context) (Result, error)
 	// Cancel reports whether the step can stop now: a started Remediate or Validate cannot stop until it ends.
 	Cancel(ctx context.Context) (bool, error)
-	// IsActive reports whether the request of the step runs: a Remediate or a Validate that started and did not end.
-	IsActive(ctx context.Context) (bool, error)
+	// IsRunning reports whether the request of the step runs: a Remediate or a Validate that started and did not end.
+	IsRunning(ctx context.Context) (bool, error)
 }
 
 // State is where a step stands after Execute.

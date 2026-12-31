@@ -53,7 +53,7 @@ func f5Policies() []client.Object {
 	return []client.Object{policy}
 }
 
-// Flow F5 ends a failure during the drain: the release stops the drain, and no remediation runs.
+// Flow F5 ends a failure during the drain: the unquarantine stops the drain, and no remediation runs.
 var _ = Describe("Flow F5: a failure that ends during the drain", func() {
 	// NVSentinel: tests/fault_management_test.go: TestNodeRecoveryDuringDrain
 	// NVSentinel: tests/fault_management_test.go: TestNodeRecoveryDuringDrain: create pods and trigger drain
@@ -62,7 +62,7 @@ var _ = Describe("Flow F5: a failure that ends during the drain", func() {
 	// NVSentinel: tests/fault_management_test.go: TestNodeRecoveryDuringDrain: pods remain after drain abort
 	// NVSentinel: tests/fault_management_test.go: TestNodeRecoveryDuringDrain: node gets uncordoned after healthy event
 	// NVSentinel: tests/fault_management_test.go: TestNodeRecoveryDuringDrain: drain label cleared after recovery
-	It("stops the drain at the release when the failure ends before the timeout, keeps the pods, and skips the "+
+	It("stops the drain at the unquarantine when the impact resolves before the timeout, keeps the pods, and skips the "+
 		"remediation",
 		func(ctx SpecContext) {
 			nodeName := selectFlowNodes(ctx, "f5", framework.KWOK, 1)[0]
@@ -88,7 +88,7 @@ var _ = Describe("Flow F5: a failure that ends during the drain", func() {
 
 			start := drainStart(ctx, nodeName)
 
-			By("the end of the failure before the timeout stops the drain, and the pods stay after the timeout")
+			By("the resolve of the impact before the timeout stops the drain, and the pods stay after the timeout")
 			Expect(time.Now()).To(BeTemporally("<", start.Add(f5DeleteTimeout)))
 			f.Report(ctx, failure.Resolved())
 
@@ -106,15 +106,15 @@ var _ = Describe("Flow F5: a failure that ends during the drain", func() {
 				WithPolling(framework.Interval).
 				Should(Succeed())
 
-			By("the release skips the remediation and the validation, and the Incident goes")
+			By("the unquarantine skips the remediation and the validation, and the Incident goes")
 
-			released := waitForRelease(ctx, nodeName, states)
+			unquarantined := waitForUnquarantine(ctx, nodeName, states)
 
-			remediated := meta.FindStatusCondition(released.Status.Conditions, incidentv1alpha1.ConditionRemediated)
+			remediated := meta.FindStatusCondition(unquarantined.Status.Conditions, incidentv1alpha1.ConditionRemediated)
 			Expect(remediated).To(BeNil(), "no remediation ran, so the quarantine lifts at once")
-			Expect(released.Status.Remediation).To(BeNil(), "no remediation")
+			Expect(unquarantined.Status.Remediation).To(BeNil(), "no remediation")
 
-			quarantined := meta.FindStatusCondition(released.Status.Conditions, incidentv1alpha1.ConditionQuarantined)
+			quarantined := meta.FindStatusCondition(unquarantined.Status.Conditions, incidentv1alpha1.ConditionQuarantined)
 			Expect(quarantined).To(And(
 				HaveField("Reason", incidentv1alpha1.ReasonUnquarantined),
 				HaveField("Message", "Unquarantined"),

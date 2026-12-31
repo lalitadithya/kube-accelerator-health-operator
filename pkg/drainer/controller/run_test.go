@@ -283,7 +283,7 @@ var _ = Describe("A drain that runs", func() {
 		})
 
 	// NVSentinel: node-drainer/pkg/reconciler/nodestore_positive_test.go: TestNodeStoreDrain_HeldFaults_DrainAndRecordSucceeded/a GPU drain goes on after its fault cleared
-	It("goes on for a GPU whose impact is resolved while the impact of another GPU is open", func(ctx SpecContext) {
+	It("goes on for a GPU whose impact is resolved while the impact of another GPU is unresolved", func(ctx SpecContext) {
 		evictPolicy(ctx)
 		node := createNode(ctx, nil)
 		namespace := createNamespace(ctx)
@@ -306,13 +306,13 @@ var _ = Describe("A drain that runs", func() {
 		expectBudgetWait(ctx, reconciler, node.Name)
 		Expect(drainPlan(ctx, node.Name).Devices).To(
 			Equal([]incidentv1alpha1.EntitySelector{gpu("GPU-0"), gpu("GPU-1")}),
-			"an impact that ends does not narrow the drain",
+			"an impact that resolves does not narrow the drain",
 		)
 
 		unblock()
 
 		mustReconcile(ctx, reconciler, node.Name)
-		Expect(evicted(ctx, namespace, "gpu-0")).To(BeTrue(), "the drain evicts the pod after the impact ended")
+		Expect(evicted(ctx, namespace, "gpu-0")).To(BeTrue(), "the drain evicts the pod after the impact resolved")
 
 		endPod(ctx, namespace, "gpu-0")
 
@@ -1058,9 +1058,8 @@ var _ = Describe("A drain that runs", func() {
 					}
 
 					_, listsPods := list.(*corev1.PodList)
-					listedNamespace := (&client.ListOptions{}).ApplyOptions(opts).Namespace
 
-					changesPod := listsPods && change != nil && listedNamespace == namespace
+					changesPod := listsPods && change != nil
 					if !changesPod {
 						return nil
 					}

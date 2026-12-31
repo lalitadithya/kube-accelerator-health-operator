@@ -122,7 +122,7 @@ var _ = Describe("The maps of a call", func() {
 				And(HaveField("Reason", "GpuXidError"), HaveField("ValidationTests", Equal([]string{"dcgm-diag"}))),
 				And(HaveField("Reason", "NvLinkDown"), HaveField("ValidationTests", BeEmpty())),
 			)
-			nodeFailed := entryOfType(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
+			nodeFailed := findEntry(getIncident(ctx, name), incidentv1alpha1.IncidentTypeNodeFailed)
 			Expect(nodeFailed).To(HaveField("Impact", testsOnlyOnTheFirst))
 		})
 
@@ -137,8 +137,13 @@ var _ = Describe("The maps of a call", func() {
 			var managers []string
 
 			service := serviceOf(appliesOf(&managers), env.Client, false, nil)
-			Expect(report(ctx, service, name, deviceFailure("NvLinkDown", "GPU-0"), deviceFailure("GpuXidError", "GPU-1"))).
-				To(Succeed())
+			Expect(report(
+				ctx,
+				service,
+				name,
+				deviceFailure("NvLinkDown", "GPU-0"),
+				deviceFailure("GpuXidError", "GPU-0", "GPU-1"),
+			)).To(Succeed())
 
 			gpu0 := service.fieldManager(agent, incidentv1alpha1.IncidentTypeDeviceFailed, "gpu/GPU-0")
 			Expect(managers).To(HaveExactElements(gpu0))
@@ -149,7 +154,7 @@ var _ = Describe("The maps of a call", func() {
 				beImpact("gpu/GPU-0", "NvLinkDown", false, "COMPONENT_RESET"),
 				beImpact("gpu/GPU-1", "GpuXidError", false, "COMPONENT_RESET"),
 			)
-			Expect(entryOfType(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", deviceImpacts))
+			Expect(findEntry(incident, incidentv1alpha1.IncidentTypeDeviceFailed)).To(HaveField("Impact", deviceImpacts))
 			Expect(appliedFields(incident, gpu0)).To(And(ContainSubstring("GpuXidError"), ContainSubstring("NvLinkDown")))
 		})
 })

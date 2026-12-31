@@ -184,21 +184,28 @@ The preflight checks use this socket. See [The node-agent](node-agent.md#inciden
 
 ## Report Rules
 
-Follow these rules, so that the pipeline gets a correct state:
+A call gives the full state of each reason that it names. Follow these rules, so that the pipeline gets a correct
+state:
 
-- **Report each entity**: in each call, report the status of each of your entities, also of the healthy entities.
+- **Report each entity of a reason**: in each call, report the status of each entity of each reason that the call names.
+  Put the failed entities in a `CRITICAL` or `WARNING` incident, and the entities whose impacts resolve in a `RESOLVED`
+  incident. The apiserver resolves each unresolved impact of the reason that the call does not list as a failure.
+- **Keep your reasons**: use a fixed set of reasons, one for each class of failure that you check. Name a reason in each
+  call while it has an unresolved impact. A call does not change the impacts of a reason that it does not name.
 - **Send changes at once**: send a change as soon as you find it.
 - **Send the full state again**: send all of your state again at a period of 5 minutes or more. Then a lost call does
   no harm.
 - **Keep one ladder**: the ladder of a reason and an entity cannot change. Send the same ladder in each report.
-- **End a failure**: send the same reason and entity with the status `RESOLVED`. A later report of the failure opens the
-  impact again, and the apiserver raises its `revision`. An agent does not send the revision.
-- **Change the severity in two calls**: `CRITICAL` and `WARNING` open impacts in two entries, such as `DeviceFailed`
-  and `DeviceDegraded`. Neither severity replaces the other. To change the severity, send `RESOLVED` in one call, and
-  the new severity in the next call. The two calls are not one change: between them, the pipeline can see the end of
-  the failure.
-- **Name a test when you cannot judge**: send `validation_tests`, and do not send the incident again, or a `RESOLVED`.
-- **Use INFO for information**: an incident that needs no remediation has the status `INFO`.
+- **Resolve an impact**: report the entity with the status `RESOLVED`. A later report of the failure makes the impact
+  unresolved again, and the apiserver raises its `revision`. An agent does not send the revision.
+- **Change the severity in two calls**: `CRITICAL` and `WARNING` unresolved impacts in two entries, such as
+  `DeviceFailed` and `DeviceDegraded`. Neither severity replaces the other. To change the severity, resolve the impact
+  in one call, and send the new severity in the next call. The two calls are not one change: between them, the pipeline
+  can see the end of the failure.
+- **Name a test when you cannot judge**: send `validation_tests` once. Then leave the entity out of each call: the
+  impact stays unresolved until a passed test resolves it. The apiserver refuses a call with a `RESOLVED` of the entity.
+- **Use INFO for information**: an incident that needs no remediation has the status `INFO`. An `INFO` incident or a
+  dry run names no reason.
 - **Retry by the code**: the code of a refused call tells if the same call can pass later:
   - `UNAVAILABLE`: send the call again with a backoff. A later try can pass, such as after a lost race.
   - `RESOURCE_EXHAUSTED`: send the call again later, with a longer backoff. A limit of the apiserver refused it.
@@ -273,15 +280,14 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `RESOURCE_EXHAUSTED` | `has no request left` or `has no INFO request left` | Send the call again later. The primary limit counts the requests of each node. |
 | `RESOURCE_EXHAUSTED` | `has no state change left` | Send the call again later. An impact can change its state 2 times in 5 minutes. |
 | `RESOURCE_EXHAUSTED` | `its limit of calls in flight` | Send the call again later, with a backoff. The replica runs its most calls at one time. |
-| `FAILED_PRECONDITION` | `recoveryLadder` and `is immutable` | Send the stored ladder of the impact. |
-| `FAILED_PRECONDITION` | `which has validation tests` | Send no `RESOLVED` for an impact with tests. A passed test resolves it. |
+| `FAILED_PRECONDITION` | `the recovery ladder of the entity` and `is immutable` | Send the stored ladder of the impact. |
+| `FAILED_PRECONDITION` | `which has validation tests` | Send no `RESOLVED` for the entity of an impact with tests. A passed test resolves it. |
 | `FAILED_PRECONDITION` | `at most 8 impacts` | Send no new impact until the delete of the `Incident`. The `Incident` keeps its 8 impacts until its delete. |
 | `FAILED_PRECONDITION` | `failed to apply the override rules` | Tell the operator to correct the override rule of the message. |
 | `FAILED_PRECONDITION` | `after the override rules` | Tell the operator to correct the override rule. The rule makes the incident invalid. |
 | `UNAVAILABLE` | `unavailable` | Send the call again. The kube-apiserver did not answer a review. |
 | `UNAVAILABLE` | `the Node does not exist` | Send the call again. The cache of the `Node`s of the apiserver does not have the node yet, or the node is gone. |
-| `UNAVAILABLE` | `belongs to an earlier Node` | Send the call again. The `Incident` belongs to an earlier `Node` with the same name, or the cache has the old UID of a replaced `Node`. |
-| `UNAVAILABLE` | `failed to write the Incident` | Send the whole call again. Another write changed the `Incident`, the `Incident` waits for its delete, or the kube-apiserver did not answer. A part of the call can be in the `Incident`. |
+| `UNAVAILABLE` | `failed to write the Incident` | Send the whole call again. Another write changed the `Incident`, or the kube-apiserver did not answer. A part of the call can be in the `Incident`. |
 | `INTERNAL` | `token validation failed`, `the authorization failed` or `failed to write the Incident` | Tell the operator to check the rights of the apiserver. The kube-apiserver refused a review or a write of the apiserver. |
 | `CANCELLED` or `DEADLINE_EXCEEDED` | `context` | The agent cancelled the call, or its deadline passed before the write. Send the call again, with a longer deadline. |
 

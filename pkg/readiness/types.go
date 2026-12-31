@@ -26,8 +26,6 @@ type Criterion struct {
 	Name string
 	// Expression is the CEL expression of the criterion.
 	Expression string
-	// Uncached is the Node field outside the cache that the criterion reads, or empty.
-	Uncached string
 	// rule is the compiled expression.
 	rule *celrule.NodeRule
 }

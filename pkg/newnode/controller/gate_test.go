@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/readiness"
 )
 
 // readyLabel is the label that the readiness criterion of the specs reads.
@@ -33,7 +34,7 @@ var _ = Describe("The gate reconciler", func() {
 			rule.Tests = append(rule.Tests, incidentv1alpha1.ValidationTestReference{Name: ncclTest})
 			createPolicy(ctx, spec, rule)
 			startReconciler(ctx, 0)
-			startGateReconciler(ctx, nil)
+			startGateReconciler(ctx, &readiness.Criteria{})
 
 			node := newNode(spec, "node", nil)
 			node.Spec.Taints = append(node.Spec.Taints, otherTaint)
@@ -71,7 +72,7 @@ var _ = Describe("The gate reconciler", func() {
 			spec := specName()
 			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
 			startReconciler(ctx, period)
-			startGateReconciler(ctx, nil)
+			startGateReconciler(ctx, &readiness.Criteria{})
 
 			failed := createNode(ctx, spec, "failed", nil)
 			passed := createNode(ctx, spec, "passed", nil)
@@ -109,7 +110,7 @@ var _ = Describe("The gate reconciler", func() {
 			spec := specName()
 			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
 			startReconciler(ctx, 0)
-			startGateReconciler(ctx, nil)
+			startGateReconciler(ctx, &readiness.Criteria{})
 
 			node := createNode(ctx, spec, "node", nil)
 			validationRequest := expectValidationRequest(ctx, node)
@@ -133,7 +134,7 @@ var _ = Describe("The gate reconciler", func() {
 			spec := specName()
 			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
 			startReconciler(ctx, 0)
-			startGateReconciler(ctx, nil)
+			startGateReconciler(ctx, &readiness.Criteria{})
 
 			node := createNode(ctx, spec, "node", nil)
 			first := expectValidationRequest(ctx, node)
@@ -285,7 +286,7 @@ var _ = Describe("The gate reconciler", func() {
 			spec := specName()
 			createPolicy(ctx, spec, newNodeRule(spec, "new-nodes", dcgmTest))
 			startReconciler(ctx, 0)
-			startGateReconciler(ctx, nil)
+			startGateReconciler(ctx, &readiness.Criteria{})
 
 			node := createNode(ctx, spec, "node", nil)
 			validationRequest := expectValidationRequest(ctx, node)

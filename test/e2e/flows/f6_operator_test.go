@@ -9,7 +9,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -116,7 +115,7 @@ func f6ExpectHeld(ctx context.Context, g Gomega, nodeName string) {
 	)))
 }
 
-// F6 is the flow of an operator: an uncordon during the drain, a pause, refused writes, and the release.
+// F6 is the flow of an operator: an uncordon during the drain, a pause, and the release.
 var _ = Describe("Flow F6: an operator", func() {
 	// NVSentinel: tests/fault_management_test.go: TestManualUncordonPropagation
 	// NVSentinel: tests/fault_management_test.go: TestManualUncordonPropagation: create pods and trigger drain
@@ -125,7 +124,7 @@ var _ = Describe("Flow F6: an operator", func() {
 	// NVSentinel: tests/fault_management_test.go: TestManualUncordonPropagation: verify ND stops draining (label removed)
 	// NVSentinel: tests/fault_management_test.go: TestManualUncordonPropagation: verify pods survive past deleteAfterTimeout deadline
 	// NVSentinel: tests/fault_management_test.go: TestManualUncordonPropagation: verify FR never created CR for cancelled drain
-	It("holds the node through an uncordon, a pause and refused writes, and releases it after the reboot",
+	It("holds the node through an uncordon and a pause, and releases it after the reboot",
 		func(ctx SpecContext) {
 			nodeName := selectFlowNodes(ctx, "f6", framework.KWOK, 1)[0]
 			namespace := createFlowNamespace(ctx, "f6", "delete-after-timeout")
@@ -179,7 +178,7 @@ var _ = Describe("Flow F6: an operator", func() {
 
 			Expect(drainStart(ctx, nodeName)).To(BeTemporally("==", start))
 
-			By("the timeout deletes the pods, and the drain ends")
+			By("the timeout deletes the pods, and Drained is Succeeded")
 
 			f.WaitForPodsDeleted(ctx, namespace, pods)
 			Expect(time.Now()).To(BeTemporally(">=", start.Add(f6DrainTimeout)))
@@ -206,45 +205,9 @@ var _ = Describe("Flow F6: an operator", func() {
 				incidentv1alpha1.ReasonInProgress,
 			)
 
-			By("the operator pauses the response, and the user cannot resolve an impact or create an Incident")
+			By("the operator pauses the response")
 
 			f6SetPaused(ctx, nodeName, true)
-
-			Eventually(ctx, func(g Gomega) {
-				current, err := f.GetIncident(ctx, nodeName)
-				g.Expect(err).NotTo(HaveOccurred())
-
-				resolved := current.DeepCopy()
-				for _, entry := range resolved.Spec.Incidents {
-					for i := range entry.Impact {
-						entry.Impact[i].Resolved = true
-					}
-				}
-
-				err = f.Client.Update(ctx, resolved)
-				if err == nil {
-					StopTrying("the API accepted the resolve of an impact by a user").Now()
-				}
-
-				g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-				g.Expect(err).To(MatchError(ContainSubstring("a user changes only responsePaused")))
-			}).
-				WithTimeout(framework.Timeout).
-				WithPolling(framework.Interval).
-				Should(Succeed())
-
-			node, err := f.GetNode(ctx, nodeName)
-			Expect(err).NotTo(HaveOccurred())
-
-			userIncident := &incidentv1alpha1.Incident{
-				ObjectMeta: metav1.ObjectMeta{Name: nodeName + "-user"},
-				Spec: incidentv1alpha1.IncidentSpec{
-					NodeMeta: &incidentv1alpha1.NodeMeta{Name: node.Name, UID: node.UID},
-				},
-			}
-			err = f.Client.Create(ctx, userIncident, client.DryRunAll)
-			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-			Expect(err).To(MatchError(ContainSubstring("only the API server creates an Incident")))
 
 			By("the end of the reboot and of the failure lifts nothing while the response is paused")
 
@@ -272,7 +235,7 @@ var _ = Describe("Flow F6: an operator", func() {
 
 			f6SetPaused(ctx, nodeName, false)
 
-			released := waitForRelease(ctx, nodeName, states)
+			released := waitForUnquarantine(ctx, nodeName, states)
 			remediatedReason := incidentv1alpha1.ConditionReason(
 				released.Status.Conditions,
 				incidentv1alpha1.ConditionRemediated,

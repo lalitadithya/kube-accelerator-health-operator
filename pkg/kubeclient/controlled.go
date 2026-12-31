@@ -22,9 +22,6 @@ import (
 // ErrOwnerMismatch reports that an object with the name exists, and that another object controls it.
 var ErrOwnerMismatch = fmt.Errorf("another object controls the existing object: %w", sharederrors.ErrConflict)
 
-// ErrUnverified reports that ApplyControlled cannot read the object with the name to check what controls it.
-var ErrUnverified = fmt.Errorf("the existing object could not be verified: %w", sharederrors.ErrUnavailable)
-
 // TypedReference returns the reference to obj: the group and the kind of its type in scheme, and its name.
 func TypedReference(obj client.Object, scheme *runtime.Scheme) (corev1.TypedObjectReference, error) {
 	gvk, err := apiutil.GVKForObject(obj, scheme)
@@ -37,95 +34,60 @@ func TypedReference(obj client.Object, scheme *runtime.Scheme) (corev1.TypedObje
 
 // ApplyControlled creates obj as fieldOwner with opts, or adopts the object of owner by its name, and reports a create.
 // NVSentinel: fault-remediation/pkg/remediation/remediation.go: FaultRemediationClient.createMaintenanceCR
-func ApplyControlled[T Object[T]](
+func ApplyControlled(
 	ctx context.Context,
 	kubeClient client.Client,
 	live client.Reader,
 	owner client.Object,
-	obj T,
+	obj *unstructured.Unstructured,
 	fieldOwner string,
 	opts ...client.CreateOption,
 ) (bool, error) {
-	logger := klog.FromContext(ctx)
-	kind := kindOf(obj)
+	existing := &unstructured.Unstructured{}
+	existing.SetGroupVersionKind(obj.GroupVersionKind())
 
-	for range createAttempts {
-		existing := newObject(obj)
-
-		err := live.Get(ctx, client.ObjectKeyFromObject(obj), existing)
-		if err != nil {
-			if !apierrors.IsNotFound(err) {
-				return false, fmt.Errorf("%w: failed to read %s %s: %w", ErrUnverified, kind, obj.GetName(), err)
-			}
-
-			created, err := create(ctx, kubeClient, obj, fieldOwner, opts)
-			if err != nil {
-				if !apierrors.IsAlreadyExists(err) {
-					return created, fmt.Errorf("failed to apply %s %s: %w", kind, obj.GetName(), err)
-				}
-
-				logger.V(4).Info("The object exists, but the read did not find it", "kind", kind, "name", obj.GetName())
-
-				continue
-			}
-
-			return created, nil
+	err := live.Get(ctx, client.ObjectKeyFromObject(obj), existing)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return false, fmt.Errorf("failed to read %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 
-		if !metav1.IsControlledBy(existing, owner) {
-			return false, OwnerError(existing, owner)
+		if err := Create(ctx, kubeClient, obj, fieldOwner, opts...); err != nil {
+			return false, fmt.Errorf("failed to create %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 
-		existing.DeepCopyInto(obj)
-
-		return false, nil
+		return true, nil
 	}
 
-	return false, fmt.Errorf(
-		"%w: %s %s exists at each create, and is gone at each read",
-		ErrUnverified,
-		kind,
-		obj.GetName(),
-	)
+	if !metav1.IsControlledBy(existing, owner) {
+		return false, OwnerError(existing, owner)
+	}
+
+	existing.DeepCopyInto(obj)
+
+	return false, nil
 }
 
-// OwnerError returns the error for obj, which owner does not control: also ErrOtherOwner for an owner of its kind.
+// OwnerError returns the error for obj, which owner does not control.
 func OwnerError(obj, owner client.Object) error {
-	ownerKind := kindOf(owner)
-
-	controller := metav1.GetControllerOf(obj)
-
-	otherOwnerOfKind := controller != nil && controller.Kind == ownerKind && controller.Name != owner.GetName()
-	if otherOwnerOfKind {
-		return fmt.Errorf(
-			"%w: %w: %s %s is controlled by %s %s",
-			ErrOwnerMismatch,
-			sharederrors.ErrOtherOwner,
-			kindOf(obj),
-			obj.GetName(),
-			ownerKind,
-			controller.Name,
-		)
-	}
-
 	return fmt.Errorf(
 		"%w: %s %s is not controlled by %s %s",
 		ErrOwnerMismatch,
 		kindOf(obj),
 		obj.GetName(),
-		ownerKind,
+		kindOf(owner),
 		owner.GetName(),
 	)
 }
 
-// create creates obj as fieldOwner with opts in its span, with no creation time, no status and the trace context.
-func create(
+// Create creates obj as fieldOwner with opts in its span, with no creation time, no status and the trace context.
+func Create(
 	ctx context.Context,
 	kubeClient client.Client,
 	obj client.Object,
 	fieldOwner string,
-	opts []client.CreateOption,
-) (_ bool, err error) {
+	opts ...client.CreateOption,
+) (err error) {
 	kind := kindOf(obj)
 
 	ctx, span := tracing.Start(
@@ -142,12 +104,12 @@ func create(
 
 	gvk, err := apiutil.GVKForObject(obj, kubeClient.Scheme())
 	if err != nil {
-		return false, fmt.Errorf("failed to find the kind of the object: %w", err)
+		return fmt.Errorf("failed to find the kind of the object: %w", err)
 	}
 
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
 	if err != nil {
-		return false, fmt.Errorf("failed to convert the object: %w", err)
+		return fmt.Errorf("failed to convert the object: %w", err)
 	}
 
 	apply := &unstructured.Unstructured{Object: content}
@@ -157,17 +119,17 @@ func create(
 
 	createOptions := append([]client.CreateOption{client.FieldOwner(fieldOwner)}, opts...)
 	if err := kubeClient.Create(ctx, apply, createOptions...); err != nil {
-		return false, fmt.Errorf("failed to create the object: %w", err)
+		return fmt.Errorf("failed to create the object: %w", err)
 	}
 
 	logger := klog.FromContext(ctx)
 	logger.V(4).Info("Created the object", "kind", kind, "name", obj.GetName())
 
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(apply.Object, obj); err != nil {
-		return true, fmt.Errorf("failed to read the created object: %w", err)
+		return fmt.Errorf("failed to read the created object: %w", err)
 	}
 
-	return true, nil
+	return nil
 }
 
 // GetCachedOrLive reads the object of key into obj from cache, else from live, and reports whether the object exists.
@@ -194,14 +156,6 @@ func GetCachedOrLive(
 	}
 
 	return true, nil
-}
-
-// newObject returns an empty object of the type and the kind of like, to read an object into.
-func newObject[T client.Object](like T) T {
-	fresh := reflect.New(reflect.TypeOf(like).Elem()).Interface().(T)
-	fresh.GetObjectKind().SetGroupVersionKind(like.GetObjectKind().GroupVersionKind())
-
-	return fresh
 }
 
 // kindOf returns the kind of obj for the messages: the kind that obj carries, else the name of its Go type.

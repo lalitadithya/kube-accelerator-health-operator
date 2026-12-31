@@ -54,7 +54,7 @@ name of the node:
 The incident service skips an incident with the status INFO or the dry-run
 flag. It merges each other incident into the failures of the Incident, and drops
 the new impacts of a failure that no rule of the PipelinePolicies selects. It
-never drops the end of a failure. A rule that fails to evaluate at the start
+never drops the resolve of an impact. A rule that fails to evaluate at the start
 stops the apiserver.
 
 The apiserver also serves the preflight webhook. Each container of the Pod
@@ -109,11 +109,6 @@ The apiserver serves the IncidentReports in the aggregated API group
 api.accelerator-health.node.x-k8s.io, from {{ $database }}. The chart has
 no CRD of them.
 {{- end }}
-{{- if include "kube-accelerator-health-operator.incidentWebhook" . }}
-The webhook {{ .Release.Namespace }}-incidents checks the writes of the Incidents. It
-has the failure policy Fail: while no apiserver is ready, each write of the spec
-of an Incident fails.
-{{- end }}
 {{- end }}
 
 {{- $apiserverPods := add1 (ternary .Values.apiserver.autoscaling.maxReplicas .Values.apiserver.replicas .Values.apiserver.autoscaling.enabled) }}
@@ -132,9 +127,9 @@ The controller-manager runs the controllers in one Deployment, with --controller
 
 The controllers:
 
-- quarantine: quarantines the nodes of the open Incidents, and lifts the
+- quarantine: quarantines the nodes of the unresolved Incidents, and lifts the
   quarantine when an Incident is resolved and its remediation succeeded, or
-  when the failures ended before their repair.
+  when the impacts resolved before their repair.
 - drainer: moves the workloads off the quarantined nodes.
 - remediation: remediates the drained nodes with RemediationRequests, and
   validates the entities with ValidationRequests after their failures resolve.
@@ -150,10 +145,11 @@ The controllers:
   accelerator-health.node.x-k8s.io/aggregate-to-preflight lets it read the
   PodGroups of a scheduler.
 - incident: deletes each Incident with no impact one minute after its
-  creation, each resolved Incident after the release of its node, and each
-  Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}. It resolves the faults that a passed
-  validation ends. It exports the open entries and the state of each node as
-  the gauges accelerator_health_incident_entry_open and
+  creation, each resolved Incident after the unquarantine of its node, and each
+  Incident with no activity for {{ .Values.controllerManager.incident.incidentTTL }}. It resolves the impacts with
+  validation tests after Remediated is Succeeded. It exports the unresolved entries
+  and the state of each node as the gauges
+  accelerator_health_incident_entry_unresolved and
   accelerator_health_incident_state.
   The garbage collector deletes the Incident of a gone or replaced Node.
 {{- if include "kube-accelerator-health-operator.reportReaper" . }}
@@ -231,7 +227,7 @@ it takes no pods.
 {{- end }}
 
 The delete of an Incident leaves the quarantine of its node. Record the
-quarantine plan of each node that the quarantine stage did not release:
+quarantine plan of each node that the quarantine stage did not unquarantine:
 
   kubectl get incidents -o json | jq '[.items[] | select(.status.quarantine.plan) | select(any(.status.conditions[]?; .type == "Quarantined" and .reason == "Unquarantined") | not) | {node: .metadata.name, plan: .status.quarantine.plan}]' > quarantine-plans.json
 

@@ -246,11 +246,11 @@ func f7WaitingIncidents(ctx context.Context, nodeNames []string) ([]string, erro
 
 	for _, incident := range incidents.Items {
 		paused := incident.Spec.ResponsePaused
-		open := !incidentv1alpha1.IncidentResolved(&incident.Spec)
+		unresolved := !incidentv1alpha1.IncidentResolved(&incident.Spec)
 		hasQuarantined := meta.FindStatusCondition(incident.Status.Conditions, incidentv1alpha1.ConditionQuarantined) != nil
 		ofNodes := slices.Contains(nodeNames, incident.Name)
 
-		waitsForReset := !paused && open && !hasQuarantined && ofNodes
+		waitsForReset := !paused && unresolved && !hasQuarantined && ofNodes
 		if waitsForReset {
 			waiting = append(waiting, incident.Name)
 		}
@@ -577,7 +577,7 @@ var _ = Describe("Flow F7: a mass failure", func() {
 			Expect(reportNames).To(HaveLen(len(resent)))
 			Expect(reportNames).To(HaveKey(created.Name))
 
-			By("the end of the failure of the opted-out node adds a report")
+			By("the RESOLVED of the opted-out node adds a report")
 
 			optedOutEnd := f7Failure(optedOut, run).Resolved()
 			f.Report(ctx, optedOutEnd)
@@ -645,21 +645,21 @@ var _ = Describe("Flow F7: a mass failure", func() {
 			_, err = f.GetIncident(ctx, goneNodeName)
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "error: %v", err)
 
-			By("the end of the failure releases the other nodes of the pool")
+			By("the RESOLVED reports unquarantine the other nodes of the pool")
 
 			remaining := slices.DeleteFunc(slices.Clone(pool), func(nodeName string) bool {
 				return nodeName == goneNodeName
 			})
 
-			ends := make([]*framework.IncidentBuilder, 0, len(remaining))
+			resolvedReports := make([]*framework.IncidentBuilder, 0, len(remaining))
 			for _, nodeName := range remaining {
-				ends = append(ends, f7Failure(nodeName, run).Resolved())
+				resolvedReports = append(resolvedReports, f7Failure(nodeName, run).Resolved())
 			}
 
-			f.Report(ctx, ends...)
+			f.Report(ctx, resolvedReports...)
 
 			for _, nodeName := range remaining {
-				waitForRelease(ctx, nodeName, states[nodeName])
+				waitForUnquarantine(ctx, nodeName, states[nodeName])
 			}
 
 			f7ExpectNotQuarantined(ctx, Default, optedOut)

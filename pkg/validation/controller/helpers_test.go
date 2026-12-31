@@ -296,7 +296,7 @@ func newHarness(ctx context.Context, tests ...*incidentv1alpha1.ValidationTest) 
 	DeferCleanup(harness.deleteTestObjects)
 
 	harness.tests = loadTests(ctx, tests...)
-	harness.reconciler = NewReconciler(cached, informers, apiReader, harness.tests, harness.namespace, nil)
+	harness.reconciler = NewReconciler(cached, informers, apiReader, harness.tests, harness.namespace, &readiness.Criteria{})
 
 	return harness
 }

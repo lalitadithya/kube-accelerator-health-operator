@@ -19,7 +19,7 @@ const (
 	ConditionCoolOff = "CoolOff"
 	// ReasonCoolOffSuccess is the reason of CoolOff when it is True: the impacts of the entity resolved in the cool-down.
 	ReasonCoolOffSuccess = "CoolOffSuccess"
-	// ReasonCoolOffFailure is the reason of CoolOff when it is False: an impact stayed open after the cool-down.
+	// ReasonCoolOffFailure is the reason of CoolOff when it is False: an impact stayed unresolved after the cool-down.
 	ReasonCoolOffFailure = "CoolOffFailure"
 )
 

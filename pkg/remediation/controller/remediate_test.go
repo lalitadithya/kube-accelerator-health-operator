@@ -17,7 +17,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
@@ -315,7 +314,7 @@ var _ = Describe("The plan of the remediation", func() {
 			Expect(failed.Status.Remediation).To(Equal(planned.Status.Remediation), "the plan stays")
 		})
 
-	It("is not made when no entry is open", func(ctx SpecContext) {
+	It("is not made when no entry has an unresolved impact", func(ctx SpecContext) {
 		reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 		name := drainedNode(ctx, rebootEntries)
 		resolveAll(ctx, name)
@@ -445,7 +444,6 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 			for range 2 {
 				_, err := reconcileOnce(ctx, reconciler, name)
 				Expect(err).To(MatchError(kubeclient.ErrOwnerMismatch))
-				Expect(err).NotTo(MatchError(sharederrors.ErrOtherOwner))
 			}
 
 			Expect(remediatedOf(ctx, name)).To(beCondition(
@@ -469,26 +467,6 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 				"Remediate: waiting for the RemediationRequest "+rebootName,
 			))
 		})
-
-	// NVSentinel: fault-remediation/pkg/reconciler/reconciler_test.go: TestPerformRemediationWithUnsupportedAction
-	It("fails an impact with no recovery ladder, and creates no request for it", func(ctx SpecContext) {
-		reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
-		name := drainedNode(ctx, func(string) []incidentv1alpha1.IncidentEntry {
-			entry := gpuEntry("GPU-0")
-			entry.Impact[0].RecoveryLadder = nil
-
-			return []incidentv1alpha1.IncidentEntry{entry}
-		})
-
-		mustReconcile(ctx, reconciler, name)
-
-		Expect(remediationRequestsOf(ctx, name)).To(BeEmpty())
-		Expect(remediatedOf(ctx, name)).To(beCondition(
-			metav1.ConditionFalse,
-			incidentv1alpha1.ReasonFailed,
-			"gpu GPU-0 has no first recovery action",
-		))
-	})
 })
 
 var _ = Describe("The RemediationRequest", func() {
@@ -525,7 +503,7 @@ var _ = Describe("The CoolOff step", func() {
 			Expect(remediatedOf(ctx, name)).To(HaveField("Reason", incidentv1alpha1.ReasonInProgress))
 		})
 
-	It("fails the remediation when the cool-down ends with an impact open, and runs no validation",
+	It("fails the remediation when the cool-down ends with an impact unresolved, and runs no validation",
 		func(ctx SpecContext) {
 			policies := loadPolicies(ctx, withTests(remediateRule("all", matchAll()), dcgmDiag))
 			name := drainedNode(ctx, rebootEntries)
@@ -538,14 +516,14 @@ var _ = Describe("The CoolOff step", func() {
 			Expect(remediatedOf(ctx, name)).To(beCondition(
 				metav1.ConditionFalse,
 				incidentv1alpha1.ReasonFailed,
-				"The impacts of Node "+name+" stayed open for the cool-down of 1m0s after the RemediationRequest "+
+				"The impacts of Node "+name+" stayed unresolved for the cool-down of 1m0s after the RemediationRequest "+
 					requestName,
 			))
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty())
 		})
 
-	It("does not wait for a target whose open impacts all resolve on the validation: the ValidationRequest starts "+
-		"at once, and Remediated is Succeeded while the impacts stay open",
+	It("does not wait for a target whose unresolved impacts all resolve on the validation: the ValidationRequest starts "+
+		"at once, and Remediated is Succeeded while the impacts stay unresolved",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(
 				loadPolicies(ctx, withTests(remediateRule("all", matchAll()), dcgmDiag)),
@@ -578,7 +556,7 @@ var _ = Describe("The CoolOff step", func() {
 			)
 		})
 
-	It("waits for a target that also has an open impact that does not resolve on the validation, as before, and "+
+	It("waits for a target that also has an unresolved impact that does not resolve on the validation, as before, and "+
 		"starts the ValidationRequest when the agent resolves that impact",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(
@@ -939,7 +917,7 @@ var _ = Describe("The stored plan", func() {
 			Expect(getRemediationRequest(ctx, second)).NotTo(BeNil(), "GPU-1 runs after the ladder of GPU-0 ends")
 		})
 
-	It("follows only the active request of the old ladder while an entry of a higher type waits for the drain, and "+
+	It("follows only the running request of the old ladder while an entry of a higher type waits for the drain, and "+
 		"starts no next step of the old ladder",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
@@ -967,7 +945,7 @@ var _ = Describe("The stored plan", func() {
 			Expect(getRemediationRequest(ctx, fieldDiagName)).To(BeNil())
 		})
 
-	It("counts at a lower type the requests that ended before an escalation: with its impact still open, the GPU "+
+	It("counts at a lower type the requests that ended before an escalation: with its impact still unresolved, the GPU "+
 		"moves to its next device recovery step",
 		func(ctx SpecContext) {
 			policies := loadPolicies(ctx, remediateRule("all", matchAll()))
@@ -1022,7 +1000,7 @@ var _ = Describe("The ladder of an entity", func() {
 			))
 		})
 
-	It("moves to the next recovery step when the cool-off ends with the impact open, records CoolOffFailure on the "+
+	It("moves to the next recovery step when the cool-off ends with the impact unresolved, records CoolOffFailure on the "+
 		"RemediationRequest, and keeps it when the impact resolves later",
 		func(ctx SpecContext) {
 			policies := loadPolicies(ctx, remediateRule("all", matchAll()))
@@ -1072,8 +1050,8 @@ var _ = Describe("The ladder of an entity", func() {
 		Expect(getRemediationRequest(ctx, remediationrequests.RequestName(name, gpu("GPU-0"), fieldDiag, 1))).NotTo(BeNil())
 	})
 
-	It("runs the ladder of a repeated fault again from its first step, with new requests: the passed validation of "+
-		"the earlier revision does not count",
+	It("runs the ladder of a new revision of the impact again from its first step, with new requests: the passed "+
+		"validation ofthe earlier revision does not count",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(
 				loadPolicies(ctx, withTests(remediateRule("all", matchAll()), dcgmDiag)),
@@ -1088,7 +1066,7 @@ var _ = Describe("The ladder of an entity", func() {
 			mustReconcile(ctx, reconciler, name)
 			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded))
 
-			setEntries(ctx, name, reopened(rebootThenSupport(name)[0]))
+			setEntries(ctx, name, unresolvedAgain(rebootThenSupport(name)[0]))
 			collectLogs(ctx, name)
 			mustReconcile(ctx, reconciler, name)
 
@@ -1136,29 +1114,6 @@ var _ = Describe("The ladder of an entity", func() {
 		))
 	})
 
-	It("fails at a step on a node group, after the steps before it", func(ctx SpecContext) {
-		reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
-		entry := gpuEntry("GPU-0")
-		entry.Impact[0].RecoveryLadder = append(
-			entry.Impact[0].RecoveryLadder,
-			incidentv1alpha1.RecoveryStep{Scope: incidentv1alpha1.ScopeNodeGroup, Action: "RESET_RACK"},
-		)
-		name := drainedNode(ctx, gpuEntries(entry))
-		mustReconcile(ctx, reconciler, name)
-		resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
-
-		reportRemediationRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
-		mustReconcile(ctx, reconciler, name)
-
-		Expect(remediatedOf(ctx, name)).To(beCondition(
-			metav1.ConditionFalse,
-			incidentv1alpha1.ReasonFailed,
-			"The recovery step RESET_RACK of gpu GPU-0 acts on the scope NODE_GROUP, which is wider than the entry "+
-				"DeviceFailed: the remediation does not support node groups",
-		))
-		Expect(remediationRequestsOf(ctx, name)).To(ConsistOf(HaveField("Name", resetName)))
-	})
-
 	It("fails before any request an entity whose impacts give a merged ladder of more than 16 steps, and stores it",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
@@ -1182,7 +1137,7 @@ var _ = Describe("The ladder of an entity", func() {
 			Expect(remediationStatus(ctx, name).Plan.Targets).To(ConsistOf(HaveField("RecoveryLadder", HaveLen(18))))
 		})
 
-	It("starts the ladder of a later impact of the entity only after the active step ends, from its first step",
+	It("starts the ladder of a later impact of the entity only after the running step ends, from its first step",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, rebootEntries)
@@ -1212,8 +1167,8 @@ var _ = Describe("The ladder of an entity", func() {
 })
 
 var _ = Describe("The escalation of a ladder at a step on the node", func() {
-	It("asks for the escalation of the open impact, waits while the impact is open, and ends with success when the "+
-		"impact resolves, with the escalation request kept",
+	It("asks for the escalation of the unresolved impact, waits while the impact is unresolved, and ends with success "+
+		"when theimpact resolves, with the escalation request kept",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(rebootAfterReset("GPU-0")))
@@ -1247,7 +1202,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			Expect(remediationStatus(ctx, name).Requests).To(Equal([]incidentv1alpha1.StageRequest{escalationOf("GPU-0")}))
 		})
 
-	It("asks for the escalation of a repeated fault with its revision, in place of the request of the earlier "+
+	It("asks for the escalation of a new revision of the impact, in place of the request of the earlier "+
 		"revision",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
@@ -1264,7 +1219,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			resolveAll(ctx, name)
 			mustReconcile(ctx, reconciler, name)
 
-			setEntries(ctx, name, reopened(rebootAfterReset("GPU-0")))
+			setEntries(ctx, name, unresolvedAgain(rebootAfterReset("GPU-0")))
 			collectLogs(ctx, name)
 			mustReconcile(ctx, reconciler, name)
 			reportRemediationRequest(
@@ -1296,7 +1251,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 
 			reportRemediationRequest(ctx, first, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
 			mustReconcile(ctx, reconciler, name)
-			Expect(getRemediationRequest(ctx, second)).To(BeNil(), "GPU-1 waits while the impact of GPU-0 is open")
+			Expect(getRemediationRequest(ctx, second)).To(BeNil(), "GPU-1 waits while the impact of GPU-0 is unresolved")
 
 			deviceEntry := rebootAfterReset("GPU-0", "GPU-1")
 			deviceEntry.Impact[0].Resolved = true
@@ -1393,8 +1348,8 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			)))
 		})
 
-	DescribeTable("ends a ladder at an escalation with no open impact as Failed after a failed validation with only "+
-		"the tests of the rule, or after a failed step when it escalated nothing, else with success",
+	DescribeTable("ends a ladder at an escalation with no unresolved impact as Failed after a failed validation with "+
+		"onlythe tests of the rule, or after a failed step when it escalated nothing, else with success",
 		func(
 			ctx SpecContext,
 			entry incidentv1alpha1.IncidentEntry,
@@ -1414,8 +1369,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			Expect(remediationStatus(ctx, name).Requests).To(requests)
 		},
 		Entry(
-			"a failed validation of the reset, with the impact resolved: no escalation, and no RemediationRequest of "+
-				"the reboot",
+			"a failed validation of the reset, with the impact resolved: no escalation, and no RemediationRequest ofthe reboot",
 			rebootAfterReset("GPU-0"),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
 				failValidation(ctx, reconciler, name)
@@ -1448,7 +1402,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			BeEmpty(),
 		),
 		Entry(
-			"a repeated fault whose reset fails after its impact resolves keeps its failure: the escalation of the "+
+			"a new revision of the impact whose reset fails after it resolves keeps its failure: the escalation of the "+
 				"earlier revision does not count",
 			rebootAfterReset("GPU-0"),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
@@ -1469,7 +1423,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 					"Remediated with no test: gpu GPU-0",
 				), "the escalation ends the first revision")
 
-				setEntries(ctx, name, reopened(rebootAfterReset("GPU-0")))
+				setEntries(ctx, name, unresolvedAgain(rebootAfterReset("GPU-0")))
 				collectLogs(ctx, name)
 				mustReconcile(ctx, reconciler, name)
 				resolveAll(ctx, name)
@@ -1486,7 +1440,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			Equal([]incidentv1alpha1.StageRequest{escalationOf("GPU-0")}),
 		),
 		Entry(
-			"a passed validation of one GPU, and a second GPU whose reset fails while its impact is open: the "+
+			"a passed validation of one GPU, and a second GPU whose reset fails while its impact is unresolved: the "+
 				"escalation runs, and the message names each group",
 			rebootAfterReset("GPU-0", "GPU-1"),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
@@ -1528,7 +1482,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			Equal([]incidentv1alpha1.StageRequest{escalationOf("GPU-1")}),
 		),
 		Entry(
-			"tests on the impact: the failed validation gives the open impact to the node, and the escalation ends "+
+			"tests on the impact: the failed validation gives the unresolved impact to the node, and the escalation ends "+
 				"with success when the impact resolves",
 			resolvedOnValidation(rebootAfterReset("GPU-0"), gpuBurn),
 			func(ctx context.Context, reconciler *Reconciler, name string) {

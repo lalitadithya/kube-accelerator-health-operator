@@ -3,9 +3,9 @@
 //
 // plan returns the first action that applies to one Incident, and apply does it with one write:
 //
-//  1. Reap: the Incident has no impact at one minute, or it is resolved and released, or it had no activity for the
-//     TTL. The delete has UID and resourceVersion preconditions.
-//  2. Resolve: Remediated is Succeeded at the generation. Mark resolved the open impacts with validation tests.
+//  1. Reap: the Incident has no impact at one minute, or it is resolved and unquarantined, or it had no activity for
+//     the TTL. The delete has UID and resourceVersion preconditions.
+//  2. Resolve: Remediated is Succeeded at the generation. Mark resolved the unresolved impacts with validation tests.
 //  3. Escalate: a copy differs from its Escalation request at its current revision. Apply the copies.
 //
 // With no action, the reconcile requeues at the wait of the TTL rule. A pause stops Resolve and the TTL rule of no

@@ -43,10 +43,6 @@ func AddChange(ctx context.Context, object client.Object, conditions []metav1.Co
 
 // stateChanged reports whether condition has a status or a reason other than the condition of its type in conditions.
 func stateChanged(conditions []metav1.Condition, condition metav1.Condition) bool {
-	if condition.Type == "" {
-		return false
-	}
-
 	current := meta.FindStatusCondition(conditions, condition.Type)
 
 	return current == nil || current.Status != condition.Status || current.Reason != condition.Reason

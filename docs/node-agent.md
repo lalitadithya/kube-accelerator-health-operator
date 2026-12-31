@@ -77,7 +77,8 @@ each node. A check on the node calls it with no token and no TLS:
 4. It returns the reply of the apiserver to the check, also `UNAVAILABLE`. It does not send a call again.
 
 The node and the agent of each relayed incident come from the token of the node-agent. Thus the agent of each impact is
-`<namespace>/node-agent`.
+`<namespace>/node-agent`. A call gives the full state of each reason that it names. Thus two checks on a node must
+not report the same reason through the relay.
 
 ### Let the Pipeline Act on Relayed Incidents
 

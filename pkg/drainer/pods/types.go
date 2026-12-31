@@ -18,7 +18,7 @@ const (
 	evictionError = "error"
 )
 
-// PodFilter selects the pods of the drain mode of an action.
+// PodFilter selects the pods of the drain scope.
 // NVSentinel: node-drainer/pkg/informers/informers.go: PodFilter
 type PodFilter func(*corev1.Pod) bool
 

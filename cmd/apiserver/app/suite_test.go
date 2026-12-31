@@ -20,8 +20,8 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/server"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/storage/mongodb/mongodbtest"
+	aggregatedapiserver "github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/server"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/mongodb/mongodbtest"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
@@ -251,13 +251,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	incidentsOptions := apiservertesting.Options{Clock: readWriteOptions.Clock, MongoDB: replicaSet}
 
-	incidentsServer, err = apiservertesting.StartTestServer(
-		ctx,
-		kubeconfig,
-		certDir,
-		incidentsOptions,
-		"--incident-controller-service-account="+metav1.NamespaceDefault+":"+incidentControllerAccount,
-	)
+	incidentsServer, err = apiservertesting.StartTestServer(ctx, kubeconfig, certDir, incidentsOptions)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(incidentsServer.Stop)
 
@@ -341,7 +335,7 @@ func groupClient(config *rest.Config) *rest.RESTClient {
 	groupConfig := rest.CopyConfig(config)
 	groupConfig.APIPath = "/apis"
 	groupConfig.GroupVersion = &incidentv1alpha1.APIGroupVersion
-	groupConfig.NegotiatedSerializer = server.Codecs.WithoutConversion()
+	groupConfig.NegotiatedSerializer = aggregatedapiserver.Codecs.WithoutConversion()
 
 	restClient, err := rest.RESTClientFor(groupConfig)
 	Expect(err).NotTo(HaveOccurred())

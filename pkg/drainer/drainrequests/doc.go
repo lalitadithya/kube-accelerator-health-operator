@@ -6,5 +6,6 @@
 //
 // A request has incidentRef, the reference to its Incident in the API group that serves the Incidents, the node and
 // the pods. A plugin reads the failure from the Incident. The Incident controls each request: the request goes with
-// the Incident, and a change of the request queues the Incident. The owner reference does not block its deletion.
+// the Incident, and a change of the request queues the Incident. The owner reference does not block its deletion. A
+// create of a request that exists, and that the cache does not have yet, returns the request: the drain waits for it.
 package drainrequests

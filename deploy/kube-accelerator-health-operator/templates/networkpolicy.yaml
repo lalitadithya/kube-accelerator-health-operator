@@ -1,7 +1,7 @@
 # The ingress of each pod of the namespace of the release. Each pod of this namespace can call each port. Each source
-# can call the secure port of the apiserver. There, the kube-apiserver calls the webhooks, and the API of the resources
-# of the database. Kubernetes always lets the kubelet probe the pods of its node. The operator adds a NetworkPolicy for
-# each caller of another namespace.
+# can call the secure port of the apiserver. There, the kube-apiserver calls the preflight webhook, and the API of the
+# resources of the database. Kubernetes always lets the kubelet probe the pods of its node. The operator adds a
+# NetworkPolicy for each caller of another namespace.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

@@ -120,7 +120,7 @@ apiserver:
       - RequestReceived
       rules:
       - level: None
-        nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/metrics", "/version", "/openapi/*", "/api", "/api/*", "/apis", "/apis/*", "/preflight/*", "/incidents/validate"]
+        nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/metrics", "/version", "/openapi/*", "/api", "/api/*", "/apis", "/apis/*", "/preflight/*"]
       - level: Metadata
         verbs: ["get", "list", "watch"]
       - level: Request

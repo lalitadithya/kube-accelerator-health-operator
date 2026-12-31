@@ -44,8 +44,8 @@ var _ = Describe("The escalation of a reconcile", func() {
 		),
 	)
 
-	It("resolves the copy when its source resolves, keeps it resolved when the source opens again, and opens it at "+
-		"the escalation of the repeated failure with the count and the tests of the source",
+	It("resolves the copy when its source resolves, keeps it resolved when the source is unresolved again, and makes it "+
+		"unresolved atthe escalation of the repeated failure with the count and the tests of the source",
 		func(ctx SpecContext) {
 			name := uniqueName("sync")
 			node := createNode(ctx, name)
@@ -70,7 +70,7 @@ var _ = Describe("The escalation of a reconcile", func() {
 			Expect(impactOf(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed, copyOf(impact))).
 				To(Equal(resolvedImpact(copyOf(impact))))
 
-			By("the source opens again with other tests, and the request of the earlier failure stays")
+			By("the source is unresolved again with other tests, and the request of the earlier failure stays")
 			repeated := withTests(impact)
 			repeated.Revision = 2
 			Expect(report(ctx, name, deviceEntry(incidentv1alpha1.IncidentTypeDeviceFailed, repeated))).To(Succeed())
@@ -93,7 +93,7 @@ var _ = Describe("The escalation of a reconcile", func() {
 			Expect(impactOf(ctx, name, incidentv1alpha1.IncidentTypeNodeFailed, copyOf(impact))).To(Equal(copyOf(repeated)))
 		})
 
-	It("keeps one copy of two sources with the same entity and reason, open while one of them is open",
+	It("keeps one copy of two sources with the same entity and reason, unresolved while one of them is unresolved",
 		func(ctx SpecContext) {
 			name := uniqueName("sources")
 			node := createNode(ctx, name)
@@ -135,7 +135,7 @@ var _ = Describe("The escalation of a reconcile", func() {
 				To(Equal(resolvedImpact(copyOf(first))))
 		})
 
-	It("resolves the sources of an open copy with validation tests after the validation of the node plan, then the "+
+	It("resolves the sources of an unresolved copy with validation tests after the validation of the node plan, then the "+
 		"copy in the next reconcile, and writes no more",
 		func(ctx SpecContext) {
 			name := uniqueName("tested")
@@ -175,7 +175,7 @@ var _ = Describe("The escalation of a reconcile", func() {
 			Expect(counted.copies.Load()).To(BeEquivalentTo(2))
 
 			reconcileOnce(ctx, reconciler, name)
-			Expect(getIncident(ctx, name).Generation).To(Equal(incident.Generation), "no resolve and reopen loop")
+			Expect(getIncident(ctx, name).Generation).To(Equal(incident.Generation), "no loop of resolved and unresolved")
 		})
 
 	It("copies each impact of an Incident at the cap of impacts: the copies do not count", func(ctx SpecContext) {

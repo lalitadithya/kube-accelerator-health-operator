@@ -3,7 +3,7 @@
 ## Overview
 
 The apiserver keeps the resources of its database in MongoDB or PostgreSQL. These are the `IncidentReport`s in the
-history mode, and also the `Incident`s in the database mode. It serves them as an aggregated API. In the database
+history mode, and also the `Incident`s in the database mode, with MongoDB. It serves them as an aggregated API. In the database
 mode, a watch of the database fills the watch cache of the `Incident`s. This page covers these alerts:
 
 | Alert | Fires when |

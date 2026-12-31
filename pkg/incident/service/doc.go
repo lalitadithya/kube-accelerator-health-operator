@@ -1,26 +1,28 @@
 // Package service is the IncidentServiceV1 gRPC API of the apiserver.
 //
-// The interceptors run first: the call limit, authentication, authorization, validation and the rate limits. Report
-// applies the override rules, and checks the result again with no Role check. Then it runs processIncidents while the
-// history creates the IncidentReports of the call together, until historyWait after the write. processIncidents runs
-// these steps:
+// Report writes each call after the override rules, while the history creates its IncidentReports.
 //
-//  1. Maps hold the resolves by reason, and the impacts by entry type and field manager.
+// A call gives the full state of each reason that it names; INFO incidents and dry runs name none. The steps:
 //
-//  2. A loop skips INFO and dry runs, and adds the other impacts to a map.
+//  1. Convert the unresolved impacts into entries. With no named reason, stop.
 //
-//  3. The live read gets the Incident. With none, a call that opens nothing ends; else an empty one is used.
+//  2. Read the Incident, or an empty one.
 //
-//  4. A loop applies the resolves to each live entry. A RESOLVED of a device ends a node-entry impact only when no
-//     device entry has an open impact. Then the loop adds the impacts of the call by key, unless no rule selects the
-//     merged entry.
+//  3. Merge each unresolved impact: its ladder stays, and at most 8 impacts are not copies.
 //
-//  5. The write checks refuse a deleted Incident, another ladder for a stored impact, a RESOLVED for an open impact
-//     with tests, and more than 8 impacts.
+//  4. Resolve each unlisted unresolved impact of a named reason. An impact with tests stays unresolved: a RESOLVED of
+//     it refuses the call.
 //
-//  6. With no change, the call writes nothing. Else the service creates the Incident when needed, and applies each
-//     changed manager.
+//  5. Drop the unresolved impacts in an entry that no rule selects, and keep the resolved impacts.
 //
-// A refusal that a retry cannot pass replies FailedPrecondition. A fault of the rights of the apiserver replies
-// Internal. Other errors, also a lost race, reply Unavailable.
+//  6. Create an absent Incident with the UID of its cached Node: a gone Node refuses the call.
+//
+//  7. Apply the field manager of each impact that steps 3 to 5 changed, with force.
+//
+//  8. Count the write, and keep the tokens of the changes.
+//
+// No check reads the Node of a stored Incident: the garbage collector deletes the Incident of a replaced Node.
+//
+// A refusal replies FailedPrecondition, and writes nothing. A fault of the rights of the apiserver replies Internal.
+// Other errors, also a lost race, reply Unavailable.
 package service

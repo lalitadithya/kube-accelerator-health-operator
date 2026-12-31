@@ -3,7 +3,6 @@ package steps
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 
@@ -12,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
-	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/remediation/remediationrequests"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
@@ -44,10 +42,6 @@ func (s *Remediate) Execute(ctx context.Context) (result Result, err error) {
 
 	remediationRequest, err := s.find(ctx)
 	if err != nil {
-		if errors.Is(err, sharederrors.ErrOtherOwner) {
-			return Result{State: Failed, Message: "Cannot remediate " + entityName(s.Entity) + ": " + err.Error()}, nil
-		}
-
 		return Result{}, fmt.Errorf("failed to find the RemediationRequest of %s: %w", s.Action, err)
 	}
 
@@ -112,18 +106,18 @@ func (s *Remediate) find(ctx context.Context) (*incidentv1alpha1.RemediationRequ
 	return remediationRequest, nil
 }
 
-// Cancel reports whether the step can stop: its RemediationRequest is not active.
+// Cancel reports whether the step can stop: its RemediationRequest does not run.
 func (s *Remediate) Cancel(ctx context.Context) (bool, error) {
-	active, err := s.IsActive(ctx)
+	running, err := s.IsRunning(ctx)
 	if err != nil {
 		return false, fmt.Errorf("failed to check the RemediationRequest %s: %w", s.Name, err)
 	}
 
-	return !active, nil
+	return !running, nil
 }
 
-// IsActive reports whether the RemediationRequest of the step runs: in progress, or in deletion.
-func (s *Remediate) IsActive(ctx context.Context) (bool, error) {
+// IsRunning reports whether the RemediationRequest of the step runs: in progress, or in deletion.
+func (s *Remediate) IsRunning(ctx context.Context) (bool, error) {
 	remediationRequest := &incidentv1alpha1.RemediationRequest{}
 
 	err := s.Client.Get(ctx, client.ObjectKey{Name: s.Name}, remediationRequest)

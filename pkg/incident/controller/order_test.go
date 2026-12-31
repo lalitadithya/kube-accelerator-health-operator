@@ -31,18 +31,18 @@ var _ = Describe("The reap of an Incident", func() {
 			Expect(gone(ctx, name)).To(BeTrue())
 		},
 		Entry(
-			"the impacts are resolved, and the quarantine stage released the node",
+			"the impacts are resolved, and the quarantine stage unquarantined the node",
 			func(ctx context.Context, name string) *testingclock.FakePassiveClock {
-				createIncident(ctx, name, createNode(ctx, name).UID, resolved(openNodeEntry(name)))
+				createIncident(ctx, name, createNode(ctx, name).UID, resolved(unresolvedNodeEntry(name)))
 				recordQuarantine(ctx, name, incidentv1alpha1.ReasonUnquarantined)
 
 				return clockAt(ctx, name, 0)
 			},
 		),
 		Entry(
-			"the open Incident had no activity for the TTL",
+			"the unresolved Incident had no activity for the TTL",
 			func(ctx context.Context, name string) *testingclock.FakePassiveClock {
-				createIncident(ctx, name, createNode(ctx, name).UID, openNodeEntry(name))
+				createIncident(ctx, name, createNode(ctx, name).UID, unresolvedNodeEntry(name))
 
 				return clockAt(ctx, name, testTTL)
 			},

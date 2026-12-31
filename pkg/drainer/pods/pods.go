@@ -28,23 +28,22 @@ var ErrDisruptionBudget = fmt.Errorf(
 	sharederrors.ErrRefused,
 )
 
-// FindEvictablePodsInNamespaceAndNode returns the cached pods of the node in namespace that the drain of devices moves.
+// FindEvictablePods returns the cached pods of the node that selected picks, and that the drain of devices moves.
 // NVSentinel: node-drainer/pkg/informers/informers.go: Informers.FindEvictablePodsInNamespaceAndNode
-func FindEvictablePodsInNamespaceAndNode(
+func FindEvictablePods(
 	ctx context.Context,
 	reader client.Reader,
 	kinds incidentv1alpha1.DeviceKinds,
-	namespace string,
 	nodeName string,
 	devices []incidentv1alpha1.EntitySelector,
 	testNamespace string,
 	notReadyTimeout time.Duration,
 	now time.Time,
-	podFilters ...PodFilter,
+	selected PodFilter,
 ) ([]*corev1.Pod, error) {
 	list := &corev1.PodList{}
 
-	err := reader.List(ctx, list, client.InNamespace(namespace), client.MatchingFields{healthcache.NodeIndex: nodeName})
+	err := reader.List(ctx, list, client.MatchingFields{healthcache.NodeIndex: nodeName})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pods by index: %w", err)
 	}
@@ -53,7 +52,7 @@ func FindEvictablePodsInNamespaceAndNode(
 
 	for idx := range list.Items {
 		pod := &list.Items[idx]
-		if matchesPodFilters(pod, podFilters) {
+		if selected(pod) {
 			pods = append(pods, pod)
 		}
 	}
@@ -66,18 +65,6 @@ func FindEvictablePodsInNamespaceAndNode(
 	}
 
 	return pods, nil
-}
-
-// matchesPodFilters reports whether every non-nil filter selects the pod.
-// NVSentinel: node-drainer/pkg/informers/informers.go: matchesPodFilters
-func matchesPodFilters(pod *corev1.Pod, filters []PodFilter) bool {
-	for _, filter := range filters {
-		if filter != nil && !filter(pod) {
-			return false
-		}
-	}
-
-	return true
 }
 
 // filterEvictablePods drops the pipeline pods, the ended pods, and in a full drain the stuck or unready pods.
@@ -399,34 +386,8 @@ func ForceDeletePods(ctx context.Context, clientset kubernetes.Interface, pods [
 // podDeletionPreconditions returns the UID and the resourceVersion of the observed pod as deletion preconditions.
 // NVSentinel: node-drainer/pkg/informers/informers.go: podDeletionPreconditions
 func podDeletionPreconditions(pod *corev1.Pod) *metav1.Preconditions {
-	preconditions := &metav1.Preconditions{}
-	if pod.UID != "" {
-		preconditions.UID = new(pod.UID)
+	return &metav1.Preconditions{
+		UID:             new(pod.UID),
+		ResourceVersion: new(pod.ResourceVersion),
 	}
-
-	if pod.ResourceVersion != "" {
-		preconditions.ResourceVersion = new(pod.ResourceVersion)
-	}
-
-	return preconditions
-}
-
-// Namespaces returns the sorted namespaces of the cached pods of the node.
-// NVSentinel: node-drainer/pkg/informers/informers.go: Informers.GetNamespacesMatchingPattern
-func Namespaces(ctx context.Context, reader client.Reader, nodeName string) ([]string, error) {
-	list := &corev1.PodList{}
-
-	err := reader.List(ctx, list, client.MatchingFields{healthcache.NodeIndex: nodeName})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list the pods of node %s: %w", nodeName, err)
-	}
-
-	namespaces := make([]string, 0, len(list.Items))
-	for i := range list.Items {
-		namespaces = append(namespaces, list.Items[i].Namespace)
-	}
-
-	slices.Sort(namespaces)
-
-	return slices.Compact(namespaces), nil
 }

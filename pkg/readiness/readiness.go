@@ -130,10 +130,13 @@ func compileCriterion(spec incidentv1alpha1.ReadinessCriterion, before []Criteri
 		return Criterion{}, fmt.Errorf("failed to find the fields that the criterion %s reads: %w", spec.Name, err)
 	}
 
+	if uncached != "" {
+		return Criterion{}, fmt.Errorf("the readiness criterion %s reads %s, a field outside the cache", spec.Name, uncached)
+	}
+
 	return Criterion{
 		Name:       spec.Name,
 		Expression: spec.Expression,
-		Uncached:   uncached,
 		rule:       rule,
 	}, nil
 }
@@ -160,17 +163,6 @@ func checkLimits(spec incidentv1alpha1.ReadinessCriterion, before []Criterion) e
 	isValidExpression := spec.Expression != "" && len(spec.Expression) <= maxExpressionLength
 	if !isValidExpression {
 		return fmt.Errorf("the criterion %s needs an expression of 1 to %d characters", spec.Name, maxExpressionLength)
-	}
-
-	return nil
-}
-
-// Uncached returns the first criterion that reads a Node field outside the cache, or nil.
-func (c *Criteria) Uncached() *Criterion {
-	for i := range c.Items {
-		if c.Items[i].Uncached != "" {
-			return &c.Items[i]
-		}
 	}
 
 	return nil

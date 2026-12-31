@@ -79,7 +79,7 @@ func withDrain(pipelineRule incidentv1alpha1.PipelineRule, enabled bool) inciden
 	return pipelineRule
 }
 
-// entryOf returns an open entry of entryType with one impact: a device entry names a GPU, else it selects node-a.
+// entryOf returns an unresolved entry of entryType with one impact: a device entry names a GPU, else it selects node-a.
 func entryOf(entryType incidentv1alpha1.IncidentType) *incidentv1alpha1.IncidentEntry {
 	impact := incidentv1alpha1.Impact{Reason: "GpuXidError", Agent: "monitors/gpu-health-monitor"}
 

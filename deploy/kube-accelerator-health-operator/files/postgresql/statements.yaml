@@ -2,8 +2,7 @@
 # file, and the apiserver reads it at its start. An unknown name, or a name with no statement, stops the start.
 # Before the first write, PostgreSQL must PREPARE each statement that is not DDL. A refusal stops the start.
 # For each resource, the apiserver replaces the names in braces. {schema} is the quoted name of the schema. {meta},
-# {objects} and {events} are the quoted names of the tables of the resource. {eventsKey} is the quoted name of the
-# index of its events.
+# {objects} and {events} are the quoted names of the tables of the resource.
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: PostgreSQLStatements
 metadata:
@@ -11,9 +10,7 @@ metadata:
 spec:
   # The setup is one transaction under an advisory lock. It runs the statements create* only when a table is absent.
   setupLock: SELECT pg_advisory_xact_lock($1)
-  tablesExist: |-
-    SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AND to_regclass($3) IS NOT NULL
-      AND to_regclass($4) IS NOT NULL
+  tablesExist: SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AND to_regclass($3) IS NOT NULL
   schemaExists: SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)
   createSchema: CREATE SCHEMA {schema}
   createMeta: |-
@@ -23,12 +20,6 @@ spec:
     )
   # The counter starts at the revision 1 of an empty resource.
   createCounter: INSERT INTO {meta} (revision) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM {meta})
-  createObjects: |-
-    CREATE TABLE IF NOT EXISTS {objects} (
-      key bytea PRIMARY KEY,
-      value bytea NOT NULL,
-      mod_revision bigint NOT NULL
-    )
   # The history has a range partition of its keys for each week, and no default partition.
   createHistoryObjects: |-
     CREATE TABLE IF NOT EXISTS {objects} (
@@ -36,18 +27,14 @@ spec:
       value bytea NOT NULL,
       mod_revision bigint NOT NULL
     ) PARTITION BY RANGE (key)
-  # An event holds the value before and after its write, and its time.
+  # An event holds the key and the value of a create, and its time.
   createEvents: |-
     CREATE TABLE IF NOT EXISTS {events} (
       revision bigint PRIMARY KEY,
       key bytea NOT NULL,
-      value bytea,
-      prev_revision bigint NOT NULL,
-      prev_value bytea,
+      value bytea NOT NULL,
       at timestamptz NOT NULL DEFAULT now()
     )
-  # The reads of an older revision use this index.
-  createEventsKey: CREATE INDEX IF NOT EXISTS {eventsKey} ON {events} (key, revision)
   readRevision: SELECT revision FROM {meta}
   # The statistics of PostgreSQL give the estimate, with no scan of the table $1 and its partitions. With no
   # statistics, the estimate is 0.
@@ -64,79 +51,45 @@ spec:
   lockRevision: SELECT revision FROM {meta} FOR UPDATE
   # The revisions of the entries of the keys $1. Under the row lock of the counter, no other write changes them.
   readGroupEntries: SELECT key, mod_revision FROM {objects} WHERE key = ANY($1::bytea[])
-  # The writes $1 to $5 of a group, in order: the revision, the key, the value, the delete, and the mod revision that
-  # the write replaces, or 0. Each write gets its event with the value that it replaces. The last write of each key
-  # sets its entry. Then the counter gets the last revision, and $6 gets one notification.
+  # The creates $1 to $3 of a group, in order: the revision, the key and the value. Each create gets its entry and its
+  # event. Then the counter gets the last revision, and $4 gets one notification.
   writeGroup: |-
     WITH writes AS (
       SELECT *
-      FROM unnest($1::bigint[], $2::bytea[], $3::bytea[], $4::boolean[], $5::bigint[])
-        AS writes(revision, key, value, deleted, prev_revision)
+      FROM unnest($1::bigint[], $2::bytea[], $3::bytea[]) AS writes(revision, key, value)
     ), events AS (
-      INSERT INTO {events} (revision, key, value, prev_revision, prev_value)
-      SELECT writes.revision, writes.key, CASE WHEN writes.deleted THEN NULL ELSE writes.value END,
-        writes.prev_revision, objects.value
+      INSERT INTO {events} (revision, key, value)
+      SELECT revision, key, value
       FROM writes
-      LEFT JOIN {objects} AS objects ON objects.key = writes.key AND writes.prev_revision > 0
       RETURNING revision
-    ), last_writes AS (
-      SELECT DISTINCT ON (key) key, value, deleted, revision
-      FROM writes
-      ORDER BY key, revision DESC
-    ), deleted_entries AS (
-      DELETE FROM {objects} AS objects
-      USING last_writes
-      WHERE objects.key = last_writes.key AND last_writes.deleted
-    ), stored_entries AS (
+    ), entries AS (
       INSERT INTO {objects} (key, value, mod_revision)
-      SELECT key, value, revision FROM last_writes WHERE NOT deleted
-      ON CONFLICT (key) DO UPDATE
-      SET value = excluded.value, mod_revision = excluded.mod_revision
+      SELECT key, value, revision
+      FROM writes
     ), counter AS (
       UPDATE {meta} SET revision = (SELECT max(revision) FROM writes)
     )
-    SELECT pg_notify($6, max(revision)::text) FROM events
-  # The current revision and the revision of the oldest kept event, in one snapshot.
-  readRevisions: SELECT revision, (SELECT min(revision) FROM {events}) FROM {meta}
+    SELECT pg_notify($4, max(revision)::text) FROM events
   # The entries of the keys from $1 to $2 at the revision $3, in key order. With a NULL $2, the range has no end.
-  # It reads at most $4 entries, or all for a NULL $4. An entry that changed after $3 comes from its next event.
+  # It reads at most $4 entries, or all for a NULL $4. An entry never changes, so the entries of $3 are those created
+  # up to $3.
   readRange: |-
-    SELECT key, value, mod_revision FROM (
-        SELECT key, value, mod_revision
-        FROM {objects}
-        WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
-      UNION ALL
-        SELECT key, prev_value, prev_revision
-        FROM (
-          SELECT DISTINCT ON (key) key, prev_value, prev_revision
-          FROM {events}
-          WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND revision > $3
-          ORDER BY key, revision
-        ) AS first_events
-        WHERE prev_revision > 0
-    ) AS entries ORDER BY key LIMIT $4
+    SELECT key, value, mod_revision
+    FROM {objects}
+    WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
+    ORDER BY key
+    LIMIT $4
   # The count of the entries of readRange, with no limit.
   countRange: |-
-    SELECT count(*) FROM (
-        SELECT key, value, mod_revision
-        FROM {objects}
-        WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
-      UNION ALL
-        SELECT key, prev_value, prev_revision
-        FROM (
-          SELECT DISTINCT ON (key) key, prev_value, prev_revision
-          FROM {events}
-          WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND revision > $3
-          ORDER BY key, revision
-        ) AS first_events
-        WHERE prev_revision > 0
-    ) AS entries
+    SELECT count(*)
+    FROM {objects}
+    WHERE key >= $1 AND ($2::bytea IS NULL OR key < $2) AND mod_revision <= $3
   # One snapshot gives the current revision and the next $2 events after $1, or one row with no event.
   readEvents: |-
-    SELECT meta.revision, events.revision, events.key, events.deleted, events.value, events.prev_revision
+    SELECT meta.revision, events.revision, events.key, events.value
     FROM {meta} AS meta
     LEFT JOIN LATERAL (
-      SELECT revision, key, value IS NULL AS deleted, coalesce(value, prev_value) AS value, prev_revision
+      SELECT revision, key, value
       FROM {events}
       WHERE revision > $1
       ORDER BY revision

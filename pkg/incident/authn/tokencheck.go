@@ -1,0 +1,38 @@
+package authn
+
+import (
+	"encoding/base64"
+	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// checkTokenForm refuses a token that is absent, longer than MaxTokenLength, or not a compact JWS of base64url parts.
+func checkTokenForm(token string, present bool) error {
+	switch {
+	case !present:
+		return status.Error(codes.Unauthenticated, "the request has no token")
+	case len(token) > MaxTokenLength:
+		return status.Errorf(
+			codes.Unauthenticated,
+			"the bearer token has %d bytes: a token has at most %d bytes",
+			len(token),
+			MaxTokenLength,
+		)
+	}
+
+	parts := strings.SplitN(token, ".", jwsParts+1)
+	if len(parts) != jwsParts {
+		return status.Errorf(codes.Unauthenticated, "the bearer token is not a compact JWS of %d parts", jwsParts)
+	}
+
+	for _, part := range parts {
+		decoded, err := base64.RawURLEncoding.DecodeString(part)
+		if err != nil || len(decoded) == 0 {
+			return status.Error(codes.Unauthenticated, "the bearer token has a part that is empty or not base64url")
+		}
+	}
+
+	return nil
+}

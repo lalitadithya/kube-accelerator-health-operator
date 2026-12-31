@@ -26,7 +26,7 @@ health check (agent) --report--> apiserver --writes--> Incident (one for each no
                                                           |
    +------------------------------------------------------+
    v
- quarantine --> drain --> log collection --> remediation (with validation tests) --> release
+ quarantine --> drain --> log collection --> remediation (with validation tests) --> unquarantine
 ```
 
 - **Agents** report incidents to the incident gRPC API of the apiserver. The **node-agent** runs on each node: it
@@ -34,13 +34,13 @@ health check (agent) --report--> apiserver --writes--> Incident (one for each no
 - The **apiserver** is the front door. It checks each report, and writes the failures into the `Incident` of the node.
   It is the only writer of the `Incident` spec.
 - The **controller-manager** runs one controller for each stage: quarantine, drain, log collection and remediation.
-  Each stage records its progress in its condition in the status of the `Incident`. The release lifts the quarantine.
+  Each stage records its progress in its condition in the status of the `Incident`. Unquarantine lifts the quarantine.
 - The other controllers: the incident controller deletes old `Incident`s, and the validation controller runs the
   tests. The newnode controllers hold new nodes until their tests pass. The preflight controller checks the pods of a
   workload, and the incidentreport controller deletes old reports.
 - A `PipelinePolicy` tells each stage what to do. The processes read the policies only when they start.
-- Storage modes of the `Incident`s and the `IncidentReport`s (the history): custom resources in etcd (the default),
-  MongoDB or PostgreSQL.
+- Storage modes of the `Incident`s and the `IncidentReport`s (the history): custom resources in etcd (the default) or
+  MongoDB. The history can also go into PostgreSQL.
 - Stack: Go (the version is in `go.mod`), controller-runtime, `k8s.io/apiserver`, Ginkgo v2, Gomega and envtest. The
   chart uses Helm, and the e2e uses kind, Tilt and KWOK. See `docs/OVERVIEW.md` for more.
 
@@ -131,11 +131,14 @@ make e2e E2E_FLAGS="--ginkgo.focus=<regexp>"
 
 - `api/v1alpha1`: the API types, their helpers, and the keys and fixed values of our labels, annotations, taints and
   finalizers.
-- `api/internalversion`: the internal API of the apiserver, and the Go checks of the writes of an `Incident`.
+- `api/internalversion`: the internal API of the apiserver, and the Go checks of the `IncidentReport`s.
 - `cmd/apiserver`, `cmd/controller-manager`, `cmd/node-agent`: the three binaries, in the layout of kube-apiserver.
-- `pkg/apiserver`: the aggregated apiserver, the incident gRPC API with its authentication, rate limits and audit, and
-  the storage modes.
-- `pkg/incident`: the incident service (the write path of the reports), the incident controller and the lock.
+- `pkg/aggregatedapi`: the Kubernetes REST side of the apiserver: the aggregated API server, its registry, its
+  authorization, the storage modes and the generated OpenAPI.
+- `pkg/incident`: the incident gRPC API: its `server` and options, `authn`, `authz`, `audit`, `ratelimit`, `validation`
+  and `convert`. Also the incident service (the write path of the reports), the incident controller and the lock. The
+  two server packages do not import each other: `cmd/apiserver/app` composes them.
+- `pkg/auditfile`: the folder of the audit files of the apiserver, its lock and its prune.
 - `pkg/quarantine`, `pkg/drainer`, `pkg/logcollector`, `pkg/remediation`: the stages. Each one has a `controller`
   package, and other packages for its helpers.
 - `pkg/validation`, `pkg/newnode`, `pkg/preflight`: the tests, the gate of the new nodes, and the checks of workloads.
@@ -152,6 +155,11 @@ make e2e E2E_FLAGS="--ginkgo.focus=<regexp>"
 ### Names and Layout
 
 - Use one name for one concept in all places. An escalation ladder is never "escalation steps" in another file.
+- A name in code, a log, a metric, a span, a comment or a doc uses the word of the API field or value. Then a reader
+  does not guess. An impact is resolved or unresolved: never `open`, `ended`, `closed`, `active` or `failing`. The
+  statuses of a report are `CRITICAL`, `WARNING`, `INFO` and `RESOLVED`. A condition and its reasons use their API
+  names: the end of a quarantine is the unquarantine (the operation `Unquarantine`, the reason `Unquarantined`), not a
+  release.
 - A function name says what the function does. A variable or field name says what it holds. Use a one-letter name
   only for a loop variable or a method receiver.
 - When a signature is longer than the line limit (120), put each parameter on its own line. A struct literal has one
@@ -168,6 +176,8 @@ make e2e E2E_FLAGS="--ginkgo.focus=<regexp>"
 - Add no generic and no interface before a second type or a second implementation needs it.
 - Add no function of one line that only forwards a call. Constructors, interface methods and the steps of a
   controller stay.
+- A function that only specs call is dead code. The dead-code check of `make lint` skips only the packages that exist
+  for the specs, such as `pkg/testenv`. Its script also lists a few fixed exceptions, each with its reason.
 - A controller run is a "reconcile". Never call it a "pass" in code, comments, logs or docs. A log message uses the
   past tense: "Skipped the reconcile: ...". A test still "passes".
 - Use strings and constants as they are: never change their case (no `strings.ToLower` or `strings.ToUpper` on them).
@@ -226,6 +236,8 @@ case err != nil:
   error is outside this rule. Call it only inside the nil check, or with an error that cannot be nil, such as a new
   error. Such a function maps the error to a bool, a code, a label, an event or another error, and it can take more
   parameters.
+- A kind assertion in a spec, such as a Gomega matcher on `apierrors.IsNotFound(err)`, is not a branch, so it needs no
+  nil check.
 
 ### Logs, Metrics and Traces
 
@@ -250,6 +262,10 @@ case err != nil:
   `types.go` keeps the types with no methods.
 - A constant that means the same in two or more packages lives once in `pkg/types`. API concepts stay in the API
   package. Import `pkg/types` as `sharedtypes`, because many files also import `k8s.io/apimachinery/pkg/types`.
+- Packages with the same name get a fixed alias each, in each file: `pkg/incident/server` as `incidentserver` and
+  `pkg/aggregatedapi/server` as `aggregatedapiserver`, `pkg/incident/audit` as `incidentaudit` and
+  `k8s.io/apiserver/pkg/audit` as `kubeaudit`, `pkg/incident/validation` as `incidentvalidation` and
+  `api/internalversion/validation` as `internalvalidation`.
 - The keys and the fixed values of our labels, annotations, taints and finalizers are constants in `api/v1alpha1`. A
   key and its value sit together.
 - `_test.go` files and generated files keep their own types and constants.
@@ -288,8 +304,9 @@ case err != nil:
 - Opinionated APIs: no cluster-wide configuration and no implicit default. When a policy does not name an action, no
   stage does it. A stage that no rule turns on writes no status.
 - A Kubernetes-native integration (a resource with its own controller) needs no plugin.
-- The processes read the policies once at start. No process writes status into a policy. A bad rule stops the start
-  with an error that names the rule.
+- The processes read the policies once at start. No process writes status into a policy.
+- Bad data at the start stops the start, with an error that names the item: a rule of a policy, a field of a
+  configuration file, or another input that a process reads at its start. No check of such data runs at run time.
 - No migrations: each install is a fresh install. Change the API and the storage in place, and keep no old fields.
 - The `controller` package of a stage holds only controller logic. Its helpers go into other packages of the stage,
   such as `pkg/quarantine/node`, with a clear import alias, such as `quarantinenode`.
@@ -345,7 +362,7 @@ case err != nil:
 - Write no spec of metrics, logs, traces or generated code. Write no spec of a function that only calls a library,
   such as a flag registration. No spec reads a metric, also not as a probe.
 - The e2e specs are full user flows: a report, the quarantine, the drain, the log collection, the remediation, the
-  validation and the release. A case that a flow does not need goes into an envtest spec.
+  validation and the unquarantine. A case that a flow does not need goes into an envtest spec.
 - Time each test run and each check with `time`, such as `time make lint`. Give each duration in the hand-back, also
   a short one. Use `GOFLAGS=-count=1` for the tests, because `go test` reuses the cached results of a package.
 
@@ -435,7 +452,7 @@ When the maintainer asks for a tree hash, make it with a temporary index, never 
 ## Troubleshooting
 
 - `go test` prints `(cached)`: the run reused old results. Add `-count=1`.
-- `make lint` reports dead code: remove the code, or call it from a binary or a spec.
+- `make lint` reports dead code: remove the code, or call it from a binary.
 - A spec fails with `Forbidden`: the role of the controller in the chart needs the verb.
 - A killed `make test` left containers: remove only the containers that your run made, by name or by ID. Never run
   the `*-test-clean` targets, and never remove containers by label: other runs on the host use the same labels.

@@ -149,6 +149,19 @@ var _ = Describe("The log collection", func() {
 		Expect(getPod(ctx, pod.Name).UID).NotTo(Equal(pod.UID))
 	})
 
+	It("waits with no error for its pod when the pod exists, and the cache does not have it yet", func(ctx SpecContext) {
+		reconciler, _ := newCollector(loadPolicies(ctx, collectRule(true)), podFile)
+		name := drainedNode(ctx, nodeEntries)
+		podName := logcollectorpod.Name(getIncident(ctx, name).UID, incidentv1alpha1.IncidentTypeNodeFailed, 1)
+		createUncachedPod(ctx, name, podName)
+
+		Expect(mustReconcile(ctx, reconciler, name)).To(Equal(reconcile.Result{}))
+		Expect(logCollectedOf(getIncident(ctx, name))).To(And(
+			beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress, collectingMessage+podName),
+			HaveField("Message", Equal(collectingMessage+podName)),
+		))
+	})
+
 	It("records Succeeded with the cause when the API server refuses the pod of the pod file, so that the remediation "+
 		"goes on",
 		func(ctx SpecContext) {
@@ -350,7 +363,7 @@ var _ = Describe("The log collection", func() {
 })
 
 var _ = Describe("The logcollector controller in a manager", func() {
-	It("makes the pod when the drain ends, and records Succeeded when the pod ends", func(ctx SpecContext) {
+	It("makes the pod when Drained is Succeeded, and records Succeeded when the pod ends", func(ctx SpecContext) {
 		policies := loadPolicies(ctx, collectRule(true))
 		name := uniqueName("node")
 		createNode(ctx, name)

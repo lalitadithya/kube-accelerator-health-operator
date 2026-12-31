@@ -284,23 +284,7 @@ func (r *Reconciler) desired(
 		}
 	}
 
-	data := gang.Data(gangID, expectedCount, peers)
-
-	size := 0
-	for _, value := range data {
-		size += len(value)
-	}
-
-	if size > corev1.MaxSecretSize {
-		return nil, nil, fmt.Errorf(
-			"the data of the gang %s has %d bytes, and a ConfigMap holds at most %d bytes",
-			gangID,
-			size,
-			corev1.MaxSecretSize,
-		)
-	}
-
-	return gang.OwnerReference(podGroup), data, nil
+	return gang.OwnerReference(podGroup), gang.Data(gangID, expectedCount, peers), nil
 }
 
 // write creates the gang ConfigMap of req, or applies data to it if it has PreflightLabel and owner, and else fails.

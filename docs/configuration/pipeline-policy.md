@@ -91,7 +91,7 @@ The variable `incident` has each field of one entry, also the fields with no val
 | `incident.impact[].entity` | map or null | The device of the impact, as `kind` and `match`. Null for an impact of the node. |
 | `incident.impact[].reason` | string | The reason of the impact. |
 | `incident.impact[].agent` | string | The agent of the impact, as `namespace/name`. |
-| `incident.impact[].resolved` | bool | True after the end of the impact. |
+| `incident.impact[].resolved` | bool | True after the resolve of the impact. |
 | `incident.impact[].recoveryLadder` | list or null | The steps of the impact, each with `scope` and `action`. |
 | `incident.impact[].validationTests` | list or null | The tests of the impact. |
 
@@ -104,7 +104,7 @@ incident.impact.exists(i, i.entity != null && i.entity.kind == 'gpu')
 incident.impact.all(i, i.agent.startsWith('gpu-health/'))
 ```
 
-The release evaluates no rule: it lifts the parts of the stored quarantine plan. Thus a rule that does not match a
+The unquarantine evaluates no rule: it lifts the parts of the stored quarantine plan. Thus a rule that does not match a
 resolved entry cannot keep a node quarantined. See [Quarantine](../quarantine.md#rule-based-decisions-with-cel).
 
 ### The Node Variable
@@ -130,8 +130,8 @@ The pipeline joins the rules of all the policies in one order:
 3. In one policy, the place of the rule.
 
 For each stage, the first rule that has the policy of the stage, and that matches, decides. Each stage reads the
-selected entry of the `Incident`: the open entry of the highest type. When no entry is open, the rules read each
-entry, for the release of the node.
+selected entry of the `Incident`: the unresolved entry of the highest type. When no entry has an unresolved impact, the
+rules read each entry, for the unquarantine of the node.
 
 ## Stage Policies and the Chain of Stages
 
@@ -149,13 +149,13 @@ A stage starts only when the stage before it succeeded. A stage does not write w
 the policy has `enabled: false`. Then the later stages do not start. The log collection is the exception: with
 no rule, `LogCollected` becomes `True`, and the remediation goes on.
 
-The release does not wait for a stage that did not start. When the failures end, the quarantine stage releases the
-node with no test.
+The unquarantine does not wait for a stage that did not start. When the impacts resolve, the quarantine stage
+unquarantines the node with no test.
 
 ## The Apiserver and the Rules
 
 The apiserver reads the rules at its start. It keeps a new impact only when a rule of any stage can select its entry.
-It drops the new impacts of an entry that no rule selects, and logs the drop. It never drops the end of a failure.
+It drops the new impacts of an entry that no rule selects, and logs the drop. It never drops the resolve of an impact.
 
 ## A Rule That Fails
 

@@ -17,18 +17,18 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/stage"
 )
 
-var _ = Describe("The TTL rule of a released node", func() {
+var _ = Describe("The TTL rule of an unquarantined node", func() {
 	It("waits until the condition Quarantined has the generation of the Incident", func(ctx SpecContext) {
 		name := uniqueName("waiting")
 		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, openNodeEntry(name))
+		createIncident(ctx, name, node.UID, unresolvedNodeEntry(name))
 		recordQuarantine(ctx, name, incidentv1alpha1.ReasonUnquarantined)
-		setEntries(ctx, name, resolved(openNodeEntry(name)))
+		setEntries(ctx, name, resolved(unresolvedNodeEntry(name)))
 		reconciler := newReconciler(cached, clockAt(ctx, name, 0))
 
 		incident := getIncident(ctx, name)
-		released := stage.Reports(incident, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonUnquarantined)
-		Expect(released).To(BeFalse())
+		unquarantined := stage.Reports(incident, incidentv1alpha1.ConditionQuarantined, incidentv1alpha1.ReasonUnquarantined)
+		Expect(unquarantined).To(BeFalse())
 		Expect(settle(ctx, reconciler, name)).To(Equal(reconcile.Result{RequeueAfter: maxRequeueInterval}))
 		Expect(gone(ctx, name)).To(BeFalse())
 
@@ -57,18 +57,18 @@ var _ = Describe("The TTL rule of a released node", func() {
 			Expect(gone(ctx, name)).To(BeFalse())
 		},
 		Entry(
-			"an open entry after the release of an earlier quarantine",
-			openNodeEntry,
+			"an unresolved entry after the unquarantine of an earlier quarantine",
+			unresolvedNodeEntry,
 			incidentv1alpha1.ReasonUnquarantined,
 		),
 		Entry(
 			"resolved entries, and no condition Quarantined: the policy stops the quarantine",
-			func(nodeName string) incidentv1alpha1.IncidentEntry { return resolved(openNodeEntry(nodeName)) },
+			func(nodeName string) incidentv1alpha1.IncidentEntry { return resolved(unresolvedNodeEntry(nodeName)) },
 			"",
 		),
 		Entry(
 			"resolved entries, and a quarantine that holds the node until its revalidation succeeds",
-			func(nodeName string) incidentv1alpha1.IncidentEntry { return resolved(openNodeEntry(nodeName)) },
+			func(nodeName string) incidentv1alpha1.IncidentEntry { return resolved(unresolvedNodeEntry(nodeName)) },
 			incidentv1alpha1.ReasonSucceeded,
 		),
 	)
@@ -103,12 +103,12 @@ var _ = Describe("The rule of an Incident with no impact", func() {
 			Expect(settle(ctx, reconciler, empty)).To(Equal(reconcile.Result{}))
 			Expect(gone(ctx, empty)).To(BeTrue(), "the Incident with no impact at one minute")
 
-			open := uniqueName("open")
-			openNode := createNode(ctx, open)
-			createIncident(ctx, open, openNode.UID, openNodeEntry(open))
+			unresolved := uniqueName("unresolved")
+			unresolvedNode := createNode(ctx, unresolved)
+			createIncident(ctx, unresolved, unresolvedNode.UID, unresolvedNodeEntry(unresolved))
 
-			settle(ctx, newReconciler(cached, clockAt(ctx, open, emptyIncidentAge)), open)
-			Expect(gone(ctx, open)).To(BeFalse(), "the Incident with an impact at one minute")
+			settle(ctx, newReconciler(cached, clockAt(ctx, unresolved, emptyIncidentAge)), unresolved)
+			Expect(gone(ctx, unresolved)).To(BeFalse(), "the Incident with an impact at one minute")
 		})
 })
 
@@ -120,7 +120,7 @@ var _ = Describe("The TTL rule of an Incident with no activity", func() {
 		func(ctx SpecContext) {
 			name := uniqueName("expired")
 			node := createNode(ctx, name)
-			createIncident(ctx, name, node.UID, openNodeEntry(name))
+			createIncident(ctx, name, node.UID, unresolvedNodeEntry(name))
 			recordQuarantine(ctx, name, incidentv1alpha1.ReasonSucceeded)
 			conditions := getIncident(ctx, name).Status.Conditions
 			quarantined := meta.FindStatusCondition(conditions, incidentv1alpha1.ConditionQuarantined)
@@ -138,9 +138,9 @@ var _ = Describe("The TTL rule of an Incident with no activity", func() {
 
 	It("keeps an Incident past the TTL from its creation until the TTL from the newest transition of its conditions",
 		func(ctx SpecContext) {
-			name := uniqueName("active")
+			name := uniqueName("recent-transitions")
 			node := createNode(ctx, name)
-			createIncident(ctx, name, node.UID, openNodeEntry(name))
+			createIncident(ctx, name, node.UID, unresolvedNodeEntry(name))
 			created := getIncident(ctx, name).CreationTimestamp.Time
 			recordAt(ctx, name, "quarantine", incidentv1alpha1.ConditionQuarantined, created.Add(time.Hour))
 			recordAt(ctx, name, "drainer", incidentv1alpha1.ConditionDrained, created.Add(2*time.Hour))
@@ -160,7 +160,7 @@ var _ = Describe("The TTL rule of an Incident with no activity", func() {
 	It("keeps a paused Incident past the TTL, and deletes it after the end of the pause", func(ctx SpecContext) {
 		name := uniqueName("paused")
 		node := createNode(ctx, name)
-		createIncident(ctx, name, node.UID, openNodeEntry(name))
+		createIncident(ctx, name, node.UID, unresolvedNodeEntry(name))
 		setPaused(ctx, name, true)
 		reconciler := newReconciler(cached, clockAt(ctx, name, 2*testTTL))
 
@@ -182,14 +182,14 @@ var _ = Describe("The delete of a TTL rule", func() {
 		func(ctx SpecContext) {
 			name := uniqueName("write-before-delete")
 			node := createNode(ctx, name)
-			createIncident(ctx, name, node.UID, resolved(openNodeEntry(name)))
+			createIncident(ctx, name, node.UID, resolved(unresolvedNodeEntry(name)))
 			recordQuarantine(ctx, name, incidentv1alpha1.ReasonUnquarantined)
 
 			var wrote atomic.Bool
 
 			writeBeforeDelete := interceptor.NewClient(cached, interceptor.Funcs{
 				Delete: func(ctx context.Context, wrapped client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-					setEntries(ctx, name, openNodeEntry(name))
+					setEntries(ctx, name, unresolvedNodeEntry(name))
 					wrote.Store(true)
 
 					return wrapped.Delete(ctx, obj, opts...)
@@ -205,7 +205,7 @@ var _ = Describe("The delete of a TTL rule", func() {
 	// NVSentinel: janitor/pkg/ttl/reconciler_test.go: TestReconciler_IgnoresObjectBeingDeleted
 	// NVSentinel: janitor/pkg/ttl/ttl_test.go: TestProcess/being deleted → Noop
 	It("writes nothing to an Incident that waits for the finalizer of another owner: no second delete, and no resolve "+
-		"of an impact that the remediation ended",
+		"of an impact after Remediated is Succeeded",
 		func(ctx SpecContext) {
 			name := uniqueName("deleting")
 			createIncident(

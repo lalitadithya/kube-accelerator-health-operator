@@ -18,7 +18,7 @@ The quarantine keeps new pods off the node. But the pods on the node continue to
 The drain controller acts on an `Incident` with `Quarantined` `True` at its generation. It skips a deleted or a paused
 `Incident`. For a new generation, or with no stored plan, it makes a plan:
 
-1. It selects the open entry of the highest type, as the quarantine stage does.
+1. It selects the unresolved entry of the highest type, as the quarantine stage does.
 2. It finds the top rule of the `PipelinePolicy`s with a drain policy that matches this entry and the `Node`.
 3. For a node entry, the plan drains the whole node. For a device entry, the plan drains only the pods of the devices
    of the entry, also of the devices whose impacts resolved: a partial drain.
@@ -140,9 +140,9 @@ See [Drain Configuration](configuration/drainer.md) for each field and flag.
 When a device fails and its first recovery step acts on the device, the entry is a device entry. Then the drain moves
 only the pods that use the devices of the selected entry. The other pods of the node continue to run.
 
-The devices are each device of an impact of the entry, also a device whose impact resolved. The remediation has the
-same scope. Thus a pod that uses only a recovered GPU moves when another GPU keeps the entry open. The plan lists the
-devices in `.status.drain.plan.devices` of the `Incident`.
+The devices are each device of an impact of the entry, also a device whose impact resolved. The remediation has the same
+scope. Thus a pod that uses only a GPU with resolved impacts moves when another GPU keeps the entry unresolved. The plan
+lists the devices in `.status.drain.plan.devices` of the `Incident`.
 
 The drain finds the pods of a device from the annotation `accelerator-health.node.x-k8s.io/devices`, which the
 [node-agent](node-agent.md) writes. The device kinds of the `DeviceConfiguration` tell the drain which resources and

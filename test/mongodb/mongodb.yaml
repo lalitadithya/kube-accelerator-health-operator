@@ -8,7 +8,7 @@
 # apiserver connects with its client certificate and the X.509 authentication.
 # The Job mongodb-init initiates the replica set once, and makes the X.509 user
 # of the apiserver. The image is also the image of the tests of the MongoDB
-# driver: Image in pkg/apiserver/storage/mongodb/mongodbtest. Change the two
+# driver: Image in pkg/aggregatedapi/storage/mongodb/mongodbtest. Change the two
 # together.
 apiVersion: v1
 kind: Service

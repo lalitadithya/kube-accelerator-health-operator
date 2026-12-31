@@ -36,8 +36,6 @@ const (
 	gpuMonitor = "monitors/gpu-monitor"
 	// nodeMonitor is the agent of the impacts of the node.
 	nodeMonitor = "monitors/node-monitor"
-	// controllerAgent is the agent of the copies: the service account of the controller.
-	controllerAgent = "kube-accelerator-health-operator/incident-controller"
 )
 
 // The reasons of the impacts of the specs.
@@ -98,7 +96,7 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + utilrand.String(6)
 }
 
-// nodeImpact is an open impact of the node with the reason and a reboot, from an entry with no tests.
+// nodeImpact is an unresolved impact of the node with the reason and a reboot, from an entry with no tests.
 func nodeImpact(reason string) incidentv1alpha1.Impact {
 	return incidentv1alpha1.Impact{
 		Reason:         reason,
@@ -108,7 +106,7 @@ func nodeImpact(reason string) incidentv1alpha1.Impact {
 	}
 }
 
-// gpuImpact is an open impact of the GPU gpu with the reason and a reset of the GPU, from an entry with no tests.
+// gpuImpact is an unresolved impact of the GPU gpu with the reason and a reset of the GPU, from an entry with no tests.
 func gpuImpact(gpu, reason string) incidentv1alpha1.Impact {
 	return incidentv1alpha1.Impact{
 		Entity:         incidentv1alpha1.EntityOf(incidentv1alpha1.EntitySelector{Kind: "gpu", Match: gpu}),
@@ -119,7 +117,7 @@ func gpuImpact(gpu, reason string) incidentv1alpha1.Impact {
 	}
 }
 
-// widerLadder is an open impact of the GPU gpu with the reason, with node steps after the reset in its ladder.
+// widerLadder is an unresolved impact of the GPU gpu with the reason, with node steps after the reset in its ladder.
 func widerLadder(gpu, reason string) incidentv1alpha1.Impact {
 	impact := gpuImpact(gpu, reason)
 	impact.RecoveryLadder = append(
@@ -134,7 +132,7 @@ func widerLadder(gpu, reason string) incidentv1alpha1.Impact {
 
 // copyOf returns the copy of a widerLadder impact as the controller writes it: its agent, and no device step.
 func copyOf(impact incidentv1alpha1.Impact) incidentv1alpha1.Impact {
-	impact.Agent = controllerAgent
+	impact.Agent = incidentv1alpha1.CopyAgent
 	impact.RecoveryLadder = []incidentv1alpha1.RecoveryStep{
 		{Scope: incidentv1alpha1.ScopeNode, Action: reboot},
 		{Scope: incidentv1alpha1.ScopeNode, Action: contactSupport},
@@ -162,14 +160,14 @@ func withTests(impact incidentv1alpha1.Impact) incidentv1alpha1.Impact {
 	return impact
 }
 
-// resolvedImpact returns impact after its end.
+// resolvedImpact returns impact with resolved: true.
 func resolvedImpact(impact incidentv1alpha1.Impact) incidentv1alpha1.Impact {
 	impact.Resolved = true
 
 	return impact
 }
 
-// resolved returns entry with each impact resolved, as the incident service records the end of each impact.
+// resolved returns entry with each impact resolved, as the incident service records the resolve of each impact.
 func resolved(entry incidentv1alpha1.IncidentEntry) incidentv1alpha1.IncidentEntry {
 	entry.Impact = slices.Clone(entry.Impact)
 	for i := range entry.Impact {
@@ -200,12 +198,12 @@ func deviceEntry(
 	return incidentv1alpha1.IncidentEntry{Type: entryType, Impact: impacts}
 }
 
-// openNodeEntry is an open entry of the node nodeName: the GPU fell off the bus, and the recovery is a reboot.
-func openNodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
+// unresolvedNodeEntry is an unresolved entry of the node nodeName: the GPU fell off the bus, and the recovery is a reboot.
+func unresolvedNodeEntry(nodeName string) incidentv1alpha1.IncidentEntry {
 	return nodeEntry(incidentv1alpha1.IncidentTypeNodeFailed, nodeName, nodeImpact(fellOffBus))
 }
 
-// validatedEntry is an open entry of the type with one impact from an entry with validation tests.
+// validatedEntry is an unresolved entry of the type with one impact from an entry with validation tests.
 func validatedEntry(entryType incidentv1alpha1.IncidentType, nodeName string) incidentv1alpha1.IncidentEntry {
 	deviceType := entryType == incidentv1alpha1.IncidentTypeDeviceFailed ||
 		entryType == incidentv1alpha1.IncidentTypeDeviceDegraded
@@ -511,9 +509,9 @@ func clockAt(ctx context.Context, name string, age time.Duration) *testingclock.
 	return testingclock.NewFakePassiveClock(getIncident(ctx, name).CreationTimestamp.Add(age))
 }
 
-// newReconciler returns the reconciler with the client and the clock, the TTL of the specs and the agent of the copies.
+// newReconciler returns the reconciler with the client and the clock, and the TTL of the specs.
 func newReconciler(kubeClient client.Client, fakeClock *testingclock.FakePassiveClock) *Reconciler {
-	return NewReconciler(kubeClient, testTTL, fakeClock, controllerAgent)
+	return NewReconciler(kubeClient, testTTL, fakeClock)
 }
 
 // synced waits until reader has the Incident and the Node named name as the API server has them.
@@ -634,7 +632,7 @@ func startManager(ctx context.Context, counts *writes) {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	reconciler := NewReconciler(countWrites(cachedClient, counts), testTTL, clock.RealClock{}, controllerAgent)
+	reconciler := NewReconciler(countWrites(cachedClient, counts), testTTL, clock.RealClock{})
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 	managerCtx, cancel := context.WithCancel(context.Background())

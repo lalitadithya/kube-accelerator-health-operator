@@ -67,7 +67,7 @@ gets this taint at its registration, do these steps:
 ### 2. Record the Quarantines
 
 The delete of an `Incident` leaves the quarantine of its node: the cordon, the taints and the labels of its plan.
-Record the plan of each node that the quarantine stage did not release:
+Record the plan of each node that the quarantine stage did not unquarantine:
 
 ```bash
 kubectl get incidents -o json | jq '[.items[] | select(.status.quarantine.plan) | select(any(.status.conditions[]?; .type == "Quarantined" and .reason == "Unquarantined") | not) | {node: .metadata.name, plan: .status.quarantine.plan}]' > quarantine-plans.json
@@ -118,9 +118,9 @@ reports again. To remove the data, check the name and the content first. Then re
   ["incidents_meta", "incidents_objects", "incidentreports_meta", "incidentreports_objects"].forEach(name => database.getCollection(name).drop())
   ```
 
-- With PostgreSQL, the tables of the `incidents` and the `incidentreports` stay in the schema of
-  `apiserver.postgresql.schema`, by default `accelerator_health`. Drop the schema only when the list has only these
-  tables: their names start with `incidents_` or `incidentreports_`.
+- With PostgreSQL, the tables of the `incidentreports` stay in the schema of `apiserver.postgresql.schema`, by default
+  `accelerator_health`. Drop the schema only when the list has only these tables: their names start with
+  `incidentreports_`.
 
   ```sql
   SELECT table_name FROM information_schema.tables WHERE table_schema = 'accelerator_health' ORDER BY table_name;

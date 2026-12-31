@@ -20,11 +20,11 @@ var incidentEntryOrder = [...]incidentv1alpha1.IncidentType{
 	incidentv1alpha1.IncidentTypeDeviceDegraded,
 }
 
-// SelectedEntry returns the first entry of spec with an open impact in the precedence order, or nil for a release.
+// SelectedEntry returns the first entry of spec with an unresolved impact in the precedence order, or nil.
 func SelectedEntry(spec *incidentv1alpha1.IncidentSpec) *incidentv1alpha1.IncidentEntry {
 	for _, entryType := range incidentEntryOrder {
 		for i := range spec.Incidents {
-			if entry := &spec.Incidents[i]; entry.Type == entryType && incidentv1alpha1.EntryOpen(entry) {
+			if entry := &spec.Incidents[i]; entry.Type == entryType && incidentv1alpha1.EntryUnresolved(entry) {
 				return entry
 			}
 		}
@@ -64,10 +64,6 @@ func Reports(incident *incidentv1alpha1.Incident, conditionType string, reasons 
 
 // ConditionChanged reports whether a stage records condition: a new status, reason, message or generation.
 func ConditionChanged(incident *incidentv1alpha1.Incident, condition metav1.Condition) bool {
-	if condition.Type == "" {
-		return false
-	}
-
 	current := meta.FindStatusCondition(incident.Status.Conditions, condition.Type)
 
 	return current == nil || current.Status != condition.Status || current.Reason != condition.Reason ||

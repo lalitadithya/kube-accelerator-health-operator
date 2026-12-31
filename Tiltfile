@@ -73,13 +73,13 @@ else:
         },
     )
 
-# INCIDENTS_STORAGE selects the store of the Incidents: crd (the default), mongodb or postgresql. HISTORY_STORAGE
-# selects the store of the IncidentReports, by default the same store. The apiserver serves the resources of a
-# database. INCIDENTS_STORAGE=crd with HISTORY_STORAGE=mongodb or postgresql is the history mode: the apiserver serves
-# only the IncidentReports.
+# INCIDENTS_STORAGE selects the store of the Incidents: crd (the default) or mongodb. HISTORY_STORAGE selects the store
+# of the IncidentReports, by default the same store. The apiserver serves the resources of a database. PostgreSQL keeps
+# only the IncidentReports: INCIDENTS_STORAGE=crd with HISTORY_STORAGE=mongodb or postgresql is the history mode.
 incidents_storage = os.getenv('INCIDENTS_STORAGE', 'crd')
-if incidents_storage not in ['crd', 'mongodb', 'postgresql']:
-    fail('INCIDENTS_STORAGE must be crd, mongodb or postgresql, not %s' % incidents_storage)
+if incidents_storage not in ['crd', 'mongodb']:
+    fail(('INCIDENTS_STORAGE must be crd or mongodb, not %s: for PostgreSQL, set INCIDENTS_STORAGE=crd ' +
+          'HISTORY_STORAGE=postgresql') % incidents_storage)
 history_storage = os.getenv('HISTORY_STORAGE', incidents_storage)
 if history_storage not in ['crd', 'mongodb', 'postgresql']:
     fail('HISTORY_STORAGE must be crd, mongodb or postgresql, not %s' % history_storage)
@@ -197,11 +197,6 @@ spec:
         objects=['%s:serviceaccount' % e2e_reporter, '%s:rolebinding' % e2e_reporter],
         resource_deps=['namespace'],
     )
-
-# With E2E=1 and the Incidents as custom resources, the webhook of the apiserver checks their writes, as in production.
-incident_webhook = e2e and incidents_storage == 'crd'
-if incident_webhook:
-    chart_values += ['apiserver.incidentWebhook.enabled=true']
 
 # In the database mode, the controller-manager starts after the apiserver, which serves the Incidents.
 incidents_deps = ['apiserver'] if database_mode else []
@@ -362,7 +357,6 @@ k8s_resource(
     ] + ([] if e2e_ci else ['apiserver:horizontalpodautoscaler']) +
     (['v1alpha1.api.accelerator-health.node.x-k8s.io:apiservice'] if database != 'crd' else []) +
     (['tracing:configmap'] if e2e and not e2e_ci else []) +
-    (['%s-incidents:validatingwebhookconfiguration' % namespace] if incident_webhook else []) +
     (['apiserver-postgresql-statements:configmap'] if database == 'postgresql' else []),
     resource_deps=['namespace', 'crds', 'validation-tests'] + database_deps,
 )

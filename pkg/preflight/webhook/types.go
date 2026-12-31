@@ -1,8 +1,6 @@
 package webhook
 
 import (
-	"time"
-
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/lifecyclepolicy"
@@ -24,14 +22,6 @@ const (
 		"(has(object.spec.resourceClaims) && size(object.spec.resourceClaims) > 0)"
 	// extendedResource is the CEL test of isExtendedResourceName on the resource name r.
 	extendedResource = "r.contains('/') && !r.contains('kubernetes.io/') && !r.startsWith('requests.')"
-)
-
-// The waits between two writes of the entry.
-const (
-	// firstRetry is the wait after the first failure.
-	firstRetry = time.Second
-	// maxRetry is the longest wait.
-	maxRetry = time.Minute
 )
 
 // patchOpAdd is the JSON Patch (RFC 6902) "add" operation.

@@ -42,9 +42,9 @@ apiserver:
         memory: 32Mi
 ```
 
-The default resources are for a cluster of 50,000 nodes, with an active `Incident` on 9% of the nodes. The 9% is an
-input of the size only: a rule has no circuit breaker by default, so nothing keeps the quarantines below it. Set
-`maxQuarantined` or `maxQuarantinedInWindow` in the circuit breaker of each rule that quarantines nodes. See
+The default resources are for a cluster of 50,000 nodes, with an `Incident` with unresolved impacts on 9% of the nodes.
+The 9% is an input of the size only: a rule has no circuit breaker by default, so nothing keeps the quarantines below
+it. Set `maxQuarantined` or `maxQuarantinedInWindow` in the circuit breaker of each rule that quarantines nodes. See
 [Circuit Breakers](../circuit-breaker.md). The `HorizontalPodAutoscaler` adds replicas at 70% of the CPU request, up to
 4 replicas for 100,000 nodes. With `autoscaling.enabled`, the Deployment has no `replicas` field.
 
@@ -64,8 +64,7 @@ so more replicas wait for each other. In a measurement, 10 replicas wrote fewer 
 A later measurement with 4 replicas found these highest steady rates, in `Report` calls a second. Each call changed one
 `Incident`. The history was on, so each call also created one `IncidentReport`:
 
-- At a CPU limit of 2 cores: 1,000 in the MongoDB mode, with the lock of the groups and with no lock, and 1,000 in the
-  PostgreSQL mode.
+- At a CPU limit of 2 cores: 1,000 in the MongoDB mode, with the lock of the groups and with no lock.
 - At a CPU limit of 4 cores, with a cache of 8 GB in each MongoDB member: 1,600 in the MongoDB mode with the lock, and
   1,400 with no lock.
 - At a CPU limit of 4 cores: 800 in the CRD mode, with one etcd member. The compactions of etcd set this limit.
@@ -266,9 +265,15 @@ apiserver:
 
 | Value | Flag | Default | Description |
 | --- | --- | --- | --- |
-| `incidents.storage` | `--incidents-storage` | `crd` | Where the `Incident`s live: `crd` for custom resources, or `database` for the database of `mongodb` or `postgresql`. |
+| `incidents.storage` | `--incidents-storage` | `crd` | Where the `Incident`s live: `crd` for custom resources, or `database` for the database of `mongodb`. PostgreSQL keeps only the history. |
 
-See [Storage Modes](../external-datastore.md).
+The pipeline supports three setups:
+
+- The CRD mode with no history: the default, for development and test.
+- The history mode: the `Incident`s stay custom resources, and the history goes into PostgreSQL or MongoDB.
+- The database mode: MongoDB keeps the `Incident`s and the history, for large clusters.
+
+See [Choose a Setup](../external-datastore.md#choose-a-setup).
 
 ### History
 
@@ -359,31 +364,6 @@ start.
 
 `Preflight` rules need the entry template and its CA bundle: the chart sets both. See
 [Preflight Configuration](preflight.md).
-
-### The Incident Controller Account
-
-The chart sets `--incident-controller-service-account` to the service account of the incident controller, as
-`<namespace>:<name>`. The apiserver lets this account resolve impacts and add copies. See
-[The Other Writer of the Spec](../incident-controller.md#the-other-writer-of-the-spec).
-
-### The Webhook of the Custom Resources
-
-```yaml
-apiserver:
-  incidentWebhook:
-    enabled: false
-```
-
-| Value | Flag | Default | Description |
-| --- | --- | --- | --- |
-| `incidentWebhook.enabled` | `--incident-webhook-enabled` | `false` | Serve the webhook of the `Incident`s and the `IncidentReport`s that are custom resources. The `Incident`s of a database refuse it. |
-
-With the value on, the chart creates the `ValidatingWebhookConfiguration` `<namespace>-incidents`. It sends the creates
-and the spec updates of the `Incident`s to the path `/incidents/validate` of the apiserver. For `history.storage: crd`,
-it also sends the creates of the `IncidentReport`s. Its failure policy is `Fail`, and the CA bundle is
-`apiserver.tls.caBundle`. The chart gives the apiserver the right to create a `SelfSubjectReview`, which gives the user
-of its writes. With the value off, the chart creates neither, and the apiserver serves no webhook. See
-[The Webhook of the Custom Resources](../apiserver.md#the-webhook-of-the-custom-resources).
 
 ### TLS
 

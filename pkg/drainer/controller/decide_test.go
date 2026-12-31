@@ -239,7 +239,7 @@ var _ = Describe("The plan of a drain", func() {
 	// NVSentinel: node-drainer/pkg/reconciler/reconciler_integration_test.go: TestReconciler_DrainDecision_LabelChangeKeepsMethod
 	// NVSentinel: node-drainer/pkg/evaluator/stop_test.go: TestEvaluateEventWithDatabase_StopRule/recorded decision is kept
 	// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate_Check_SeesWholeRuleSet/StopWithNodeRule_Accepted
-	It("holds until the drain ends, also when the Node starts to match another rule set", func(ctx SpecContext) {
+	It("holds until Drained is Succeeded, also when the Node starts to match another rule set", func(ctx SpecContext) {
 		createPolicy(
 			ctx,
 			stopRule("stop", 10, nodeMatch(`"hold" in node.metadata.labels`)),

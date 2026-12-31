@@ -59,8 +59,8 @@ A `NewNode` rule reads the variable `node`, and also the variables and the funct
 - `quantity()`: a Kubernetes quantity, such as `quantity(node.status.allocatable['example.com/gpu'])`.
 - `now()`: the time of the evaluation.
 
-A `NewNode` rule can read the status of the `Node`. The cache never keeps the managed fields, so a rule on them stops
-the start.
+A `NewNode` rule can read the status of the `Node`. The cache never keeps the managed fields, so a rule or a readiness
+criterion on them stops the start.
 
 ## New Nodes
 

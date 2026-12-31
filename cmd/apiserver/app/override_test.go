@@ -14,7 +14,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
-	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/apiserver/convert"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/convert"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 )
 
@@ -113,7 +113,7 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 			Expect(full.reportAs(ctx, token, "", preflight)).To(Succeed())
 
 			reboot := []incidentv1alpha1.RecoveryStep{{Scope: incidentv1alpha1.ScopeNode, Action: "REBOOT"}}
-			Expect(openImpacts(ctx, node.Name)).To(ConsistOf(And(
+			Expect(unresolvedImpacts(ctx, node.Name)).To(ConsistOf(And(
 				agentImpact(agent, "PreflightFailed"),
 				HaveField("RecoveryLadder", reboot),
 			)))
@@ -148,7 +148,7 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 
 		Expect(full.report(ctx, node.Name, failure)).To(Succeed())
 
-		Expect(openImpacts(ctx, node.Name)).To(ConsistOf(And(
+		Expect(unresolvedImpacts(ctx, node.Name)).To(ConsistOf(And(
 			agentImpact(agent, failure.GetReason()),
 			HaveField("RecoveryLadder", convert.RecoveryLadder(failure.GetRemediationLadder())),
 		)))

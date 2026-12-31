@@ -62,7 +62,7 @@ var changeReasons = map[conditionState]string{
 	{incidentv1alpha1.ConditionDrained, incidentv1alpha1.ReasonSucceeded}:         "Drained",
 	{incidentv1alpha1.ConditionDrained, incidentv1alpha1.ReasonFailed}:            "DrainFailed",
 	{incidentv1alpha1.ConditionLogCollected, incidentv1alpha1.ReasonInProgress}:   "LogCollectionInProgress",
-	{incidentv1alpha1.ConditionLogCollected, incidentv1alpha1.ReasonSucceeded}:    "LogsCollected",
+	{incidentv1alpha1.ConditionLogCollected, incidentv1alpha1.ReasonSucceeded}:    "LogCollected",
 	{incidentv1alpha1.ConditionRemediated, incidentv1alpha1.ReasonInProgress}:     "RemediationInProgress",
 	{incidentv1alpha1.ConditionRemediated, incidentv1alpha1.ReasonSucceeded}:      "Remediated",
 	{incidentv1alpha1.ConditionRemediated, incidentv1alpha1.ReasonFailed}:         "RemediationFailed",

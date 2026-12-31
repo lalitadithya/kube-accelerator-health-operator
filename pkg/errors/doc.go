@@ -5,6 +5,6 @@
 // the name errors.
 //
 // Most kinds are general, such as ErrInvalid or ErrNotFound. An error that callers branch on gets a kind of its own
-// when a general kind joins it with an error of another result. For example, ErrNoNode and ErrDeleted give other
-// labels in the metrics of the incident service. The revision errors of the storage give other API errors.
+// when a general kind joins it with an error of another result. For example, ErrNoNode gives another label in the
+// metrics of the incident service. The revision errors of the storage give other API errors.
 package errors
