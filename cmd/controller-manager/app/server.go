@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -92,6 +93,32 @@ elect a leader, and only the leader runs the controllers.`,
 	return cmd
 }
 
+// startManager runs the manager of config until ctx ends, and stops at once when an informer does not sync in timeout.
+func startManager(ctx context.Context, config *Config, timeout time.Duration) error {
+	startErr := make(chan error, 1)
+
+	go func() {
+		startErr <- config.Manager.Start(ctx)
+	}()
+
+	syncErr := make(chan error, 1)
+
+	go func() {
+		syncErr <- waitForInformers(ctx, config.Manager.GetCache(), config.Manager.GetScheme(), config.Informers, timeout)
+	}()
+
+	select {
+	case err := <-startErr:
+		return err
+	case err := <-syncErr:
+		if err != nil {
+			return fmt.Errorf("failed to start the controllers: %w", err)
+		}
+
+		return <-startErr
+	}
+}
+
 // Run runs the controllers of the process until ctx ends. It returns nil after a clean shutdown.
 // NVSentinel: fault-quarantine/main.go: run
 func Run(ctx context.Context, opts options.CompletedOptions) error {
@@ -133,7 +160,7 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 		"controllers", opts.EnabledControllers(),
 		"lease", opts.LeaderElection.ResourceNamespace+"/"+opts.LeaderElection.ResourceName)
 
-	runErr := config.Manager.Start(ctx)
+	runErr := startManager(ctx, config, opts.CacheSyncTimeout)
 	if runErr != nil {
 		runErr = fmt.Errorf("failed to run the manager: %w", runErr)
 	}

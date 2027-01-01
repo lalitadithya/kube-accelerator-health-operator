@@ -19,6 +19,14 @@ const connectionRetries = 4
 // keyPrefix starts the keys of the locks in Valkey.
 const keyPrefix = "kube-accelerator-health/group-lock/"
 
+// The starts of the replies of Valkey that refuse the credentials of a client.
+const (
+	// wrongPassReply refuses the password of the user.
+	wrongPassReply = "WRONGPASS"
+	// noAuthReply refuses a client that sends no password.
+	noAuthReply = "NOAUTH"
+)
+
 // Options are the settings of a Client.
 type Options struct {
 	// Address is the host and the port of Valkey.

@@ -9,13 +9,16 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	gomegatypes "github.com/onsi/gomega/types"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -239,6 +242,16 @@ func cachedClient() client.Client {
 	return kubeClient
 }
 
+// liveClient returns a client of the controller that reads the API server.
+func liveClient() client.Client {
+	GinkgoHelper()
+
+	kubeClient, err := client.New(controllerConfig, client.Options{Scheme: env.Scheme})
+	Expect(err).NotTo(HaveOccurred())
+
+	return kubeClient
+}
+
 // newRemediation returns a remediation stage with policies, the cool-down of the specs, passiveClock and priority.
 func newRemediation(
 	policies *pipelinepolicy.Policies,
@@ -249,11 +262,95 @@ func newRemediation(
 
 	return NewReconciler(
 		kubeClient,
+		liveClient(),
 		policies,
 		coolDown,
 		priority,
 		passiveClock,
 	)
+}
+
+// laggingRemediation returns a remediation stage whose cache of the requests syncs now, and then gets no event.
+func laggingRemediation(ctx context.Context, policies *pipelinepolicy.Policies) *Reconciler {
+	GinkgoHelper()
+
+	options := healthcache.OptionsFor(healthcache.NewPruningKeys(), nil, nil)
+	options.Scheme = env.Scheme
+
+	requestCache, err := ctrlcache.New(env.ManagerConfig, options)
+	Expect(err).NotTo(HaveOccurred())
+
+	for _, kind := range []client.Object{&incidentv1alpha1.RemediationRequest{}, &incidentv1alpha1.ValidationRequest{}} {
+		_, err = requestCache.GetInformer(ctx, kind)
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	cacheCtx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+
+	go func() {
+		defer GinkgoRecover()
+		defer close(stopped)
+
+		Expect(requestCache.Start(cacheCtx)).To(Succeed())
+	}()
+
+	Expect(requestCache.WaitForCacheSync(ctx)).To(BeTrue())
+	stop()
+	Eventually(stopped).Should(BeClosed())
+
+	kubeClient, err := client.New(controllerConfig, client.Options{
+		Scheme: env.Scheme,
+		Cache:  &client.CacheOptions{Reader: laggingReader{requests: requestCache}},
+	})
+	Expect(err).NotTo(HaveOccurred())
+
+	return NewReconciler(kubeClient, liveClient(), policies, coolDown, nil, clock.RealClock{})
+}
+
+// withoutStatusWrites takes the patch of the Incident status from the role of the controller, and returns the restore.
+func withoutStatusWrites(ctx context.Context) func(context.Context) {
+	GinkgoHelper()
+
+	key := client.ObjectKey{Name: sharedtypes.ReleaseNamespace + "-" + serviceAccount}
+	role := &rbacv1.ClusterRole{}
+	Expect(env.Client.Get(ctx, key, role)).To(Succeed())
+
+	rules := role.DeepCopy().Rules
+	role.Rules = slices.DeleteFunc(role.Rules, func(rule rbacv1.PolicyRule) bool {
+		return slices.Contains(rule.Resources, "incidents/status")
+	})
+	Expect(env.Client.Update(ctx, role)).To(Succeed())
+	Eventually(func(g Gomega) bool { return mayWriteStatus(ctx, g) }).Should(BeFalse())
+
+	restore := func(ctx context.Context) {
+		restored := &rbacv1.ClusterRole{}
+		Expect(env.Client.Get(ctx, key, restored)).To(Succeed())
+		restored.Rules = rules
+		Expect(env.Client.Update(ctx, restored)).To(Succeed())
+		Eventually(func(g Gomega) bool { return mayWriteStatus(ctx, g) }).Should(BeTrue())
+	}
+	DeferCleanup(restore)
+
+	return restore
+}
+
+// mayWriteStatus reports whether the ServiceAccount of the controller may patch the status of the Incidents.
+func mayWriteStatus(ctx context.Context, g Gomega) bool {
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: serviceaccount.MakeUsername(sharedtypes.ReleaseNamespace, serviceAccount),
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Verb:        "patch",
+				Group:       incidentv1alpha1.GroupVersion.Group,
+				Resource:    "incidents",
+				Subresource: "status",
+			},
+		},
+	}
+	g.Expect(env.Client.Create(ctx, review)).To(Succeed())
+
+	return review.Status.Allowed
 }
 
 // startManager runs the remediation controller with policies in a manager with the chart RBAC until the spec ends.
@@ -263,10 +360,11 @@ func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).Error().NotTo(HaveOccurred())
 
 	reconciler := NewReconciler(
 		mgr.GetClient(),
+		mgr.GetAPIReader(),
 		policies,
 		coolDown,
 		nil,
@@ -641,6 +739,14 @@ func reconcileOnce(ctx context.Context, reconciler *Reconciler, name string) (re
 	return reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 }
 
+// startPlan runs the two reconciles of a new plan: the first records the plan, and the second starts its steps.
+func startPlan(ctx context.Context, reconciler *Reconciler, name string) {
+	GinkgoHelper()
+
+	mustReconcile(ctx, reconciler, name)
+	mustReconcile(ctx, reconciler, name)
+}
+
 // mustReconcile runs one reconcile that must not fail, and returns its result.
 func mustReconcile(ctx context.Context, reconciler *Reconciler, name string) reconcile.Result {
 	GinkgoHelper()
@@ -869,7 +975,7 @@ func failValidation(ctx context.Context, reconciler *Reconciler, name string) {
 func resolvedAfterSuccess(ctx context.Context, reconciler *Reconciler, name string) {
 	GinkgoHelper()
 
-	mustReconcile(ctx, reconciler, name)
+	startPlan(ctx, reconciler, name)
 
 	for _, remediationRequest := range remediationRequestsOf(ctx, name) {
 		remediationSucceeded(ctx, remediationRequest.Name)

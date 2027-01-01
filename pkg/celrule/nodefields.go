@@ -2,6 +2,7 @@ package celrule
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/google/cel-go/cel"
 	corev1 "k8s.io/api/core/v1"
@@ -83,11 +84,41 @@ func UncachedField(expression string) (string, error) {
 	}
 
 	for _, path := range paths {
-		readsManagedFields := len(path) > 1 && path[0] == sharedtypes.MetadataSegment && path[1] == managedFieldsSegment
-		if readsManagedFields {
+		if readsManagedFields(path) {
 			return managedFieldsField, nil
 		}
 	}
 
 	return "", nil
+}
+
+// UncachedPipelineField returns the field outside the cache that a Node rule of a PipelinePolicy reads, or "".
+func UncachedPipelineField(expression string) (string, error) {
+	paths, isComplete, err := NodeFieldPaths(expression)
+	if err != nil {
+		return "", fmt.Errorf("failed to find the fields that the expression reads: %w", err)
+	}
+
+	if !isComplete {
+		return NodeVar, nil
+	}
+
+	for _, path := range paths {
+		if readsManagedFields(path) {
+			return managedFieldsField, nil
+		}
+
+		readsStatus := path[0] == sharedtypes.StatusSegment &&
+			(len(path) == 1 || path[1] != sharedtypes.ConditionsSegment)
+		if readsStatus {
+			return NodeVar + "." + strings.Join(path[:min(len(path), 2)], "."), nil
+		}
+	}
+
+	return "", nil
+}
+
+// readsManagedFields reports whether path is under the managed fields of the metadata of a Node, which no cache keeps.
+func readsManagedFields(path []string) bool {
+	return len(path) > 1 && path[0] == sharedtypes.MetadataSegment && path[1] == managedFieldsSegment
 }

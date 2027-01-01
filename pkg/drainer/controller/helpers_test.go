@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -119,7 +120,7 @@ func buildDrainer(
 	GinkgoHelper()
 
 	policies := loadPolicies(ctx, kinds)
-	cache := startCache(ctx, policies, kinds)
+	cache, _ := startCache(ctx, policies, kinds)
 
 	Expect(breaker.Load(ctx, breakerConfig(policies, cache))).To(Succeed())
 
@@ -149,12 +150,12 @@ func buildDrainer(
 	}
 }
 
-// startCache starts a cache of the manager with the options and the indexes of production, until the spec ends.
+// startCache starts a cache of the manager with the options and the indexes of production, and returns its stop.
 func startCache(
 	ctx context.Context,
 	policies *pipelinepolicy.Policies,
 	kinds incidentv1alpha1.DeviceKinds,
-) ctrlcache.Cache {
+) (ctrlcache.Cache, func()) {
 	GinkgoHelper()
 
 	options := healthcache.Options(policies, nil, &readiness.Criteria{}, kinds)
@@ -162,7 +163,7 @@ func startCache(
 
 	cache, err := ctrlcache.New(env.ManagerConfig, options)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, cache, kinds)).To(Succeed())
+	Expect(healthcache.Setup(ctx, cache, kinds)).Error().NotTo(HaveOccurred())
 
 	informerObjects := []client.Object{
 		&incidentv1alpha1.Incident{},
@@ -186,14 +187,15 @@ func startCache(
 		Expect(cache.Start(cacheCtx)).To(Succeed())
 	}()
 
-	DeferCleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		<-done
 	})
+	DeferCleanup(stop)
 
 	Expect(cache.WaitForCacheSync(ctx)).To(BeTrue())
 
-	return cache
+	return cache, stop
 }
 
 // sync waits until the cache of d has the Incidents, Nodes, pods, DrainRequests and claims as the API server has them.
@@ -292,6 +294,26 @@ func newAgedDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds, age
 	return reconciler
 }
 
+// newLaggingDrainer returns a drainer as newDrainer does, whose cache of the DrainRequests syncs now and then stops.
+func newLaggingDrainer(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) *drainer {
+	GinkgoHelper()
+
+	requestCache, stopRequests := startCache(ctx, loadPolicies(ctx, kinds), kinds)
+	stopRequests()
+
+	lagging := newDrainer(ctx, kinds)
+
+	reader, err := client.NewWithWatch(controllerConfig, client.Options{
+		Scheme: env.Scheme,
+		Cache:  &client.CacheOptions{Reader: laggingReader{drainRequests: requestCache, fresh: lagging.cache}},
+	})
+	Expect(err).NotTo(HaveOccurred())
+
+	lagging.client = reader
+
+	return lagging
+}
+
 // startManager runs the drainer in a manager with the cache and the RBAC of production, until the spec ends.
 func startManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) {
 	policies := loadPolicies(ctx, kinds)
@@ -301,7 +323,7 @@ func startManager(ctx context.Context, kinds incidentv1alpha1.DeviceKinds) {
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), kinds)).Error().NotTo(HaveOccurred())
 
 	drainEvaluator := evaluator.NewNodeDrainEvaluator(
 		policies,

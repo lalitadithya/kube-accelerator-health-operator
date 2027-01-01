@@ -4,14 +4,14 @@
 
 The apiserver keeps the resources of its database in MongoDB or PostgreSQL. These are the `IncidentReport`s in the
 history mode, and also the `Incident`s in the database mode, with MongoDB. It serves them as an aggregated API. In the database
-mode, a watch of the database fills the watch cache of the `Incident`s. This page covers these alerts:
+mode, a watch of the database fills the watch cache of the `Incident`s. This page covers these symptoms:
 
-| Alert | Fires when |
+| Symptom | Metric |
 | --- | --- |
-| `AcceleratorHealthWatchBehind` | The watch of the `Incident`s has no proof that it is caught up for 25 minutes. Database mode only. |
-| `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. Database mode only. |
-| `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the apiserver unavailable for 5 minutes. |
-| `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache failed. Database mode only. |
+| The watch of the `Incident`s has no recent proof that it is caught up. Database mode only. | `accelerator_health_storage_watch_proof_time_seconds` of the resource `incidents` is old. |
+| The watch of the `Incident`s did not prove that it is caught up since its start. Database mode only. | `accelerator_health_storage_watch_proof_time_seconds` of the resource `incidents` is 0. |
+| The kube-apiserver marks the `APIService` of the apiserver unavailable. | `aggregator_unavailable_apiservice` of the kube-apiserver is 1. |
+| A consistency check of the watch cache failed. Database mode only. | `apiserver_storage_consistency_checks_total` with the status `failure` grows. |
 
 ## Procedure
 
@@ -55,16 +55,16 @@ sum by (pod, reason) (increase(accelerator_health_storage_watch_ends_total{resou
 ```
 
 A watch that has no proof and no end waits for the database. Check the database, and its replication. A restart of
-the replica of the alert starts the watch again.
+the replica of the watch starts the watch again.
 
 ### 4. An Inconsistent Cache
 
 The consistency check compares the watch cache with a list of the database. A failure tells that the cache missed a
-write, or that the database lost one. Restart the replica of the alert to fill its cache again:
+write, or that the database lost one. Restart the replica of the failed check to fill its cache again:
 
 ```bash
 kubectl -n kube-accelerator-health-operator delete pod <apiserver-pod>
 ```
 
-If the alert comes back, the database can lose acknowledged writes. Check the replication of the database. For
+If the check fails again, the database can lose acknowledged writes. Check the replication of the database. For
 PostgreSQL, see [Run PostgreSQL with CloudNativePG](../configuration/postgresql-store.md#run-postgresql-with-cloudnativepg).

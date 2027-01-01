@@ -28,9 +28,13 @@ func (o CompletedOptions) Validate() []error {
 		errs = append(errs, fmt.Errorf("--kube-api-burst must be positive, got %d", o.KubeAPIBurst))
 	}
 
-	if o.UseServiceAccountCredentials && o.ServiceAccountNamespace == "" {
+	if o.CacheSyncTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("--cache-sync-timeout must be positive, got %s", o.CacheSyncTimeout))
+	}
+
+	if o.ServiceAccountNamespace == "" {
 		errs = append(errs, fmt.Errorf(
-			"--service-account-namespace is required outside a pod with --use-service-account-credentials: %w",
+			"--service-account-namespace is required outside a pod: %w",
 			sharederrors.ErrInvalid,
 		))
 	}

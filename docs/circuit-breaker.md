@@ -218,8 +218,7 @@ The label `breaker` of the gauges is the name of the rule. The gauges hold the v
 the last new quarantine of its rule. After an admission, the utilization includes the admitted node. The label `bound`
 of the window bound is `fleetSize` when `maxQuarantinedInWindow` is more than the number of the nodes of the pool.
 
-The `PrometheusRule` of the chart has the alert `AcceleratorHealthCircuitBreakerTripped`. Its description gives the
-reset steps. See [Metrics](METRICS.md) and the [runbook](runbooks/circuit-breaker.md).
+See [Metrics](METRICS.md), and the [runbook](runbooks/circuit-breaker.md) for the reset steps.
 
 ## What to Do When a Breaker Trips
 
@@ -299,7 +298,7 @@ The reset does not uncordon a node. It only lets the stage quarantine new nodes 
 - Set both bounds. `maxQuarantinedInWindow` stops a burst, and `maxQuarantined` stops a slow growth.
 - Set `maxQuarantined` to limit the total. After each restart, a window allows its full count again.
 - Start with low bounds, and raise them as your trust in the agents grows.
-- Alert on `AcceleratorHealthCircuitBreakerTripped`, and page an operator.
+- Alert on a `TRIPPED` breaker, and page an operator.
 - Give a breaker to each rule that quarantines nodes. A breaker counts only the quarantines of its rule.
 - In a cluster with other nodes, give the rule a Node rule for the accelerator nodes. Else a percentage counts all the
   nodes.

@@ -1,4 +1,3 @@
-# The Service of the apiserver: the API on the port 443, and the incident gRPC API on the gRPC port.
 apiVersion: v1
 kind: Service
 metadata:

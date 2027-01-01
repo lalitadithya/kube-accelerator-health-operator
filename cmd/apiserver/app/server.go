@@ -12,6 +12,7 @@ import (
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/healthz"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/client-go/rest"
 	cliflag "k8s.io/component-base/cli/flag"
 	"k8s.io/component-base/cli/globalflag"
 	"k8s.io/component-base/logs"
@@ -288,6 +289,7 @@ func newIncidentServer(
 	service, err := incidentservice.NewIncidentService(
 		ctx,
 		incidents,
+		incidentsConfig(config, apiServer),
 		config.Nodes,
 		config.Options.HistoryEnabled,
 		config.Policies,
@@ -340,6 +342,15 @@ func resourceClients(
 	}
 
 	return incidents, reports, nil
+}
+
+// incidentsConfig returns the configuration of the API server of the Incidents: the loopback client for a database.
+func incidentsConfig(config CompletedConfig, apiServer *aggregatedapiserver.Server) *rest.Config {
+	if config.Options.IncidentsInDatabase() {
+		return apiServer.GenericAPIServer.LoopbackClientConfig
+	}
+
+	return config.ClientConfig
 }
 
 // reportInterceptors returns the interceptors after the authorization: the validation and the rate limits.

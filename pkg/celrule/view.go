@@ -4,8 +4,71 @@ import (
 	"encoding/json"
 	"fmt"
 
+	apiservercel "k8s.io/apiserver/pkg/cel"
+
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 )
+
+// The types of the views: a rule that reads a field that its view lacks, or a value of another type, does not compile.
+var (
+	// selectorType is the view of an entity selector: its kind and its match.
+	selectorType = objectType("celrule.Selector", map[string]*apiservercel.DeclType{
+		"kind":  apiservercel.StringType,
+		"match": apiservercel.StringType,
+	})
+	// stepType is the view of a recovery step: its scope and its action.
+	stepType = objectType("celrule.RecoveryStep", map[string]*apiservercel.DeclType{
+		scopeKey: apiservercel.StringType,
+		"action": apiservercel.StringType,
+	})
+	// impactType is the view of an impact of an entry.
+	impactType = objectType("celrule.Impact", map[string]*apiservercel.DeclType{
+		entityKey:          selectorType,
+		reasonKey:          apiservercel.StringType,
+		agentKey:           apiservercel.StringType,
+		"resolved":         apiservercel.BoolType,
+		recoveryLadderKey:  apiservercel.NewListType(stepType, unboundedSize),
+		validationTestsKey: apiservercel.NewListType(apiservercel.StringType, unboundedSize),
+	})
+	// reportImpactType is the view of an impact of a report.
+	reportImpactType = objectType("celrule.ReportImpact", map[string]*apiservercel.DeclType{
+		scopeKey:        apiservercel.StringType,
+		"componentKind": apiservercel.StringType,
+		"id":            apiservercel.StringType,
+		"name":          apiservercel.StringType,
+		"label":         apiservercel.StringType,
+	})
+	// viewTypes are the types of the variables with a view: an entry of an Incident, and the report of an incident.
+	viewTypes = map[string]*apiservercel.DeclType{
+		IncidentVar: objectType("celrule.Incident", map[string]*apiservercel.DeclType{
+			typeKey:     apiservercel.StringType,
+			selectorKey: selectorType,
+			impactKey:   apiservercel.NewListType(impactType, unboundedSize),
+		}),
+		ReportVar: objectType("celrule.Report", map[string]*apiservercel.DeclType{
+			"node":             apiservercel.StringType,
+			agentKey:           apiservercel.StringType,
+			reasonKey:          apiservercel.StringType,
+			"status":           apiservercel.StringType,
+			"dryRun":           apiservercel.BoolType,
+			"measurements":     apiservercel.NewMapType(apiservercel.StringType, apiservercel.DynType, unboundedSize),
+			"impacts":          apiservercel.NewListType(reportImpactType, unboundedSize),
+			recoveryLadderKey:  apiservercel.NewListType(stepType, unboundedSize),
+			validationTestsKey: apiservercel.NewListType(apiservercel.StringType, unboundedSize),
+		}),
+	}
+)
+
+// objectType returns the object type name with fields: a name with the prefix celrule is no field path of a rule.
+func objectType(name string, fields map[string]*apiservercel.DeclType) *apiservercel.DeclType {
+	declFields := make(map[string]*apiservercel.DeclField, len(fields))
+
+	for fieldName, fieldType := range fields {
+		declFields[fieldName] = apiservercel.NewDeclField(fieldName, fieldType, false, nil, nil)
+	}
+
+	return apiservercel.NewObjectType(name, declFields)
+}
 
 // entryView returns entry as a rule reads it: each field under its JSON name, also a zero value.
 // NVSentinel: commons/pkg/celrule/roundtrip.go: RoundTrip
@@ -14,33 +77,33 @@ func entryView(entry *incidentv1alpha1.IncidentEntry) map[string]any {
 
 	for _, impact := range entry.Impact {
 		item := map[string]any{
-			"entity":          nil,
-			reasonKey:         impact.Reason,
-			agentKey:          impact.Agent,
-			"resolved":        impact.Resolved,
-			"recoveryLadder":  nil,
-			"validationTests": nil,
+			entityKey:          nil,
+			reasonKey:          impact.Reason,
+			agentKey:           impact.Agent,
+			"resolved":         impact.Resolved,
+			recoveryLadderKey:  nil,
+			validationTestsKey: nil,
 		}
 
 		if device, ok := incidentv1alpha1.SelectorOf(impact.Entity); ok {
-			item["entity"] = selectorView(&device)
+			item[entityKey] = selectorView(&device)
 		}
 
 		if impact.RecoveryLadder != nil {
-			item["recoveryLadder"] = ladderView(impact.RecoveryLadder)
+			item[recoveryLadderKey] = ladderView(impact.RecoveryLadder)
 		}
 
 		if impact.ValidationTests != nil {
-			item["validationTests"] = testsView(impact.ValidationTests)
+			item[validationTestsKey] = testsView(impact.ValidationTests)
 		}
 
 		impacts = append(impacts, item)
 	}
 
 	return map[string]any{
-		"type":     string(entry.Type),
-		"selector": selectorView(entry.Selector),
-		"impact":   impacts,
+		typeKey:     string(entry.Type),
+		selectorKey: selectorView(entry.Selector),
+		impactKey:   impacts,
 	}
 }
 
@@ -110,14 +173,14 @@ func ReportView(report *incidentv1alpha1.IncidentReportSpec) (map[string]any, er
 	}
 
 	return map[string]any{
-		"node":            report.Node,
-		agentKey:          report.Agent,
-		reasonKey:         report.Reason,
-		"status":          string(report.Status),
-		"dryRun":          report.DryRun,
-		"measurements":    measurements,
-		"impacts":         reportImpactsView(report.Impacts),
-		"recoveryLadder":  ladderView(report.RecoveryLadder),
-		"validationTests": testsView(report.ValidationTests),
+		"node":             report.Node,
+		agentKey:           report.Agent,
+		reasonKey:          report.Reason,
+		"status":           string(report.Status),
+		"dryRun":           report.DryRun,
+		"measurements":     measurements,
+		"impacts":          reportImpactsView(report.Impacts),
+		recoveryLadderKey:  ladderView(report.RecoveryLadder),
+		validationTestsKey: testsView(report.ValidationTests),
 	}, nil
 }

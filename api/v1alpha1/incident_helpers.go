@@ -151,6 +151,7 @@ var laterStages = []string{
 // stageStates are the states of the reasons that each stage of laterStages writes.
 var stageStates = map[string]map[string]NodeState{
 	ConditionRemediated: {
+		ReasonStarted:    NodeStateRemediating,
 		ReasonInProgress: NodeStateRemediating,
 		ReasonSucceeded:  NodeStateRemediationSucceeded,
 		ReasonFailed:     NodeStateRemediationFailed,

@@ -36,6 +36,9 @@ const MaxTokenLength = 8192
 // jwsParts is the number of the parts of a compact JWS: the header, the payload and the signature.
 const jwsParts = 3
 
+// tokenReviewsResource is the resource of the TokenReviews in the API group authentication.k8s.io.
+const tokenReviewsResource = "tokenreviews"
+
 // authorizationHeader is the key of the gRPC metadata with the token.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: authorizationHeader
 const authorizationHeader = "authorization"

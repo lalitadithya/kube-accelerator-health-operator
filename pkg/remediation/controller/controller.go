@@ -35,6 +35,7 @@ func init() {
 		conditionType,
 		incidentv1alpha1.ReasonSucceeded,
 		incidentv1alpha1.ReasonFailed,
+		incidentv1alpha1.ReasonStarted,
 		incidentv1alpha1.ReasonInProgress,
 	)
 }
@@ -44,6 +45,8 @@ func init() {
 type Reconciler struct {
 	// client reads the Incidents, Nodes and requests from the cache, and writes the stage, the requests and each CoolOff.
 	client client.Client
+	// apiReader reads a request of an old step from the API server when its cancel does not find it in the cache.
+	apiReader client.Reader
 	// policies are the PipelinePolicies that the controller-manager read at its start.
 	policies *pipelinepolicy.Policies
 	// coolDown is the longest wait for the impacts of an entity to resolve after the success of its RemediationRequest.
@@ -58,17 +61,19 @@ type Reconciler struct {
 // NVSentinel: fault-remediation/pkg/reconciler/reconciler.go: NewFaultRemediationReconciler
 func NewReconciler(
 	kubeClient client.Client,
+	apiReader client.Reader,
 	policies *pipelinepolicy.Policies,
 	coolDown time.Duration,
 	priority []string,
 	passiveClock clock.PassiveClock,
 ) *Reconciler {
 	return &Reconciler{
-		client:   kubeClient,
-		policies: policies,
-		coolDown: coolDown,
-		priority: priority,
-		clock:    passiveClock,
+		client:    kubeClient,
+		apiReader: apiReader,
+		policies:  policies,
+		coolDown:  coolDown,
+		priority:  priority,
+		clock:     passiveClock,
 	}
 }
 

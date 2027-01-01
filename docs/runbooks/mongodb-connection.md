@@ -11,7 +11,7 @@ are not ready.
 ## Symptoms
 
 - The apiserver pods restart, or they are not ready.
-- The alerts of [Datastore Connection](datastore-connection.md) fire.
+- The metrics of [Datastore Connection](datastore-connection.md) show a symptom.
 - The log of the apiserver has `failed to connect to MongoDB` or `server selection error`.
 
 ## Procedure

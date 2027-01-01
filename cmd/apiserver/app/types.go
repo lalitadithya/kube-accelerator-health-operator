@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	componenttracing "k8s.io/component-base/tracing"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,6 +36,9 @@ type completedConfig struct {
 
 	// Client reads the policies, and writes the webhook entry and the custom resources, with no cache.
 	Client client.Client
+
+	// ClientConfig is the configuration of Client: the kube-apiserver, with the rate limit of the apiserver.
+	ClientConfig *rest.Config
 
 	// Nodes is the cache of the names and the UIDs of the Nodes, which the incident service reads.
 	Nodes ctrlcache.Cache

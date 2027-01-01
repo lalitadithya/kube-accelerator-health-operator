@@ -24,13 +24,14 @@ Each caller sends the bearer token of a service account in the gRPC metadata `au
 
 The apiserver never logs a token. It keeps an accepted token for 2 minutes. The calls of one token that the cache does
 not have share one `TokenReview`. After an error of the kube-apiserver that can go away, the reply is `UNAVAILABLE` at
-once. The agent sends the call again with a backoff.
+once. An example is a `429` of the flow control: the apiserver does not wait for its `Retry-After`. The agent sends the
+call again with a backoff.
 
 ### The Roles
 
 The authorization asks a `SubjectAccessReview` for the verb `report` on a subresource of `incidents`, in the namespace
-of the release. The calls of one user and one subresource that the cache does not have share one review. The chart has
-a `Role` for each subresource:
+of the release. The calls of one user and one subresource that the cache does not have share one review. An error of
+the review gives the same reply as an error of a `TokenReview`. The chart has a `Role` for each subresource:
 
 | Role | Subresource | The caller can report |
 | --- | --- | --- |
@@ -82,8 +83,6 @@ The apiserver applies these checks to each call, in this order:
 | `accelerator_health_grpc_auth_decisions_total` | The calls that the authorization allowed, by subresource. |
 | `accelerator_health_grpc_auth_refusals_total` | The calls that the authentication or the authorization refused, by gRPC code. |
 | `accelerator_health_grpc_token_cache_requests_total` | The reads of the cache of the token results. |
-
-The alert `AcceleratorHealthCredentialAbuseSuspected` fires when the refusals continue for 10 minutes.
 
 ## TLS
 

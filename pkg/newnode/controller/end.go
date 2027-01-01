@@ -240,11 +240,11 @@ func (r *Reconciler) createValidationRequest(
 	return validationRequest.Name, eligibleNodeNames, nil
 }
 
-// getValidationRequestTargets returns the names of the nodes of the ValidationRequest name, from the API server.
+// getValidationRequestTargets returns the names of the nodes of the ValidationRequest name, from the cache.
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler.getValidationRequestTargets
 func (r *Reconciler) getValidationRequestTargets(ctx context.Context, name string) ([]string, error) {
 	existing := &incidentv1alpha1.ValidationRequest{}
-	if err := r.apiReader.Get(ctx, client.ObjectKey{Name: name}, existing); err != nil {
+	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, existing); err != nil {
 		return nil, fmt.Errorf("failed to read the ValidationRequest %s: %w", name, err)
 	}
 
@@ -332,14 +332,14 @@ func (r *Reconciler) lastTransitionTime(
 	return metav1.Now(), nil
 }
 
-// isReplaced reports whether the API server has no Node with the name, or a Node with another UID than the member.
+// isReplaced reports whether the cache has no Node with the name, or a Node with another UID than the member.
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler.setNewNodeValidationCondition
 func (r *Reconciler) isReplaced(ctx context.Context, nodeName string, memberUID types.UID) bool {
 	logger := klog.FromContext(ctx).WithValues("node", nodeName)
 
-	var live corev1.Node
+	var cached corev1.Node
 
-	err := r.apiReader.Get(ctx, client.ObjectKey{Name: nodeName}, &live)
+	err := r.client.Get(ctx, client.ObjectKey{Name: nodeName}, &cached)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			logger.Info("The Node is gone, so it gets no condition")
@@ -350,7 +350,7 @@ func (r *Reconciler) isReplaced(ctx context.Context, nodeName string, memberUID 
 		return false
 	}
 
-	if live.UID != memberUID {
+	if cached.UID != memberUID {
 		logger.Info("The Node was created again after it joined the batch, so it gets no condition")
 
 		return true

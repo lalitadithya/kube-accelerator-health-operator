@@ -1,9 +1,5 @@
-# The apiserver: the incident gRPC API, the preflight webhook, and with a database the API of the resources in it.
-# A change of the entry template of the preflight webhook, of the audit policy or of the override rules restarts the
-# apiserver pods.
 {{- $mongoDB := include "kube-accelerator-health-operator.mongoDB" . }}
 {{- $postgreSQL := include "kube-accelerator-health-operator.postgreSQL" . }}
-{{- /* The include refuses a database that keeps no resource; each release renders this Deployment. */}}
 {{- $databaseAPI := include "kube-accelerator-health-operator.databaseAPI" . }}
 {{- $historyStorage := include "kube-accelerator-health-operator.historyStorage" . }}
 {{- if and .Values.apiserver.mongodb.lock.address (not $mongoDB) }}
@@ -23,7 +19,6 @@ spec:
   {{- if not .Values.apiserver.autoscaling.enabled }}
   replicas: {{ .Values.apiserver.replicas }}
   {{- end }}
-  # The apiserver keeps no state, so a rollout starts a new pod before it stops an old one.
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -52,7 +47,6 @@ spec:
         checksum/postgresql-statements: {{ .Files.Get "files/postgresql/statements.yaml" | sha256sum }}
         {{- end }}
     spec:
-      # The account of the TokenReviews and the SubjectAccessReviews of the apiserver.
       serviceAccountName: apiserver
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -68,11 +62,9 @@ spec:
           {{- toYaml . | nindent 10 }}
         {{- end }}
         {{- if $postgreSQLKey }}
-        # The group of the files of the volume postgresql: the apiserver reads the key of PostgreSQL as its group.
         fsGroup: {{ $user }}
         {{- end }}
       {{- end }}
-      # Longer than the shutdown: the gRPC server stops in 20 seconds, then the API in 60 seconds (--request-timeout).
       terminationGracePeriodSeconds: {{ add (max .Values.apiserver.shutdownDelaySeconds 20) 65 }}
       {{- with .Values.apiserver.nodeSelector }}
       nodeSelector:
@@ -110,8 +102,6 @@ spec:
               {{- include "kube-accelerator-health-operator.apiserver.selectorLabels" . | nindent 14 }}
       {{- end }}
       initContainers:
-        # The kubelet makes the hostPath folder of the audit files for root. This container gives it to the user of the
-        # apiserver, which runs with no root rights. It is the only container of the pod that runs as root.
         - name: audit-dir
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -149,14 +139,12 @@ spec:
             - /apiserver
           args:
             - --secure-port={{ .Values.apiserver.port }}
-            # One certificate for each port: the secure port (the API and the preflight webhook), and the gRPC port.
             - --tls-cert-file=/var/run/apiserver/tls/tls.crt
             - --tls-private-key-file=/var/run/apiserver/tls/tls.key
             - --shutdown-delay-duration={{ .Values.apiserver.shutdownDelaySeconds }}s
             - --goaway-chance={{ .Values.apiserver.goawayChance }}
             - --max-mutating-requests-inflight={{ .Values.apiserver.maxMutatingRequestsInFlight | int }}
             - --grpc-port={{ .Values.apiserver.grpcPort }}
-            # The namespace of the Roles and the RoleBindings of the callers of the incident gRPC API.
             - --grpc-authorization-namespace={{ .Release.Namespace }}
             {{- with .Values.apiserver.grpc }}
             - --grpc-token-audience={{ required "apiserver.grpc.tokenAudience is necessary" .tokenAudience }}
@@ -180,7 +168,6 @@ spec:
             - --grpc-secondary-rate-limit-changes={{ .secondaryRateLimit.changes | int }}
             - --grpc-secondary-rate-limit-window={{ .secondaryRateLimit.window }}
             {{- end }}
-            # Where the Incidents and the IncidentReports live: custom resources, or the database of the apiserver.
             - --incidents-storage={{ .Values.apiserver.incidents.storage }}
             - --history-enabled={{ .Values.apiserver.history.enabled }}
             {{- with $historyStorage }}
@@ -189,7 +176,6 @@ spec:
             - --history-max-watches={{ .Values.apiserver.history.maxWatches | int }}
             - --history-retention={{ .Values.apiserver.history.retention }}
             {{- if .Values.apiserver.overrideRules }}
-            # The override rules of the incident service.
             - --override-config=/etc/accelerator-health/overrides/overrides.yaml
             {{- end }}
             - --kube-api-qps={{ .Values.apiserver.kubeAPIQPS }}
@@ -199,7 +185,6 @@ spec:
             {{- if .Values.tracing.enabled }}
             - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" . }}
             {{- end }}
-            # The audit policy, and the audit file of the pod in the folder of the audit files on the node.
             - --audit-policy-file=/etc/accelerator-health/audit/policy.yaml
             - --audit-log-path={{ $auditDir }}/$(POD_NAME).log
             {{- with .Values.apiserver.audit }}
@@ -208,16 +193,12 @@ spec:
             - --audit-log-maxage={{ .maxAge | int }}
             - --audit-log-compress={{ .compress }}
             {{- end }}
-            # The entry template of the preflight webhook, and the ValidationTests of the Preflight rules.
             - --preflight-webhook-template=/etc/accelerator-health/preflight-webhook/webhook.yaml
-            # The socket of the incident relay of the node-agent, which each preflight check gets.
             - --incident-relay-socket={{ include "kube-accelerator-health-operator.incidentRelaySocket" . }}
             {{- range .Values.validationTests.configMaps }}
-            # The ValidationTests of the ConfigMap {{ . }}.
             - --validation-test-dirs=/etc/accelerator-health/validation-tests/{{ . }}
             {{- end }}
             {{- if $mongoDB }}
-            # MongoDB, the database of the apiserver.
             {{- with .Values.apiserver.mongodb }}
             - --mongodb-uri-file=/var/run/apiserver/mongodb/{{ required "apiserver.mongodb.uriSecret.key is necessary with MongoDB" .uriSecret.key }}
             - --mongodb-database={{ required "apiserver.mongodb.database is necessary with MongoDB" .database }}
@@ -226,7 +207,6 @@ spec:
             - --mongodb-group-max-writes={{ int .groupCommit.maxWrites }}
             - --mongodb-group-max-bytes={{ int .groupCommit.maxBytes }}
             {{- if .lock.address }}
-            # The lock in Valkey of the groups of writes of each resource, with the password and the CA of its Secrets.
             - --valkey-address={{ .lock.address }}
             - --valkey-lock-ttl={{ required "apiserver.mongodb.lock.ttl is necessary with a lock" .lock.ttl }}
             - --valkey-password-file=/var/run/apiserver/valkey/{{ required "apiserver.mongodb.lock.passwordSecret.key is necessary with a lock" .lock.passwordSecret.key }}
@@ -235,7 +215,6 @@ spec:
             {{- end }}
             {{- end }}
             {{- if .tlsSecret.name }}
-            # The TLS files of MongoDB, from the Secret of apiserver.mongodb.tlsSecret.
             - --mongodb-ca-file=/var/run/apiserver/mongodb/ca.crt
             {{- if .tlsSecret.clientCertificate }}
             - --mongodb-cert-file=/var/run/apiserver/mongodb/tls.crt
@@ -245,7 +224,6 @@ spec:
             {{- end }}
             {{- end }}
             {{- if $postgreSQL }}
-            # PostgreSQL, the database of the apiserver.
             {{- with .Values.apiserver.postgresql }}
             - --postgresql-uri-file=/var/run/apiserver/postgresql/{{ required "apiserver.postgresql.uriSecret.key is necessary with PostgreSQL" .uriSecret.key }}
             - --postgresql-schema={{ required "apiserver.postgresql.schema is necessary with PostgreSQL" .schema }}
@@ -258,10 +236,8 @@ spec:
             - --postgresql-connection-lifetime={{ required "apiserver.postgresql.connectionLifetime is necessary with PostgreSQL" .connectionLifetime }}
             - --postgresql-group-max-writes={{ int .groupCommit.maxWrites }}
             - --postgresql-group-max-bytes={{ int .groupCommit.maxBytes }}
-            # The SQL of PostgreSQL, from the ConfigMap apiserver-postgresql-statements.
             - --postgresql-statements-file=/etc/accelerator-health/postgresql/statements.yaml
             {{- if .tlsSecret.name }}
-            # The TLS files of PostgreSQL, from the Secret of apiserver.postgresql.tlsSecret.
             - --postgresql-ca-file=/var/run/apiserver/postgresql/ca.crt
             {{- if .tlsSecret.clientCertificate }}
             - --postgresql-cert-file=/var/run/apiserver/postgresql/tls.crt
@@ -271,16 +247,13 @@ spec:
             {{- end }}
             {{- end }}
           env:
-            # The name of the pod, the name of its audit file.
             - name: POD_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-            # A garbage collection starts when the heap grows by 50%, not 100%: a lower memory peak for more CPU.
             - name: GOGC
               value: "50"
             {{- if .Values.apiserver.panicOnCacheInconsistency }}
-            # A mismatch of the watch cache and the database stops the apiserver.
             - name: KUBE_WATCHCACHE_CONSISTENCY_CHECKER
               value: "true"
             {{- end }}
@@ -294,8 +267,6 @@ spec:
             - name: grpc
               containerPort: {{ .Values.apiserver.grpcPort }}
               protocol: TCP
-          # The liveness probe counts only after the start: up to apiserver.startupSeconds, plus the
-          # startTimeoutSeconds of the database.
           {{- $startupSeconds := int .Values.apiserver.startupSeconds }}
           {{- if $postgreSQL }}
           {{- $startupSeconds = add $startupSeconds (int .Values.apiserver.postgresql.startTimeoutSeconds) }}
@@ -310,7 +281,6 @@ spec:
               scheme: HTTPS
             periodSeconds: 10
             failureThreshold: {{ max 1 (div (add $startupSeconds 9) 10) }}
-          # /readyz and /livez are on the secure port, with no credentials. /readyz fails at once after SIGTERM.
           readinessProbe:
             httpGet:
               path: /readyz
@@ -381,25 +351,20 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
       volumes:
-        # The server certificate of each port. The apiserver loads it again when it changes.
         - name: tls
           secret:
             secretName: {{ required "apiserver.tls.secretName is necessary: the Secret of the certificate of the apiserver" .Values.apiserver.tls.secretName }}
-        # The entry template of the preflight webhook.
         - name: preflight-webhook
           configMap:
             name: preflight-webhook
-        # The audit policy.
         - name: audit-policy
           configMap:
             name: apiserver-audit-policy
-        # The folder of the audit files on the node, which the kubelet makes when it is absent.
         - name: audit-files
           hostPath:
             path: {{ $auditDir | quote }}
             type: DirectoryOrCreate
         {{- if .Values.apiserver.overrideRules }}
-        # The override rules of the incident service.
         - name: override-rules
           configMap:
             name: apiserver-override-rules
@@ -410,8 +375,6 @@ spec:
             name: {{ $name }}
         {{- end }}
         {{- if $mongoDB }}
-        # The connection string of MongoDB, which can hold credentials: it comes only from a Secret. The TLS files of
-        # MongoDB are next to it.
         - name: mongodb
           projected:
             sources:
@@ -437,7 +400,6 @@ spec:
               {{- end }}
         {{- with .Values.apiserver.mongodb.lock }}
         {{- if .address }}
-        # The password of Valkey: it comes only from a Secret. The CA certificate of Valkey is next to it.
         - name: valkey
           projected:
             sources:
@@ -457,9 +419,6 @@ spec:
         {{- end }}
         {{- end }}
         {{- if $postgreSQL }}
-        # The connection string of PostgreSQL, which can hold a password: it comes only from a Secret. The TLS files of
-        # PostgreSQL are next to it. The driver refuses a key that other users can read, so only the owner and the
-        # group can read the key.
         - name: postgresql
           projected:
             sources:
@@ -486,7 +445,6 @@ spec:
               {{- end }}
         {{- end }}
         {{- if $postgreSQL }}
-        # The SQL of PostgreSQL.
         - name: postgresql-statements
           configMap:
             name: apiserver-postgresql-statements

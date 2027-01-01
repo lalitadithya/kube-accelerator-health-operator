@@ -22,7 +22,7 @@ unquarantine of the node. It has sequence diagrams, and the change of the data a
 
 ### [METRICS.md](METRICS.md): Observability Reference
 
-**For SREs and monitor teams**. It is a reference. It lists the Prometheus metrics and the alerts of the pipeline.
+**For SREs and monitor teams**. It is a reference. It lists the Prometheus metrics of the pipeline.
 
 ### [configuration/](configuration/README.md): Configuration
 
@@ -46,7 +46,7 @@ The parts of the pipeline, in the order of the flow:
 
 ## Operations
 
-- [Runbooks](runbooks/README.md): the symptoms, the checks and the fix of each alert of the pipeline.
+- [Runbooks](runbooks/README.md): the symptoms, the checks and the fix of each failure of the pipeline.
 - [Stop the Response](cancelling-breakfix.md): pause an `Incident`, delete it, or keep nodes out of the response.
 - [Storage Modes](external-datastore.md): the CRD, history and database modes, and the three setups that the pipeline
   supports.

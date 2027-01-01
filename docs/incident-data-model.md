@@ -199,6 +199,7 @@ The reasons of the conditions:
 | Reason | Status | Description |
 | --- | --- | --- |
 | `Succeeded` | `True` | The stage completed its work. |
+| `Started` | `False` | The stage stored a new plan, and starts its first request at the next reconcile. `Remediated` only. |
 | `InProgress` | `False` | The work of the stage runs, or the stage tries again after an error. |
 | `Failed` | `False` | The work of the stage cannot complete. `Drained` and `Remediated` only. |
 | `Unquarantined` | `False` | The quarantine stage unquarantined the node. `Quarantined` only. |

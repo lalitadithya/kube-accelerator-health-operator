@@ -13,12 +13,6 @@ const IncidentNodeField = ".spec.nodeMeta.name"
 // GangIndex is the field index of the gang pods by the name of the ConfigMap of their gang volume.
 const GangIndex = ".spec.volumes.gangConfigMap"
 
-// DrainRequestIncidentField indexes the DrainRequests by the UID of the Incident that controls them.
-const DrainRequestIncidentField = ".metadata.ownerReferences.incidentUID"
-
-// conditionsField is the JSON name of the conditions in the status of a Node.
-const conditionsField = "conditions"
-
 // The path segments of the Node fields that the cache can prune.
 // NVSentinel: commons/pkg/nodecache/keys.go: labelsSegment
 const (
@@ -26,8 +20,6 @@ const (
 	labelsSegment = "labels"
 	// annotationsSegment is the path segment of the annotations in the metadata.
 	annotationsSegment = "annotations"
-	// statusSegment is the path segment of the status of a Node.
-	statusSegment = "status"
 )
 
 // GangConfigVolumeName is the name of the volume with the ConfigMap of the peers that the webhook adds to a gang pod.

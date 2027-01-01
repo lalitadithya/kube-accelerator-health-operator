@@ -7,7 +7,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
 	resourcev1 "k8s.io/api/resource/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -76,40 +75,41 @@ func OptionsFor(nodeKeys Keys, podLabelKeys []string, kinds incidentv1alpha1.Dev
 	}
 }
 
-// Setup adds the field indexes to cache, and starts the informer of the ResourceClaims when kinds has a device kind.
-func Setup(ctx context.Context, cache ctrlcache.Cache, kinds incidentv1alpha1.DeviceKinds) error {
+// Setup adds the field indexes and, with a device kind, the informer of the ResourceClaims, and returns their objects.
+func Setup(ctx context.Context, cache ctrlcache.Cache, kinds incidentv1alpha1.DeviceKinds) ([]client.Object, error) {
 	if err := cache.IndexField(ctx, &corev1.Pod{}, NodeIndex, podNode); err != nil {
-		return fmt.Errorf("failed to index the pods by node: %w", err)
+		return nil, fmt.Errorf("failed to index the pods by node: %w", err)
 	}
 
 	if err := cache.IndexField(ctx, &corev1.Pod{}, GangIndex, podGang); err != nil {
-		return fmt.Errorf("failed to index the pods by gang: %w", err)
+		return nil, fmt.Errorf("failed to index the pods by gang: %w", err)
 	}
 
 	err := cache.IndexField(ctx, &incidentv1alpha1.ValidationRequest{}, ValidationRequestNodeField, validationRequestNodes)
 	if err != nil {
-		return fmt.Errorf("failed to index the ValidationRequests by node: %w", err)
+		return nil, fmt.Errorf("failed to index the ValidationRequests by node: %w", err)
 	}
 
 	err = cache.IndexField(ctx, &incidentv1alpha1.Incident{}, IncidentNodeField, incidentNode)
 	if err != nil {
-		return fmt.Errorf("failed to index the Incidents by node: %w", err)
+		return nil, fmt.Errorf("failed to index the Incidents by node: %w", err)
 	}
 
-	err = cache.IndexField(ctx, &incidentv1alpha1.DrainRequest{}, DrainRequestIncidentField, drainRequestIncident)
-	if err != nil {
-		return fmt.Errorf("failed to index the DrainRequests by Incident: %w", err)
+	informers := []client.Object{
+		&corev1.Pod{},
+		&incidentv1alpha1.ValidationRequest{},
+		&incidentv1alpha1.Incident{},
 	}
 
 	if len(kinds) == 0 {
-		return nil
+		return informers, nil
 	}
 
 	if _, err := cache.GetInformer(ctx, &resourcev1.ResourceClaim{}); err != nil {
-		return fmt.Errorf("failed to add the informer of the ResourceClaims: %w", err)
+		return nil, fmt.Errorf("failed to add the informer of the ResourceClaims: %w", err)
 	}
 
-	return nil
+	return append(informers, &resourcev1.ResourceClaim{}), nil
 }
 
 // podNode returns the node of a pod that is not of a DaemonSet, the value of NodeIndex, or none.
@@ -136,16 +136,6 @@ func validationRequestNodes(obj client.Object) []string {
 // incidentNode returns the name of the Node of an Incident, the value of IncidentNodeField.
 func incidentNode(obj client.Object) []string {
 	return []string{obj.(*incidentv1alpha1.Incident).Spec.NodeMeta.Name}
-}
-
-// drainRequestIncident returns the UID of the Incident that controls a DrainRequest, the index value, or none.
-func drainRequestIncident(obj client.Object) []string {
-	owner := metav1.GetControllerOf(obj)
-	if owner == nil || owner.Kind != incidentv1alpha1.IncidentKind {
-		return nil
-	}
-
-	return []string{string(owner.UID)}
 }
 
 // podGang returns the ConfigMap of the gang volume of a pod, the value of GangIndex, or none.

@@ -1,4 +1,3 @@
-# The CA bundle of the certificate of the apiserver, for the clients of the incident gRPC API, such as a health check.
 apiVersion: v1
 kind: ConfigMap
 metadata:

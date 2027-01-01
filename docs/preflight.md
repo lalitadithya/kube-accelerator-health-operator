@@ -179,3 +179,6 @@ until the write ends. A failed write stops the apiserver, and the kubelet starts
 - A check runs only the containers of a Pod template. A `Preflight` rule can name only tests with a Pod template. Else
   the rule stops the start of the apiserver. Another rule that names a test with a Pod template stops the start of the
   controller-manager: the validation controller does not run a Pod template.
+- The start of the apiserver checks each container of a check as the API server does: a name that is a DNS label, an
+  image, and the names of the variables, with the relaxed rule of Kubernetes. Else the API server would refuse each
+  pod of the rule.

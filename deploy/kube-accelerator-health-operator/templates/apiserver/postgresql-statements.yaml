@@ -1,6 +1,4 @@
 {{- if include "kube-accelerator-health-operator.postgreSQL" . }}
-# The PostgreSQLStatements of PostgreSQL: the SQL of files/postgresql/statements.yaml. The apiserver runs this
-# SQL with the rights of its database user. Thus a user who can change this ConfigMap can run SQL with these rights.
 apiVersion: v1
 kind: ConfigMap
 metadata:

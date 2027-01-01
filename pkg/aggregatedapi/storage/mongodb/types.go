@@ -12,6 +12,9 @@ import (
 // pingRetryInterval is the wait between two pings of the primary at the start of Connect.
 const pingRetryInterval = time.Second
 
+// routerHelloMsg is the msg of the hello reply of a mongos, which routes to the replica sets of a sharded cluster.
+const routerHelloMsg = "isdbgrid"
+
 // ConnectOption sets an option of Connect.
 type ConnectOption func(*connectOptions)
 

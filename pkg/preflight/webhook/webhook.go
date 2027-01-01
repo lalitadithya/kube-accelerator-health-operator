@@ -13,6 +13,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -153,6 +154,34 @@ func (w *Webhook) prepareTest(validationTests map[string]*incidentv1alpha1.Valid
 	return prepared, nil
 }
 
+// checkContainers returns an error for each container name, empty image or variable name that the API server refuses.
+func checkContainers(containers []corev1.Container) error {
+	var errs []error
+
+	for _, container := range containers {
+		for _, message := range validation.IsDNS1123Label(container.Name) {
+			errs = append(errs, fmt.Errorf("the container %q has a name that is not valid: %s", container.Name, message))
+		}
+
+		if container.Image == "" {
+			errs = append(errs, fmt.Errorf("the container %q has no image: %w", container.Name, sharederrors.ErrInvalid))
+		}
+
+		for _, variable := range container.Env {
+			for _, message := range validation.IsRelaxedEnvVarName(variable.Name) {
+				errs = append(errs, fmt.Errorf(
+					"the container %q has the variable %q, whose name is not valid: %s",
+					container.Name,
+					variable.Name,
+					message,
+				))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
 // newTest returns the test of a ValidationTest with a Pod template, with a name of its own for each volume.
 func newTest(validationTest *incidentv1alpha1.ValidationTest) (*test, error) {
 	spec := validationTest.Spec
@@ -188,6 +217,10 @@ func newTest(validationTest *incidentv1alpha1.ValidationTest) (*test, error) {
 
 	if len(pod.Spec.Containers) == 0 {
 		return nil, fmt.Errorf("its Pod template has no container: %w", sharederrors.ErrInvalid)
+	}
+
+	if err := checkContainers(pod.Spec.Containers); err != nil {
+		return nil, fmt.Errorf("failed to check the containers of its Pod template: %w", err)
 	}
 
 	renameVolumes(validationTest.Name, &pod.Spec)

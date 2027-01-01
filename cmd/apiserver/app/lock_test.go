@@ -66,4 +66,22 @@ var _ = Describe("The apiserver with the lock of the groups in Valkey", func() {
 			"the take and the release of the lock for the Incident and for its report",
 		)
 	})
+
+	It("stops the start for a password that Valkey refuses, with an error that names the cause", func(ctx SpecContext) {
+		valkeyServer, err := valkeytest.Start(ctx, valkeytest.Options{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(valkeyServer.Stop)
+
+		passwordFile := filepath.Join(GinkgoT().TempDir(), "password")
+		Expect(os.WriteFile(passwordFile, []byte("another-password\n"), 0o600)).To(Succeed())
+
+		err = tryStartServer(
+			ctx,
+			apiservertesting.Options{Full: true, MongoDB: replicaSet},
+			"--mongodb-database="+replicaSet.NewDatabase(),
+			"--valkey-address="+valkeyServer.Address,
+			"--valkey-password-file="+passwordFile,
+		)
+		Expect(err).To(MatchError(And(ContainSubstring("failed to connect to Valkey"), ContainSubstring("WRONGPASS"))))
+	})
 })

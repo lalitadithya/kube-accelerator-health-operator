@@ -21,6 +21,8 @@ import (
 type Remediate struct {
 	// Client reads the RemediationRequests from the cache, and creates them.
 	Client client.Client
+	// APIReader reads the RemediationRequest from the API server when a cancel does not find it in the cache.
+	APIReader client.Reader
 	// Incident is the Incident that controls the request.
 	Incident *incidentv1alpha1.Incident
 	// Entity is the entity that the action acts on.
@@ -106,14 +108,17 @@ func (s *Remediate) find(ctx context.Context) (*incidentv1alpha1.RemediationRequ
 	return remediationRequest, nil
 }
 
-// Cancel reports whether the step can stop: its RemediationRequest does not run.
+// Cancel reports whether the step can stop: its RemediationRequest does not run, also when the cache misses it.
 func (s *Remediate) Cancel(ctx context.Context) (bool, error) {
-	running, err := s.IsRunning(ctx)
+	remediationRequest := &incidentv1alpha1.RemediationRequest{}
+	key := client.ObjectKey{Name: s.Name}
+
+	exists, err := kubeclient.GetCachedOrLive(ctx, s.Client, s.APIReader, key, remediationRequest)
 	if err != nil {
 		return false, fmt.Errorf("failed to check the RemediationRequest %s: %w", s.Name, err)
 	}
 
-	return !running, nil
+	return !exists || !s.runs(remediationRequest), nil
 }
 
 // IsRunning reports whether the RemediationRequest of the step runs: in progress, or in deletion.
@@ -129,16 +134,21 @@ func (s *Remediate) IsRunning(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("failed to read the RemediationRequest %s: %w", s.Name, err)
 	}
 
+	return s.runs(remediationRequest), nil
+}
+
+// runs reports whether remediationRequest runs for the Incident of the step: in progress, or in deletion.
+func (s *Remediate) runs(remediationRequest *incidentv1alpha1.RemediationRequest) bool {
 	switch {
 	case !metav1.IsControlledBy(remediationRequest, s.Incident):
-		return false, nil
+		return false
 	case remediationRequest.DeletionTimestamp != nil:
-		return true, nil
+		return true
 	}
 
 	state, _ := remediationrequests.StateOf(remediationRequest)
 
-	return state == sharedtypes.RequestStateInProgress, nil
+	return state == sharedtypes.RequestStateInProgress
 }
 
 // endMessage describes a RemediationRequest named name that ended with no success, with the message of its plugin.

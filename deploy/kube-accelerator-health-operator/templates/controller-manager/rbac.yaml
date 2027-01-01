@@ -1,7 +1,3 @@
-{{- $credentials := .Values.controllerManager.useServiceAccountCredentials }}
-# The rights of the manager: the shared informers, the PipelinePolicies and the LifecyclePolicies, the leader election,
-# and the tokens of the controllers. The informer of the ResourceSlices starts only when a NewNode rule or a readiness
-# criterion reads them.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -26,7 +22,6 @@ rules:
       - list
       - watch
   {{- if include "kube-accelerator-health-operator.reportReaper" . }}
-  # The metadata of the IncidentReports of the history in custom resources, which the incidentreport controller reads.
   - apiGroups:
       - accelerator-health.node.x-k8s.io
     resources:
@@ -82,7 +77,6 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.controllerManager.labels" . | nindent 4 }}
 rules:
-  # The Jobs of the validation tests, which the shared cache selects by their label.
   - apiGroups:
       - batch
     resources:
@@ -90,7 +84,6 @@ rules:
     verbs:
       - list
       - watch
-  # The lease of the leader election, and its events.
   - apiGroups:
       - coordination.k8s.io
     resources:
@@ -114,8 +107,6 @@ rules:
     verbs:
       - create
       - patch
-  {{- if $credentials }}
-  # The tokens of the ServiceAccounts of the controllers. The client builder reads a ServiceAccount first.
   - apiGroups:
       - ""
     resources:
@@ -136,7 +127,6 @@ rules:
       {{- end }}
     verbs:
       - create
-  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -154,7 +144,6 @@ subjects:
     name: controller-manager
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the quarantine controller: the Incidents, and the quarantine of the Nodes.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -197,11 +186,9 @@ roleRef:
   name: {{ .Release.Namespace }}-quarantine-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "quarantine-controller" "controller-manager" $credentials }}
+    name: quarantine-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the drainer: the evictions of Pods, the Incidents, and the DrainRequests, which it creates and never
-# deletes.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -263,6 +250,7 @@ rules:
       - list
       - watch
       - create
+      - delete
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -276,10 +264,9 @@ roleRef:
   name: {{ .Release.Namespace }}-drainer-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "drainer-controller" "controller-manager" $credentials }}
+    name: drainer-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the logcollector controller: the Incidents, and the Nodes of its rules.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -320,11 +307,9 @@ roleRef:
   name: {{ .Release.Namespace }}-logcollector-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "logcollector-controller" "controller-manager" $credentials }}
+    name: logcollector-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the remediation controller: the Nodes, the Incidents, and the RemediationRequests and the
-# ValidationRequests, which it creates and never deletes. It sets the condition CoolOff of a RemediationRequest.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -381,10 +366,9 @@ roleRef:
   name: {{ .Release.Namespace }}-remediation-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "remediation-controller" "controller-manager" $credentials }}
+    name: remediation-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the validation controller: the ValidationRequests and their status, and the Nodes of the tests.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -427,11 +411,9 @@ roleRef:
   name: {{ .Release.Namespace }}-validation-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "validation-controller" "controller-manager" $credentials }}
+    name: validation-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the newnode controller: it creates the ValidationRequests of the new Nodes, and applies the condition
-# NewNodeValidated Unknown to each Node of a request.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -444,7 +426,6 @@ rules:
     resources:
       - validationrequests
     verbs:
-      - get
       - list
       - watch
       - create
@@ -453,7 +434,6 @@ rules:
     resources:
       - nodes
     verbs:
-      - get
       - list
       - watch
   - apiGroups:
@@ -475,11 +455,9 @@ roleRef:
   name: {{ .Release.Namespace }}-newnode-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "newnode-controller" "controller-manager" $credentials }}
+    name: newnode-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the newnodegate controller: it reads the ValidationRequests of the new Nodes, removes the gate taint of
-# a Node, and applies the result to the condition NewNodeValidated.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -523,13 +501,9 @@ roleRef:
   name: {{ .Release.Namespace }}-newnodegate-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "newnodegate-controller" "controller-manager" $credentials }}
+    name: newnodegate-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the preflight controller: it creates the gang ConfigMap of each gang, and applies the size and the peers
-# of the gang to it. RBAC cannot limit these rights to the gang ConfigMaps. Thus the controller gets each ConfigMap
-# before a write. It writes only a ConfigMap with its label and the PodGroup of the gang as owner. It reads the
-# PodGroups through the ClusterRole <namespace>-preflight-pod-groups.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -558,11 +532,9 @@ roleRef:
   name: {{ .Release.Namespace }}-preflight-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "preflight-controller" "controller-manager" $credentials }}
+    name: preflight-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The PodGroups of the gangs, which the preflight controller reads. A ClusterRole with the label of the aggregation rule
-# adds the PodGroups of a scheduler, such as Volcano or KAI.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -574,7 +546,6 @@ aggregationRule:
     - matchLabels:
         accelerator-health.node.x-k8s.io/aggregate-to-preflight: "true"
 ---
-# The native PodGroups of Kubernetes.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -602,11 +573,9 @@ roleRef:
   name: {{ .Release.Namespace }}-preflight-pod-groups
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "preflight-controller" "controller-manager" $credentials }}
+    name: preflight-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the incident controller. It deletes the Incidents of the TTL rules, and applies resolved and the copies
-# of the escalations to them with server-side apply.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -637,11 +606,9 @@ roleRef:
   name: {{ .Release.Namespace }}-incident-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "incident-controller" "controller-manager" $credentials }}
+    name: incident-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The ConfigMaps of the circuit breakers: circuit-breaker-<rule> for each rule with a circuit breaker. The quarantine
-# controller reads them and creates the absent ones when it becomes the leader, and writes each trip.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -672,11 +639,9 @@ roleRef:
   name: quarantine-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "quarantine-controller" "controller-manager" $credentials }}
+    name: quarantine-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The pods that collect the logs of the nodes, in the namespace of the release. The logcollector controller creates them
-# and never deletes them: the garbage collector deletes each pod with its Incident. The shared cache reads the pods.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -705,11 +670,9 @@ roleRef:
   name: logcollector-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "logcollector-controller" "controller-manager" $credentials }}
+    name: logcollector-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The Jobs of the validation tests of the validation controller, in the namespace of the release. The controller reads
-# them from the shared cache.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -740,11 +703,9 @@ roleRef:
   name: validation-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "validation-controller" "controller-manager" $credentials }}
+    name: validation-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The custom resources of the test runners: a ClusterRole with the label of the aggregation rule adds its rules. The
-# shared cache of the controller-manager lists and watches them, and the validation controller creates and deletes them.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -771,15 +732,10 @@ subjects:
   - kind: ServiceAccount
     name: controller-manager
     namespace: {{ .Release.Namespace }}
-  {{- if $credentials }}
   - kind: ServiceAccount
     name: validation-controller
     namespace: {{ .Release.Namespace }}
-  {{- end }}
 ---
-# The Events of each controller: a `Warning` Event for each failed reconcile, and an Event for each condition change.
-# An Incident, a Node and an IncidentReport have no namespace, so their Events go to the namespace default: a
-# ClusterRole, and no Role outside the namespace of the release.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -806,21 +762,13 @@ roleRef:
   kind: ClusterRole
   name: {{ .Release.Namespace }}-controller-events
 subjects:
-  {{- if $credentials }}
   {{- range splitList " " (include "kube-accelerator-health-operator.controllers" .) }}
   - kind: ServiceAccount
     name: {{ . }}-controller
     namespace: {{ $.Release.Namespace }}
   {{- end }}
-  {{- else }}
-  - kind: ServiceAccount
-    name: controller-manager
-    namespace: {{ .Release.Namespace }}
-  {{- end }}
 {{- if include "kube-accelerator-health-operator.reportReaper" . }}
 ---
-# The rights of the incidentreport controller. It deletes each IncidentReport of the history in custom resources one
-# hour after its creation. It reads the metadata of the reports from the shared informers of the manager.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -847,6 +795,6 @@ roleRef:
   name: {{ .Release.Namespace }}-incidentreport-controller
 subjects:
   - kind: ServiceAccount
-    name: {{ ternary "incidentreport-controller" "controller-manager" $credentials }}
+    name: incidentreport-controller
     namespace: {{ .Release.Namespace }}
 {{- end }}

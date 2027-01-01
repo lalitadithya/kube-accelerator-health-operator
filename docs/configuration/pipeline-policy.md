@@ -95,6 +95,9 @@ The variable `incident` has each field of one entry, also the fields with no val
 | `incident.impact[].recoveryLadder` | list or null | The steps of the impact, each with `scope` and `action`. |
 | `incident.impact[].validationTests` | list or null | The tests of the impact. |
 
+The variable has the type of this view. Thus the start refuses a rule that reads a field that the view does not have.
+It also refuses a compare of a field with a value of another type.
+
 Examples:
 
 ```text
@@ -109,8 +112,9 @@ resolved entry cannot keep a node quarantined. See [Quarantine](../quarantine.md
 
 ### The Node Variable
 
-The variable `node` has the metadata and the spec of the `Node`, from the cache of the controller-manager. The cache
-keeps only the label and annotation keys that the rules read. A key that the cache drops reads as absent.
+The variable `node` has the metadata and the spec of the `Node`, from the cache of the controller-manager. Of the
+status, it has only the condition `NewNodeValidated`. The cache keeps only the label and annotation keys that the rules
+read. A key that the cache drops reads as absent.
 
 Guard each label that a node can lack with a test of the key:
 
@@ -180,6 +184,18 @@ The CRD refuses a policy with these errors:
 | `an enabled drain sets podPolicies, and a disabled drain sets no other field` | Add pod policies, or remove them. |
 | `a disabled remediation sets no other field` | Remove the parameters of a disabled remediation. |
 | `a disabled revalidation names no test` | Remove the tests of a disabled revalidation. |
+
+## The Start Checks
+
+The apiserver and the controller-manager check the rules at their start. Each error stops the start, and names the
+rule:
+
+- Two rules with one name, or an expression that does not compile.
+- An `Incident` rule that reads a field that the view of an entry does not have.
+- A `Node` rule that reads a field that the cache does not keep: a field of the status other than its conditions, the
+  managed fields, or the whole `node`.
+- A quarantine taint whose key is not a qualified name, or whose value is not a label value.
+- A revalidation test that a revalidation cannot run. See [Rules of the Files](validation-tests.md#rules-of-the-files).
 
 ## Apply a Change
 

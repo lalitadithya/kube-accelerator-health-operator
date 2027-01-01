@@ -1,11 +1,11 @@
 // Package pipelinepolicy reads the PipelinePolicies, and gives each stage of the pipeline the rule that decides it.
 //
-// Each process calls Load once at its start, so a change of a PipelinePolicy takes effect at the next start. Load
-// compiles the rules of all the stages, so a bad rule stops the process. A rule name in two PipelinePolicies also
-// stops it: the status of an Incident and the breakers name a rule only by its name.
+// Each process calls Load once at its start, so a change of a PipelinePolicy takes effect at the next start. A bad
+// rule stops the process, such as an expression that does not compile, or a rule name in two PipelinePolicies. So does
+// a Node rule that reads a field outside the cache, or a quarantine taint that a Node refuses.
 //
 // The rules of all the PipelinePolicies have one order: the highest priority first, then the policy name, then the
-// place of the rule in its PipelinePolicy. For each stage, the first rule with the policy of the stage that matches
+// place of the rule. For each stage, the first rule with the policy of the stage that matches
 // the entry decides. The policy can turn the stage off with its enabled field.
 //
 // Each controller calls Decide with its own Stage. Before the resolution, the rules read the unresolved entries, and

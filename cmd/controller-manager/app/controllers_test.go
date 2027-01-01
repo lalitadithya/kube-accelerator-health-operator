@@ -30,7 +30,9 @@ var _ = Describe("The controller-manager", func() {
 		func() {
 			startReplica(
 				"--leader-elect=false",
-				"--log-collector-pod-file="+writePodFile("apiVersion: v1\nkind: Pod\nspec:\n  containers: []\n"),
+				"--log-collector-pod-file="+writePodFile(
+					"apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: collector\n    image: busybox\n",
+				),
 			)
 		})
 
@@ -66,7 +68,7 @@ func allowed(ctx context.Context, g Gomega, user string) bool {
 	return review.Status.Allowed
 }
 
-// The client of a controller with --use-service-account-credentials, which has the token of its own ServiceAccount.
+// The client of a controller, which has the token of its own ServiceAccount.
 var _ = Describe("The client of a controller", func() {
 	It("sends the requests of the controller with the token of its ServiceAccount", func(ctx SpecContext) {
 		manager := serviceaccount.MakeUsername(sharedtypes.ReleaseNamespace, "controller-manager")

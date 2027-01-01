@@ -3,23 +3,23 @@
 ## Overview
 
 The controller-manager runs the stages of the pipeline. Only the replica that holds the lease `controller-manager`
-runs the controllers. This page covers these alerts:
+runs the controllers. This page covers these symptoms:
 
-| Alert | Fires when |
+| Symptom | Metric |
 | --- | --- |
-| `AcceleratorHealthNoLeader` | No replica holds the lease, or no replica runs, for 5 minutes. |
-| `AcceleratorHealthReconcileErrors` | The reconciles of a controller fail for 15 minutes. |
-| `AcceleratorHealthWorkqueueBacklog` | The queue of a controller holds more than 500 items for 15 minutes. |
-| `AcceleratorHealthClientThrottled` | The client rate limiter of a pod delays 1% of its requests by more than 1 second. |
+| No replica holds the lease, or no replica runs. | `leader_election_master_status` |
+| The reconciles of a controller fail. | `controller_runtime_reconcile_errors_total` |
+| The queue of a controller is long. | `workqueue_depth` |
+| The client rate limiter of a pod delays its requests. | `rest_client_rate_limiter_duration_seconds` |
 
 It also covers a controller-manager that stops 2 minutes after each start: see
 [Restarts After 2 Minutes](#restarts-after-2-minutes).
 
 ## No Leader
 
-The alert fires in two cases:
+The gauge `leader_election_master_status` shows two cases:
 
-- The gauge `leader_election_master_status` is 0 on each replica: no replica holds the lease.
+- The gauge is 0 on each replica: no replica holds the lease.
 - The series is absent: Prometheus gets no metrics of the controller-manager. Either no replica runs, or the scrape
   fails while a leader runs.
 
@@ -53,7 +53,7 @@ kube-apiserver.
 
 ## Failed Reconciles
 
-The alert names the controller. Find the pods whose reconciles fail:
+Find the controllers and the pods whose reconciles fail:
 
 ```promql
 sum by (controller, pod) (rate(controller_runtime_reconcile_errors_total{namespace="kube-accelerator-health-operator"}[10m])) > 0
@@ -104,8 +104,8 @@ Raise the number of the reconciles of the controller with the chart value `concu
 ## Throttled Clients
 
 Each controller has a client with its own QPS and burst, such as `controllerManager.drainer.qps` and `burst`. The
-alert names the pod. The controllers of the pod share the metric of the client waits, which has no label of the
-controller. Thus this query gives the waits of each HTTP verb, not of each controller:
+controllers of a pod share the metric of the client waits, which has no label of the controller. Thus this query gives
+the waits of each HTTP verb, not of each controller:
 
 ```promql
 histogram_quantile(0.99, sum by (le, verb) (rate(rest_client_rate_limiter_duration_seconds_bucket{pod="<pod>"}[5m])))

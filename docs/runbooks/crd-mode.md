@@ -10,7 +10,8 @@ applies to them.
 ## The Writes of the Incidents Fail
 
 The incident service writes each report into the `Incident` of its node with a server-side apply. When the writes
-fail, the alert `AcceleratorHealthIncidentWriteFailures` fires. See [Incident Service](incident-service.md).
+fail, the counter `accelerator_health_incident_service_incident_writes_total` grows with the result `error`. See
+[Incident Service](incident-service.md).
 
 Check these causes:
 

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,9 +15,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -25,6 +26,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/authn"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/testenv"
 )
 
 // The agents of the calls of the specs: the service accounts of two health checks, as namespace/name.
@@ -101,19 +103,20 @@ func resolvedReport(nodeName, reason string) *incidentv1.Incident {
 
 // newService returns an IncidentService with the client of the suite, the history, and no policies: no rule skips.
 func newService(history bool) *IncidentService {
-	return serviceOf(env.Client, env.Client, history, nil)
+	return serviceOf(env.Client, env.Config, env.Client, history, nil)
 }
 
 // serviceOf returns an IncidentService of the clients, the history, the policies and reportWait, or fails the spec.
 func serviceOf(
 	apiClient client.Client,
+	incidents *rest.Config,
 	nodes client.Reader,
 	history bool,
 	policies *pipelinepolicy.Policies,
 ) *IncidentService {
 	GinkgoHelper()
 
-	incidentService, err := NewIncidentService(context.Background(), apiClient, nodes, history, policies)
+	incidentService, err := NewIncidentService(context.Background(), apiClient, incidents, nodes, history, policies)
 	Expect(err).NotTo(HaveOccurred())
 
 	incidentService.historyWait = reportWait
@@ -304,6 +307,25 @@ var _ = Describe("The writes of the incident service", func() {
 		expectNoIncident(ctx, name)
 	})
 
+	It("replies Unavailable at once to a call whose read of the Incident gets a 429 with a Retry-After, with no sleep",
+		func(ctx SpecContext) {
+			name := uniqueName("too-many")
+			createNode(ctx, name)
+
+			busy := testenv.BusyServer()
+			DeferCleanup(busy.Close)
+
+			call, cancel := context.WithTimeout(ctx, 10*time.Second)
+			DeferCleanup(cancel)
+
+			start := time.Now()
+			err := report(call, serviceOf(env.Client, &rest.Config{Host: busy.URL}, env.Client, false, nil), name,
+				failure(name, "GpuXidError"))
+
+			Expect(err).To(beStatus(codes.Unavailable, "the kube-apiserver has too many requests"))
+			Expect(time.Since(start)).To(BeNumerically("<", 5*time.Second), "the call does not wait for the Retry-After")
+		})
+
 	DescribeTable("writes nothing for a call that changes nothing",
 		func(ctx SpecContext, callAgent string, newCall func(string) []*incidentv1.Incident) {
 			name := uniqueName("no-change")
@@ -343,7 +365,7 @@ var _ = Describe("The writes of the incident service", func() {
 
 		var reads atomic.Int32
 
-		service := serviceOf(env.Client, nodeReadCounter(&reads), false, nil)
+		service := serviceOf(env.Client, env.Config, nodeReadCounter(&reads), false, nil)
 		Expect(report(ctx, service, name, resolvedReport(name, "DeviceFellOffBus"))).To(Succeed())
 		Expect(reads.Load()).To(BeZero(), "the reads of the Node for a node with no Incident and no Node")
 		expectNoIncident(ctx, name)
@@ -395,21 +417,17 @@ var _ = Describe("The writes of the incident service", func() {
 
 			var applies atomic.Int32
 
-			reportBeforeApply := interceptor.NewClient(env.Client, interceptor.Funcs{
-				Apply: func(
-					ctx context.Context,
-					wrapped client.WithWatch,
-					obj runtime.ApplyConfiguration,
-					opts ...client.ApplyOption,
-				) error {
-					if applies.Add(1) == 1 {
+			reportBeforeApply := rest.CopyConfig(env.Config)
+			reportBeforeApply.Wrap(func(next http.RoundTripper) http.RoundTripper {
+				return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+					if request.Method == http.MethodPatch && applies.Add(1) == 1 {
 						Expect(report(ctx, service, name, failure(name, "NvLinkDown"))).To(Succeed())
 					}
 
-					return wrapped.Apply(ctx, obj, opts...)
-				},
+					return next.RoundTrip(request)
+				})
 			})
-			racing := serviceOf(reportBeforeApply, env.Client, false, nil)
+			racing := serviceOf(env.Client, reportBeforeApply, env.Client, false, nil)
 			Expect(report(ctx, racing, name, failure(name, "GpuXidError"))).To(
 				beStatus(codes.Unavailable, "another write changed the Incident"),
 			)
@@ -476,7 +494,7 @@ var _ = Describe("The writes of the incident service", func() {
 			func(ctx context.Context) *IncidentService {
 				createPolicy(ctx, expressionRule("failures", "incident.type in ['DeviceFailed', 'NodeFailed']"))
 
-				return serviceOf(env.Client, env.Client, false, loadPolicies(ctx))
+				return serviceOf(env.Client, env.Config, env.Client, false, loadPolicies(ctx))
 			},
 			func(nodeName string) []*incidentv1.Incident {
 				return []*incidentv1.Incident{warning(failure(nodeName, "NodeCheck4"))}

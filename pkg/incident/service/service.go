@@ -11,8 +11,12 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
@@ -31,8 +35,11 @@ var ErrRefused = fmt.Errorf("the Incident refuses the call: %w", sharederrors.Er
 type IncidentService struct {
 	incidentv1.UnimplementedIncidentServiceV1Server
 
-	// client reads the Incidents live, applies them, and creates the empty Incidents.
-	client client.Client
+	// incidents sends the read, the create and the applies of the Incidents, and sends no request again after a 429.
+	incidents rest.Interface
+
+	// incidentKind is the kind of the Incidents in the API group of incidents.
+	incidentKind schema.GroupVersionKind
 
 	// reports creates the IncidentReports: the client of the Incidents, or of the API server of the history.
 	reports client.Client
@@ -77,6 +84,7 @@ func WithOverrides(overrides *override.Overrides) Option {
 func NewIncidentService(
 	ctx context.Context,
 	apiClient client.Client,
+	incidentsConfig *rest.Config,
 	nodes client.Reader,
 	history bool,
 	policies *pipelinepolicy.Policies,
@@ -84,17 +92,34 @@ func NewIncidentService(
 ) (*IncidentService, error) {
 	RegisterMetrics()
 
-	incidentService := &IncidentService{
-		historyWait: defaultHistoryWait,
-		client:      client.WithFieldOwner(apiClient, sharedtypes.IncidentService),
-		nodes:       nodes,
-		history:     history,
-		policies:    policies,
-		aggregate:   map[incidentv1alpha1.IncidentType][]string{},
-		tracer:      noTracer,
+	incidentKind, err := apiutil.GVKForObject(&incidentv1alpha1.Incident{}, apiClient.Scheme())
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the kind of the Incidents: %w", err)
 	}
 
-	incidentService.reports = incidentService.client
+	httpClient, err := rest.HTTPClientFor(incidentsConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the HTTP client of the Incidents: %w", err)
+	}
+
+	codecs := serializer.NewCodecFactory(apiClient.Scheme())
+
+	incidents, err := apiutil.RESTClientForGVK(incidentKind, true, false, incidentsConfig, codecs, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the REST client of the Incidents: %w", err)
+	}
+
+	incidentService := &IncidentService{
+		historyWait:  defaultHistoryWait,
+		incidents:    incidents,
+		incidentKind: incidentKind,
+		reports:      client.WithFieldOwner(apiClient, sharedtypes.IncidentService),
+		nodes:        nodes,
+		history:      history,
+		policies:     policies,
+		aggregate:    map[incidentv1alpha1.IncidentType][]string{},
+		tracer:       noTracer,
+	}
 
 	for _, option := range options {
 		option(incidentService)
@@ -158,6 +183,14 @@ func (s *IncidentService) Report(ctx context.Context, call *incidentv1.Incidents
 	if err != nil {
 		incidentWrites.WithLabelValues(writeError(err)).Inc()
 		klog.FromContext(ctx).Error(err, "Call not acknowledged")
+
+		if apierrors.IsTooManyRequests(err) {
+			return nil, status.Errorf(
+				codes.Unavailable,
+				"failed to write the Incident: the kube-apiserver has too many requests: %v",
+				err,
+			)
+		}
 
 		return nil, status.Errorf(writeCode(err), "failed to write the Incident: %v", err)
 	}

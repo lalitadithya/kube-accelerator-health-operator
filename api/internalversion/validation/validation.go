@@ -205,22 +205,26 @@ func validateRecoveryLadder(ladder []incidentv1alpha1.RecoveryStep, path *field.
 	for i, step := range ladder {
 		stepPath := path.Index(i)
 		allErrs = append(allErrs, oneOf(string(step.Scope), scopes, stepPath.Child("scope"))...)
+		allErrs = append(allErrs, ValidateRecoveryAction(step.Action, stepPath.Child("action"))...)
+	}
 
-		if step.Action == "" {
-			allErrs = append(allErrs, field.Required(stepPath.Child("action"), "the recovery action of the step"))
+	return allErrs
+}
 
-			continue
-		}
+// ValidateRecoveryAction returns an error for an action that is empty, too long, or that gives no valid request name.
+func ValidateRecoveryAction(action string, path *field.Path) field.ErrorList {
+	if action == "" {
+		return field.ErrorList{field.Required(path, "the recovery action of the step")}
+	}
 
-		allErrs = append(allErrs, maxLength(step.Action, MaxTokenLength, stepPath.Child("action"))...)
+	allErrs := maxLength(action, MaxTokenLength, path)
 
-		for _, message := range validation.IsDNS1123Subdomain(incidentv1alpha1.DNSName(step.Action)) {
-			allErrs = append(allErrs, field.Invalid(
-				stepPath.Child("action"),
-				step.Action,
-				"gives no valid name to the requests of the step, in lower case with - for _: "+message,
-			))
-		}
+	for _, message := range validation.IsDNS1123Subdomain(incidentv1alpha1.DNSName(action)) {
+		allErrs = append(allErrs, field.Invalid(
+			path,
+			action,
+			"gives no valid name to the requests of the step, in lower case with - for _: "+message,
+		))
 	}
 
 	return allErrs

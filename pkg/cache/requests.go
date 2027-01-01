@@ -49,17 +49,29 @@ func drainRequestTransform(obj any) (any, error) {
 
 	return &incidentv1alpha1.DrainRequest{
 		TypeMeta: drainRequest.TypeMeta,
-		// needed by drainer: the identity, and the owner, which tells the DrainRequests of an Incident
+		// needed by drainer: the identity, the delete, the owner and the plan, which tell the request of a drain plan
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            drainRequest.Name,
-			Namespace:       drainRequest.Namespace,
-			UID:             drainRequest.UID,
-			ResourceVersion: drainRequest.ResourceVersion,
-			OwnerReferences: drainRequest.OwnerReferences,
+			Name:              drainRequest.Name,
+			Namespace:         drainRequest.Namespace,
+			UID:               drainRequest.UID,
+			ResourceVersion:   drainRequest.ResourceVersion,
+			DeletionTimestamp: drainRequest.DeletionTimestamp,
+			OwnerReferences:   drainRequest.OwnerReferences,
+			Annotations:       planAnnotation(drainRequest.Annotations),
 		},
 		// needed by drainer: the condition DrainComplete
 		Status: incidentv1alpha1.DrainRequestStatus{Conditions: drainRequest.Status.Conditions},
 	}, nil
+}
+
+// planAnnotation returns the annotation DrainPlanAnnotation of annotations alone, or none.
+func planAnnotation(annotations map[string]string) map[string]string {
+	plan, found := annotations[incidentv1alpha1.DrainPlanAnnotation]
+	if !found {
+		return nil
+	}
+
+	return map[string]string{incidentv1alpha1.DrainPlanAnnotation: plan}
 }
 
 // validationRequestTransform keeps a ValidationRequest but labels, other annotations, managed fields and incidentRef.

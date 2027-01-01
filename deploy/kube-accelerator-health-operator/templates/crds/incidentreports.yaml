@@ -1,10 +1,3 @@
-{{- /*
-The CRD of the IncidentReports, only for the history of custom resources:
-the apiserver serves the history of the database, and with the history off,
-no component writes a report. Helm always installs each CRD of the folder
-crds, so this CRD is in files/crds, and this template renders it. "make crds"
-writes the file. helm uninstall deletes the CRD and all its IncidentReports.
-*/}}
 {{- if eq (include "kube-accelerator-health-operator.historyStorage" .) "crd" }}
 {{ .Files.Get "files/crds/accelerator-health.node.x-k8s.io_incidentreports.yaml" }}
 {{- end }}

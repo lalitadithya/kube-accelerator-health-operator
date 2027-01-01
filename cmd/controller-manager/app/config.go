@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -12,14 +13,17 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 	componenttracing "k8s.io/component-base/tracing"
 	tracingapi "k8s.io/component-base/tracing/api/v1"
+	"k8s.io/controller-manager/pkg/clientbuilder"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -130,7 +134,7 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to load the configuration files: %w", err)
 	}
 
-	validationTests, err := validationtests.NewTests(ctx, tests, managerClients.mapper)
+	validationTests, err := prepareTests(ctx, tests, managerClients.mapper, policies)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare the ValidationTests: %w", err)
 	}
@@ -144,12 +148,17 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 		return nil, fmt.Errorf("failed to set up the manager: %w", err)
 	}
 
-	if err := setupCache(ctx, mgr.GetCache(), kinds, newNodeRules, criteria); err != nil {
+	informers, err := setupCache(ctx, mgr.GetCache(), kinds, newNodeRules, criteria)
+	if err != nil {
 		return nil, fmt.Errorf("failed to set up the cache: %w", err)
 	}
 
 	shared := sharedClients{
-		builder:        newClientBuilder(opts, baseConfig, managerClients.clientset),
+		builder: clientbuilder.NewDynamicClientBuilder(
+			rest.AnonymousClientConfig(baseConfig),
+			managerClients.clientset.CoreV1(),
+			opts.ServiceAccountNamespace,
+		),
 		tracerProvider: clientTracerProvider,
 		scheme:         scheme,
 		mapper:         managerClients.mapper,
@@ -173,9 +182,29 @@ func NewConfig(ctx context.Context, opts options.CompletedOptions, logger logr.L
 	return &Config{
 		Controllers:          controllers,
 		Manager:              mgr,
+		Informers:            informers,
 		TracerProvider:       tracerProvider,
 		ClientTracerProvider: clientTracerProvider,
 	}, nil
+}
+
+// prepareTests prepares the ValidationTests with mapper, and checks that the controller can run each revalidation test.
+func prepareTests(
+	ctx context.Context,
+	tests map[string]*incidentv1alpha1.ValidationTest,
+	mapper meta.RESTMapper,
+	policies *pipelinepolicy.Policies,
+) (*validationtests.Tests, error) {
+	validationTests, err := validationtests.NewTests(ctx, tests, mapper)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the templates: %w", err)
+	}
+
+	if err := pipelinepolicy.CheckRunnable(policies, validationTests); err != nil {
+		return nil, fmt.Errorf("failed to check the tests of the PipelinePolicies: %w", err)
+	}
+
+	return validationTests, nil
 }
 
 // newTracerProviders returns the tracer providers of the reconciles and of the API calls, on one exporter of config.
@@ -211,24 +240,73 @@ func newTracerProviders(
 	return tracerProvider, clientTracerProvider, nil
 }
 
-// setupCache adds the field indexes, the informers of kinds, the NewNode rules and the criteria, and the lock cleanup.
+// setupCache adds the field indexes, the informers and the lock cleanup, and returns the objects of the informers.
 func setupCache(
 	ctx context.Context,
 	cache ctrlcache.Cache,
 	kinds incidentv1alpha1.DeviceKinds,
 	newNodeRules []lifecyclepolicy.Rule,
 	criteria *readiness.Criteria,
-) error {
-	if err := healthcache.Setup(ctx, cache, kinds); err != nil {
-		return fmt.Errorf("failed to add the field indexes: %w", err)
+) ([]client.Object, error) {
+	informers, err := healthcache.Setup(ctx, cache, kinds)
+	if err != nil {
+		return nil, fmt.Errorf("failed to add the field indexes: %w", err)
 	}
 
-	if err := healthcache.SetupResourceSliceIndex(ctx, cache, newNodeRules, criteria); err != nil {
-		return fmt.Errorf("failed to add the index of the ResourceSlices: %w", err)
+	sliceInformers, err := healthcache.SetupResourceSliceIndex(ctx, cache, newNodeRules, criteria)
+	if err != nil {
+		return nil, fmt.Errorf("failed to add the index of the ResourceSlices: %w", err)
 	}
 
 	if err := incidentlock.ForgetOnDelete(ctx, cache); err != nil {
-		return fmt.Errorf("failed to add the cleanup of the Incident lock: %w", err)
+		return nil, fmt.Errorf("failed to add the cleanup of the Incident lock: %w", err)
+	}
+
+	return append(informers, sliceInformers...), nil
+}
+
+// waitForInformers waits for the sync of each informer, and fails with the kinds that did not sync in timeout.
+func waitForInformers(
+	ctx context.Context,
+	cache ctrlcache.Cache,
+	scheme *runtime.Scheme,
+	informers []client.Object,
+	timeout time.Duration,
+) error {
+	syncCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var unsynced []string
+
+	for _, object := range informers {
+		informer, err := cache.GetInformer(syncCtx, object, ctrlcache.BlockUntilSynced(false))
+		if err != nil {
+			return fmt.Errorf("failed to get the informer of %T: %w", object, err)
+		}
+
+		if toolscache.WaitForCacheSync(syncCtx.Done(), informer.HasSynced) {
+			continue
+		}
+
+		gvk, err := apiutil.GVKForObject(object, scheme)
+		if err != nil {
+			return fmt.Errorf("failed to find the kind of %T: %w", object, err)
+		}
+
+		unsynced = append(unsynced, gvk.String())
+	}
+
+	if ctx.Err() != nil {
+		return fmt.Errorf("failed to wait for the informers: %w", ctx.Err())
+	}
+
+	if len(unsynced) > 0 {
+		return fmt.Errorf(
+			"the informers of %s did not sync in %s (--cache-sync-timeout): %w",
+			strings.Join(unsynced, ", "),
+			timeout,
+			sharederrors.ErrTimeout,
+		)
 	}
 
 	return nil
@@ -433,6 +511,7 @@ func newManager(
 		RetryPeriod:                   &leaderElection.RetryPeriod.Duration,
 		LeaderElectionReleaseOnCancel: true,
 		GracefulShutdownTimeout:       &shutdownTimeout,
+		Controller:                    ctrlconfig.Controller{CacheSyncTimeout: opts.CacheSyncTimeout},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the controller-runtime manager: %w", err)

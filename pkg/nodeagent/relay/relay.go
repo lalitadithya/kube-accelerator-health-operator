@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -19,6 +20,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 	"k8s.io/klog/v2"
 
+	sharederrors "github.com/lalitadithya/kube-accelerator-health-operator/pkg/errors"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/tracing"
 )
@@ -42,6 +44,19 @@ func New(opts Options) (*Relay, error) {
 	transport, err := transportCredentials(opts.CAFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the CA of the incident gRPC API: %w", err)
+	}
+
+	token, err := os.ReadFile(opts.TokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the token file of the incident gRPC API: %w", err)
+	}
+
+	if strings.TrimSpace(string(token)) == "" {
+		return nil, fmt.Errorf(
+			"the token file %s of the incident gRPC API is empty: %w",
+			opts.TokenFile,
+			sharederrors.ErrInvalid,
+		)
 	}
 
 	conn, err := grpc.NewClient(

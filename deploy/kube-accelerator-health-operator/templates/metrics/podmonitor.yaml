@@ -1,5 +1,4 @@
 {{- if .Values.metrics.podMonitor.enabled }}
-# The scrapes of the apiserver (port https), the controller-manager (port https-metrics) and the node-agent (port metrics).
 {{- $interval := .Values.metrics.podMonitor.interval }}
 {{- $relabelings := .Values.metrics.podMonitor.relabelings }}
 apiVersion: monitoring.coreos.com/v1

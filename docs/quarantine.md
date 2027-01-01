@@ -53,7 +53,8 @@ is `False` with the reason `InProgress`.
 
 **When all the entries of the `Incident` resolve:**
 
-- While `Remediated` is `InProgress`, the stage waits. `Quarantined` has the message `Waiting for remediation`.
+- While `Remediated` is `Started` or `InProgress`, the stage waits. `Quarantined` has the message `Waiting for
+  remediation`.
 - When `Remediated` is `Failed`, the stage holds the node. The message is `Holding the node: the remediation failed`.
 - Else, the stage lifts the quarantine. `Quarantined` becomes `False` with the reason `Unquarantined`.
 
@@ -135,8 +136,8 @@ lifts only the parts of the stored plan.
 ### Escalation
 
 A new entry of a higher type gives a new plan. The stage lifts the parts that only the old plan has, and adds the new
-parts. A plan of a lower type does not lift a quarantine while `Remediated` is `InProgress` or `Failed`. The stage
-then adds again the parts of the held plan that the node lacks.
+parts. A plan of a lower type does not lift a quarantine while `Remediated` is `Started`, `InProgress` or `Failed`.
+The stage then adds again the parts of the held plan that the node lacks.
 
 ### Cached Node Fields
 

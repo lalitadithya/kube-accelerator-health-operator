@@ -14,6 +14,9 @@ import (
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.hasWork
 func checkPreconditions(ctx context.Context, incident *incidentv1alpha1.Incident) (goOn, newWork bool) {
 	logger := klog.FromContext(ctx)
+	remediatedReason := incidentv1alpha1.ConditionReason(incident.Status.Conditions, conditionType)
+	remediationRuns := remediatedReason == incidentv1alpha1.ReasonStarted ||
+		remediatedReason == incidentv1alpha1.ReasonInProgress
 
 	switch {
 	case incident.DeletionTimestamp != nil:
@@ -26,7 +29,7 @@ func checkPreconditions(ctx context.Context, incident *incidentv1alpha1.Incident
 		return false, false
 	case stage.Reports(incident, incidentv1alpha1.ConditionLogCollected, incidentv1alpha1.ReasonSucceeded):
 		return true, true
-	case incidentv1alpha1.ConditionReason(incident.Status.Conditions, conditionType) == incidentv1alpha1.ReasonInProgress:
+	case remediationRuns:
 		logger.V(2).Info("No new work: the log collection of the generation is not done",
 			"node", incident.Spec.NodeMeta.Name)
 

@@ -10,7 +10,7 @@
 // Succeeded. The first step records its start, from which DeleteAfterTimeout counts. A PodDisruptionBudget that
 // refuses evictions is a wait of budgetRetry at most.
 //
-// The pods of the mode External go to a drain plugin in a DrainRequest, one at a time.
+// The pods of the mode External go to a drain plugin in the one DrainRequest of the node.
 //
 // A TRIPPED breaker of its rule stops the reconcile with no write. A change of a pod, a DrainRequest, or a Node label
 // of a drain rule before a plan, or a time limit, queues the reconcile.

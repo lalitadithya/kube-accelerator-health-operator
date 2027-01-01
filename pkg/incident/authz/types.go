@@ -13,3 +13,6 @@ type accessKey struct {
 	// subresource is the subresource of the review.
 	subresource sharedtypes.Subresource
 }
+
+// subjectAccessReviewsResource is the resource of the SubjectAccessReviews in the API group authorization.k8s.io.
+const subjectAccessReviewsResource = "subjectaccessreviews"

@@ -3,6 +3,7 @@ package options
 import (
 	"slices"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -52,8 +53,6 @@ type Options struct {
 	KubeAPIQPS float32
 	// KubeAPIBurst is the burst of the client of the manager.
 	KubeAPIBurst int
-	// UseServiceAccountCredentials gives each controller a client with the token of its own ServiceAccount.
-	UseServiceAccountCredentials bool
 	// ServiceAccountNamespace is the namespace of the ServiceAccounts of the controllers.
 	ServiceAccountNamespace string
 	// APIServerURL is the URL of the apiserver, which gets the requests of its API group straight from the controllers.
@@ -62,6 +61,8 @@ type Options struct {
 	APIServerCAFile string
 	// ValidationTestDirs are the folders of the files of the ValidationTests, with one ValidationTest in each file.
 	ValidationTestDirs []string
+	// CacheSyncTimeout is the longest wait for an informer of the shared cache to sync.
+	CacheSyncTimeout time.Duration
 
 	// MetricsBindAddress is the address of the metrics endpoint. 0 disables it.
 	MetricsBindAddress string
@@ -106,15 +107,15 @@ func NewOptions() *Options {
 	utilruntime.Must(logsapi.AddFeatureGates(featureGate))
 
 	return &Options{
-		Logs:                         logsapi.NewLoggingConfiguration(),
-		FeatureGate:                  featureGate,
-		Controllers:                  []string{"*"},
-		KubeAPIQPS:                   20,
-		KubeAPIBurst:                 40,
-		UseServiceAccountCredentials: true,
-		MetricsBindAddress:           ":8443",
-		MetricsSecure:                true,
-		HealthProbeBindAddress:       ":8081",
+		Logs:                   logsapi.NewLoggingConfiguration(),
+		FeatureGate:            featureGate,
+		Controllers:            []string{"*"},
+		KubeAPIQPS:             20,
+		KubeAPIBurst:           40,
+		CacheSyncTimeout:       defaultCacheSyncTimeout,
+		MetricsBindAddress:     ":8443",
+		MetricsSecure:          true,
+		HealthProbeBindAddress: ":8081",
 		LeaderElection: componentbaseconfig.LeaderElectionConfiguration{
 			LeaderElect:   true,
 			LeaseDuration: metav1.Duration{Duration: defaultLeaseDuration},
@@ -165,12 +166,6 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		o.KubeAPIBurst,
 		"Set the burst of the shared client of the informers, the leader election and the token requests.",
 	)
-	fs.BoolVar(
-		&o.UseServiceAccountCredentials,
-		"use-service-account-credentials",
-		o.UseServiceAccountCredentials,
-		"Give each controller a client with the token of its own ServiceAccount.",
-	)
 	fs.StringVar(
 		&o.ServiceAccountNamespace,
 		"service-account-namespace",
@@ -195,6 +190,12 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 		"validation-test-dirs",
 		o.ValidationTestDirs,
 		"Set the folders of the ValidationTests, with the YAML of one ValidationTest in each file.",
+	)
+	fs.DurationVar(
+		&o.CacheSyncTimeout,
+		"cache-sync-timeout",
+		o.CacheSyncTimeout,
+		"Set the longest wait for an informer of the shared cache to sync, at the start and for each controller.",
 	)
 
 	fs = fss.FlagSet("serving")

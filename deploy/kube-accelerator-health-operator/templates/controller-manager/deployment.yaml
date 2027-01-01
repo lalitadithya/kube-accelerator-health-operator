@@ -1,4 +1,3 @@
-# The controller-manager: one process that runs the controllers. Its replicas elect a leader, which runs them.
 {{- with .Values.controllerManager }}
 apiVersion: apps/v1
 kind: Deployment
@@ -25,7 +24,6 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- if include "kube-accelerator-health-operator.incidentsInDatabase" $ }}
-        # The controller-manager reads the CA of the apiserver when it starts, so a change of it starts each pod again.
         checksum/apiserver-ca: {{ $.Values.apiserver.tls.caBundle | sha256sum }}
         {{- end }}
       {{- end }}
@@ -43,7 +41,6 @@ spec:
         seLinuxOptions:
           {{- toYaml . | nindent 10 }}
       {{- end }}
-      # The shutdown waits up to 20 seconds for the reconciles in flight, before SIGKILL.
       terminationGracePeriodSeconds: 30
       {{- with .nodeSelector }}
       nodeSelector:
@@ -78,18 +75,15 @@ spec:
             - --tracing-config-file={{ include "kube-accelerator-health-operator.tracingFile" $ }}
             {{- end }}
             {{- if include "kube-accelerator-health-operator.incidentsInDatabase" $ }}
-            # The Incidents of the apiserver, in place of the CRD. Their requests go straight to the Service of the
-            # apiserver, whose certificate the CA of the ConfigMap apiserver-ca signs.
             - --apiserver-url=https://apiserver.{{ $.Release.Namespace }}.svc:443
             - --apiserver-ca-file=/etc/apiserver-ca/ca.crt
             {{- end }}
             {{- range $.Values.validationTests.configMaps }}
-            # The ValidationTests of the ConfigMap {{ . }}.
             - --validation-test-dirs=/etc/accelerator-health/validation-tests/{{ . }}
             {{- end }}
             - --kube-api-qps={{ .kubeAPIQPS }}
             - --kube-api-burst={{ .kubeAPIBurst | int }}
-            - --use-service-account-credentials={{ .useServiceAccountCredentials }}
+            - --cache-sync-timeout={{ .cacheSyncTimeout }}
             - --quarantine-qps={{ .quarantine.qps }}
             - --quarantine-burst={{ .quarantine.burst | int }}
             - --quarantine-concurrent-reconciles={{ .quarantine.concurrentReconciles | int }}
@@ -98,14 +92,11 @@ spec:
             - --drainer-concurrent-reconciles={{ .drainer.concurrentReconciles | int }}
             - --drainer-eviction-timeout={{ .drainer.evictionTimeout }}
             - --drainer-not-ready-timeout={{ .drainer.notReadyTimeout }}
-            # The DeviceConfiguration of the node-agent: a drain moves only the pods of a failed device.
             - --device-config=/etc/devices/devices.yaml
-            # The DrainRequests of the pods of the mode External, in the namespace of the release.
             - --drain-request-namespace={{ $.Release.Namespace }}
             - --logcollector-qps={{ .logCollector.qps }}
             - --logcollector-burst={{ .logCollector.burst | int }}
             - --logcollector-concurrent-reconciles={{ .logCollector.concurrentReconciles | int }}
-            # The pod that collects the logs of a node, in the namespace of the release.
             - --log-collector-pod-file=/etc/log-collector/pod.yaml
             - --log-collector-namespace={{ $.Release.Namespace }}
             - --remediation-qps={{ .remediation.qps }}
@@ -140,8 +131,10 @@ spec:
             - --incident-burst={{ .incident.burst | int }}
             - --incident-concurrent-reconciles={{ .incident.concurrentReconciles | int }}
             - --incident-ttl={{ .incident.incidentTTL }}
+            - --incidentreport-qps={{ .incidentReport.qps }}
+            - --incidentreport-burst={{ .incidentReport.burst | int }}
+            - --incidentreport-concurrent-reconciles={{ .incidentReport.concurrentReconciles | int }}
           env:
-            # A garbage collection starts when the heap grows by 50%, not 100%: a lower memory peak for more CPU.
             - name: GOGC
               value: "50"
             {{- with .extraEnv }}
@@ -154,15 +147,12 @@ spec:
             - name: health
               containerPort: {{ .healthPort }}
               protocol: TCP
-          # The liveness probe counts only after the start: up to controllerManager.startupSeconds. The start reads the
-          # policies and the files, and starts the controllers.
           startupProbe:
             httpGet:
               path: /healthz
               port: health
             periodSeconds: 10
             failureThreshold: {{ max 1 (div (add (int .startupSeconds) 9) 10) }}
-          # /readyz passes when the informers of the shared cache are in sync.
           readinessProbe:
             httpGet:
               path: /readyz

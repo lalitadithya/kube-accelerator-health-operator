@@ -24,7 +24,6 @@ func registerMetrics() {
 
 // setFeatureFlags sets the gauge of each feature of the controller-manager that an option turns on.
 func setFeatureFlags(opts options.CompletedOptions) {
-	featureflags.Set(serviceName, "use-service-account-credentials", opts.UseServiceAccountCredentials)
 	featureflags.Set(serviceName, "incidents-from-apiserver", opts.IncidentsFromAPIServer())
 	featureflags.Set(serviceName, "metrics-secure", opts.MetricsSecure)
 	featureflags.Set(serviceName, "leader-elect", opts.LeaderElection.LeaderElect)

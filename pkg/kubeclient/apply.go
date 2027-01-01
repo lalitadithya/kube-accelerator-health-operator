@@ -6,6 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
@@ -21,7 +22,12 @@ func ApplyStatus(
 	fieldOwner string,
 	lock bool,
 ) (*unstructured.Unstructured, error) {
-	apply, err := applyObject(kubeClient, obj, "status", status, lock)
+	gvk, err := apiutil.GVKForObject(obj, kubeClient.Scheme())
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the kind of %s: %w", obj.GetName(), err)
+	}
+
+	apply, err := applyObject(gvk, obj, "status", status, lock)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the status apply of %s: %w", obj.GetName(), err)
 	}
@@ -48,13 +54,14 @@ func ApplySpec(
 	fieldOwner string,
 	lock bool,
 ) (*unstructured.Unstructured, error) {
-	apply, err := applyObject(kubeClient, obj, "spec", spec, lock)
+	gvk, err := apiutil.GVKForObject(obj, kubeClient.Scheme())
 	if err != nil {
-		return nil, fmt.Errorf("failed to build the spec apply of %s: %w", obj.GetName(), err)
+		return nil, fmt.Errorf("failed to find the kind of %s: %w", obj.GetName(), err)
 	}
 
-	if traceparent, ok := obj.GetAnnotations()[incidentv1alpha1.TraceparentAnnotation]; ok {
-		apply.SetAnnotations(map[string]string{incidentv1alpha1.TraceparentAnnotation: traceparent})
+	apply, err := SpecApply(gvk, obj, spec, lock)
+	if err != nil {
+		return nil, err
 	}
 
 	err = kubeClient.Apply(
@@ -70,9 +77,28 @@ func ApplySpec(
 	return apply, nil
 }
 
+// SpecApply returns the apply of spec as the spec of obj of the kind gvk, with the trace annotation of obj.
+func SpecApply(
+	gvk schema.GroupVersionKind,
+	obj client.Object,
+	spec any,
+	lock bool,
+) (*unstructured.Unstructured, error) {
+	apply, err := applyObject(gvk, obj, "spec", spec, lock)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build the spec apply of %s: %w", obj.GetName(), err)
+	}
+
+	if traceparent, ok := obj.GetAnnotations()[incidentv1alpha1.TraceparentAnnotation]; ok {
+		apply.SetAnnotations(map[string]string{incidentv1alpha1.TraceparentAnnotation: traceparent})
+	}
+
+	return apply, nil
+}
+
 // applyObject returns the apply of value as the field of obj: name, namespace, UID, and with lock the resourceVersion.
 func applyObject(
-	kubeClient client.Client,
+	gvk schema.GroupVersionKind,
 	obj client.Object,
 	field string,
 	value any,
@@ -81,11 +107,6 @@ func applyObject(
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(value)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert the %s: %w", field, err)
-	}
-
-	gvk, err := apiutil.GVKForObject(obj, kubeClient.Scheme())
-	if err != nil {
-		return nil, fmt.Errorf("failed to find the kind: %w", err)
 	}
 
 	metadata := map[string]any{"name": obj.GetName(), "uid": string(obj.GetUID())}

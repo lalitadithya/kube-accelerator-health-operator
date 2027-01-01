@@ -94,7 +94,7 @@ func (k *Keys) AddNewNodeExpression(expression string) {
 		switch path[0] {
 		case sharedtypes.MetadataSegment:
 			k.addMetadataPath(path)
-		case statusSegment:
+		case sharedtypes.StatusSegment:
 			k.addStatusPath(path)
 		}
 	}

@@ -7,5 +7,6 @@
 // agent is namespace/name of the service account.
 //
 // The checks fail closed. A cache keeps an allowed answer for 2 minutes, and a denied answer for 30 seconds. The misses
-// of one key share one review. An error that can go away gives Unavailable (AUTH_BACKEND_UNAVAILABLE) at once.
+// of one key share one review, which does not wait for the Retry-After of a 429. An error that can go away gives
+// Unavailable (AUTH_BACKEND_UNAVAILABLE) at once.
 package authz

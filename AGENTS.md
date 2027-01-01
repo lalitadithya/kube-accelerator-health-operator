@@ -168,6 +168,8 @@ make e2e E2E_FLAGS="--ginkgo.focus=<regexp>"
 - Give each API import an alias with its group, such as `incidentv1alpha1`. Never use a bare `v1alpha1`.
 - Put a long `if` condition into named variables that say what they test, and use the names in the `if`.
 - Use a callback only when no other way works.
+- To change how client-go sends one request, set an option of that request, such as `MaxRetries(0)`. Never wrap
+  the transport of the client for it: a wrapped transport hides the change from a reader.
 - Add no copyright or license header to a file.
 - Use the layout of kube-apiserver for a binary: `cmd/<name>/<name>.go`, `cmd/<name>/app/` with `server.go` and
   `config.go`, and `app/options/`. Use `k8s.io/component-base`, so the binaries act like Kubernetes components.
@@ -307,6 +309,8 @@ case err != nil:
 - The processes read the policies once at start. No process writes status into a policy.
 - Bad data at the start stops the start, with an error that names the item: a rule of a policy, a field of a
   configuration file, or another input that a process reads at its start. No check of such data runs at run time.
+- A start check reads, or sends a dry run. It never writes to a database, the API server or Valkey only to test that
+  something works. The specs prove the shipped statements and files.
 - No migrations: each install is a fresh install. Change the API and the storage in place, and keep no old fields.
 - The `controller` package of a stage holds only controller logic. Its helpers go into other packages of the stage,
   such as `pkg/quarantine/node`, with a clear import alias, such as `quarantinenode`.
@@ -339,6 +343,9 @@ case err != nil:
   container that a user writes stays as written.
 - Core parts (the apiserver, the controller-manager and the node-agent) have no `enabled` value.
 - Each new object of the chart goes into a `k8s_resource` of the `Tiltfile`, else Tilt fails.
+- The templates of the chart hold no comment: no `#` line and no `{{/* */}}`. A word that a reader needs goes into the
+  one comment line of its value in `values.yaml`. A YAML file under `files/` keeps a short header at most. `NOTES.txt`
+  is text output, not a comment, so it stays.
 
 ## Test Rules
 

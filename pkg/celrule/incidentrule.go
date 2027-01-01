@@ -59,9 +59,9 @@ func (ir *IncidentRule) EvaluateType(ctx context.Context, entry *incidentv1alpha
 
 	typeView := entryView(&incidentv1alpha1.IncidentEntry{Type: entry.Type, Selector: entry.Selector})
 
-	unknowns := []*cel.AttributePatternType{cel.AttributePattern(IncidentVar).QualString("impact")}
+	unknowns := []*cel.AttributePatternType{cel.AttributePattern(IncidentVar).QualString(impactKey)}
 	if entry.Selector == nil {
-		unknowns = append(unknowns, cel.AttributePattern(IncidentVar).QualString("selector"))
+		unknowns = append(unknowns, cel.AttributePattern(IncidentVar).QualString(selectorKey))
 	}
 
 	activation, err := cel.PartialVars(map[string]any{IncidentVar: typeView}, unknowns...)

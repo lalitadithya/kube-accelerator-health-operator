@@ -8,7 +8,8 @@ and the flags of MongoDB. See [Storage Modes](../external-datastore.md) for how 
 
 ## Requirements
 
-- A replica set of MongoDB 8.0 or later. The apiserver uses transactions and change streams.
+- A replica set of MongoDB 8.0 or later, or a `mongos` of a sharded cluster. The apiserver uses transactions and change
+  streams, so a standalone server stops its start.
 - A user with the role `readWrite` on the database of the apiserver, with the action `changeStream`. A change of the
   retention also needs the action `collMod`. See [The User](#the-user).
 - A change stream for each watch: one for the watch cache of the `Incident`s, and one for each watch of the
@@ -266,8 +267,9 @@ does an error of Valkey. Then the replica sends no command to Valkey for 1 secon
 in that time. Thus a Valkey that hangs makes the groups of each replica wait up to 200 ms or 350 ms once a second.
 
 The timeout of a command is two periods of the CPU quota of a pod, of 100 ms each. Thus an answer that waits for the
-CPU in a throttled apiserver pod does not stop the lock for 1 second. A wrong password or CA does not stop the start:
-each group commits with no lock, and the log of the apiserver names the error.
+CPU in a throttled apiserver pod does not stop the lock for 1 second. A wrong password or CA stops the start of the
+apiserver, with an error that names the cause. A Valkey that does not answer at the start does not stop it: each group
+commits with no lock until Valkey answers, and the log of the apiserver names the error.
 
 The apiserver reads the password and the CA at its start: after a change, restart the apiserver pods. See
 [The Lock of the Groups in Valkey](../runbooks/valkey-lock.md) for an outage.

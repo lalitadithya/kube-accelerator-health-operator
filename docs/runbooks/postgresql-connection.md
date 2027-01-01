@@ -4,14 +4,15 @@
 
 With PostgreSQL, the apiserver keeps the `IncidentReport`s of the history mode in a PostgreSQL server of your own. The
 writes commit in groups, one transaction for each group, and each watch holds a `LISTEN` connection. Once a minute,
-one replica deletes the expired events, and rotates the weekly partitions of the `IncidentReport`s. This page covers the alerts
-`AcceleratorHealthPostgreSQLRetentionFailures` and `AcceleratorHealthPostgreSQLPartitionFailures`, and the failed
-connections.
+one replica deletes the expired events, and rotates the weekly partitions of the `IncidentReport`s. This page covers the
+failed deletes, the failed rotations, and the failed connections.
 
 ## Symptoms
 
 - The apiserver pods do not start, or they are not ready.
-- The alerts of [Datastore Connection](datastore-connection.md) fire.
+- The metrics of [Datastore Connection](datastore-connection.md) show a symptom.
+- The counter `accelerator_health_postgresql_retention_failures_total` or
+  `accelerator_health_postgresql_partition_failures_total` grows.
 - The log of the apiserver has `failed to connect to PostgreSQL`, `Failed to delete the expired events`, or
   `Failed to rotate the weekly partitions of the history`.
 
@@ -48,7 +49,8 @@ The apiserver writes only to a primary. Each replica opens up to 35 connections 
 
 ### 3. A Failed Retention
 
-The alert fires when the deletes of the expired events fail for 15 minutes. Then the tables of the events grow:
+The counter `accelerator_health_postgresql_retention_failures_total` counts the failed deletes of the expired events.
+While the deletes fail, the tables of the events grow:
 
 ```promql
 accelerator_health_postgresql_table_size_bytes{table="events"}
@@ -75,8 +77,8 @@ When the pool stays full, the operations wait for a connection. Raise `apiserver
 
 ### 5. A Failed Rotation of the Partitions
 
-The alert `AcceleratorHealthPostgreSQLPartitionFailures` fires when the rotations of the weekly partitions of the
-`IncidentReport`s fail for 15 minutes. Then the expired reports stay. The partitions reach two weeks ahead. When the
+The counter `accelerator_health_postgresql_partition_failures_total` counts the failed rotations of the weekly
+partitions of the `IncidentReport`s. While the rotations fail, the expired reports stay. The partitions reach two weeks ahead. When the
 rotations fail for longer, the creates of the reports fail, and the history loses them:
 
 ```promql

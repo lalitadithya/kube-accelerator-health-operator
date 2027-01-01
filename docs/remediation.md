@@ -16,7 +16,8 @@ for each recovery action in a `RemediationRequest`. After the impact resolves, i
 ## How It Works
 
 The remediation controller acts on an `Incident` with `LogCollected` `True` at its generation, or with `Remediated`
-`InProgress`. It skips a deleted or a paused `Incident`. For a new generation, or with no stored plan, it makes a plan:
+`Started` or `InProgress`. It skips a deleted or a paused `Incident`. For a new generation, or with no stored plan, it
+makes a plan:
 
 1. It selects the unresolved entry of the highest type, as the other stages do.
 2. It finds the top rule of the `PipelinePolicy`s with a remediation policy that matches this entry and the `Node`.
@@ -52,9 +53,10 @@ The stage runs the ladder of one target at a time, in the order of the plan. A f
 ladder. When all the ladders end, `Remediated` becomes `True` if each ladder succeeded. Else it becomes `False` with the
 reason `Failed`.
 
-The stage writes `Remediated` and its status when it stores a new plan, and at the end of the ladders. The steps
-between them do not write: `Remediated` stays `InProgress` with the message of the start. A new escalation request also
-writes.
+The stage writes `Remediated` and its status when it stores a new plan, and at the end of the ladders. A new plan starts
+no request: `Remediated` is `False` with the reason `Started`. The next reconcile starts the first step, and writes
+`InProgress`. Thus `Remediated` holds the quarantine before each request runs, also after a failed write. The later
+steps do not write: `Remediated` keeps the message of the first step. A new escalation request also writes.
 
 When the plan or a step fails, the stage writes the error into the message of `Remediated`, and tries again. For
 example, a rule can fail to evaluate on a `Node`. The stored plan stays, and `Remediated` keeps its status, its reason

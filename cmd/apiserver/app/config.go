@@ -62,6 +62,9 @@ type Config struct {
 	// Client reads the policies, and writes the webhook entry and the custom resources, with no cache.
 	Client client.Client
 
+	// ClientConfig is the configuration of Client: the kube-apiserver, with the rate limit of the apiserver.
+	ClientConfig *rest.Config
+
 	// Nodes is the cache of the names and the UIDs of the Nodes, which the incident service reads.
 	Nodes ctrlcache.Cache
 
@@ -84,16 +87,17 @@ type Config struct {
 // Complete fills in the fields that have no value.
 func (c *Config) Complete() CompletedConfig {
 	return CompletedConfig{&completedConfig{
-		Options:   c.Options,
-		APIServer: c.APIServer.Complete(),
-		GRPC:      c.GRPC.Complete(),
-		Client:    c.Client,
-		Nodes:     c.Nodes,
-		Reviews:   c.Reviews,
-		Policies:  c.Policies,
-		Overrides: c.Overrides,
-		Preflight: c.Preflight,
-		Tracer:    c.Tracer,
+		Options:      c.Options,
+		APIServer:    c.APIServer.Complete(),
+		GRPC:         c.GRPC.Complete(),
+		Client:       c.Client,
+		ClientConfig: c.ClientConfig,
+		Nodes:        c.Nodes,
+		Reviews:      c.Reviews,
+		Policies:     c.Policies,
+		Overrides:    c.Overrides,
+		Preflight:    c.Preflight,
+		Tracer:       c.Tracer,
 	}}
 }
 
@@ -239,6 +243,8 @@ func (c *Config) newClient() error {
 	if err != nil {
 		return fmt.Errorf("failed to create the client of the kube-apiserver: %w", err)
 	}
+
+	c.ClientConfig = limited
 
 	c.Nodes, err = ctrlcache.New(limited, healthcache.NodeMetadataOptions())
 	if err != nil {

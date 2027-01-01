@@ -24,7 +24,7 @@ import (
 	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
-// Server is the replica set of the tests.
+// Server is the replica set of the tests, or a standalone server of Options.Standalone.
 type Server struct {
 	// URI is the connection string of the replica set: for a container, a direct connection to its member.
 	URI string
@@ -34,6 +34,9 @@ type Server struct {
 
 	// tlsDir is the folder of the TLS files of the container, or empty for no TLS.
 	tlsDir string
+
+	// standalone is true for a container with no replica set.
+	standalone bool
 
 	// admin is a client of the server, for the commands of the tests.
 	admin *mongo.Client
@@ -62,6 +65,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	}
 
 	server.tlsDir = opts.TLSDir
+	server.standalone = opts.Standalone
 
 	if _, err := exec.LookPath(sharedtypes.DockerCLI); err != nil {
 		return nil, fmt.Errorf("failed to find docker to run the image %s: %w", Image, err)
@@ -76,7 +80,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	return server, nil
 }
 
-// run starts the container of Image, initiates its replica set, and waits until its member is a writable primary.
+// run starts the container of Image, and initiates its replica set and waits for a writable primary, if it has one.
 func (s *Server) run(ctx context.Context) error {
 	args := []string{
 		"run",
@@ -94,8 +98,6 @@ func (s *Server) run(ctx context.Context) error {
 		"127.0.0.1::27017",
 	}
 	mongod := []string{
-		"--replSet",
-		containerReplicaSet,
 		"--bind_ip_all",
 		"--setParameter",
 		"enableTestCommands=1",
@@ -103,6 +105,10 @@ func (s *Server) run(ctx context.Context) error {
 		"periodicNoopIntervalSecs=1",
 	}
 	query := "directConnection=true"
+
+	if !s.standalone {
+		mongod = append(mongod, "--replSet", containerReplicaSet)
+	}
 
 	if s.tlsDir != "" {
 		args = append(args, "-v", s.tlsDir+":"+tlsMount+":ro")
@@ -135,6 +141,10 @@ func (s *Server) run(ctx context.Context) error {
 
 	if err := s.connect(ctx, "mongodb://"+address+"/?"+query); err != nil {
 		return fmt.Errorf("failed to connect to the container: %w", err)
+	}
+
+	if s.standalone {
+		return nil
 	}
 
 	if err := s.initiate(ctx); err != nil {

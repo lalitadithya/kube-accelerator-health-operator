@@ -9,7 +9,6 @@ import (
 	"google.golang.org/grpc/status"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
@@ -22,7 +21,7 @@ import (
 
 // Authorizer sends the SubjectAccessReviews of the callers, and keeps their answers. Concurrent use is safe.
 type Authorizer struct {
-	// clientset sends the SubjectAccessReviews, each with the timeout of the client.
+	// clientset sends the SubjectAccessReviews, each with the timeout of the client, and no review again after a 429.
 	clientset kubernetes.Interface
 	// namespace is the namespace of the Roles and the RoleBindings of the callers.
 	namespace string
@@ -110,9 +109,17 @@ func (a *Authorizer) review(ctx context.Context, identity *authn.Identity, key a
 		},
 	}
 
-	review, err := a.clientset.AuthorizationV1().
-		SubjectAccessReviews().
-		Create(ctx, accessReview, metav1.CreateOptions{})
+	review := &authorizationv1.SubjectAccessReview{}
+
+	err := a.clientset.AuthorizationV1().
+		RESTClient().
+		Post().
+		UseProtobufAsDefault().
+		Resource(subjectAccessReviewsResource).
+		Body(accessReview).
+		MaxRetries(0).
+		Do(ctx).
+		Into(review)
 	if err != nil {
 		return false, accessReviewError(ctx, err)
 	}

@@ -1,5 +1,4 @@
 {{- if .Values.tracing.enabled }}
-# The tracing configuration of the apiserver and the controllers (--tracing-config-file).
 apiVersion: v1
 kind: ConfigMap
 metadata:

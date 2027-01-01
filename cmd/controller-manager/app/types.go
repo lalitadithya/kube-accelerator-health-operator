@@ -37,6 +37,9 @@ type Config struct {
 	// Manager runs the controllers, the shared cache, the endpoints and the leader election.
 	Manager ctrl.Manager
 
+	// Informers are the objects of the informers of the shared cache that exist before the start of Manager.
+	Informers []client.Object
+
 	// TracerProvider records the spans of the reconciles, and starts the traces of the batches of new nodes.
 	TracerProvider componenttracing.TracerProvider
 

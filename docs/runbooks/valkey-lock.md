@@ -8,10 +8,12 @@ Thus the apiserver replicas take turns on the revision counter. See
 
 The lock is best effort. When Valkey does not answer, each group commits with no lock. The writes go on, and no
 revision is wrong. But the groups of the replicas conflict on the counter again, so the writes are slower at a high
-rate. No alert of the chart fires for the lock.
+rate.
 
 ## Symptoms
 
+- The apiserver pods do not start, and their log has `failed to connect to Valkey` with `WRONGPASS`, `NOAUTH`,
+  `NOPERM` or a certificate error. The start stops on a wrong password or CA. See the table of the checks.
 - The counter `accelerator_health_storage_lock_fallbacks_total` grows:
 
   ```promql

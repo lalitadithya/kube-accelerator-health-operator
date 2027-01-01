@@ -1,13 +1,11 @@
 package service
 
 import (
-	"context"
+	"net/http"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"k8s.io/client-go/rest"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	incidentv1 "github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/models"
@@ -30,21 +28,20 @@ func withTests(incident *incidentv1.Incident) *incidentv1.Incident {
 	return incident
 }
 
-// appliesOf returns a client of the suite that records the field manager of each apply in managers.
-func appliesOf(managers *[]string) client.Client {
-	return interceptor.NewClient(env.Client, interceptor.Funcs{
-		Apply: func(
-			ctx context.Context,
-			wrapped client.WithWatch,
-			obj runtime.ApplyConfiguration,
-			opts ...client.ApplyOption,
-		) error {
-			fieldManager := (&client.ApplyOptions{}).ApplyOptions(opts).FieldManager
-			*managers = append(*managers, fieldManager)
+// appliesOf returns the configuration of the suite that records the field manager of each apply in managers.
+func appliesOf(managers *[]string) *rest.Config {
+	config := rest.CopyConfig(env.Config)
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+			if request.Method == http.MethodPatch {
+				*managers = append(*managers, request.URL.Query().Get("fieldManager"))
+			}
 
-			return wrapped.Apply(ctx, obj, opts...)
-		},
+			return next.RoundTrip(request)
+		})
 	})
+
+	return config
 }
 
 var _ = Describe("The maps of a call", func() {
@@ -136,7 +133,7 @@ var _ = Describe("The maps of a call", func() {
 
 			var managers []string
 
-			service := serviceOf(appliesOf(&managers), env.Client, false, nil)
+			service := serviceOf(env.Client, appliesOf(&managers), env.Client, false, nil)
 			Expect(report(
 				ctx,
 				service,

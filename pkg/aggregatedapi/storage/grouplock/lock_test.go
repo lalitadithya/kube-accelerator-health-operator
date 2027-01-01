@@ -339,15 +339,4 @@ var _ = Describe("The lock of the groups of a resource", func() {
 			hold.Release(ctx)
 		})
 
-	It("authenticates with the password of its file: with another password, each group commits with no lock",
-		func(ctx SpecContext) {
-			lock := clientOf(Options{
-				Address:      server.Address,
-				PasswordFile: passwordFile("another-password"),
-				TTL:          time.Second,
-			}).Lock(newDatabase(), "pods")
-
-			Expect(tryAcquire(ctx, lock)()).To(BeNil())
-			Expect(holderOf(ctx, lock)).To(BeEmpty())
-		})
 })

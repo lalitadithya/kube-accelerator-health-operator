@@ -106,7 +106,7 @@ func writePEM(file string, block []byte) {
 }
 
 var _ = Describe("The lock of the groups with TLS to Valkey", func() {
-	It("takes the lock over TLS with the CA of the certificate of Valkey, and commits with no lock with another CA",
+	It("takes the lock over TLS with the CA of the certificate of Valkey, and fails to connect with another CA",
 		func(ctx SpecContext) {
 			dir := GinkgoT().TempDir()
 			Expect(os.Chmod(dir, 0o755)).To(Succeed())
@@ -128,13 +128,15 @@ var _ = Describe("The lock of the groups with TLS to Valkey", func() {
 			otherCA := filepath.Join(GinkgoT().TempDir(), "other-ca.crt")
 			newIssuer().writeCA(otherCA)
 
-			untrusted := clientOf(Options{
+			_, err := NewClient(Options{
 				Address:      tlsServer.Address,
 				PasswordFile: passwordFile(tlsServer.Password),
 				CAFile:       otherCA,
 				TTL:          time.Second,
-			}).Lock(newDatabase(), "pods")
-
-			Expect(tryAcquire(ctx, untrusted)()).To(BeNil(), "the client does not trust the certificate of Valkey")
+			})
+			Expect(err).To(MatchError(And(
+				ContainSubstring("failed to connect to Valkey"),
+				ContainSubstring("certificate"),
+			)), "the client does not trust the certificate of Valkey")
 		})
 })

@@ -1,5 +1,4 @@
 {{- with .Values.apiserver.overrideRules }}
-# The OverrideConfiguration of the incident service: the override rules of apiserver.overrideRules.
 apiVersion: v1
 kind: ConfigMap
 metadata:

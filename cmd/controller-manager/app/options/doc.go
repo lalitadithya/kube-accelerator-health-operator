@@ -5,9 +5,8 @@
 // with 100 nodes a second. The newnode controller keeps its batches of new Nodes in memory. Thus it runs one reconcile
 // at a time, with no flag of concurrent reconciles.
 //
-// With --use-service-account-credentials, each controller uses the token of the ServiceAccount <name>-controller. In
-// a pod, the namespace of the pod holds the lease, the ServiceAccounts, the tests, the log collector pods and the
-// DrainRequests. A flag can set another one.
+// Each controller uses the token of the ServiceAccount <name>-controller. In a pod, the namespace of the pod holds the
+// lease, the ServiceAccounts, the tests, the log collector pods and the DrainRequests. A flag can set another one.
 // With --apiserver-url, the controllers send the requests of the Incidents straight to that apiserver, which must keep
 // the Incidents in its database.
 //

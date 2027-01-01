@@ -1,4 +1,4 @@
-// Package mongodb is an mvcc.Driver on MongoDB 8.0 or later replica sets.
+// Package mongodb is an mvcc.Driver on MongoDB 8.0 or later replica sets. Connect refuses a standalone server.
 //
 // <resource>_meta holds the revision counter, and <resource>_objects the current entry of each key. A groupcommit group
 // is one transaction: a find of its keys, one increment and a bulk write. The revisions stay dense, in commit order.

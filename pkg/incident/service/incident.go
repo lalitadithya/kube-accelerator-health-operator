@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	applyrequest "k8s.io/client-go/util/apply"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/incident/ratelimit"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/kubeclient"
 	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/pipelinepolicy"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // errLostRace means that another write changed the Incident after the read: the caller sends the call again.
@@ -118,7 +120,12 @@ func (s *IncidentService) convertCall(
 func (s *IncidentService) readIncident(ctx context.Context, nodeName string) (*incidentv1alpha1.Incident, error) {
 	live := &incidentv1alpha1.Incident{}
 
-	err := s.client.Get(ctx, client.ObjectKey{Name: nodeName}, live)
+	err := s.incidents.Get().
+		Resource(sharedtypes.IncidentsResource).
+		Name(nodeName).
+		MaxRetries(0).
+		Do(ctx).
+		Into(live)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return s.emptyIncident(nodeName), nil
@@ -550,7 +557,13 @@ func (s *IncidentService) createIncident(ctx context.Context, nodeName string) (
 		},
 	}
 
-	err = s.client.Create(ctx, created)
+	err = s.incidents.Post().
+		Resource(sharedtypes.IncidentsResource).
+		Param("fieldManager", sharedtypes.IncidentService).
+		Body(created).
+		MaxRetries(0).
+		Do(ctx).
+		Into(created)
 	if err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return nil, fmt.Errorf("failed to send the create: %w: %w", errLostRace, err)
@@ -593,7 +606,7 @@ func (s *IncidentService) applyManagers(
 		manager := s.fieldManager(agent, entry.Type, entry.Impact[0].Entity)
 		spec := &incidentv1alpha1.IncidentSpec{Incidents: []incidentv1alpha1.IncidentEntry{entry}}
 
-		reply, err := kubeclient.ApplySpec(ctx, s.client, incident, spec, manager, true)
+		reply, err := s.applySpec(ctx, incident, spec, manager)
 		if err != nil {
 			if apierrors.IsConflict(err) {
 				return fmt.Errorf("failed to send the apply of the field manager %s: %w: %w", manager, errLostRace, err)
@@ -602,11 +615,45 @@ func (s *IncidentService) applyManagers(
 			return fmt.Errorf("failed to send the apply of the field manager %s: %w", manager, err)
 		}
 
-		incident.ResourceVersion = reply.GetResourceVersion()
-		incident.Generation = reply.GetGeneration()
+		incident.ResourceVersion = reply.ResourceVersion
+		incident.Generation = reply.Generation
 	}
 
 	return nil
+}
+
+// applySpec applies spec to incident as manager, with force and the resourceVersion of incident, and returns the reply.
+func (s *IncidentService) applySpec(
+	ctx context.Context,
+	incident *incidentv1alpha1.Incident,
+	spec *incidentv1alpha1.IncidentSpec,
+	manager string,
+) (*incidentv1alpha1.Incident, error) {
+	apply, err := kubeclient.SpecApply(s.incidentKind, incident, spec, true)
+	if err != nil {
+		return nil, err
+	}
+
+	request, err := applyrequest.NewRequest(s.incidents, apply)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode the apply of %s: %w", incident.Name, err)
+	}
+
+	reply := &incidentv1alpha1.Incident{}
+
+	err = request.
+		Resource(sharedtypes.IncidentsResource).
+		Name(incident.Name).
+		Param("fieldManager", manager).
+		Param("force", "true").
+		MaxRetries(0).
+		Do(ctx).
+		Into(reply)
+	if err != nil {
+		return nil, fmt.Errorf("failed to apply the spec of %s: %w", incident.Name, err)
+	}
+
+	return reply, nil
 }
 
 // recordWrite counts a write, and commits the tokens of the secondary limits of the impacts that it changed.

@@ -150,7 +150,7 @@ func startReconciler(ctx context.Context, batchPeriod time.Duration) (stop func(
 	mgr, err := env.NewManager(options, newNodeServiceAccount)
 	Expect(err).NotTo(HaveOccurred())
 
-	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), rules, &readiness.Criteria{})).To(Succeed())
+	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), rules, &readiness.Criteria{})).Error().NotTo(HaveOccurred())
 
 	config := mgr.GetConfig()
 
@@ -160,13 +160,10 @@ func startReconciler(ctx context.Context, batchPeriod time.Duration) (stop func(
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	live, err := client.New(config, client.Options{Scheme: env.Scheme})
-	Expect(err).NotTo(HaveOccurred())
-
 	validationTests, err := validationtests.NewTests(ctx, tests, cached.RESTMapper())
 	Expect(err).NotTo(HaveOccurred())
 
-	reconciler, err := NewReconciler(cached, live, policies, validationTests, &gate, batchPeriod)
+	reconciler, err := NewReconciler(cached, policies, validationTests, &gate, batchPeriod)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
@@ -208,7 +205,7 @@ func startGateReconciler(ctx context.Context, criteria *readiness.Criteria) {
 
 	mgr, err := env.NewManager(options, gateServiceAccount)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), rules, criteria)).To(Succeed())
+	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), rules, criteria)).Error().NotTo(HaveOccurred())
 
 	config := mgr.GetConfig()
 

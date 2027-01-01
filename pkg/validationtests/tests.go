@@ -75,11 +75,6 @@ func newTest(validationTest *incidentv1alpha1.ValidationTest, mapper meta.RESTMa
 		return nil, fmt.Errorf("failed to read the template: %w", err)
 	}
 
-	batchOfJob := loaded.Kind == KindJob && loaded.Spec.SupportsBatchingNodes
-	if batchOfJob {
-		loaded.Unsupported = "a Job runs on one node, so the test cannot run on a batch of nodes"
-	}
-
 	return loaded, nil
 }
 

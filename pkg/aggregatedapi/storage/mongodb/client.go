@@ -84,7 +84,32 @@ func Connect(ctx context.Context, uri string, timeout time.Duration, opts ...Con
 		return nil, errors.Join(err, Disconnect(client))
 	}
 
+	if err := checkTopology(ctx, client); err != nil {
+		return nil, errors.Join(err, Disconnect(client))
+	}
+
 	return client, nil
+}
+
+// checkTopology fails for a standalone server: the groups need the transactions of a replica set or a mongos.
+func checkTopology(ctx context.Context, client *mongo.Client) error {
+	var hello struct {
+		SetName string `bson:"setName"`
+		Msg     string `bson:"msg"`
+	}
+
+	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil {
+		return fmt.Errorf("failed to read the topology of MongoDB: %w", err)
+	}
+
+	if hello.SetName == "" && hello.Msg != routerHelloMsg {
+		return fmt.Errorf(
+			"MongoDB is a standalone server, and the groups need the transactions of a replica set or a mongos: %w",
+			sharederrors.ErrUnsupported,
+		)
+	}
+
+	return nil
 }
 
 // pingPrimary pings the primary until it answers, for at most startTimeout, and logs each failed ping but the last one.

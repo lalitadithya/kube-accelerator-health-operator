@@ -90,8 +90,8 @@ the `Evict` pods of the node. Thus a pod that runs keeps the protection of its `
 
 > [!WARNING]
 > With `WaitForCompletion`, a pod that does not exit by itself stays on the node. A StatefulSet pod is an example.
-> Then the drain does not end, and the remediation does not start. The alert `AcceleratorHealthDrainTooLong` fires
-> after two hours.
+> Then the drain does not end, and the remediation does not start. The gauge
+> `accelerator_health_incident_drain_start_time_seconds` shows the start of such a drain.
 
 > [!WARNING]
 > A drain of the whole node ignores a pod that is not ready for longer than `--drainer-not-ready-timeout`, also with
@@ -168,11 +168,13 @@ eviction timeout, the drain force-deletes such a pod of the mode `Evict`.
 
 The drain gives the pods of the mode `External` to a drain plugin:
 
-1. It creates a `DrainRequest` in the namespace of the release, with the node and the pods by namespace.
+1. It creates the `DrainRequest` `drain-<node>` in the namespace of the release, with the node and the pods by
+   namespace. A node has one `DrainRequest`, which each plan of the drain uses in turn.
 2. The `Incident` controls the `DrainRequest`, so the garbage collector deletes it with the `Incident`.
 3. It waits for the condition `DrainComplete` of the `DrainRequest` to be `True`.
-4. One `DrainRequest` of an `Incident` runs at a time. A `DrainRequest` of an older plan holds the drain until it is
-   complete. This applies also when no pod of the mode `External` is left.
+4. A `DrainRequest` of an older plan holds the drain until it is complete. This applies also when no pod of the mode
+   `External` is left. When the new plan has such pods, the stage then deletes the old request. It creates the request
+   of the new plan with the same name.
 
 See [Write a Drain Plugin](drain-plugin.md).
 

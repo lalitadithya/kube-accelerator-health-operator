@@ -12,6 +12,6 @@
 // The rate limits count the call as the agent sent it. The history keeps the copy, with its rule in the annotation
 // override-rule.
 //
-// The status of a rule replaces the flags isFatal and isHealthy of the ported rules, and its ladder replaces
-// recommendedAction, customRecommendedAction and escalationActions. No remediation is INFO, not NONE.
+// The status of a rule replaces isFatal and isHealthy of the ported rules, and its ladder replaces recommendedAction,
+// customRecommendedAction and escalationActions. No remediation is INFO, not NONE.
 package override

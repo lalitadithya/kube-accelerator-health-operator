@@ -623,7 +623,7 @@ func startManager(ctx context.Context, counts *writes) {
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).Error().NotTo(HaveOccurred())
 
 	cachedClient, err := client.NewWithWatch(mgr.GetConfig(), client.Options{
 		Scheme: env.Scheme,

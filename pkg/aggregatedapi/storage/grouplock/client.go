@@ -3,6 +3,7 @@ package grouplock
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -28,7 +29,7 @@ type Client struct {
 	skipUntil atomic.Int64
 }
 
-// NewClient returns a client of the Valkey of options. Valkey can be down: each group then commits with no lock.
+// NewClient returns a client of the Valkey of options, and fails when Valkey refuses its password or its CA.
 func NewClient(options Options) (*Client, error) {
 	password, err := os.ReadFile(options.PasswordFile)
 	if err != nil {
@@ -56,6 +57,12 @@ func NewClient(options Options) (*Client, error) {
 	}
 
 	if err != nil {
+		if refusedCredentials(err) {
+			valkeyClient.Close()
+
+			return nil, fmt.Errorf("failed to connect to Valkey: %w", err)
+		}
+
 		klog.ErrorS(err, "Failed to connect to Valkey: the groups commit with no lock until Valkey answers")
 	}
 
@@ -65,6 +72,19 @@ func NewClient(options Options) (*Client, error) {
 	}
 
 	return client, nil
+}
+
+// refusedCredentials reports whether Valkey refused the password, or whether the CA does not sign its certificate.
+func refusedCredentials(err error) bool {
+	if valkeyErr, ok := valkey.IsValkeyErr(err); ok {
+		reply := valkeyErr.Error()
+
+		return strings.HasPrefix(reply, wrongPassReply) || strings.HasPrefix(reply, noAuthReply) || valkeyErr.IsNoPerm()
+	}
+
+	var certificateErr *tls.CertificateVerificationError
+
+	return errors.As(err, &certificateErr)
 }
 
 // newTLSConfig returns the TLS configuration that trusts the CA certificates of caFile, or nil for no file.

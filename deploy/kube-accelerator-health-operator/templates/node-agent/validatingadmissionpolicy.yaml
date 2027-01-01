@@ -1,5 +1,3 @@
-# The node-agent changes only the device annotation of the pods of its node: the node of its pod-bound token.
-# files/policies/node-agent.yaml has the checks. The policy needs the node of the token in the user information.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

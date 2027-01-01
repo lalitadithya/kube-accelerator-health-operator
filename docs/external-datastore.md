@@ -233,19 +233,9 @@ certificates and the file of the SQL statements, see [PostgreSQL Store Configura
 
 ## Monitor the Database
 
-The `PrometheusRule` of the chart adds these alerts with a database:
-
-| Alert | Description |
-| --- | --- |
-| `AcceleratorHealthWatchBehind` | The watch of the `Incident`s has no proof that it is caught up for 25 minutes. Database mode only. |
-| `AcceleratorHealthWatchLagUnknown` | The watch of the `Incident`s did not prove that it is caught up since its start. Database mode only. |
-| `AcceleratorHealthAPIServiceUnavailable` | The kube-apiserver marks the `APIService` of the apiserver unavailable for 5 minutes. |
-| `AcceleratorHealthCacheInconsistent` | A consistency check of the watch cache of the apiserver failed. Database mode only. |
-| `AcceleratorHealthPostgreSQLRetentionFailures` | The deletes of the expired events fail for 15 minutes. PostgreSQL only. |
-| `AcceleratorHealthPostgreSQLPartitionFailures` | The rotations of the weekly partitions of the `IncidentReport`s fail for 15 minutes. PostgreSQL only. |
-
 The metrics of the storage have the prefixes `accelerator_health_storage_`, `accelerator_health_mongodb_` and
-`accelerator_health_postgresql_`. See [Metrics](METRICS.md#storage).
+`accelerator_health_postgresql_`. See [Metrics](METRICS.md#storage). The runbook
+[Datastore Connection](runbooks/datastore-connection.md) gives the symptoms of a failed database.
 
 ## Known Limits
 

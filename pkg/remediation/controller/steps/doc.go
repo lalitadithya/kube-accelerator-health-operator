@@ -2,8 +2,8 @@
 // a Remediate, a CoolOff and a Validate. A step wider than the entry gives an Escalate. A merged ladder of more than
 // 16 steps gives a Fail.
 //
-// Execute runs a step for one reconcile, and gives the message of Remediated. IsRunning tells whether its request runs.
-// Cancel tells whether it can stop now: a started Remediate or Validate cannot.
+// Execute runs a step once, and gives the message of Remediated. IsRunning tells whether its request runs. Cancel tells
+// whether it can stop: a started Remediate or Validate cannot, also one that the cache misses.
 //
 // Remediate creates the RemediationRequest of its action, and waits for its end, with no timeout.
 //

@@ -1,5 +1,3 @@
-# The pod file of the logcollector controller: the pod that collects the logs of a node, from controllerManager.logCollector.podSpec.
-{{- /* The image pull secrets, the priority class and the SELinux options of the chart fill the fields that the podSpec does not set. */}}
 {{- $chart := dict }}
 {{- with .Values.imagePullSecrets }}
 {{- $_ := set $chart "imagePullSecrets" . }}
@@ -29,7 +27,6 @@ data:
     spec:
       {{- toYaml $podSpec | nindent 6 }}
 ---
-# The ServiceAccount of the default pod of the log collection. It has no API rights.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

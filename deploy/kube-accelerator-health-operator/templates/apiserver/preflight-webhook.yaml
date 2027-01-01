@@ -1,6 +1,4 @@
 {{- $name := include "kube-accelerator-health-operator.preflightWebhook" . }}
-# The webhook configuration of the preflight webhook, with no entry. Helm owns only its metadata.
-# At its start, each apiserver writes the entry of the ConfigMap preflight-webhook, from the Preflight rules.
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
@@ -8,8 +6,6 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 ---
-# The entry template of the preflight webhook. The apiserver adds the match conditions, and a change restarts it.
-# The webhook gets no pod of the system namespaces or of the namespace of the release.
 apiVersion: v1
 kind: ConfigMap
 metadata:

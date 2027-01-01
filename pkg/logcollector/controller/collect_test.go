@@ -177,7 +177,7 @@ var _ = Describe("The log collection", func() {
 					incidentv1alpha1.ReasonSucceeded,
 					"The API server refused the pod "+podName+" of the log collection: ",
 				),
-				HaveField("Message", ContainSubstring(`spec.containers[0].name: Invalid value: "Collector"`)),
+				HaveField("Message", ContainSubstring("no PriorityClass with name absent-priority-class was found")),
 			))
 			Expect(podsOf(ctx, name)).To(BeEmpty())
 		})

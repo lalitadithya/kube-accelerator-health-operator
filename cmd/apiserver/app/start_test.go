@@ -14,6 +14,20 @@ import (
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
 )
 
+// tryStartServer returns the error of a start that must fail; a server that starts anyway stops with no klog exit.
+func tryStartServer(ctx context.Context, options apiservertesting.Options, flags ...string) error {
+	GinkgoHelper()
+
+	interceptExit()
+
+	testServer, err := apiservertesting.StartTestServer(ctx, serverKubeconfig, certDir, options, flags...)
+	if err == nil {
+		DeferCleanup(testServer.Stop)
+	}
+
+	return err
+}
+
 // The start of the apiserver, which stops on a ValidationTest that a revalidation cannot run.
 var _ = Describe("The start of the apiserver with the ValidationTests", func() {
 	It("fails for a revalidation rule that names a ValidationTest of no file, with an error that names the rule and "+
@@ -22,17 +36,11 @@ var _ = Describe("The start of the apiserver with the ValidationTests", func() {
 			policy := "start-" + utilrand.String(5)
 			createRevalidationPolicy(ctx, policy, "dcgm-diag")
 
-			testServer, err := apiservertesting.StartTestServer(
+			err := tryStartServer(
 				ctx,
-				serverKubeconfig,
-				certDir,
 				apiservertesting.Options{Full: true},
 				"--validation-test-dirs="+testFolder(fmt.Sprintf(loopbackTestFile, "loopback")),
 			)
-			if err == nil {
-				DeferCleanup(testServer.Stop)
-			}
-
 			Expect(err).To(MatchError(And(
 				ContainSubstring("failed to load the rules and the tests"),
 				ContainSubstring("failed to check the tests of the PipelinePolicies"),
@@ -60,17 +68,7 @@ const (
 var _ = Describe("The start of the apiserver with flags that do not go together", func() {
 	DescribeTable("fails, with an error that names each flag",
 		func(ctx SpecContext, flags []string, messages []string) {
-			testServer, err := apiservertesting.StartTestServer(
-				ctx,
-				serverKubeconfig,
-				certDir,
-				apiservertesting.Options{},
-				flags...,
-			)
-			if err == nil {
-				DeferCleanup(testServer.Stop)
-			}
-
+			err := tryStartServer(ctx, apiservertesting.Options{}, flags...)
 			Expect(err).To(HaveOccurred())
 
 			for _, message := range messages {

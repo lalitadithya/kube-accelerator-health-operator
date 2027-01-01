@@ -12,6 +12,9 @@ import (
 // ConditionDrainComplete is the condition of a DrainRequest that the drain plugin sets to True after the pods leave.
 const ConditionDrainComplete = "DrainComplete"
 
+// DrainPlanAnnotation holds the hash of the drain plan of a DrainRequest: the type, the revision and the devices.
+const DrainPlanAnnotation = "accelerator-health.node.x-k8s.io/drain-plan"
+
 // NVSentinel: plugins/slinky-drainer/api/v1alpha1/types.go: DrainRequest
 
 // +kubebuilder:object:root=true

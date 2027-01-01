@@ -31,7 +31,7 @@ The stage has these outcomes:
 | The pod runs. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>` |
 | The pod ended, with success or failure. | `True` | `The pod <name> of the log collection ended with the phase <phase>` |
 | The pod ran for 5 minutes. | `True` | `The pod <name> of the log collection timed out after 5m0s` |
-| The API server refused the pod. | `True` | `The API server refused the pod <name> of the log collection: <error>` |
+| The API server refused the pod, such as for a quota or a PriorityClass that does not exist. | `True` | `The API server refused the pod <name> of the log collection: <error>` |
 | Another error, such as a timeout of the API server. The controller tries again. | `False`, `InProgress` | `Collecting the logs of the node in the pod <name>: <error>` |
 | The plan fails, such as a rule that fails to evaluate. The stored plan stays, and the controller tries again. | As before, with its generation, or `False`, `InProgress` with no `LogCollected` | `Cannot plan the log collection: <error>` |
 
@@ -102,8 +102,9 @@ rules:
 ### The Pod File
 
 The chart value `controllerManager.logCollector.podSpec` is the spec of the pod. The chart writes it to the pod file
-`--log-collector-pod-file`, a `v1` `Pod`. Replace it with a pod of your own. For example, your pod can upload a vendor
-bug report:
+`--log-collector-pod-file`, a `v1` `Pod`. At its start, the controller-manager sends a dry-run create of the pod. A
+pod that the API server finds not valid stops the start. Another refusal, such as a quota, depends on the cluster, so
+the start goes on. Replace the pod with a pod of your own. For example, your pod can upload a vendor bug report:
 
 ```yaml
 controllerManager:

@@ -85,6 +85,10 @@ These rules apply:
 - A `NewNode` rule needs the gate taint. Only this taint tells a new node from an old node. With no gate taint, a
   `NewNode` rule stops the start of the controller-manager.
 - A `NewNode` rule with `groupBy` needs a batch period. With no batch period, it stops the start.
+- `groupBy` is a label key, such as `example.com/rack`. A key that is not a qualified name stops the start of the
+  apiserver and of the controller-manager.
+- A `NewNode` rule that names a test of more than one node needs a batch period. A batch holds at most 100 nodes, so a
+  test of more nodes stops the start. See [Rules of the Files](validation-tests.md#rules-of-the-files).
 - The kubelet of each new node must set the gate taint at its registration, such as with `--register-with-taints`.
   Set it only in the pools that a `NewNode` rule selects. Else a new node keeps the taint.
 - The pods that the readiness criteria need, such as the pods of a DRA driver, must tolerate the exact gate taint. See

@@ -271,7 +271,7 @@ the pipeline:
   actions of the `RemediationRequest`s.
 - [Configuration](docs/configuration/README.md): the chart values and the
   flags of each part, and the format of the policies.
-- [Metrics](docs/METRICS.md): the Prometheus metrics and the alerts.
+- [Metrics](docs/METRICS.md): the Prometheus metrics.
 
 The [`examples`](examples) folder has an example of each custom resource. The
 [`Makefile`](Makefile) has the targets of the development environment.

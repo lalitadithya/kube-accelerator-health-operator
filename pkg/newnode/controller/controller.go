@@ -38,10 +38,8 @@ import (
 // Reconciler puts the new Nodes into batches, and creates one ValidationRequest for each batch.
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NodeValidationReconciler
 type Reconciler struct {
-	// client reads the Nodes from the cache, creates the ValidationRequests, and applies the conditions.
+	// client reads the Nodes and the ValidationRequests from the cache, creates the requests, and applies the conditions.
 	client client.Client
-	// apiReader reads a replaced Node and the ValidationRequest of a batch from the API server.
-	apiReader client.Reader
 	// policies are the LifecyclePolicies that the controller-manager read at its start.
 	policies *lifecyclepolicy.Policies
 	// rules are the NewNode rules of policies, by their names.
@@ -63,7 +61,6 @@ type Reconciler struct {
 // NVSentinel: lifecycle-manager/internal/controller/nodevalidation_controller.go: NewNodeValidationReconciler
 func NewReconciler(
 	kubeClient client.Client,
-	apiReader client.Reader,
 	policies *lifecyclepolicy.Policies,
 	tests *validationtests.Tests,
 	gate *corev1.Taint,
@@ -71,7 +68,6 @@ func NewReconciler(
 ) (*Reconciler, error) {
 	reconciler := &Reconciler{
 		client:      kubeClient,
-		apiReader:   apiReader,
 		policies:    policies,
 		rules:       map[string]lifecyclepolicy.Rule{},
 		gate:        gate,
@@ -114,18 +110,12 @@ func NewReconciler(
 	return reconciler, nil
 }
 
-// checkRule returns an error for each test of no file, no gate taint, no batch period, and a field outside the cache.
+// checkRule returns an error for each test that cannot run on a batch, no gate taint, and a field outside the cache.
 func (r *Reconciler) checkRule(rule lifecyclepolicy.Rule, tests *validationtests.Tests) error {
 	var errs []error
 
 	for _, test := range rule.Tests {
-		if found, _ := tests.Get(test.Name); found == nil {
-			errs = append(errs, fmt.Errorf(
-				"the NewNode rule %s names the ValidationTest %s, which no test file has",
-				rule.Name,
-				test.Name,
-			))
-		}
+		errs = append(errs, r.checkTest(rule, test.Name, tests))
 	}
 
 	if r.gate == nil {
@@ -153,6 +143,48 @@ func (r *Reconciler) checkRule(rule lifecyclepolicy.Rule, tests *validationtests
 	}
 
 	return errors.Join(errs...)
+}
+
+// checkTest returns an error for the test name of rule: of no file, that the controller cannot run, or too large.
+func (r *Reconciler) checkTest(rule lifecyclepolicy.Rule, name string, tests *validationtests.Tests) error {
+	found, reason := tests.Get(name)
+	if found == nil {
+		return fmt.Errorf("the NewNode rule %s names the ValidationTest %s, which no test file has", rule.Name, name)
+	}
+
+	if reason != "" {
+		return fmt.Errorf(
+			"the NewNode rule %s names the ValidationTest %s, which the validation controller cannot run: %s",
+			rule.Name,
+			name,
+			reason,
+		)
+	}
+
+	minimum := found.Spec.MinimumNodesPerBatch
+
+	runOfOneNode := minimum > 1 && r.batchPeriod == 0
+	if runOfOneNode {
+		return fmt.Errorf(
+			"the NewNode rule %s names the ValidationTest %s, which needs %d nodes in a run, and with no batch period "+
+				"(--new-node-batch-period) each new node has a run of its own",
+			rule.Name,
+			name,
+			minimum,
+		)
+	}
+
+	if minimum > maxBatchNodes {
+		return fmt.Errorf(
+			"the NewNode rule %s names the ValidationTest %s, which needs %d nodes in a run, and a batch has at most %d",
+			rule.Name,
+			name,
+			minimum,
+			maxBatchNodes,
+		)
+	}
+
+	return nil
 }
 
 // SetupWithManager registers the controller with mgr, with one worker, for the changes of the Nodes that it reads.

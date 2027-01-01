@@ -1,5 +1,4 @@
 {{- with .Values.controllerManager.newNode.readinessCriteria }}
-# The ReadinessConfiguration of the newnode and validation controllers: the readiness criteria of the new nodes, from controllerManager.newNode.readinessCriteria.
 apiVersion: v1
 kind: ConfigMap
 metadata:

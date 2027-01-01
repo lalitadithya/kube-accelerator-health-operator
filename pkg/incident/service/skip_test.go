@@ -125,7 +125,7 @@ var _ = Describe("The skips of the incident path", func() {
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			service := serviceOf(env.Client, env.Client, false, policies)
+			service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 			Expect(report(
 				ctx,
 				service,
@@ -147,7 +147,7 @@ var _ = Describe("The skips of the incident path", func() {
 		createNode(ctx, name)
 		cleanupIncident(name)
 
-		service := serviceOf(env.Client, env.Client, false, policies)
+		service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 		Expect(report(ctx, service, name, failure(name, "GpuXidError"))).To(Succeed())
 
 		Expect(report(ctx, service, name, resolvedReport(name, "GpuXidError"), failure(name, "NvLinkDown"))).To(Succeed())
@@ -157,9 +157,12 @@ var _ = Describe("The skips of the incident path", func() {
 
 	It("stop the start of the service when a rule fails to evaluate for an entry type, with the type in the error",
 		func(ctx SpecContext) {
-			createPolicy(ctx, expressionRule("broken", "incident.missing == 'x'"))
+			createPolicy(ctx, expressionRule(
+				"broken",
+				"int(incident.type) > 0 ? incident.impact.exists(i, i.reason == 'x') : false",
+			))
 
-			_, err := NewIncidentService(ctx, env.Client, env.Client, false, loadPolicies(ctx))
+			_, err := NewIncidentService(ctx, env.Client, env.Config, env.Client, false, loadPolicies(ctx))
 			Expect(err).To(MatchError(ContainSubstring(
 				"failed to evaluate the PipelinePolicies for the entry type DeviceFailed",
 			)))
@@ -190,7 +193,7 @@ var _ = Describe("The skips of the incident path", func() {
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			service := serviceOf(env.Client, env.Client, false, policies)
+			service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 			Expect(report(ctx, service, name, failure(name, "DeviceFellOffBus"))).To(Succeed())
 			expectNoIncident(ctx, name)
 
@@ -209,7 +212,7 @@ var _ = Describe("The skips of the incident path", func() {
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			service := serviceOf(env.Client, env.Client, false, policies)
+			service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 			Expect(report(ctx, service, name, gpuRebootFailure("GPU-0", "GPU-1"))).To(Succeed())
 
 			Expect(report(ctx, service, name, resolved(gpuRebootFailure("GPU-0")), deviceFailure("GpuFellOffBus", "GPU-1"))).
@@ -230,7 +233,7 @@ var _ = Describe("The skips of the incident path", func() {
 		createNode(ctx, name)
 		cleanupIncident(name)
 
-		send := throughLimits(serviceOf(env.Client, env.Client, false, policies))
+		send := throughLimits(serviceOf(env.Client, env.Config, env.Client, false, policies))
 
 		for range 3 {
 			Expect(send(ctx, agent, name, failure(name, "UnknownCheck"))).To(Succeed())
@@ -253,7 +256,7 @@ var _ = Describe("The drops of the incident path, on the merged entries", func()
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			service := serviceOf(env.Client, env.Client, false, policies)
+			service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 
 			Expect(report(ctx, service, name, failure(name, "UnknownCheck"), failure(name, "GpuXidError"))).To(Succeed())
 			Expect(report(ctx, service, name, failure(name, "NvLinkDown"))).To(Succeed())
@@ -271,7 +274,7 @@ var _ = Describe("The drops of the incident path, on the merged entries", func()
 			Expect(report(ctx, newService(false), name, warning(failure(name, "UnknownCheck")))).To(Succeed())
 
 			createPolicy(ctx, reasonRule("xid", "GpuXidError"))
-			service := serviceOf(env.Client, env.Client, false, loadPolicies(ctx))
+			service := serviceOf(env.Client, env.Config, env.Client, false, loadPolicies(ctx))
 
 			Expect(report(ctx, service, name, resolvedReport(name, "UnknownCheck"), warning(failure(name, "NvLinkDown")))).
 				To(Succeed())
@@ -290,7 +293,7 @@ var _ = Describe("The drops of the incident path, on the merged entries", func()
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			service := serviceOf(env.Client, env.Client, false, policies)
+			service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 
 			Expect(report(ctx, service, name, failure(name, "UnknownCheck"))).To(Succeed())
 			expectNoIncident(ctx, name)
@@ -308,7 +311,7 @@ var _ = Describe("The drops of the incident path, on the merged entries", func()
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			service := serviceOf(env.Client, env.Client, false, policies)
+			service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 
 			Expect(report(ctx, service, name, deviceFailure("GpuXidError", "gpu-0"))).To(Succeed())
 			Expect(report(ctx, service, name, deviceFailure("GpuXidError", "gpu-0", "gpu-1"))).To(Succeed())
@@ -332,7 +335,7 @@ var _ = Describe("The drops of the incident path, on the merged entries", func()
 			createNode(ctx, name)
 			cleanupIncident(name)
 
-			service := serviceOf(env.Client, env.Client, false, policies)
+			service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 			Expect(report(ctx, service, name, warning(deviceFailure("GpuEccError", "gpu-0")))).To(Succeed())
 			Expect(report(ctx, service, name, deviceFailure("GpuEccError", "gpu-0"))).To(Succeed())
 
@@ -372,7 +375,7 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 
 			information := info(name, "GpuTemperatureHigh")
 			test := dryRun(failure(name, "GpuXidError"))
-			service := serviceOf(env.Client, env.Client, true, policies)
+			service := serviceOf(env.Client, env.Config, env.Client, true, policies)
 			Expect(report(ctx, service, name, information, test)).To(Succeed())
 
 			expectNoIncident(ctx, name)
@@ -396,7 +399,7 @@ var _ = Describe("The skips of the incident path, for the incidents that the ser
 		createNode(ctx, name)
 		cleanupIncident(name)
 
-		service := serviceOf(env.Client, env.Client, false, policies)
+		service := serviceOf(env.Client, env.Config, env.Client, false, policies)
 		Expect(report(ctx, service, name, info(name, "GpuXidError"), failure(name, "UnknownCheck"))).To(Succeed())
 		Expect(report(ctx, service, name, dryRun(failure(name, "GpuXidError")), failure(name, "UnknownCheck"))).To(Succeed())
 

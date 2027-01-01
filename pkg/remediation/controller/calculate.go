@@ -76,6 +76,7 @@ func (r *Reconciler) ladderSteps(
 			ladderSteps,
 			&steps.Remediate{
 				Client:     r.client,
+				APIReader:  r.apiReader,
 				Incident:   incident,
 				Entity:     planned.Entity,
 				Action:     recoveryStep.Action,
@@ -92,12 +93,13 @@ func (r *Reconciler) ladderSteps(
 				Name:     requestName,
 			},
 			&steps.Validate{
-				Client:   r.client,
-				Incident: incident,
-				Type:     plan.Type,
-				Entity:   planned.Entity,
-				Name:     requestName,
-				Tests:    tests,
+				Client:    r.client,
+				APIReader: r.apiReader,
+				Incident:  incident,
+				Type:      plan.Type,
+				Entity:    planned.Entity,
+				Name:      requestName,
+				Tests:     tests,
 			},
 		)
 	}

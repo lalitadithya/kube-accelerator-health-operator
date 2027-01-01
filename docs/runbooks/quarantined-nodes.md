@@ -2,16 +2,15 @@
 
 ## Overview
 
-Use this page when a node stays in the pipeline too long. These alerts fire for such a node:
+Use this page when a node stays in the pipeline too long. These gauges of the incident controller show such a node:
 
-| Alert | Fires when |
+| Gauge | Shows |
 | --- | --- |
-| `AcceleratorHealthDrainTooLong` | A drain waits for its pods for more than two hours. The time of a pause, and a drain of an older generation, do not count. |
-| `AcceleratorHealthRemediationFailed` | The remediation of a node failed, and the quarantine stage holds the node. The label `node` names the node. Go to step 6. |
+| `accelerator_health_incident_drain_start_time_seconds` | The start of the drain of a node. A drain that waits for its pods for more than two hours is too long. The time of a pause, and a drain of an older generation, do not count. |
+| `accelerator_health_incident_remediation_failed_time_seconds` | A node whose remediation failed, while the quarantine stage holds the node. Go to step 6. |
 
-Only `AcceleratorHealthRemediationFailed` names the node. `AcceleratorHealthDrainTooLong` keeps the longest drain of
-each namespace, so it has no label `node`. To find the nodes of the long drains, run this query in Prometheus. Then
-read the `Incident` of each node in the result:
+The label `node` of each gauge names the node. To find the nodes of the long drains, run this query in Prometheus.
+Then read the `Incident` of each node in the result:
 
 ```promql
 time() - accelerator_health_incident_drain_start_time_seconds{namespace="<release namespace>"} > 7200

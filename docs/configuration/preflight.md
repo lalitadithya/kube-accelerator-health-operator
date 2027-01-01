@@ -123,6 +123,10 @@ gangDiscovery:
 A `PodGroup` scheduler needs `name`, `podGroupGVR`, `minCountExpr`, and `annotationKeys` or `labelKeys`. The type
 `Kubernetes` takes none of them: the pod names its native PodGroup in `spec.schedulingGroup.podGroupName`.
 
+The start of the apiserver and of the controller-manager stops on a key of `annotationKeys` or `labelKeys` that is not
+a qualified name. It also stops on a `minCountExpr` that returns no number: the result must be an `int`, a `double`, or
+a field of `podGroup`.
+
 The preflight controller reads the PodGroups. The chart gives it the right to get the native PodGroups. For the
 PodGroups of a scheduler, add a `ClusterRole` with the label
 `accelerator-health.node.x-k8s.io/aggregate-to-preflight: "true"`. See [Gangs](../preflight.md#gangs-multi-node-checks).

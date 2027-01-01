@@ -8,11 +8,14 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -72,7 +75,7 @@ func allowSelfAll(ctx context.Context, user string) string {
 	return namespace
 }
 
-// The specs need a fake clock, or an API that does not answer: the whole apiserver checks the answers.
+// The specs need a fake clock, or an API that answers 429: the whole apiserver checks the answers.
 var _ = Describe("The authorizer", func() {
 	It("keeps an allowed answer of a SubjectAccessReview for 2 minutes, and a denied answer for 30 seconds: one "+
 		"review for the calls of a user and a subresource in that time",
@@ -145,4 +148,31 @@ var _ = Describe("The authorizer", func() {
 			Expect(reviews.Load()).To(BeEquivalentTo(2), "one review for each subresource")
 		},
 	)
+
+	It("answers Unavailable at once after one SubjectAccessReview, with the reason of an outage of the authorization, "+
+		"when the SubjectAccessReview API answers 429 with a Retry-After of 30 seconds",
+		func(ctx SpecContext) {
+			busy := testenv.BusyServer()
+			DeferCleanup(busy.Close)
+
+			var reviews atomic.Int32
+
+			busyConfig := &rest.Config{Host: busy.URL}
+			countingConfig := testenv.CountingConfig(busyConfig, "subjectaccessreviews", &reviews, nil)
+			authorizer := NewAuthorizer(kubernetes.NewForConfigOrDie(countingConfig), "release", nil)
+			agent := &authn.Identity{Username: "reporter", Groups: []string{"system:authenticated"}}
+
+			call, cancel := context.WithTimeout(ctx, 10*time.Second)
+			DeferCleanup(cancel)
+
+			start := time.Now()
+			_, err := authorizer.allowed(call, agent, sharedtypes.SubresourceSelfAll)
+			Expect(status.Code(err)).To(Equal(codes.Unavailable), "%v", err)
+			Expect(status.Convert(err).Message()).To(ContainSubstring("the authorization is unavailable"))
+			Expect(status.Convert(err).Details()).To(ContainElement(
+				HaveField("Reason", authn.AuthBackendUnavailableReason),
+			))
+			Expect(reviews.Load()).To(BeEquivalentTo(1), "the caller sends the call again, not the apiserver")
+			Expect(time.Since(start)).To(BeNumerically("<", 2*time.Second))
+		})
 })

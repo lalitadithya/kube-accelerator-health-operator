@@ -55,8 +55,8 @@ var _ = Describe("The unquarantine of a node", func() {
 
 	// NVSentinel: lifecycle-manager/internal/controller/validationrequest_release_envtest_test.go: Validation release readiness check retains the gate and fails the request when a quarantine starts before release healthy control releases normally
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestCreatedWhenEventDrained
-	It("waits in a manager with the generation of its stored plan while the remediation runs, and unquarantines the node "+
-		"after it: a new generation and a change of Remediated each start a reconcile",
+	It("waits in a manager with the generation of its stored plan while the remediation runs, also while it only "+
+		"started, and unquarantines the node after it: a new generation and a change of Remediated each start a reconcile",
 		func(ctx context.Context) {
 			name := uniqueName("repaired")
 			createPolicies(ctx, pipelinePolicy(uniqueName("gpu"), xidRule("gpu-xid-critical", fatalCheckMatch("GpuXidError"))))
@@ -66,7 +66,7 @@ var _ = Describe("The unquarantine of a node", func() {
 			createIncident(ctx, name, entry)
 			runController(1)
 			eventuallyQuarantined(ctx, name)
-			recordRemediated(ctx, name, incidentv1alpha1.ReasonInProgress)
+			recordRemediated(ctx, name, incidentv1alpha1.ReasonStarted)
 			held := expectQuarantined(ctx, name, metav1.ConditionTrue, incidentv1alpha1.ReasonSucceeded)
 
 			setEntries(ctx, name, resolvedEntry(entry))

@@ -297,7 +297,7 @@ var _ = Describe("The history of the incident service", func() {
 		}
 		creates := &reportCreates{delay: 500 * time.Millisecond}
 
-		Expect(report(ctx, serviceOf(creates.client(), env.Client, true, nil), name, incidents...)).To(Succeed())
+		Expect(report(ctx, serviceOf(creates.client(), env.Config, env.Client, true, nil), name, incidents...)).To(Succeed())
 
 		Expect(creates.most.Load()).To(BeEquivalentTo(len(incidents)), "the creates of the reports that wait at one time")
 
@@ -313,7 +313,7 @@ var _ = Describe("The history of the incident service", func() {
 			cleanupIncident(name)
 
 			creates := &reportCreates{delay: 30 * time.Second}
-			incidentService := serviceOf(creates.client(), env.Client, true, nil)
+			incidentService := serviceOf(creates.client(), env.Config, env.Client, true, nil)
 			incidentService.historyWait = defaultHistoryWait
 			incident := failure(name, "DeviceFellOffBus")
 			start := time.Now()

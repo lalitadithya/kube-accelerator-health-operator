@@ -71,7 +71,7 @@ The chart sets the flags of the call to the apiserver:
 | --- | --- |
 | `--incident-service-address` | `apiserver.<namespace>.svc:<apiserver.grpcPort>` |
 | `--incident-service-ca-file` | The CA of the ConfigMap `apiserver-ca`. |
-| `--incident-service-token-file` | A projected token of the pod for the audience of the API. |
+| `--incident-service-token-file` | A projected token of the pod for the audience of the API. A missing or empty file stops the start. The relay reads the file again for each call, because the kubelet renews it. |
 
 ### Kubelet
 

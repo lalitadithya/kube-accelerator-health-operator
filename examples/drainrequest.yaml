@@ -2,8 +2,11 @@
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: DrainRequest
 metadata:
-  name: drain-slurm-node-17-7f9a1be09cfe2c9c
+  name: drain-slurm-node-17
   namespace: kube-accelerator-health-operator
+  annotations:
+    # The hash of the drain plan of the request: the type, the devices and the revision of the plan.
+    accelerator-health.node.x-k8s.io/drain-plan: 7f9a1be09cfe2c9c
 spec:
   # The Incident of the drain. The API group is api.accelerator-health.node.x-k8s.io when the apiserver keeps the Incidents in its database.
   incidentRef:

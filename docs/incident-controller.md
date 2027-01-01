@@ -58,7 +58,7 @@ The state comes from the stage conditions at the generation of `Quarantined`, th
 | `drain-failed` | The drain cannot run. |
 | `log-collecting` | The pod of the log collection runs, or the stage tries again after an error. |
 | `log-collection-succeeded` | `LogCollected` is `Succeeded`. |
-| `remediating` | The remediation or its validation runs. |
+| `remediating` | `Remediated` is `Started` or `InProgress`: the remediation or its validation runs. |
 | `remediation-succeeded` | The remediation succeeded, and its tests passed, if it had tests. |
 | `remediation-failed` | The remediation failed. |
 

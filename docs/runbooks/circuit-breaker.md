@@ -2,8 +2,9 @@
 
 ## Overview
 
-The alert `AcceleratorHealthCircuitBreakerTripped` fires when the circuit breaker of a rule of a `PipelinePolicy`
-trips. The breaker trips when the quarantine stage would quarantine too many nodes. Then all the work of the rule
+Use this page when the circuit breaker of a rule of a `PipelinePolicy` trips: the gauge
+`accelerator_health_quarantine_breaker_state` with the state `TRIPPED` is 1. The breaker trips when the quarantine
+stage would quarantine too many nodes. Then all the work of the rule
 pauses. The other rules go on, also the other rules of its policy:
 
 - Each new quarantine of the rule waits.
@@ -17,7 +18,7 @@ The breaker does not reset by itself. Reset it only after you find and correct t
 
 ### 1. Confirm the State
 
-The label `breaker` of the alert names the rule of the breaker, and the label `policy` names its policy. Read the
+The label `breaker` of the gauge names the rule of the breaker, and the label `policy` names its policy. Read the
 ConfigMap of the breaker:
 
 ```bash

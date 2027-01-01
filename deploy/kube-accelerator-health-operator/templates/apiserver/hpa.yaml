@@ -6,7 +6,6 @@
 {{- if gt (int .minReplicas) (int .maxReplicas) }}
 {{- fail "apiserver.autoscaling.minReplicas must not be more than apiserver.autoscaling.maxReplicas" }}
 {{- end }}
-# The HorizontalPodAutoscaler of the apiserver.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

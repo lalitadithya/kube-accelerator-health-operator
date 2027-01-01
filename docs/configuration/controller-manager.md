@@ -63,15 +63,8 @@ seconds or more after it saw the last renewal.
 
 ### Credentials of Each Controller
 
-```yaml
-controllerManager:
-  useServiceAccountCredentials: true
-```
-
-With `useServiceAccountCredentials` (`--use-service-account-credentials`), each controller uses the token of its own
-ServiceAccount, `<controller>-controller`. Thus the audit log of the kube-apiserver tells which controller sent each
-request. Each controller has only its own rights. With `false`, each controller uses the ServiceAccount
-`controller-manager`.
+Each controller uses the token of its own ServiceAccount, `<controller>-controller`. Thus the audit log of the
+kube-apiserver tells which controller sent each request. Each controller has only its own rights.
 
 ### Kubernetes Clients
 
@@ -90,11 +83,10 @@ controller keeps up with 100 nodes a second:
 | `newnodegate` | `newNodeGate.qps` | `newNodeGate.burst` | `300` | `600` | `newNodeGate.concurrentReconciles` |
 | `preflight` | `preflight.qps` | `preflight.burst` | `200` | `400` | `preflight.concurrentReconciles` |
 | `incident` | `incident.qps` | `incident.burst` | `200` | `400` | `incident.concurrentReconciles` |
-| `incidentreport` | None | None | `400` | `800` | 16, no value |
+| `incidentreport` | `incidentReport.qps` | `incidentReport.burst` | `400` | `800` | `incidentReport.concurrentReconciles` |
 
 The values are under `controllerManager`. The shared client serves the informers, the leader election and the token
-requests. The chart has no values of the `incidentreport` controller. Its flags `--incidentreport-qps`,
-`--incidentreport-burst` and `--incidentreport-concurrent-reconciles` keep their defaults.
+requests.
 
 The incident controller sends about 2 writes for each `Incident`: the resolve after a passed validation, and the delete
 after the unquarantine.
@@ -139,6 +131,10 @@ controllerManager:
 The chart creates one `PriorityLevelConfiguration` and one `FlowSchema` for the ServiceAccounts of the release: the
 controller-manager, each controller, the apiserver and the node-agent. The `FlowSchema` gives each ServiceAccount a
 flow of its own. Thus a burst of one controller does not slow the other controllers.
+
+The priority level has 64 queues of 250 requests, and each flow uses 8 of them. Thus one flow can hold 2,000 requests
+in its queues. A burst of the incident service, such as on a bad day of many reports, waits there in place of a
+refusal.
 
 All the node-agent pods use one ServiceAccount, so they share one flow. A burst of the node-agents, such as at a rollout of the `DaemonSet`, does not
 slow the controllers. A second `FlowSchema` sends the lease requests of the leader election to the built-in priority
@@ -229,6 +225,7 @@ The metrics endpoint has a self-signed certificate. A request needs a token with
 | `--validation-test-dirs` | From `validationTests.configMaps` | The folders of the `ValidationTest`s. |
 | `--tracing-config-file` | From `tracing` | The `TracingConfiguration` of the traces. |
 | `--kubeconfig` | None | The kubeconfig file. With no path, the in-cluster configuration. |
+| `--cache-sync-timeout` | `cacheSyncTimeout`: `2m` | The longest wait for an informer of the shared cache to sync, at the start and for each controller. After it, the process stops with an error that names the kinds. Raise it for a large cluster. |
 
 ### Controller Flags
 

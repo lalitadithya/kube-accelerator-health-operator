@@ -1,5 +1,9 @@
 package celrule
 
+import (
+	"math"
+)
+
 // The cost limit and the interrupt checks of the evaluation of each program.
 const (
 	// PerCallLimit is the highest cost of one evaluation: an evaluation that costs more stops with an error.
@@ -25,6 +29,9 @@ const (
 	// ReportVar is the CEL variable that an override rule reads: one incident of a call, as its IncidentReport has it.
 	ReportVar = "report"
 )
+
+// unboundedSize is the size limit of a list or a map of a view: none.
+const unboundedSize = math.MaxInt
 
 // ResourceSlicesVar is the CEL variable of the ResourceSlices of the node, which a criterion and a NewNode rule read.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: resourceSlicesVariable
@@ -55,7 +62,7 @@ type ResourceSliceWatch struct {
 	Drivers []string
 }
 
-// The keys of the views that more than one view has.
+// The keys of the views: the views, their types and the scope analysis of a rule use them.
 const (
 	// reasonKey is the reason of an impact or of a report.
 	reasonKey = "reason"
@@ -63,4 +70,16 @@ const (
 	agentKey = "agent"
 	// scopeKey is the scope of a recovery step or of an impact of a report.
 	scopeKey = "scope"
+	// typeKey is the type of an entry.
+	typeKey = "type"
+	// selectorKey is the selector of an entry.
+	selectorKey = "selector"
+	// impactKey is the list of the impacts of an entry.
+	impactKey = "impact"
+	// entityKey is the entity of an impact.
+	entityKey = "entity"
+	// recoveryLadderKey is the recovery ladder of an impact or of a report.
+	recoveryLadderKey = "recoveryLadder"
+	// validationTestsKey is the list of the tests of an impact or of a report.
+	validationTestsKey = "validationTests"
 )

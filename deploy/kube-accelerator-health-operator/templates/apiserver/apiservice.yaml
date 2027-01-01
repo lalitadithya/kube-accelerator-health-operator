@@ -1,5 +1,4 @@
 {{- if include "kube-accelerator-health-operator.databaseAPI" . }}
-# The APIService sends the API group of the apiserver to its Service (with a database only, one release a cluster).
 apiVersion: apiregistration.k8s.io/v1
 kind: APIService
 metadata:
@@ -9,13 +8,11 @@ metadata:
 spec:
   group: api.accelerator-health.node.x-k8s.io
   version: v1alpha1
-  # A priority over the CRD groups (1000): kubectl reads the Incidents of the apiserver, also when an old CRD stays.
   groupPriorityMinimum: 1100
   versionPriority: 100
   service:
     name: apiserver
     namespace: {{ .Release.Namespace }}
     port: 443
-  # The CA bundle that the kube-apiserver uses to check the certificate of the apiserver.
   caBundle: {{ required "apiserver.tls.caBundle is necessary: the CA of the certificate of the apiserver" .Values.apiserver.tls.caBundle | b64enc }}
 {{- end }}

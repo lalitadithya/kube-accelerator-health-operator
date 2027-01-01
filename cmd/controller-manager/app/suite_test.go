@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -36,7 +37,6 @@ const (
 
 // chartFlags are the flags of each start: the ServiceAccounts and the namespace of the release, as the chart sets them.
 var chartFlags = []string{
-	"--use-service-account-credentials=true",
 	"--service-account-namespace=" + sharedtypes.ReleaseNamespace,
 	"--leader-elect-resource-namespace=" + sharedtypes.ReleaseNamespace,
 	"--test-namespace=" + sharedtypes.ReleaseNamespace,
@@ -115,7 +115,8 @@ type replica struct {
 func startReplica(args ...string) *replica {
 	GinkgoHelper()
 
-	started := &replica{metricsPort: freePort(), healthPort: freePort()}
+	metricsPort, healthPort := freePorts()
+	started := &replica{metricsPort: metricsPort, healthPort: healthPort}
 	flags := append(
 		[]string{
 			"--kubeconfig=" + kubeconfig,
@@ -171,15 +172,19 @@ func (r *replica) ready() error {
 	return nil
 }
 
-// freePort returns a TCP port of the loopback address that no process uses now.
-func freePort() int {
+// freePorts returns two different TCP ports of the loopback address that no process uses now.
+func freePorts() (int, int) {
 	GinkgoHelper()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	first, err := net.Listen("tcp", "127.0.0.1:0")
 	Expect(err).NotTo(HaveOccurred())
 
-	port := listener.Addr().(*net.TCPAddr).Port
-	Expect(listener.Close()).To(Succeed())
+	second, err := net.Listen("tcp", "127.0.0.1:0")
+	Expect(err).NotTo(HaveOccurred())
 
-	return port
+	firstPort := first.Addr().(*net.TCPAddr).Port
+	secondPort := second.Addr().(*net.TCPAddr).Port
+	Expect(errors.Join(first.Close(), second.Close())).To(Succeed())
+
+	return firstPort, secondPort
 }

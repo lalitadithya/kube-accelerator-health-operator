@@ -65,15 +65,15 @@ kubectl -n kube-accelerator-health-operator rollout restart deployment/apiserver
 | `timeout` | `30m` | The longest time of one attempt. At least `1s`. |
 | `retries` | `0` | The attempts after a failed attempt, before the run fails: from 0 to 10. |
 | `passIf` | | A CEL expression on the variable `status`: the status of the test object of a run. A false result fails a passed run. Not for a Pod. |
-| `supportsBatchingNodes` | `false` | True: one run tests all the nodes of a request. Only for a runner. |
+| `supportsBatchingNodes` | `false` | True: one run tests all the nodes of a request. Only for a runner, or a Job with a plugin. |
 | `minimumNodesPerBatch` | `1` | The smallest number of nodes in one run. |
-| `batchFailurePolicy` | `Fail` | `Fail` fails the request when it has too few nodes. `Ignore` skips the test, and records it in `status.skipped.tests`. A revalidation policy cannot name a test with `Ignore` and more than one node in a run. |
+| `batchFailurePolicy` | `Fail` | `Fail` fails the request when it has too few nodes. `Ignore` skips the test, and records it in `status.skipped.tests`. |
 | `nodesPath` | | The list field under `spec` of a runner that gets the node names. Only for a runner. |
 | `successCondition` | | The condition in `status.conditions` of the test object that tells that the run passed. Needed for a Job and a runner. |
 | `failureCondition` | | The condition in `status.conditions` of the test object that tells that the run failed. Needed for a Job and a runner. |
 | `envPatterns` | | The glob patterns of the variables of a workload that a preflight check copies. |
 | `volumeMountPatterns` | | The glob patterns of the volume mounts of a workload that a preflight check copies. |
-| `plugin` | | The plugin of a test that is not Kubernetes native. The validation controller calls no plugin yet, so the test fails. |
+| `plugin` | | The plugin of a test that is not Kubernetes native. The validation controller calls no plugin yet, so a request that names the test fails it. |
 
 ### Job Tests
 
@@ -86,7 +86,7 @@ The core sets these fields over the template of a Job:
 - `backoffLimit: 0`, and no TTL after the end.
 - The `PriorityClass` of the `ValidationRequest`, when it has one.
 
-A Job runs on one node, so it takes no `nodesPath` and no `supportsBatchingNodes`. A Job test states the conditions of
+A Job runs on one node, so it takes no `nodesPath`, and `supportsBatchingNodes` only with a plugin. A Job test states the conditions of
 its outcome: `Complete` for `successCondition`, and `Failed` for `failureCondition`. See
 [Validation](../validation.md#test-outcomes).
 
@@ -121,7 +121,8 @@ The apiserver and the controller-manager check each file at their start. Each er
 - A field that the API does not have, or a second YAML document in a file.
 - A template that is not a valid object.
 - A Job or a Pod with a field that the API does not have.
-- A Job test with no `successCondition` or `failureCondition`, or with `nodesPath`.
+- A Job test with no `successCondition` or `failureCondition`, with `nodesPath`, or with `supportsBatchingNodes` and
+  no `plugin`.
 - A Pod test with `nodesPath`, `successCondition`, `failureCondition` or `passIf`.
 - Two tests with one name.
 - A timeout under 1 second, more than 10 retries, or a glob pattern that does not parse.
@@ -129,5 +130,12 @@ The apiserver and the controller-manager check each file at their start. Each er
   `Preflight` rule stops the apiserver.
 - A revalidation policy, or a `NewNode`, `Periodic` or `Postflight` rule, that names a test with a Pod template. A
   revalidation policy stops both. A `LifecyclePolicy` rule stops the controller-manager.
+- A revalidation policy that names a test of more than one node in a run: a revalidation tests one node. It stops both.
+- A revalidation policy or a `NewNode` rule that names a test that the validation controller cannot run: a test with a
+  plugin, or a runner kind that the API server does not serve or that is cluster-scoped. It stops the
+  controller-manager. The `Periodic` and `Postflight` rules do not run, so the start does not check them.
+- A `NewNode` rule that names a test of more than one node with no batch period. It stops the controller-manager.
+- A `NewNode` rule that names a test of more than 100 nodes, the size of the largest batch. It stops the
+  controller-manager.
 
 The loader skips the files whose names start with `..`. The kubelet adds such files to the folder of a ConfigMap.

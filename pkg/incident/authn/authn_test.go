@@ -78,6 +78,31 @@ func podToken(ctx context.Context, audiences ...string) string {
 	return issued.Status.Token
 }
 
+// unreachableConfig returns the configuration of an address where no server listens.
+func unreachableConfig(ctx context.Context) *rest.Config {
+	GinkgoHelper()
+
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	Expect(err).NotTo(HaveOccurred())
+
+	address := listener.Addr().String()
+	Expect(listener.Close()).To(Succeed())
+
+	return &rest.Config{
+		Host:            "https://" + address,
+		Timeout:         time.Second,
+		TLSClientConfig: rest.TLSClientConfig{Insecure: true},
+	}
+}
+
+// busyConfig returns the configuration of a server that answers each request with a 429 and a Retry-After of 30 s.
+func busyConfig(context.Context) *rest.Config {
+	busy := testenv.BusyServer()
+	DeferCleanup(busy.Close)
+
+	return &rest.Config{Host: busy.URL}
+}
+
 // concurrentCalls is the number of the concurrent calls of the specs of the shared reviews.
 const concurrentCalls = 20
 
@@ -89,7 +114,7 @@ func beCode(code codes.Code, message string) OmegaMatcher {
 	)
 }
 
-// The specs need a fake clock, or an API that does not answer: the whole apiserver checks the verdicts.
+// The specs need a fake clock, or an API that does not answer or answers 429: the whole apiserver checks the verdicts.
 var _ = Describe("The authenticator", func() {
 	It("keeps the verdict of a token for 2 minutes, and the refusal of a token for 30 seconds: one TokenReview for "+
 		"the requests of a caller in that time",
@@ -175,28 +200,19 @@ var _ = Describe("The authenticator", func() {
 		},
 	)
 
-	It("answers Unavailable at once after one TokenReview, with the reason of an outage of the authentication, when "+
-		"the TokenReview API does not answer",
-		func(ctx SpecContext) {
-			listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
-			Expect(err).NotTo(HaveOccurred())
-
-			address := listener.Addr().String()
-			Expect(listener.Close()).To(Succeed())
-
-			unreachableConfig := &rest.Config{
-				Host:            "https://" + address,
-				Timeout:         time.Second,
-				TLSClientConfig: rest.TLSClientConfig{Insecure: true},
-			}
-
+	DescribeTable("answers Unavailable at once after one TokenReview, with the reason of an outage of the "+
+		"authentication, when the TokenReview API",
+		func(ctx SpecContext, outageConfig func(context.Context) *rest.Config) {
 			var reviews atomic.Int32
 
-			countingConfig := testenv.CountingConfig(unreachableConfig, "tokenreviews", &reviews, nil)
+			countingConfig := testenv.CountingConfig(outageConfig(ctx), "tokenreviews", &reviews, nil)
 			authenticator := NewAuthenticator(kubernetes.NewForConfigOrDie(countingConfig), audience)
 
+			call, cancel := context.WithTimeout(ctx, 10*time.Second)
+			DeferCleanup(cancel)
+
 			start := time.Now()
-			_, err = authenticator.Authenticate(ctx, "a-token")
+			_, err := authenticator.Authenticate(call, "a-token")
 			Expect(err).To(beCode(codes.Unavailable, "token validation unavailable"))
 			Expect(status.Convert(err).Details()).To(ContainElement(And(
 				HaveField("Reason", AuthBackendUnavailableReason),
@@ -204,5 +220,8 @@ var _ = Describe("The authenticator", func() {
 			)))
 			Expect(reviews.Load()).To(BeEquivalentTo(1), "the caller sends the call again, not the apiserver")
 			Expect(time.Since(start)).To(BeNumerically("<", 2*time.Second))
-		})
+		},
+		Entry("does not answer", unreachableConfig),
+		Entry("answers 429 with a Retry-After of 30 seconds", busyConfig),
+	)
 })

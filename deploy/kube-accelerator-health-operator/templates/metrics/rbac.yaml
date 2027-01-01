@@ -1,4 +1,3 @@
-# The controller-manager checks the scrapes of /metrics with a TokenReview and a SubjectAccessReview.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -34,7 +33,6 @@ subjects:
     name: controller-manager
     namespace: {{ .Release.Namespace }}
 ---
-# The right to read /metrics of the apiserver and the controllers.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -73,7 +71,6 @@ subjects:
 {{- end }}
 {{- if .Values.metrics.podMonitor.enabled }}
 ---
-# The account of the scrapes of the PodMonitor, with a token Secret that gives only the right to get /metrics.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

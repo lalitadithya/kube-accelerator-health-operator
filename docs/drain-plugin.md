@@ -22,8 +22,9 @@ the pods. Your plugin drains them in the way of its scheduler, and sets the cond
 4. Your plugin drains the pods of the request, and sets `DrainComplete` to `True`.
 5. The drain stage sets `Drained` to `True` when the request is complete and no other selected pod is left.
 
-One `DrainRequest` of an `Incident` runs at a time. A new plan, such as an escalation to the whole node, can need a new
-request. The stage creates it after the end of the old request.
+A node has one `DrainRequest`: `drain-<node>`. Each plan of the drain uses this name in turn. A new plan, such as an
+escalation to the whole node, waits for the end of the old request. When the new plan has pods for the plugin, the stage
+then deletes the old request. It creates the request of the new plan with the same name.
 
 ## The DrainRequest
 
@@ -33,8 +34,10 @@ A `DrainRequest` is a namespaced custom resource of the group `accelerator-healt
 apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
 kind: DrainRequest
 metadata:
-  name: drain-slurm-node-17-7f9a1be09cfe2c9c
+  name: drain-slurm-node-17
   namespace: kube-accelerator-health-operator
+  annotations:
+    accelerator-health.node.x-k8s.io/drain-plan: 7f9a1be09cfe2c9c
   ownerReferences:
   - apiVersion: accelerator-health.node.x-k8s.io/v1alpha1
     kind: Incident
@@ -53,7 +56,8 @@ spec:
 
 | Field | Description |
 | --- | --- |
-| `metadata.name` | `drain-<node>-<hash>`: a hash of the `Incident`, and of the type, the devices and the revision of the plan. A repeated failure gets a new request. |
+| `metadata.name` | `drain-<node>`: the one request of the node, which each plan of the drain uses in turn. |
+| `metadata.annotations` | `accelerator-health.node.x-k8s.io/drain-plan`: a hash of the type, the devices and the revision of the plan. A repeated failure gets a new request with the same name. |
 | `spec.incidentRef` | The `Incident` of the drain: its API group, the kind `Incident`, and its name, which is the name of the node. |
 | `spec.nodeName` | The node to drain. |
 | `spec.pods` | The pods of the mode `External`, by namespace. |
@@ -86,6 +90,8 @@ drain leaves the condition `False`, with the cause in its message.
 - **Drain the listed pods**: drain only the pods of `spec.pods`.
 - **Be idempotent**: a restart of the plugin must not drain the node twice.
 - **Do not delete requests**: the `Incident` owns each request. The garbage collector deletes it with the `Incident`.
+  The drain stage deletes a complete request when a new plan needs the name. A plugin that keeps state for a request
+  keys it with the UID of the request, not with its name.
 - **Watch one namespace**: the requests are in the namespace of the release, the flag `--drain-request-namespace` of
   the controller-manager.
 

@@ -855,17 +855,7 @@ var _ = Describe("The start of the apiserver with the preflight webhook", func()
 				options.PreflightTemplate = preflightTemplate
 			}
 
-			testServer, err := apiservertesting.StartTestServer(
-				ctx,
-				serverKubeconfig,
-				certDir,
-				options,
-				"--validation-test-dirs="+testFolder(files...),
-			)
-			if err == nil {
-				DeferCleanup(testServer.Stop)
-			}
-
+			err := tryStartServer(ctx, options, "--validation-test-dirs="+testFolder(files...))
 			Expect(err).To(MatchError(ContainSubstring("failed to create the preflight webhook")))
 
 			for _, message := range messages {
@@ -887,6 +877,17 @@ var _ = Describe("The start of the apiserver with the preflight webhook", func()
 			[]string{
 				"the Preflight rule <policy>/checks names the ValidationTest dcgm-diag",
 				"its template is a Job, not a v1 Pod",
+			},
+		),
+		Entry(
+			"a check container with a name and a variable name that the API server refuses",
+			checksRule("true", "nccl-loopback"),
+			true,
+			[]string{fmt.Sprintf(loopbackTestFile, "Loopback") + "        env:\n        - name: A=B\n          value: x\n"},
+			[]string{
+				"the Preflight rule <policy>/checks names the ValidationTest nccl-loopback",
+				`the container "Loopback" has a name that is not valid`,
+				`the container "Loopback" has the variable "A=B", whose name is not valid`,
 			},
 		),
 		Entry(

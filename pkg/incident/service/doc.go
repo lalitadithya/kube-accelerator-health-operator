@@ -13,7 +13,7 @@
 //  4. Resolve each unlisted unresolved impact of a named reason. An impact with tests stays unresolved: a RESOLVED of
 //     it refuses the call.
 //
-//  5. Drop the unresolved impacts in an entry that no rule selects, and keep the resolved impacts.
+//  5. Drop the unresolved impacts in an entry that no rule selects; keep the resolved ones.
 //
 //  6. Create an absent Incident with the UID of its cached Node: a gone Node refuses the call.
 //
@@ -21,8 +21,8 @@
 //
 //  8. Count the write, and keep the tokens of the changes.
 //
-// No check reads the Node of a stored Incident: the garbage collector deletes the Incident of a replaced Node.
+// No check reads the Node of a stored Incident: the garbage collector deletes it with its Node.
 //
 // A refusal replies FailedPrecondition, and writes nothing. A fault of the rights of the apiserver replies Internal.
-// Other errors, also a lost race, reply Unavailable.
+// Other errors reply Unavailable at once, also a lost race or a 429.
 package service

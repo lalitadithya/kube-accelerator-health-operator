@@ -217,8 +217,8 @@ listens again, with a longer wait at each try, for up to 5 minutes. Then it read
 
 Once a minute, the apiserver deletes the events older than 5 minutes. Only the replica with an advisory lock
 deletes. It deletes 1,000 events in each transaction, and each transaction commits. Thus a large backlog
-makes no long transaction. The alert `AcceleratorHealthPostgreSQLRetentionFailures` fires when the deletes fail for 15
-minutes.
+makes no long transaction. The counter `accelerator_health_postgresql_retention_failures_total` counts the failed
+deletes.
 
 PostgreSQL ends the transaction of a frozen apiserver after the timeout of the client. The apiserver never cancels a
 commit: the deadline of the connection limits it. See [Synchronous Replication](#synchronous-replication).
@@ -237,17 +237,17 @@ setup:
 2. It creates the absent partitions from the week of its clock to two weeks ahead. Thus a replica with a clock that is
    some days ahead still finds its partition.
 
-A create or a drop of a partition locks the whole table of the reports, and the writes of the reports wait behind it.
-Thus the rotation waits at most 2 seconds for its lock behind a long query, with `lock_timeout`. Then it fails, and
-the next minute tries again. The partitions of two weeks ahead give time for these tries. At the start of a replica,
-the same timeout fails the start, and the pod starts again.
+A create or a drop of a partition locks the whole table of the reports. The reads and the writes of the reports wait
+behind it. Thus the rotation waits at most 2 seconds for its lock behind a long query, with `lock_timeout`. Then it
+fails, and the next minute tries again. The partitions of two weeks ahead give time for these tries. At the start of a
+replica, the same timeout fails the start, and the pod starts again.
 
 The table has no default partition. A create of a report that no partition holds fails with the error
 `no weekly partition of ... holds the key`, and the counter `accelerator_health_postgresql_partition_misses_total`
 counts it. Such a name is older than the oldest week, or more than two weeks ahead of the clocks of the replicas. A
 partition of another name, such as a default partition, fails each rotation.
 
-The alert `AcceleratorHealthPostgreSQLPartitionFailures` fires when the rotations fail for 15 minutes. See
+The counter `accelerator_health_postgresql_partition_failures_total` counts the failed rotations. See
 [PostgreSQL Connection](../runbooks/postgresql-connection.md#5-a-failed-rotation-of-the-partitions).
 
 ## Connections

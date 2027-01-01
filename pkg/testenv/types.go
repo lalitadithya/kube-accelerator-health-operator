@@ -44,3 +44,12 @@ const (
 	// nativePodGroupVersion is the API version of the PodGroups.
 	nativePodGroupVersion = "scheduling.k8s.io/v1beta1"
 )
+
+// The answer of the server of BusyServer: a 429 of the flow control of the kube-apiserver.
+const (
+	// busyRetryAfter is the Retry-After of the answer, in seconds: longer than the deadline of a call.
+	busyRetryAfter = "30"
+	// tooManyRequests is the Status of the answer.
+	tooManyRequests = `{"kind":"Status","apiVersion":"v1","status":"Failure",` +
+		`"message":"Too many requests, please try again later.","reason":"TooManyRequests","code":429}`
+)

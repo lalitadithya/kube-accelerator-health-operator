@@ -404,7 +404,7 @@ func runController(workers int) (stop func()) {
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).Error().NotTo(HaveOccurred())
 	Expect(incidentlock.ForgetOnDelete(ctx, mgr.GetCache())).To(Succeed())
 
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())

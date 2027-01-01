@@ -9,6 +9,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
+	sharedtypes "github.com/lalitadithya/kube-accelerator-health-operator/pkg/types"
 )
 
 // nodeTransform returns the transform that keeps the fields of a Node that a controller reads, and copies none of them.
@@ -81,7 +82,7 @@ func keptStatus(status *corev1.NodeStatus, keys Keys) (corev1.NodeStatus, error)
 		}
 	}
 
-	if keys.KeepsStatus(conditionsField) {
+	if keys.KeepsStatus(sharedtypes.ConditionsSegment) {
 		return kept, nil
 	}
 

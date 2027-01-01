@@ -183,12 +183,21 @@ func hasRunnerField(spec *incidentv1alpha1.ValidationTestSpec) bool {
 	return spec.NodesPath != "" || spec.SuccessCondition != nil || spec.FailureCondition != nil
 }
 
-// validateJob checks a test with the template of a Job: the conditions of the outcome, no nodesPath, and a decode.
+// validateJob checks a Job test: the conditions of the outcome, no nodesPath, no batch with no plugin, and a decode.
 func validateJob(spec *incidentv1alpha1.ValidationTestSpec, path *field.Path) field.ErrorList {
 	allErrs := validateOutcome(spec, path)
 
 	if spec.NodesPath != "" {
 		forbidden := field.Forbidden(path.Child("nodesPath"), "a Job runs on the node of its pod, with no nodesPath")
+		allErrs = append(allErrs, forbidden)
+	}
+
+	batchWithNoPlugin := spec.SupportsBatchingNodes && spec.Plugin == ""
+	if batchWithNoPlugin {
+		forbidden := field.Forbidden(
+			path.Child("supportsBatchingNodes"),
+			"a Job runs on one node, so only a test with a plugin runs it on a batch of nodes",
+		)
 		allErrs = append(allErrs, forbidden)
 	}
 

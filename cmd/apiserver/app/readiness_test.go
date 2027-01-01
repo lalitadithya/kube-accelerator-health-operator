@@ -16,6 +16,7 @@ import (
 
 	incidentv1alpha1 "github.com/lalitadithya/kube-accelerator-health-operator/api/v1alpha1"
 	apiservertesting "github.com/lalitadithya/kube-accelerator-health-operator/cmd/apiserver/app/testing"
+	"github.com/lalitadithya/kube-accelerator-health-operator/pkg/aggregatedapi/storage/mongodb/mongodbtest"
 )
 
 // badValue is the MongoDB error code BadValue: the client sends no command again, and no change stream resumes.
@@ -42,10 +43,8 @@ var _ = Describe("The start of the apiserver in the MongoDB mode", func() {
 			connectionString := []byte("mongodb://apiserver:Secret-Password-1@127.0.0.1:1/?replicaSet=rs0\n")
 			Expect(os.WriteFile(uri, connectionString, 0o600)).To(Succeed())
 
-			_, err := apiservertesting.StartTestServer(
+			err := tryStartServer(
 				ctx,
-				serverKubeconfig,
-				certDir,
 				apiservertesting.Options{},
 				"--mongodb-uri-file="+uri,
 				"--mongodb-database="+replicaSet.NewDatabase(),
@@ -56,6 +55,21 @@ var _ = Describe("The start of the apiserver in the MongoDB mode", func() {
 				ContainSubstring("failed to connect to MongoDB with the connection string in "+uri),
 				Not(ContainSubstring("Secret-Password-1")),
 			)))
+		},
+	)
+
+	It("fails for a standalone server of MongoDB, which has no transactions, with an error that names it",
+		func(ctx SpecContext) {
+			standalone, err := mongodbtest.Start(ctx, mongodbtest.Options{Standalone: true})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(standalone.Stop)
+
+			err = tryStartServer(
+				ctx,
+				apiservertesting.Options{MongoDB: standalone},
+				"--mongodb-database="+standalone.NewDatabase(),
+			)
+			Expect(err).To(MatchError(ContainSubstring("MongoDB is a standalone server")))
 		},
 	)
 })

@@ -1,4 +1,3 @@
-# The rights of the apiserver. The names of the cluster-scoped objects start with the namespace.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -7,7 +6,6 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.apiserver.labels" . | nindent 4 }}
 ---
-# The apiserver sends a TokenReview for each bearer token, and a SubjectAccessReview for each request.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -23,7 +21,6 @@ subjects:
     name: apiserver
     namespace: {{ .Release.Namespace }}
 ---
-# The apiserver reads the ConfigMap extension-apiserver-authentication, to trust the users of the kube-apiserver.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -40,7 +37,6 @@ subjects:
     name: apiserver
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the readers of the IncidentReports, in the ClusterRoles view, edit and admin.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -60,7 +56,6 @@ rules:
       - list
       - watch
 ---
-# The rights of the other writers of the IncidentReports. The chart binds this role to no one.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -75,7 +70,6 @@ rules:
     verbs:
       - create
 ---
-# The rights of the incident service: the watch of the Nodes, the PipelinePolicies, and the custom resources that it writes.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -130,7 +124,6 @@ subjects:
     name: apiserver
     namespace: {{ .Release.Namespace }}
 ---
-# The rights of the preflight webhook: the LifecyclePolicies, and the entry of its one webhook configuration.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

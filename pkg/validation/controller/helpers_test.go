@@ -1322,9 +1322,9 @@ func (h *harness) startController(ctx context.Context, criteria *readiness.Crite
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).Error().NotTo(HaveOccurred())
 
-	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), nil, criteria)).To(Succeed())
+	Expect(healthcache.SetupResourceSliceIndex(ctx, mgr.GetCache(), nil, criteria)).Error().NotTo(HaveOccurred())
 
 	apiReader := mgr.GetAPIReader()
 	if h.liveReader != nil {

@@ -196,17 +196,7 @@ var _ = Describe("The override rules of the incident service", Ordered, func() {
 var _ = Describe("The start of the apiserver with override rules", func() {
 	DescribeTable("fails, with an error that names the rule and the cause",
 		func(ctx SpecContext, rules string, message string) {
-			testServer, err := apiservertesting.StartTestServer(
-				ctx,
-				serverKubeconfig,
-				certDir,
-				apiservertesting.Options{Full: true},
-				overrideFlag(rules),
-			)
-			if err == nil {
-				DeferCleanup(testServer.Stop)
-			}
-
+			err := tryStartServer(ctx, apiservertesting.Options{Full: true}, overrideFlag(rules))
 			Expect(err).To(MatchError(And(
 				ContainSubstring("failed to load the override rules"),
 				ContainSubstring(message),
@@ -221,6 +211,17 @@ var _ = Describe("The start of the apiserver with override rules", func() {
 			"a status that a rule cannot set",
 			"  - {name: unknown, when: \"true\", override: {status: UNKNOWN}}\n",
 			`the rule unknown: the status "UNKNOWN" is not one of [CRITICAL WARNING INFO RESOLVED]`,
+		),
+		Entry(
+			"a recovery action that gives no valid name to the requests of its step",
+			"  - {name: spaced, when: \"true\", override: {recoveryLadder: [{scope: NODE, action: Reboot Node}]}}\n",
+			`failed to check the override of the rule spaced: the step "Reboot Node" of the recoveryLadder: `+
+				`recoveryLadder.action: Invalid value: "Reboot Node": gives no valid name to the requests of the step`,
+		),
+		Entry(
+			"a rule that reads a field that the view of a report does not have",
+			"  - {name: misspelled, when: \"report.reasn == 'SysLogsXIDError'\", override: {status: INFO}}\n",
+			"failed to compile the rule misspelled",
 		),
 	)
 })

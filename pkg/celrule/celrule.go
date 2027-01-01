@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	apiservercel "k8s.io/apiserver/pkg/cel"
 	"k8s.io/klog/v2"
 )
 
@@ -183,13 +184,17 @@ func compile(variable, expression string, options ...cel.EnvOption) (cel.Program
 // NVSentinel: commons/pkg/celrule/celrule.go: typeCheck
 // NVSentinel: commons/pkg/celrule/celrule.go: newEnv
 func typeCheck(variable, expression string, options ...cel.EnvOption) (*cel.Env, *cel.Ast, error) {
-	env, err := cel.NewEnv(append(
-		[]cel.EnvOption{
-			cel.Variable(variable, cel.AnyType),
-			ext.Strings(),
-		},
-		options...,
-	)...)
+	base, err := cel.NewEnv(append([]cel.EnvOption{ext.Strings()}, options...)...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create CEL environment: %w", err)
+	}
+
+	declaration, err := declare(base, variable)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create CEL environment: %w", err)
+	}
+
+	env, err := base.Extend(declaration...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create CEL environment: %w", err)
 	}
@@ -205,6 +210,21 @@ func typeCheck(variable, expression string, options ...cel.EnvOption) (*cel.Env,
 	}
 
 	return env, checkedAst, nil
+}
+
+// declare returns the declaration of variable in env: the type of its view for incident and report, else dyn.
+func declare(env *cel.Env, variable string) ([]cel.EnvOption, error) {
+	viewType, typed := viewTypes[variable]
+	if !typed {
+		return []cel.EnvOption{cel.Variable(variable, cel.AnyType)}, nil
+	}
+
+	providerOptions, err := apiservercel.NewDeclTypeProvider(viewType).EnvOptions(env.CELTypeProvider())
+	if err != nil {
+		return nil, fmt.Errorf("failed to declare the type of %s: %w", variable, err)
+	}
+
+	return append(providerOptions, cel.Variable(variable, viewType.CelType())), nil
 }
 
 // allowsBooleanResult reports whether outputType can be a boolean: bool, dyn or any.

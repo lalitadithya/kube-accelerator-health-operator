@@ -25,14 +25,6 @@ metrics:
     labels: {}
     # The relabelings of each endpoint of the PodMonitor, such as [{targetLabel: cluster, replacement: east}]. Empty for none.
     relabelings: []
-  # The PrometheusRule of the Prometheus Operator with the alerts of the pipeline.
-  prometheusRule:
-    # Create the PrometheusRule. The CRD of the PrometheusRule must exist.
-    enabled: false
-    # More labels of the PrometheusRule, such as the labels that the ruleSelector of the Prometheus selects.
-    labels: {}
-    # The base URL of the runbook pages, which the annotation runbook_url of each alert names: docs/runbooks of the repository, or a copy of your own.
-    runbookURL: https://github.com/lalitadithya/kube-accelerator-health-operator/blob/main/docs/runbooks
   # A service account that also gets the ClusterRole, such as the account of a Prometheus.
   reader:
     # The service account: an empty name binds none, and an empty namespace is the namespace of the release.
@@ -81,8 +73,8 @@ controllerManager:
   kubeAPIQPS: 20
   # The burst of the client of the shared informers, the leader election and the token requests (--kube-api-burst).
   kubeAPIBurst: 40
-  # Give each controller a client with the token of its own ServiceAccount, <controller>-controller (--use-service-account-credentials).
-  useServiceAccountCredentials: true
+  # The longest wait for an informer of the shared cache to sync, at the start and for each controller, before the pod stops (--cache-sync-timeout). Raise it for a large cluster.
+  cacheSyncTimeout: 2m
   # The API Priority and Fairness objects of the pipeline: one priority level for the ServiceAccounts of the release, with one flow for each ServiceAccount.
   flowControl:
     # Create the PriorityLevelConfiguration and the FlowSchemas.
@@ -263,6 +255,14 @@ controllerManager:
     concurrentReconciles: 64
     # The time with no activity before the delete of an Incident whose spec.responsePaused is not true (--incident-ttl). The minimum is 1m.
     incidentTTL: 336h
+  # The incidentreport controller. It runs with apiserver.history.enabled and apiserver.history.storage crd, and deletes each IncidentReport one hour after its creation.
+  incidentReport:
+    # The QPS of the client of the controller (--incidentreport-qps). The controller sends one delete for each IncidentReport.
+    qps: 400
+    # The burst of the client of the controller (--incidentreport-burst).
+    burst: 800
+    # The number of reconciles that the controller runs at the same time (--incidentreport-concurrent-reconciles).
+    concurrentReconciles: 16
 
 # The apiserver: the incident gRPC API, the preflight webhook, and with a database the API of the resources in it.
 apiserver:
@@ -543,13 +543,13 @@ nodeAgent:
   kubeAPIQPS: 5
   # The burst of the client of the node-agent (--kube-api-burst).
   kubeAPIBurst: 10
-  # The --root-dir of the kubelet, with the PodResources socket of the kubelet.
+  # The --root-dir of the kubelet, with the PodResources socket of the kubelet. Root owns the socket, so the node-agent runs as root with no capability.
   kubeletRootDir: /var/lib/kubelet
   # The incident relay: the node-agent relays the incidents of the checks of its node to the apiserver.
   incidentRelay:
     # The folder of the host with the unix socket incident-service.sock of the relay.
     hostDir: /var/run/accelerator-health
-    # Relay each incident with the status INFO (--incident-relay-info-only).
+    # Relay each incident with the status INFO (--incident-relay-info-only). With false, also bind the node-agent to the Role reporter-incidents-all.
     infoOnly: true
   # The spec.kinds of the DeviceConfiguration that the node-agent records and the drainer reads. A kind has lowercase letters only, as the component kind of an incident. For NVIDIA GPUs, put the devices of GPU_UUID of global.partialRemediationEntityTypes of the chart of NVSentinel under the kind gpu.
   deviceKinds:

@@ -124,7 +124,11 @@ func newLogCollectorController(_ context.Context, controllerContext ControllerCo
 	policies := controllerContext.Policies
 	namespace := controllerContext.Options.LogCollector.Namespace
 
-	return func(_ context.Context, mgr ctrl.Manager) error {
+	return func(ctx context.Context, mgr ctrl.Manager) error {
+		if err := logcollectorpod.DryRun(ctx, mgr.GetClient(), pod, namespace); err != nil {
+			return fmt.Errorf("failed to check the log collector pod: %w", err)
+		}
+
 		reconciler := logcollectorcontroller.NewReconciler(mgr.GetClient(), policies, pod, namespace, clock.RealClock{})
 		if err := reconciler.SetupWithManager(mgr); err != nil {
 			return fmt.Errorf("failed to register the reconciler: %w", err)
@@ -143,6 +147,7 @@ func newRemediationController(_ context.Context, controllerContext ControllerCon
 
 		reconciler := remediationcontroller.NewReconciler(
 			mgr.GetClient(),
+			mgr.GetAPIReader(),
 			policies,
 			remediation.CoolDown,
 			remediation.ActionPriority,
@@ -184,7 +189,6 @@ func newNewNodeController(_ context.Context, controllerContext ControllerContext
 	return func(_ context.Context, mgr ctrl.Manager) error {
 		reconciler, err := newnodecontroller.NewReconciler(
 			mgr.GetClient(),
-			mgr.GetAPIReader(),
 			controllerContext.LifecyclePolicies,
 			controllerContext.ValidationTests,
 			newNodeOptions.GateTaint,

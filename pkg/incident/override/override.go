@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
 
 	internalvalidation "github.com/lalitadithya/kube-accelerator-health-operator/api/internalversion/validation"
@@ -193,21 +194,18 @@ func checkLadder(ladder []incidentv1alpha1.RecoveryStep) error {
 	}
 
 	for _, step := range ladder {
-		validAction := step.Action != "" && len(step.Action) <= internalvalidation.MaxTokenLength
-
-		switch {
-		case !slices.Contains(scopes, step.Scope):
+		if !slices.Contains(scopes, step.Scope) {
 			return fmt.Errorf(
 				"the step %q of the recoveryLadder has the scope %q, not one of %v",
 				step.Action,
 				step.Scope,
 				scopes,
 			)
-		case !validAction:
-			return fmt.Errorf(
-				"a step of the recoveryLadder needs an action of 1 to %d characters",
-				internalvalidation.MaxTokenLength,
-			)
+		}
+
+		allErrs := internalvalidation.ValidateRecoveryAction(step.Action, field.NewPath("recoveryLadder", "action"))
+		if len(allErrs) > 0 {
+			return fmt.Errorf("the step %q of the recoveryLadder: %w", step.Action, allErrs.ToAggregate())
 		}
 	}
 

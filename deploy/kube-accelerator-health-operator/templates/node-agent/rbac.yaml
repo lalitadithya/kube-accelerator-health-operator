@@ -1,4 +1,3 @@
-# The rights of the node-agent. The names of the cluster-scoped objects start with the namespace.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -14,21 +13,18 @@ metadata:
   labels:
     {{- include "kube-accelerator-health-operator.nodeAgent.labels" . | nindent 4 }}
 rules:
-  # The device annotation of the pods.
   - apiGroups:
       - ""
     resources:
       - pods
     verbs:
       - patch
-  # The /pods endpoint of the kubelet, with the fine-grained authorization of the kubelet (Kubernetes 1.33 and later).
   - apiGroups:
       - ""
     resources:
       - nodes/pods
     verbs:
       - get
-  # The values of the DRA devices of the node.
   - apiGroups:
       - resource.k8s.io
     resources:
@@ -51,8 +47,6 @@ subjects:
     name: node-agent
     namespace: {{ .Release.Namespace }}
 ---
-# The incident relay reports the INFO incidents of the node of the node-agent. With incidentRelay.infoOnly false, bind
-# the node-agent to the Role reporter-incidents-all too.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:

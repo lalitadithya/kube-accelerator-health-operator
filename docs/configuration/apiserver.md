@@ -349,7 +349,9 @@ The apiserver reads the file at its start. These errors stop the start:
 | `two rules have the name` | Give each rule a name of its own. |
 | `the override sets no field` | Set the status, the `recoveryLadder`, or both. |
 | `the recoveryLadder has no step` | Give at least one step, or no `recoveryLadder`. |
+| `gives no valid name to the requests of the step` | Use an action of letters, digits, `_` and `-`, such as `RESTART_BM`: the requests of the step take their names from it. |
 | `it returns ..., not a bool` | Make the expression return a bool: compare a field, such as `report.dryRun == true`. |
+| `undefined field` | Read only the fields of the table above. The variable `report` has the type of this view. |
 
 The file has at most 16 rules. A field that the API does not have, and a rule that does not compile, also stop the
 start.

@@ -59,8 +59,10 @@ func TracedStage(
 			incident := obj.(*incidentv1alpha1.Incident)
 			condition := meta.FindStatusCondition(incident.Status.Conditions, conditionType)
 
-			return condition != nil && condition.ObservedGeneration == incident.Generation &&
-				condition.Reason != incidentv1alpha1.ReasonInProgress
+			runs := condition != nil &&
+				(condition.Reason == incidentv1alpha1.ReasonStarted || condition.Reason == incidentv1alpha1.ReasonInProgress)
+
+			return condition != nil && condition.ObservedGeneration == incident.Generation && !runs
 		},
 		reconciler: reconciler,
 	}

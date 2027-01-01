@@ -163,10 +163,8 @@ writes: Warning for the reason Failed, else Normal. The Events of an Incident
 are in the namespace default:
 
   kubectl get events --namespace default --field-selector involvedObject.kind=Incident
-{{- if .Values.controllerManager.useServiceAccountCredentials }}
 
 Each controller sends its requests with the token of its own ServiceAccount, <controller>-controller.
-{{- end }}
 {{- if and .Values.apiserver.autoscaling.enabled (not (.Capabilities.APIVersions.Has "metrics.k8s.io/v1beta1")) }}
 
 The cluster does not serve the resource metrics API metrics.k8s.io, so the HorizontalPodAutoscaler apiserver keeps {{ .Values.apiserver.autoscaling.minReplicas }} replicas and adds none. Install the metrics-server, or set apiserver.autoscaling.enabled to false.
@@ -190,9 +188,6 @@ node-agent serves its metrics over HTTP with no token, on the port metrics ({{ .
 {{- if .Values.metrics.podMonitor.enabled }}
 The PodMonitor {{ .Release.Name }} scrapes them with a token of the service
 account metrics-reader.
-{{- end }}
-{{- if .Values.metrics.prometheusRule.enabled }}
-The PrometheusRule {{ .Release.Name }} has the alerts of the pipeline.
 {{- end }}
 {{- if .Values.tracing.enabled }}
 

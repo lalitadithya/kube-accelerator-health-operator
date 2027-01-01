@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 
@@ -33,7 +34,7 @@ func higherEntryUnresolved(spec *incidentv1alpha1.IncidentSpec, entryType incide
 	return entry != nil && stage.TypeRank(entry.Type) > stage.TypeRank(entryType)
 }
 
-// apply finishes the old steps first, or cancels them and runs newPlan; true: the reconcile stays on the old plan.
+// apply finishes or cancels the old steps, records a new plan, or runs the stored plan; true: the old plan stays.
 // NVSentinel: fault-remediation/pkg/reconciler/nodestore_loop.go: FaultRemediationReconciler.advanceRecords
 func (r *Reconciler) apply(
 	ctx context.Context,
@@ -69,6 +70,15 @@ func (r *Reconciler) apply(
 				"Waiting for the stages before the remediation of the entry of a higher type",
 			), nil, true, 0, nil
 		}
+	}
+
+	if !apiequality.Semantic.DeepEqual(newPlan, oldPlan) {
+		return incidentv1alpha1.StageCondition(
+			incident,
+			conditionType,
+			incidentv1alpha1.ReasonStarted,
+			"Recorded the plan: its first request starts at the next reconcile",
+		), nil, false, 0, nil
 	}
 
 	condition, requests, requeueAfter, err := r.pursue(ctx, incident, newPlan)

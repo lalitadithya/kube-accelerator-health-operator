@@ -155,6 +155,14 @@ const ResourceSliceNodeIndex = "spec.nodeName"
 // NVSentinel: commons/pkg/nodecache/keys.go: metadataSegment
 const MetadataSegment = "metadata"
 
+// The path segments of the status of a Node.
+const (
+	// StatusSegment is the path segment of the status of a Node.
+	StatusSegment = "status"
+	// ConditionsSegment is the path segment of the conditions in the status of a Node.
+	ConditionsSegment = "conditions"
+)
+
 // RequestState is the state of a RemediationRequest or of a ValidationRequest of the remediation stage.
 // NVSentinel: fault-remediation/pkg/crstatus/checker.go: CRState
 type RequestState string

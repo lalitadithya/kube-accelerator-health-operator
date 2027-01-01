@@ -86,7 +86,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	informers, err = ctrlcache.New(env.ManagerConfig, cacheOptions())
 	Expect(err).NotTo(HaveOccurred())
 
-	Expect(healthcache.Setup(context.Background(), informers, nil)).To(Succeed())
+	Expect(healthcache.Setup(context.Background(), informers, nil)).Error().NotTo(HaveOccurred())
 
 	var informersCtx context.Context
 

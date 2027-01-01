@@ -37,10 +37,8 @@ var _ = Describe("The start of the apiserver in the PostgreSQL mode", func() {
 	It("fails when PostgreSQL does not answer, with an error that names the file of the connection string and does "+
 		"not show the password",
 		func(ctx SpecContext) {
-			_, err := apiservertesting.StartTestServer(
+			err := tryStartServer(
 				ctx,
-				serverKubeconfig,
-				certDir,
 				apiservertesting.Options{},
 				"--postgresql-uri-file="+uri,
 				"--postgresql-schema=accelerator_health",
@@ -59,10 +57,8 @@ var _ = Describe("The start of the apiserver in the PostgreSQL mode", func() {
 	It("fails before a connection when the statements file is missing", func(ctx SpecContext) {
 		absent := filepath.Join(GinkgoT().TempDir(), "statements.yaml")
 
-		_, err := apiservertesting.StartTestServer(
+		err := tryStartServer(
 			ctx,
-			serverKubeconfig,
-			certDir,
 			apiservertesting.Options{},
 			"--postgresql-uri-file="+uri,
 			"--postgresql-schema=accelerator_health",

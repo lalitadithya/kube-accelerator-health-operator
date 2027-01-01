@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -61,9 +64,45 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 		return nil, fmt.Errorf("failed to compile the LifecyclePolicies: %w", err)
 	}
 
+	if err := checkKeys(policyRules); err != nil {
+		return nil, fmt.Errorf("failed to check the keys of the LifecyclePolicies: %w", err)
+	}
+
 	klog.FromContext(ctx).Info("Read the LifecyclePolicies", "policies", len(list.Items), "rules", len(policyRules))
 
 	return &Policies{evaluator: evaluator}, nil
+}
+
+// checkKeys returns an error for each rule with a label key or an annotation key that the API server refuses.
+func checkKeys(policyRules []policyRule) error {
+	var errs []error
+
+	for _, item := range policyRules {
+		var allErrs field.ErrorList
+
+		if item.rule.GroupBy != "" {
+			allErrs = append(allErrs, metav1validation.ValidateLabelName(item.rule.GroupBy, field.NewPath("groupBy"))...)
+		}
+
+		if gang := item.rule.GangDiscovery; gang != nil {
+			path := field.NewPath("gangDiscovery")
+
+			for _, key := range gang.LabelKeys {
+				allErrs = append(allErrs, metav1validation.ValidateLabelName(key, path.Child("labelKeys"))...)
+			}
+
+			for _, key := range gang.AnnotationKeys {
+				annotation := map[string]string{key: ""}
+				allErrs = append(allErrs, apimachineryvalidation.ValidateAnnotations(annotation, path.Child("annotationKeys"))...)
+			}
+		}
+
+		if len(allErrs) > 0 {
+			errs = append(errs, fmt.Errorf("the rule %s: %w", item.name, allErrs.ToAggregate()))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // Rules returns the rules of trigger, in the order of evaluation.

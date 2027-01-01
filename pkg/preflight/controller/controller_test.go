@@ -114,7 +114,7 @@ func startController(ctx context.Context, discovery *incidentv1alpha1.GangDiscov
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).Error().NotTo(HaveOccurred())
 
 	reconciler := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetRESTMapper(), discoverers)
 	Expect(reconciler.SetupWithManager(mgr)).To(Succeed())

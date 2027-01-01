@@ -5,15 +5,16 @@
 // newnode, newnodegate, preflight and incident.
 //
 // The replicas elect a leader with one lease, and only the leader runs the controllers. The leader releases the lease
-// when it stops, so another replica takes over before the lease expires. At shutdown, the manager waits up to 20
-// seconds for the reconciles in flight, so the termination grace period of the pod must be longer.
+// when it stops. At shutdown, the manager waits up to 20 seconds for the reconciles in flight, so the termination
+// grace period of the pod must be longer.
 //
 // The manager reads the PipelinePolicies, the LifecyclePolicies, the device kinds and the ValidationTests once, at the
 // start, and gives them to each controller.
 // The manager has one informer of each kind, and its cache keeps the fields that any controller reads, also when the
-// controller does not run. Each controller reads this cache through its own client, with its own credentials.
+// controller does not run. Each controller reads this cache through its own client, with its own credentials. The
+// start stops when an informer does not sync in --cache-sync-timeout.
 //
 // The controllers start no trace: a reconcile continues the trace in the annotation of its object.
 //
-// The specs build the binary, and run each replica as a process of its own against envtest, as the chart runs it.
+// The specs run each replica of the binary as a process against envtest, as the chart runs it.
 package app

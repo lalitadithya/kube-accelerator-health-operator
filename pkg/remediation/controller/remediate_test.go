@@ -73,7 +73,7 @@ var _ = Describe("The preconditions of the remediation", func() {
 		name := drainedNode(ctx, func(string) []incidentv1alpha1.IncidentEntry {
 			return []incidentv1alpha1.IncidentEntry{gpuEntry("GPU-0")}
 		})
-		mustReconcile(ctx, reconciler, name)
+		startPlan(ctx, reconciler, name)
 		running := getRemediationRequest(ctx, remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1))
 		Expect(running).NotTo(BeNil())
 
@@ -97,7 +97,7 @@ var _ = Describe("The preconditions of the remediation", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, rebootEntries)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			planned, plannedGeneration := remediationStatus(ctx, name), remediatedOf(ctx, name).ObservedGeneration
 
 			setEntries(ctx, name, nodeEntry(name, reboot), gpuEntry("GPU-1"))
@@ -293,7 +293,7 @@ var _ = Describe("The plan of the remediation", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, rebootEntries)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			planned := getIncident(ctx, name)
 
 			entry := nodeEntry(name, reboot)
@@ -338,7 +338,7 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 			reconciler := newRemediation(loadPolicies(ctx, rule), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(gpuEntry("GPU-0")))
 
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			incident := getIncident(ctx, name)
 			first := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
@@ -379,7 +379,7 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 			}
 
 			other := drainedNode(ctx, gpuEntries(gpuEntry("GPU-0")))
-			mustReconcile(ctx, reconciler, other)
+			startPlan(ctx, reconciler, other)
 			Expect(remediationRequestsOf(ctx, other)).To(ConsistOf(HaveField(
 				"Name",
 				remediationrequests.RequestName(other, gpu("GPU-0"), reset, 1),
@@ -393,7 +393,7 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 	It("waits for the old request of its name to go, and then creates the request again", func(ctx SpecContext) {
 		reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 		name := drainedNode(ctx, rebootEntries)
-		mustReconcile(ctx, reconciler, name)
+		startPlan(ctx, reconciler, name)
 
 		rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
 		old := getRemediationRequest(ctx, rebootName)
@@ -441,6 +441,9 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 				Expect(client.IgnoreNotFound(env.Client.Delete(ctx, old))).To(Succeed())
 			})
 
+			mustReconcile(ctx, reconciler, name)
+			planned := remediationStatus(ctx, name)
+
 			for range 2 {
 				_, err := reconcileOnce(ctx, reconciler, name)
 				Expect(err).To(MatchError(kubeclient.ErrOwnerMismatch))
@@ -448,11 +451,11 @@ var _ = Describe("The Remediate step: the RemediationRequest", func() {
 
 			Expect(remediatedOf(ctx, name)).To(beCondition(
 				metav1.ConditionFalse,
-				incidentv1alpha1.ReasonInProgress,
+				incidentv1alpha1.ReasonStarted,
 				"Cannot apply the remediation plan: ",
-			))
+			), "the error keeps the reason of the recorded plan")
 			Expect(remediatedOf(ctx, name).Message).To(ContainSubstring(rebootName))
-			Expect(getIncident(ctx, name).Status.Remediation).To(BeNil(), "no plan before its first steps run")
+			Expect(remediationStatus(ctx, name)).To(Equal(planned), "the plan, recorded before its first steps, stays")
 			Expect(getRemediationRequest(ctx, rebootName)).To(HaveField("UID", old.UID), "the old request stays as it is")
 
 			Expect(env.Client.Delete(ctx, old)).To(Succeed(), "the garbage collector deletes the old request")
@@ -494,7 +497,7 @@ var _ = Describe("The CoolOff step", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, rebootEntries)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			remediationSucceeded(ctx, remediationrequests.RequestName(name, nodeSelector(name), reboot, 1))
 			result := mustReconcile(ctx, reconciler, name)
@@ -507,7 +510,7 @@ var _ = Describe("The CoolOff step", func() {
 		func(ctx SpecContext) {
 			policies := loadPolicies(ctx, withTests(remediateRule("all", matchAll()), dcgmDiag))
 			name := drainedNode(ctx, rebootEntries)
-			mustReconcile(ctx, newRemediation(policies, clock.RealClock{}), name)
+			startPlan(ctx, newRemediation(policies, clock.RealClock{}), name)
 
 			requestName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
 			remediationSucceeded(ctx, requestName)
@@ -532,7 +535,7 @@ var _ = Describe("The CoolOff step", func() {
 			name := drainedNode(ctx, func(string) []incidentv1alpha1.IncidentEntry {
 				return []incidentv1alpha1.IncidentEntry{resolvedOnValidation(gpuEntry("GPU-0"), gpuBurn)}
 			})
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			requestName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			remediationSucceeded(ctx, requestName)
@@ -571,7 +574,7 @@ var _ = Describe("The CoolOff step", func() {
 
 				return []incidentv1alpha1.IncidentEntry{entry}
 			})
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			requestName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 2)
 			remediationSucceeded(ctx, requestName)
@@ -639,7 +642,7 @@ var _ = Describe("The Validate step", func() {
 		name := drainedNode(ctx, func(string) []incidentv1alpha1.IncidentEntry {
 			return []incidentv1alpha1.IncidentEntry{resolvedOnValidation(gpuEntry("GPU-0"), dcgmDiag, gpuBurn)}
 		})
-		mustReconcile(ctx, reconciler, name)
+		startPlan(ctx, reconciler, name)
 
 		requestName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 		remediationSucceeded(ctx, requestName)
@@ -712,7 +715,7 @@ var _ = Describe("The condition Remediated", func() {
 			name := drainedNode(ctx, func(string) []incidentv1alpha1.IncidentEntry {
 				return []incidentv1alpha1.IncidentEntry{gpuEntry("GPU-0", "GPU-1")}
 			})
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			first := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			second := remediationrequests.RequestName(name, gpu("GPU-1"), reset, 1)
@@ -740,17 +743,34 @@ var _ = Describe("The condition Remediated", func() {
 
 var _ = Describe("The writes of the remediation", func() {
 	// NVSentinel: fault-quarantine/pkg/reconciler/reconciler_e2e_test.go: TestE2E_ValidationRequestSkippedWhenValidationDisabled
-	It("write the Incident at the start of the ladder and at its end, and not at a step in between",
+	It("write the Incident at a new plan, at the first step of the plan, and at its end, and not at a step in between: "+
+		"a new plan starts no request",
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, rebootEntries)
 			drained := getIncident(ctx, name)
+			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
+
+			mustReconcile(ctx, reconciler, name)
+			recorded := getIncident(ctx, name)
+			Expect(recorded.ResourceVersion).NotTo(Equal(drained.ResourceVersion), "the new plan writes")
+			Expect(remediationRequestsOf(ctx, name)).To(BeEmpty(), "the new plan starts no request")
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonStarted,
+				"Recorded the plan",
+			))
 
 			mustReconcile(ctx, reconciler, name)
 			started := getIncident(ctx, name)
-			Expect(started.ResourceVersion).NotTo(Equal(drained.ResourceVersion), "the start writes")
+			Expect(started.ResourceVersion).NotTo(Equal(recorded.ResourceVersion), "the first step writes")
+			Expect(remediatedOf(ctx, name)).To(beCondition(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				"Remediate: waiting for the RemediationRequest "+rebootName,
+			))
 
-			remediationSucceeded(ctx, remediationrequests.RequestName(name, nodeSelector(name), reboot, 1))
+			remediationSucceeded(ctx, rebootName)
 			mustReconcile(ctx, reconciler, name)
 			Expect(getIncident(ctx, name).ResourceVersion).To(Equal(started.ResourceVersion), "the CoolOff step writes nothing")
 
@@ -767,6 +787,29 @@ var _ = Describe("The writes of the remediation", func() {
 			))
 			Expect(validationRequestsOf(ctx, name)).To(BeEmpty(), "an entity with no test passes with no ValidationRequest")
 		})
+
+	It("keep Remediated InProgress while a request runs, also after a failed write and an impact that resolves before "+
+		"the next write: else the quarantine releases the node",
+		func(ctx SpecContext) {
+			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
+			name := drainedNode(ctx, rebootEntries)
+			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
+
+			restore := withoutStatusWrites(ctx)
+			_, err := reconcileOnce(ctx, reconciler, name)
+			Expect(err).To(MatchError(ContainSubstring("failed to persist the remediation")))
+			restore(ctx)
+
+			resolveAll(ctx, name)
+			collectLogs(ctx, name)
+			mustReconcile(ctx, reconciler, name)
+
+			running := getRemediationRequest(ctx, rebootName) != nil
+			remediated := remediatedOf(ctx, name)
+			holding := remediated != nil &&
+				(remediated.Reason == incidentv1alpha1.ReasonStarted || remediated.Reason == incidentv1alpha1.ReasonInProgress)
+			Expect(!running || holding).To(BeTrue(), "the RemediationRequest runs, and Remediated is %v", remediated)
+		})
 })
 
 var _ = Describe("The stored plan", func() {
@@ -778,7 +821,7 @@ var _ = Describe("The stored plan", func() {
 			name := drainedNode(ctx, func(nodeName string) []incidentv1alpha1.IncidentEntry {
 				return []incidentv1alpha1.IncidentEntry{gpuEntry("GPU-0"), nodeEntry(nodeName, reboot)}
 			})
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
 			stored, storedGeneration := remediationStatus(ctx, name), remediatedOf(ctx, name).ObservedGeneration
 
@@ -798,7 +841,7 @@ var _ = Describe("The stored plan", func() {
 			))
 
 			remediationSucceeded(ctx, rebootName)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			Expect(getRemediationRequest(ctx, resetName)).NotTo(BeNil(), "the new plan runs after the stored plan ends")
@@ -831,7 +874,7 @@ var _ = Describe("The stored plan", func() {
 			name := drainedNode(ctx, func(nodeName string) []incidentv1alpha1.IncidentEntry {
 				return []incidentv1alpha1.IncidentEntry{gpuEntry("GPU-0"), nodeEntry(nodeName, reboot)}
 			})
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
 			reportRemediationRequest(ctx, rebootName, metav1.ConditionTrue, metav1.ConditionFalse, "BMC error")
 			mustReconcile(ctx, reconciler, name)
@@ -859,7 +902,7 @@ var _ = Describe("The stored plan", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(gpuEntry("GPU-0")))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
 			old := getRemediationRequest(ctx, resetName)
@@ -877,7 +920,7 @@ var _ = Describe("The stored plan", func() {
 			))
 
 			remediationSucceeded(ctx, resetName)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			Expect(getRemediationRequest(ctx, rebootName)).NotTo(BeNil())
 			Expect(getRemediationRequest(ctx, resetName)).To(HaveField("UID", old.UID), "the reset stays")
@@ -893,7 +936,7 @@ var _ = Describe("The stored plan", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(gpuEntry("GPU-0")))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			first := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			second := remediationrequests.RequestName(name, gpu("GPU-1"), reset, 1)
 			old := getRemediationRequest(ctx, first)
@@ -922,7 +965,7 @@ var _ = Describe("The stored plan", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(twoDeviceActions("GPU-0")))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			fieldDiagName := remediationrequests.RequestName(name, gpu("GPU-0"), fieldDiag, 1)
 			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
@@ -939,7 +982,7 @@ var _ = Describe("The stored plan", func() {
 			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 
 			collectLogs(ctx, name)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			Expect(getRemediationRequest(ctx, rebootName)).NotTo(BeNil())
 			Expect(getRemediationRequest(ctx, fieldDiagName)).To(BeNil())
@@ -951,7 +994,7 @@ var _ = Describe("The stored plan", func() {
 			policies := loadPolicies(ctx, remediateRule("all", matchAll()))
 			reconciler := newRemediation(policies, clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(twoDeviceActions("GPU-0")))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
 
@@ -960,12 +1003,12 @@ var _ = Describe("The stored plan", func() {
 
 			setEntries(ctx, name, twoDeviceActions("GPU-0"), nodeEntry(name, reboot))
 			collectLogs(ctx, name)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			remediationSucceeded(ctx, rebootName)
 
 			setEntries(ctx, name, twoDeviceActions("GPU-0"), resolved(nodeEntry(name, reboot)))
 			collectLogs(ctx, name)
-			mustReconcile(ctx, newRemediation(policies, afterCoolDown()), name)
+			startPlan(ctx, newRemediation(policies, afterCoolDown()), name)
 
 			Expect(getRemediationRequest(ctx, resetName)).To(HaveField("UID", old.UID), "the reset counts, with no second run")
 			Expect(coolOffOf(ctx, resetName)).To(And(
@@ -975,6 +1018,31 @@ var _ = Describe("The stored plan", func() {
 			Expect(getRemediationRequest(ctx, remediationrequests.RequestName(name, gpu("GPU-0"), fieldDiag, 1))).NotTo(BeNil())
 			Expect(remediationStatus(ctx, name)).To(HaveField("Plan.Type", incidentv1alpha1.IncidentTypeDeviceFailed))
 		})
+
+	DescribeTable("waits for the running request of the old steps that the cache of the requests does not have yet, "+
+		"and creates no request of the new steps",
+		func(ctx SpecContext, tests []string, beforeOldRequest func(context.Context, *Reconciler, string)) {
+			policies := loadPolicies(ctx, withTests(remediateRule("all", matchAll()), tests...))
+			reconciler := newRemediation(policies, clock.RealClock{})
+			name := drainedNode(ctx, rebootEntries)
+			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
+			beforeOldRequest(ctx, reconciler, name)
+			lagging := laggingRemediation(ctx, policies)
+			startPlan(ctx, reconciler, name)
+			stored := remediationStatus(ctx, name)
+
+			laterEntries := laterSupportEntries(name)
+			laterEntries[0].Impact[0].Resolved = getIncident(ctx, name).Spec.Incidents[0].Impact[0].Resolved
+			setEntries(ctx, name, laterEntries...)
+			collectLogs(ctx, name)
+			mustReconcile(ctx, lagging, name)
+
+			Expect(remediationRequestsOf(ctx, name)).To(ConsistOf(HaveField("Name", rebootName)), "no new request")
+			Expect(remediationStatus(ctx, name)).To(Equal(stored), "the old steps go on")
+		},
+		Entry("a RemediationRequest", nil, func(context.Context, *Reconciler, string) {}),
+		Entry("a ValidationRequest after the reboot", []string{dcgmDiag}, resolvedAfterSuccess),
+	)
 })
 
 var _ = Describe("The ladder of an entity", func() {
@@ -982,7 +1050,7 @@ var _ = Describe("The ladder of an entity", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(twoDeviceActions("GPU-0")))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			diagName := remediationrequests.RequestName(name, gpu("GPU-0"), fieldDiag, 1)
 
@@ -1005,7 +1073,7 @@ var _ = Describe("The ladder of an entity", func() {
 		func(ctx SpecContext) {
 			policies := loadPolicies(ctx, remediateRule("all", matchAll()))
 			name := drainedNode(ctx, gpuEntries(twoDeviceActions("GPU-0")))
-			mustReconcile(ctx, newRemediation(policies, clock.RealClock{}), name)
+			startPlan(ctx, newRemediation(policies, clock.RealClock{}), name)
 			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			diagName := remediationrequests.RequestName(name, gpu("GPU-0"), fieldDiag, 1)
 
@@ -1068,7 +1136,7 @@ var _ = Describe("The ladder of an entity", func() {
 
 			setEntries(ctx, name, unresolvedAgain(rebootThenSupport(name)[0]))
 			collectLogs(ctx, name)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			Expect(remediationRequestsOf(ctx, name)).To(
 				ConsistOf(HaveField("Name", firstReboot), HaveField("Name", secondReboot)),
@@ -1102,7 +1170,7 @@ var _ = Describe("The ladder of an entity", func() {
 		entry.Impact = append(entry.Impact, eccError)
 		setEntries(ctx, name, entry)
 		collectLogs(ctx, name)
-		mustReconcile(ctx, reconciler, name)
+		startPlan(ctx, reconciler, name)
 
 		Expect(remediationRequestsOf(ctx, name)).To(
 			ConsistOf(HaveField("Name", firstReset), HaveField("Name", secondReset)),
@@ -1126,7 +1194,7 @@ var _ = Describe("The ladder of an entity", func() {
 				return []incidentv1alpha1.IncidentEntry{entry}
 			})
 
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			Expect(remediatedOf(ctx, name)).To(beCondition(
 				metav1.ConditionFalse,
@@ -1141,7 +1209,7 @@ var _ = Describe("The ladder of an entity", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, rebootEntries)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
 			supportName := remediationrequests.RequestName(name, nodeSelector(name), contactSupport, 2)
 
@@ -1153,7 +1221,7 @@ var _ = Describe("The ladder of an entity", func() {
 			Expect(remediatedOf(ctx, name)).To(beCondition(metav1.ConditionFalse, incidentv1alpha1.ReasonInProgress))
 
 			remediationSucceeded(ctx, rebootName)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			Expect(remediationStatus(ctx, name).Plan.Targets[0].RecoveryLadder).To(
 				HaveExactElements(
@@ -1172,7 +1240,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(rebootAfterReset("GPU-0")))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 
 			reportRemediationRequest(ctx, resetName, metav1.ConditionTrue, metav1.ConditionFalse, "reset failed")
@@ -1207,7 +1275,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(rebootAfterReset("GPU-0")))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			reportRemediationRequest(
 				ctx,
 				remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1),
@@ -1221,7 +1289,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 
 			setEntries(ctx, name, unresolvedAgain(rebootAfterReset("GPU-0")))
 			collectLogs(ctx, name)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			reportRemediationRequest(
 				ctx,
 				remediationrequests.RequestName(name, gpu("GPU-0"), reset, 2),
@@ -1245,7 +1313,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 		func(ctx SpecContext) {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			name := drainedNode(ctx, gpuEntries(rebootAfterReset("GPU-0", "GPU-1")))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			first := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			second := remediationrequests.RequestName(name, gpu("GPU-1"), reset, 1)
 
@@ -1273,7 +1341,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			reconciler := newRemediation(loadPolicies(ctx, remediateRule("all", matchAll())), clock.RealClock{})
 			deviceEntry := resolvedOnValidation(rebootAfterReset("GPU-0", "GPU-1"), gpuBurn)
 			name := drainedNode(ctx, gpuEntries(deviceEntry))
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			first := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
 			second := remediationrequests.RequestName(name, gpu("GPU-1"), reset, 1)
 			rebootName := remediationrequests.RequestName(name, nodeSelector(name), reboot, 1)
@@ -1294,7 +1362,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			copied.Impact[0].ValidationTests = []string{gpuBurn}
 			setEntries(ctx, name, deviceEntry, copied)
 			collectLogs(ctx, name)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 			remediationSucceeded(ctx, rebootName)
 			mustReconcile(ctx, reconciler, name)
 			endValidation(ctx, rebootName, incidentv1alpha1.ValidationPhaseSucceeded)
@@ -1313,7 +1381,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			deviceEntry.Impact[0].Resolved, copied.Impact[0].Resolved = true, true
 			setEntries(ctx, name, deviceEntry, copied)
 			collectLogs(ctx, name)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			Expect(getRemediationRequest(ctx, second)).NotTo(BeNil(), "the escalation of GPU-0 ends, and GPU-1 starts")
 		})
@@ -1387,7 +1455,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 				"nothing to do",
 			rebootAfterReset("GPU-0"),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
-				mustReconcile(ctx, reconciler, name)
+				startPlan(ctx, reconciler, name)
 				resolveAll(ctx, name)
 				reportRemediationRequest(
 					ctx,
@@ -1406,7 +1474,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 				"earlier revision does not count",
 			rebootAfterReset("GPU-0"),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
-				mustReconcile(ctx, reconciler, name)
+				startPlan(ctx, reconciler, name)
 				reportRemediationRequest(
 					ctx,
 					remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1),
@@ -1425,7 +1493,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 
 				setEntries(ctx, name, unresolvedAgain(rebootAfterReset("GPU-0")))
 				collectLogs(ctx, name)
-				mustReconcile(ctx, reconciler, name)
+				startPlan(ctx, reconciler, name)
 				resolveAll(ctx, name)
 				reportRemediationRequest(
 					ctx,
@@ -1445,7 +1513,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			rebootAfterReset("GPU-0", "GPU-1"),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
 				first := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
-				mustReconcile(ctx, reconciler, name)
+				startPlan(ctx, reconciler, name)
 				remediationSucceeded(ctx, first)
 				mustReconcile(ctx, reconciler, name)
 
@@ -1487,7 +1555,7 @@ var _ = Describe("The escalation of a ladder at a step on the node", func() {
 			resolvedOnValidation(rebootAfterReset("GPU-0"), gpuBurn),
 			func(ctx context.Context, reconciler *Reconciler, name string) {
 				resetName := remediationrequests.RequestName(name, gpu("GPU-0"), reset, 1)
-				mustReconcile(ctx, reconciler, name)
+				startPlan(ctx, reconciler, name)
 				remediationSucceeded(ctx, resetName)
 				mustReconcile(ctx, reconciler, name)
 				failed := incidentv1alpha1.ValidationResult{

@@ -129,15 +129,13 @@ var _ = Describe("A drain with the mode External", func() {
 
 			setDrainComplete(ctx, first, metav1.ConditionTrue)
 			mustReconcile(ctx, reconciler, node.Name)
+			Expect(drainRequestsOf(ctx, node.Name)).To(BeEmpty(), "the drain deletes the complete request of the older plan")
 
-			drainRequests := drainRequestsOf(ctx, node.Name)
-			Expect(drainRequests).To(HaveLen(2))
+			mustReconcile(ctx, reconciler, node.Name)
 
-			second := &drainRequests[0]
-			if second.UID == first.UID {
-				second = &drainRequests[1]
-			}
-
+			second := onlyDrainRequest(ctx, node.Name)
+			Expect(second.UID).NotTo(Equal(first.UID))
+			Expect(second.Name).To(Equal(first.Name), "the node has one DrainRequest name for each plan")
 			Expect(second.Spec.Pods).To(HaveKeyWithValue(namespace, ConsistOf("gpu-0", "gpu-1")))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,
@@ -153,9 +151,39 @@ var _ = Describe("A drain with the mode External", func() {
 				incidentv1alpha1.ReasonSucceeded,
 				"Drained the pods of gpu GPU-0, gpu GPU-1",
 			))
-			Expect(drainRequestsOf(ctx, node.Name)).To(HaveLen(2), "the drain creates one DrainRequest for each plan")
+			Expect(onlyDrainRequest(ctx, node.Name).UID).To(Equal(second.UID), "the node has one DrainRequest")
 			Expect(evicted(ctx, namespace, "gpu-0")).To(BeFalse())
 			Expect(evicted(ctx, namespace, "gpu-1")).To(BeFalse())
+		})
+
+	It("waits for the DrainRequest of the node that its cache does not have yet, and creates no second DrainRequest "+
+		"for a new plan",
+		func(ctx SpecContext) {
+			createPolicy(ctx, drainRule(externalPolicy()))
+			node := createNode(ctx, nil)
+			namespace := createNamespace(ctx)
+			createPod(ctx, namespace, "gpu-0", node.Name, onGPU("GPU-0"))
+			createPod(ctx, namespace, "gpu-1", node.Name, onGPU("GPU-1"))
+			createIncident(ctx, node.Name, gpuEntry("GPU-0"))
+			quarantine(ctx, node)
+			lagging := newLaggingDrainer(ctx, gpuKinds())
+			reconciler := newDrainer(ctx, gpuKinds())
+
+			mustReconcile(ctx, reconciler, node.Name)
+			first := onlyDrainRequest(ctx, node.Name)
+
+			updateSpec(ctx, node.Name, func(spec *incidentv1alpha1.IncidentSpec) {
+				spec.Incidents[0].Impact = append(spec.Incidents[0].Impact, gpuImpact("GPU-1"))
+			})
+			catchUp(ctx, node.Name)
+			mustReconcile(ctx, lagging, node.Name)
+
+			Expect(drainRequestsOf(ctx, node.Name)).To(ConsistOf(HaveField("UID", first.UID)), "one DrainRequest on the node")
+			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
+				metav1.ConditionFalse,
+				incidentv1alpha1.ReasonInProgress,
+				waitingFor(first),
+			))
 		})
 
 	It("gives the pods of a new revision of the impacts with the same devices to the drain plugin in a new DrainRequest",
@@ -185,15 +213,12 @@ var _ = Describe("A drain with the mode External", func() {
 			catchUp(ctx, node.Name)
 
 			mustReconcile(ctx, reconciler, node.Name)
+			Expect(drainRequestsOf(ctx, node.Name)).To(BeEmpty(), "the drain deletes the complete request of the first failure")
 
-			drainRequests := drainRequestsOf(ctx, node.Name)
-			Expect(drainRequests).To(HaveLen(2), "the complete DrainRequest of the first failure does not count")
+			mustReconcile(ctx, reconciler, node.Name)
 
-			second := &drainRequests[0]
-			if second.UID == first.UID {
-				second = &drainRequests[1]
-			}
-
+			second := onlyDrainRequest(ctx, node.Name)
+			Expect(second.UID).NotTo(Equal(first.UID), "the complete DrainRequest of the first failure does not count")
 			Expect(second.Spec.Pods).To(Equal(map[string][]string{namespace: {"gpu-0"}}))
 			Expect(drainedOf(ctx, node.Name)).To(haveDrained(
 				metav1.ConditionFalse,

@@ -72,24 +72,24 @@ func resourceSliceTransform(drivers []string) toolscache.TransformFunc {
 	}
 }
 
-// SetupResourceSliceIndex indexes the ResourceSlices of cache by node, when the rules or the criteria read them.
+// SetupResourceSliceIndex indexes the ResourceSlices when the rules or the criteria read them, and returns its object.
 // NVSentinel: lifecycle-manager/internal/controller/validationrequest_readiness.go: SetupResourceSliceIndex
 func SetupResourceSliceIndex(
 	ctx context.Context,
 	cache ctrlcache.Cache,
 	newNodeRules []lifecyclepolicy.Rule,
 	criteria *readiness.Criteria,
-) error {
+) ([]client.Object, error) {
 	if !ResourceSliceWatch(newNodeRules, criteria).Enabled {
-		return nil
+		return nil, nil
 	}
 
 	err := cache.IndexField(ctx, &resourcev1.ResourceSlice{}, sharedtypes.ResourceSliceNodeIndex, resourceSliceNode)
 	if err != nil {
-		return fmt.Errorf("failed to index the ResourceSlices by node: %w", err)
+		return nil, fmt.Errorf("failed to index the ResourceSlices by node: %w", err)
 	}
 
-	return nil
+	return []client.Object{&resourcev1.ResourceSlice{}}, nil
 }
 
 // resourceSliceNode returns the node of a ResourceSlice of one node, the value of its field index, or none.

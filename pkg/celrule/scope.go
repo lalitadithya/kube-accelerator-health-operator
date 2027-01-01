@@ -94,7 +94,7 @@ func (s scope) impactExists(call ast.CallExpr) (string, ast.Expr, bool) {
 func (s scope) isImpacts(expr ast.Expr) bool {
 	root, path := fieldChain(expr)
 
-	return root == IncidentVar && s[root] == unbound && slices.Equal(path, []string{"impact"})
+	return root == IncidentVar && s[root] == unbound && slices.Equal(path, []string{impactKey})
 }
 
 // constant reports whether expr has one value for all the incidents of an entry, of an impact, or of a reason.
@@ -159,9 +159,9 @@ func (s scope) constantField(expr ast.Expr) bool {
 
 	switch s[root] {
 	case boundImpact:
-		return slices.Contains([]string{"entity", reasonKey, agentKey}, path[0])
+		return slices.Contains([]string{entityKey, reasonKey, agentKey}, path[0])
 	case unbound:
-		return root == IncidentVar && (path[0] == "type" || path[0] == "selector")
+		return root == IncidentVar && (path[0] == typeKey || path[0] == selectorKey)
 	}
 
 	return false

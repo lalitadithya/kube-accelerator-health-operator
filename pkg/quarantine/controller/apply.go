@@ -85,7 +85,7 @@ func (r *Reconciler) checkLabelKeys(plans ...*incidentv1alpha1.QuarantinePlan) e
 	return nil
 }
 
-// holdForRemediation returns the condition of a quarantined node while Remediated is InProgress or terminal, and true.
+// holdForRemediation returns the condition of a quarantined node while Remediated runs or failed, and true.
 func holdForRemediation(incident *incidentv1alpha1.Incident) (metav1.Condition, bool, error) {
 	if !meta.IsStatusConditionTrue(incident.Status.Conditions, conditionType) {
 		return metav1.Condition{}, false, nil
@@ -94,7 +94,7 @@ func holdForRemediation(incident *incidentv1alpha1.Incident) (metav1.Condition, 
 	remediatedReason := incidentv1alpha1.ConditionReason(incident.Status.Conditions, incidentv1alpha1.ConditionRemediated)
 
 	switch remediatedReason {
-	case incidentv1alpha1.ReasonInProgress:
+	case incidentv1alpha1.ReasonStarted, incidentv1alpha1.ReasonInProgress:
 		return incidentv1alpha1.StageCondition(
 			incident,
 			conditionType,

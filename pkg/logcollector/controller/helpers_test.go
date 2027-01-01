@@ -66,12 +66,13 @@ spec:
     image: busybox:1.36
 `
 
-// refusedPodFile is a pod file that decodes, and that the API server refuses: its container name is not valid.
+// refusedPodFile is a pod file that decodes, and whose create the API server refuses: no PriorityClass has its name.
 const refusedPodFile = `apiVersion: v1
 kind: Pod
 spec:
+  priorityClassName: absent-priority-class
   containers:
-  - name: Collector
+  - name: collector
     image: busybox:1.36
 `
 
@@ -246,7 +247,7 @@ func startManager(ctx context.Context, policies *pipelinepolicy.Policies) {
 
 	mgr, err := env.NewManager(options, serviceAccount)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).To(Succeed())
+	Expect(healthcache.Setup(ctx, mgr.GetCache(), nil)).Error().NotTo(HaveOccurred())
 
 	reconciler := NewReconciler(
 		mgr.GetClient(),

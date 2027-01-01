@@ -207,34 +207,6 @@ The node-agent serves its metrics over HTTP on the port `2112`, named `metrics`.
 | `leader_election_master_status` | Gauge | `name` | 1 on the leader of the controller-manager. |
 | `rest_client_rate_limiter_duration_seconds` | Histogram | `verb`, `host` | The wait of the requests in the client rate limiter. |
 
-## Alerts
-
-With `metrics.prometheusRule.enabled`, the chart creates a `PrometheusRule` with these alerts. The annotation
-`runbook_url` of each alert names its page in [Runbooks](runbooks/README.md). The value
-`metrics.prometheusRule.runbookURL` sets the base URL of the pages.
-
-| Alert | Severity | Fires when |
-| --- | --- | --- |
-| `AcceleratorHealthCircuitBreakerTripped` | `critical` | A circuit breaker of a rule is `TRIPPED`. The description gives the reset steps. |
-| `AcceleratorHealthDrainTooLong` | `warning` | A drain waits for its pods for more than two hours. A paused `Incident` and a drain of an older generation do not count. |
-| `AcceleratorHealthCredentialAbuseSuspected` | `warning` | The gRPC API refuses the credentials of callers for 10 minutes. |
-| `AcceleratorHealthAuthReviewsUnavailable` | `critical` | The gRPC API refuses calls with `Unavailable` for 5 minutes: the reviews of the kube-apiserver fail. |
-| `AcceleratorHealthReportsRateLimited` | `warning` | A rate limit of the gRPC API refused reports in 10 minutes. |
-| `AcceleratorHealthNoLeader` | `critical` | No replica of the controller-manager holds the lease, or no replica runs, for 5 minutes. |
-| `AcceleratorHealthReconcileErrors` | `warning` | The reconciles of a controller fail for 15 minutes. |
-| `AcceleratorHealthWorkqueueBacklog` | `warning` | The queue of a controller holds more than 500 items for 15 minutes. |
-| `AcceleratorHealthClientThrottled` | `warning` | The client rate limiter delays 1% of the requests by more than 1 second. |
-| `AcceleratorHealthIncidentWriteFailures` | `warning` | The incident service fails to write `Incident`s. |
-| `AcceleratorHealthReportsLost` | `info` | The history lost `IncidentReport`s in 10 minutes. |
-| `AcceleratorHealthAPIServerDown` | `critical` | Prometheus gets the metrics of no replica of the apiserver for 5 minutes, also in the CRD mode. The rule reads `accelerator_health_incident_service_incidents_received_total`, so Prometheus must scrape the apiserver. |
-| `AcceleratorHealthRemediationFailed` | `warning` | A remediation failed, and the quarantine stage holds the node. The label `node` names the node. |
-| `AcceleratorHealthAPIServiceUnavailable` | `critical` | The kube-apiserver marks the `APIService` of the apiserver unavailable for 5 minutes. History and database modes only. |
-| `AcceleratorHealthCacheInconsistent` | `critical` | A consistency check of the watch cache of the apiserver failed. Database mode only. |
-| `AcceleratorHealthWatchBehind` | `warning` | The watch of the `Incident`s in the database is not caught up. Database mode only. |
-| `AcceleratorHealthWatchLagUnknown` | `warning` | The watch of the `Incident`s in the database has no known lag. Database mode only. |
-| `AcceleratorHealthPostgreSQLRetentionFailures` | `warning` | The deletes of the expired events in PostgreSQL fail for 15 minutes. With PostgreSQL only. |
-| `AcceleratorHealthPostgreSQLPartitionFailures` | `warning` | The rotations of the weekly partitions of the `IncidentReport`s fail for 15 minutes. With PostgreSQL only. |
-
 ## Metrics Configuration
 
 ### Scrape the Metrics
@@ -258,23 +230,18 @@ metrics:
     labels:
       release: prometheus
     relabelings: []
-  prometheusRule:
-    enabled: true
-    labels:
-      release: prometheus
   reader:
     serviceAccount:
       name: prometheus-k8s
       namespace: monitoring
 ```
 
-A Prometheus of the Prometheus Operator reads only the `PodMonitor`s that its `podMonitorSelector` selects, and only
-the `PrometheusRule`s that its `ruleSelector` selects. Its `podMonitorNamespaceSelector` and `ruleNamespaceSelector`
-must also select the namespace of the release. Find the selectors, and set their labels in `metrics.podMonitor.labels`
-and `metrics.prometheusRule.labels`:
+A Prometheus of the Prometheus Operator reads only the `PodMonitor`s that its `podMonitorSelector` selects. Its
+`podMonitorNamespaceSelector` must also select the namespace of the release. Find the selector, and set its labels in
+`metrics.podMonitor.labels`:
 
 ```bash
-kubectl get prometheus -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.spec.podMonitorSelector} {.spec.ruleSelector}{"\n"}{end}'
+kubectl get prometheus -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.spec.podMonitorSelector}{"\n"}{end}'
 ```
 
 With `metrics.podMonitor.enabled`, the chart creates a `PodMonitor` of the Prometheus Operator. It also creates the

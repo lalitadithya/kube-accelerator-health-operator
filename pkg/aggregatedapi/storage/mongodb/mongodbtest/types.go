@@ -94,4 +94,7 @@ type Options struct {
 
 	// TLSDir holds the CA, TLSServerFile and TLSClientFile for a container that needs TLS, or is empty for no TLS.
 	TLSDir string
+
+	// Standalone starts a container with no replica set: a server that the apiserver refuses.
+	Standalone bool
 }

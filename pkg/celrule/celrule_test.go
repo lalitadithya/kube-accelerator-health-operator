@@ -108,7 +108,7 @@ var _ = Describe("CheckBooleanExpression", func() {
 		},
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/DynFieldRead
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/DynBooleanFieldRead_Accepted
-		Entry("a dyn field read", IncidentVar, `incident.type`, ""),
+		Entry("a dyn field read", NodeVar, `node.spec.unschedulable`, ""),
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/IntExpression
 		// NVSentinel: commons/pkg/celrule/celrule_test.go: TestCheckBooleanExpression/StringLiteral
 		// NVSentinel: commons/pkg/ruleset/validate_test.go: TestValidate/NonBooleanExpression_ReturnsErrRuleExpression

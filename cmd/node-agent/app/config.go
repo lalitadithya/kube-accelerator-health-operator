@@ -36,16 +36,6 @@ func NewConfig(opts options.CompletedOptions, logger logr.Logger) (*Config, erro
 		return nil, fmt.Errorf("failed to create the clientset: %w", err)
 	}
 
-	podDeviceMapper, err := nodeagentcontroller.NewPodDeviceMapper(
-		opts.DeviceKinds,
-		clientset,
-		opts.NodeName,
-		podResourcesSocket,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the pod device mapper: %w", err)
-	}
-
 	incidentRelay, err := relay.New(relay.Options{
 		Socket:    opts.IncidentRelaySocket,
 		NodeName:  opts.NodeName,
@@ -56,6 +46,16 @@ func NewConfig(opts options.CompletedOptions, logger logr.Logger) (*Config, erro
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the incident relay: %w", err)
+	}
+
+	podDeviceMapper, err := nodeagentcontroller.NewPodDeviceMapper(
+		opts.DeviceKinds,
+		clientset,
+		opts.NodeName,
+		podResourcesSocket,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the pod device mapper: %w", err)
 	}
 
 	mgr, err := newManager(config, opts, logger)

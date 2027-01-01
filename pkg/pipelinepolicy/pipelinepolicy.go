@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -113,6 +114,10 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 		return nil, fmt.Errorf("failed to compile the PipelinePolicies: %w", err)
 	}
 
+	if err := checkRules(policyRules); err != nil {
+		return nil, fmt.Errorf("failed to check the rules of the PipelinePolicies: %w", err)
+	}
+
 	if len(policyRules) == 0 {
 		klog.FromContext(ctx).Info("No rule in the PipelinePolicies: the stages act on no node")
 	} else {
@@ -122,7 +127,60 @@ func Load(ctx context.Context, reader client.Reader) (*Policies, error) {
 	return &Policies{items: list.Items, evaluator: evaluator}, nil
 }
 
-// CheckTests returns an error for each test of a revalidation policy of no file, of a Pod, or that skips one node.
+// checkRules returns an error for each Node rule that reads a field outside the cache, and each bad quarantine taint.
+func checkRules(policyRules []policyRule) error {
+	var errs []error
+
+	for _, item := range policyRules {
+		for _, rule := range slices.Concat(item.rule.Match.All, item.rule.Match.Any) {
+			if rule.Kind == incidentv1alpha1.RuleKindNode {
+				errs = append(errs, checkNodeRule(item.name, rule.Expression))
+			}
+		}
+
+		if item.rule.Quarantine != nil && item.rule.Quarantine.Taint != nil {
+			errs = append(errs, checkTaint(item.name, item.rule.Quarantine.Taint))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// checkNodeRule returns an error when the Node rule expression of the rule name reads a field outside the cache.
+func checkNodeRule(name, expression string) error {
+	uncached, err := celrule.UncachedPipelineField(expression)
+	if err != nil {
+		return fmt.Errorf("failed to check the fields that the rule %s reads: %w", name, err)
+	}
+
+	if uncached != "" {
+		return fmt.Errorf(
+			"the rule %s reads %s, and the cache keeps only the metadata, the spec and the condition %s of a Node",
+			name,
+			uncached,
+			incidentv1alpha1.NodeConditionNewNodeValidated,
+		)
+	}
+
+	return nil
+}
+
+// checkTaint returns an error for each part of the quarantine taint of the rule name that a Node refuses.
+func checkTaint(name string, taint *corev1.Taint) error {
+	var errs []error
+
+	for _, msg := range validation.IsQualifiedName(taint.Key) {
+		errs = append(errs, fmt.Errorf("the quarantine taint of rule %s has the key %q: %s", name, taint.Key, msg))
+	}
+
+	for _, msg := range validation.IsValidLabelValue(taint.Value) {
+		errs = append(errs, fmt.Errorf("the quarantine taint of rule %s has the value %q: %s", name, taint.Value, msg))
+	}
+
+	return errors.Join(errs...)
+}
+
+// CheckTests returns an error for each test of a revalidation policy of no file, of a Pod, or of more than one node.
 func CheckTests(policies *Policies, tests map[string]*incidentv1alpha1.ValidationTest) error {
 	var errs []error
 
@@ -150,17 +208,34 @@ func CheckTests(policies *Policies, tests map[string]*incidentv1alpha1.Validatio
 				continue
 			}
 
-			spec := validationTest.Spec
-			needsPeers := spec.MinimumNodesPerBatch > 1
-
-			skipsOneNode := needsPeers && spec.BatchFailurePolicy == incidentv1alpha1.BatchFailurePolicyIgnore
-			if skipsOneNode {
+			if validationTest.Spec.MinimumNodesPerBatch > 1 {
 				errs = append(errs, fmt.Errorf(
-					"the revalidation of rule %s names the ValidationTest %s, which needs %d nodes in a run and skips "+
-						"one node with the batchFailurePolicy Ignore",
+					"the revalidation of rule %s names the ValidationTest %s, which needs %d nodes in a run, and a "+
+						"revalidation runs on one node",
 					rule.Name,
 					test.Name,
-					spec.MinimumNodesPerBatch,
+					validationTest.Spec.MinimumNodesPerBatch,
+				))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// CheckRunnable returns an error for each test of a revalidation policy that the validation controller cannot run.
+func CheckRunnable(policies *Policies, tests *validationtests.Tests) error {
+	var errs []error
+
+	for _, rule := range Rules(policies, Revalidation) {
+		for _, test := range rule.Policy.Tests {
+			if _, reason := tests.Get(test.Name); reason != "" {
+				errs = append(errs, fmt.Errorf(
+					"the revalidation of rule %s names the ValidationTest %s, which the validation controller cannot "+
+						"run: %s",
+					rule.Name,
+					test.Name,
+					reason,
 				))
 			}
 		}

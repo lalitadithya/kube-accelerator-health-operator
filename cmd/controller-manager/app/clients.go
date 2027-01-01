@@ -10,37 +10,17 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/flowcontrol"
 	componenttracing "k8s.io/component-base/tracing"
-	"k8s.io/controller-manager/pkg/clientbuilder"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 
 	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/config"
-	"github.com/lalitadithya/kube-accelerator-health-operator/cmd/controller-manager/app/options"
 )
 
 // ServiceAccountName returns the name of the ServiceAccount of the controller name.
 func ServiceAccountName(name string) string {
 	return name + "-controller"
-}
-
-// newClientBuilder returns the builder of the clients of the controllers, with the token of each one or baseConfig.
-// Kubernetes: cmd/kube-controller-manager/app/controllermanager.go: createClientBuilders
-func newClientBuilder(
-	opts options.CompletedOptions,
-	baseConfig *rest.Config,
-	managerClientset kubernetes.Interface,
-) clientbuilder.ControllerClientBuilder {
-	if !opts.UseServiceAccountCredentials {
-		return clientbuilder.SimpleControllerClientBuilder{ClientConfig: baseConfig}
-	}
-
-	return clientbuilder.NewDynamicClientBuilder(
-		rest.AnonymousClientConfig(baseConfig),
-		managerClientset.CoreV1(),
-		opts.ServiceAccountNamespace,
-	)
 }
 
 // withRateLimit sets the rate limit of clientConfig: one token bucket for all the requests of its clients.

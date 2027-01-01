@@ -285,8 +285,9 @@ The status code and the message of the reply tell why the apiserver refused a ca
 | `FAILED_PRECONDITION` | `at most 8 impacts` | Send no new impact until the delete of the `Incident`. The `Incident` keeps its 8 impacts until its delete. |
 | `FAILED_PRECONDITION` | `failed to apply the override rules` | Tell the operator to correct the override rule of the message. |
 | `FAILED_PRECONDITION` | `after the override rules` | Tell the operator to correct the override rule. The rule makes the incident invalid. |
-| `UNAVAILABLE` | `unavailable` | Send the call again. The kube-apiserver did not answer a review. |
+| `UNAVAILABLE` | `unavailable` | Send the call again with a backoff. The kube-apiserver did not answer a review, or its flow control refused the review with a `429`. The apiserver did not wait for the `Retry-After`. |
 | `UNAVAILABLE` | `the Node does not exist` | Send the call again. The cache of the `Node`s of the apiserver does not have the node yet, or the node is gone. |
+| `UNAVAILABLE` | `the kube-apiserver has too many requests` | Send the whole call again with a backoff. The flow control of the kube-apiserver refused a request of the write, and the apiserver did not wait for its `Retry-After`. |
 | `UNAVAILABLE` | `failed to write the Incident` | Send the whole call again. Another write changed the `Incident`, or the kube-apiserver did not answer. A part of the call can be in the `Incident`. |
 | `INTERNAL` | `token validation failed`, `the authorization failed` or `failed to write the Incident` | Tell the operator to check the rights of the apiserver. The kube-apiserver refused a review or a write of the apiserver. |
 | `CANCELLED` or `DEADLINE_EXCEEDED` | `context` | The agent cancelled the call, or its deadline passed before the write. Send the call again, with a longer deadline. |

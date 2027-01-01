@@ -14,7 +14,6 @@ import (
 	"google.golang.org/grpc/status"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
@@ -25,7 +24,7 @@ import (
 // Authenticator authenticates tokens with the TokenReview API. Concurrent use is safe.
 // NVSentinel: commons/pkg/grpcauth/tokenreview.go: Validator
 type Authenticator struct {
-	// clientset sends the TokenReviews, each with the timeout of the client.
+	// clientset sends the TokenReviews, each with the timeout of the client, and no review again after a 429.
 	clientset kubernetes.Interface
 	// audience is the audience that each token must have.
 	audience string
@@ -159,9 +158,17 @@ func (a *Authenticator) authenticateUncached(ctx context.Context, token string) 
 		Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{a.audience}},
 	}
 
-	result, err := a.clientset.AuthenticationV1().
-		TokenReviews().
-		Create(ctx, review, metav1.CreateOptions{})
+	result := &authenticationv1.TokenReview{}
+
+	err := a.clientset.AuthenticationV1().
+		RESTClient().
+		Post().
+		UseProtobufAsDefault().
+		Resource(tokenReviewsResource).
+		Body(review).
+		MaxRetries(0).
+		Do(ctx).
+		Into(result)
 	if err != nil {
 		return nil, tokenReviewError(ctx, err)
 	}

@@ -114,6 +114,8 @@ const (
 	ReasonSucceeded = "Succeeded"
 	// ReasonInProgress is the reason of a stage whose work runs: a drain, a RemediationRequest or a ValidationRequest.
 	ReasonInProgress = "InProgress"
+	// ReasonStarted is the reason of Remediated with a new plan that the stage stored, before its first request.
+	ReasonStarted = "Started"
 	// ReasonUnquarantined is the reason of Quarantined after the removal of the quarantine.
 	ReasonUnquarantined = "Unquarantined"
 	// ReasonFailed is the reason of a stage that failed.

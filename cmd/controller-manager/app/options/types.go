@@ -9,6 +9,9 @@ import (
 // defaultConcurrentReconciles is the default number of the reconciles that a controller runs at the same time.
 const defaultConcurrentReconciles = 16
 
+// defaultCacheSyncTimeout is the default longest wait for an informer to sync: the default of controller-runtime.
+const defaultCacheSyncTimeout = 2 * time.Minute
+
 // inClusterNamespaceFile holds the namespace of the pod, next to the token of the service account of the pod.
 const inClusterNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 

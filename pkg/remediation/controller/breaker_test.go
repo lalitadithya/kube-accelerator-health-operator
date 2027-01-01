@@ -34,7 +34,7 @@ var _ = Describe("A TRIPPED circuit breaker of the remediation rule", func() {
 
 			setBreakerState(ctx, remediate.Name, breaker.StateClosed)
 			loadBreakers(ctx, policies)
-			mustReconcile(ctx, reconciler, name)
+			startPlan(ctx, reconciler, name)
 
 			Expect(remediationRequestsOf(ctx, name)).To(HaveLen(1))
 			Expect(remediatedOf(ctx, name)).To(beCondition(

@@ -226,6 +226,7 @@ the Event names it too:
 | `Drained` | `False`, `Failed` | `Warning` | `DrainFailed` |
 | `LogCollected` | `False`, `InProgress` | `Normal` | `LogCollectionInProgress` |
 | `LogCollected` | `True`, `Succeeded` | `Normal` | `LogCollected` |
+| `Remediated` | `False`, `Started` | `Normal` | `RemediationStarted` |
 | `Remediated` | `False`, `InProgress` | `Normal` | `RemediationInProgress` |
 | `Remediated` | `True`, `Succeeded` | `Normal` | `Remediated` |
 | `Remediated` | `False`, `Failed` | `Warning` | `RemediationFailed` |

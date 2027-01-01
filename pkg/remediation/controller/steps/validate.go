@@ -20,6 +20,8 @@ import (
 type Validate struct {
 	// Client reads the ValidationRequests from the cache, and creates them.
 	Client client.Client
+	// APIReader reads the ValidationRequest from the API server when a cancel does not find it in the cache.
+	APIReader client.Reader
 	// Incident is the Incident that controls the request, and whose impacts a pass needs resolved.
 	Incident *incidentv1alpha1.Incident
 	// Type is the type of the entry of the plan.
@@ -123,14 +125,17 @@ func (s *Validate) passed() Result {
 	return Result{State: Succeeded}
 }
 
-// Cancel reports whether the step can stop: its ValidationRequest does not run.
+// Cancel reports whether the step can stop: its ValidationRequest does not run, also when the cache misses it.
 func (s *Validate) Cancel(ctx context.Context) (bool, error) {
-	running, err := s.IsRunning(ctx)
+	validationRequest := &incidentv1alpha1.ValidationRequest{}
+	key := client.ObjectKey{Name: s.Name}
+
+	exists, err := kubeclient.GetCachedOrLive(ctx, s.Client, s.APIReader, key, validationRequest)
 	if err != nil {
 		return false, fmt.Errorf("failed to check the ValidationRequest %s: %w", s.Name, err)
 	}
 
-	return !running, nil
+	return !exists || !s.runs(validationRequest), nil
 }
 
 // IsRunning reports whether the ValidationRequest of the step runs: in progress, or in deletion.
@@ -146,16 +151,21 @@ func (s *Validate) IsRunning(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("failed to read the ValidationRequest %s: %w", s.Name, err)
 	}
 
+	return s.runs(validationRequest), nil
+}
+
+// runs reports whether validationRequest runs for the Incident of the step: in progress, or in deletion.
+func (s *Validate) runs(validationRequest *incidentv1alpha1.ValidationRequest) bool {
 	switch {
 	case !metav1.IsControlledBy(validationRequest, s.Incident):
-		return false, nil
+		return false
 	case validationRequest.DeletionTimestamp != nil:
-		return true, nil
+		return true
 	}
 
 	state, _ := validationrequests.StateOf(validationRequest)
 
-	return state == sharedtypes.RequestStateInProgress, nil
+	return state == sharedtypes.RequestStateInProgress
 }
 
 // validationTarget returns the target of the ValidationRequest of entity: node, or the device of node.

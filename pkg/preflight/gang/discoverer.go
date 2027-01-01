@@ -89,12 +89,22 @@ func newDiscoverer(config *incidentv1alpha1.GangDiscovery) (*Discoverer, error) 
 		return nil, fmt.Errorf("failed to compile minCountExpr %q: %w", config.MinCountExpr, issues.Err())
 	}
 
+	if outputType := ast.OutputType(); !returnsNumber(outputType) {
+		return nil, fmt.Errorf("minCountExpr %q returns %s, not an int or a double", config.MinCountExpr, outputType)
+	}
+
 	program, err := env.Program(ast, celrule.ProgramOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create CEL program: %w", err)
 	}
 
 	return &Discoverer{config: config, minCountProgram: program}, nil
+}
+
+// returnsNumber reports whether a CEL expression of outputType can return a number: an int, a double, or dyn.
+func returnsNumber(outputType *cel.Type) bool {
+	return outputType.IsExactType(cel.IntType) || outputType.IsExactType(cel.DoubleType) ||
+		outputType.IsExactType(cel.DynType)
 }
 
 // PodGroupName returns the PodGroup that the pod names, or an error that tells where the pod must name it.
@@ -248,8 +258,6 @@ func (d *Discoverer) minCount(ctx context.Context, podGroup *unstructured.Unstru
 		return int(number), nil
 	case float64:
 		return int(number), nil
-	case int:
-		return number, nil
 	default:
 		return 0, fmt.Errorf("minCountExpr %q returned non-numeric type %T", d.config.MinCountExpr, number)
 	}
